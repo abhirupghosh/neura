@@ -29,6 +29,10 @@ class TestSettings:
         monkeypatch.setenv("REDIS_URL", "redis://localhost:6379")
         monkeypatch.setenv("REPO_OWNER", "abhirupghosh")
         monkeypatch.setenv("REPO_NAME", "platform")
+        # Clear stale .env file interference for path defaults
+        monkeypatch.setenv("WORK_DIR", "/tmp/neura-work")
+        monkeypatch.setenv("BARE_CLONE_PATH", "/tmp/neura-work/bare")
+        monkeypatch.setenv("WORKTREES_PATH", "/tmp/neura-work/worktrees")
         settings = Settings()
         assert settings.BARE_CLONE_PATH is not None
         assert settings.WORKTREES_PATH is not None
@@ -70,5 +74,62 @@ class TestSettings:
             "REDIS_URL",
             "REPO_OWNER",
             "REPO_NAME",
+            "MYSQL_HOST",
+            "LINEAR_API_KEY",
+            "SENTRY_DSN",
         ]:
             assert field in env_example
+
+    def test_mysql_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """MySQL settings have sensible defaults."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        settings = Settings()
+        assert settings.MYSQL_HOST == "localhost"
+        assert settings.MYSQL_PORT == 3306
+        assert settings.MYSQL_USER == "neura"
+        assert settings.MYSQL_PASSWORD == ""
+        assert settings.MYSQL_DATABASE == "neura"
+
+    def test_mysql_settings_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """MySQL settings can be overridden via environment variables."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("MYSQL_HOST", "db.example.com")
+        monkeypatch.setenv("MYSQL_PORT", "3307")
+        monkeypatch.setenv("MYSQL_USER", "app_user")
+        monkeypatch.setenv("MYSQL_PASSWORD", "secret-pass")
+        monkeypatch.setenv("MYSQL_DATABASE", "production")
+        settings = Settings()
+        assert settings.MYSQL_HOST == "db.example.com"
+        assert settings.MYSQL_PORT == 3307
+        assert settings.MYSQL_USER == "app_user"
+        assert settings.MYSQL_PASSWORD == "secret-pass"
+        assert settings.MYSQL_DATABASE == "production"
+
+    def test_linear_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Linear settings default to empty strings."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        settings = Settings()
+        assert settings.LINEAR_API_KEY == ""
+        assert settings.LINEAR_TEAM_ID == ""
+
+    def test_sentry_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Sentry settings default to empty strings."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        settings = Settings()
+        assert settings.SENTRY_DSN == ""
+        assert settings.SENTRY_ORG == ""
+        assert settings.SENTRY_AUTH_TOKEN == ""
+
+    def test_openrouter_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OpenRouter settings have sensible defaults."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        settings = Settings()
+        assert settings.OPENROUTER_API_KEY == ""
+        assert settings.DEFAULT_AGENT_MODEL == "minimax/minimax-m2.5"
+
+    def test_openrouter_model_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OpenRouter default model can be overridden."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DEFAULT_AGENT_MODEL", "x-ai/grok-4.1-fast")
+        settings = Settings()
+        assert settings.DEFAULT_AGENT_MODEL == "x-ai/grok-4.1-fast"

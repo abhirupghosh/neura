@@ -76,7 +76,9 @@ class TestCreateAppContext:
         ctx = create_app_context(settings)
         neura_def = ctx.agent_registry.get("neura")
         assert neura_def.backend == "claude-agent-sdk"
-        assert neura_def.model == "minimax/minimax-m2.5"
+        # Model is configurable — just check it's a non-empty string
+        assert isinstance(neura_def.model, str)
+        assert len(neura_def.model) > 0
 
     def test_handles_missing_agents_dir(self, settings: Settings) -> None:
         with patch("neura.bootstrap._AGENTS_DIR", Path("/nonexistent/dir")):
@@ -84,3 +86,28 @@ class TestCreateAppContext:
             # Should still create context, just with empty registry
             assert isinstance(ctx, AppContext)
             assert len(ctx.agent_registry.list_agents()) == 0
+
+    def test_app_context_db_fields_default_none(self, settings: Settings) -> None:
+        """AppContext has db_pool and repo fields that default to None."""
+        ctx = create_app_context(settings)
+        assert ctx.db_pool is None
+        assert ctx.session_repo is None
+        assert ctx.action_repo is None
+        assert ctx.task_repo is None
+        assert ctx.repo_config_repo is None
+
+    def test_app_context_dataclass_fields(self, settings: Settings) -> None:
+        """AppContext exposes all expected fields."""
+        ctx = create_app_context(settings)
+        # Core fields
+        assert hasattr(ctx, "agent_registry")
+        assert hasattr(ctx, "lifecycle_manager")
+        assert hasattr(ctx, "flow_registry")
+        assert hasattr(ctx, "event_router")
+        assert hasattr(ctx, "slack_client")
+        # DB fields added in NEURA-273
+        assert hasattr(ctx, "db_pool")
+        assert hasattr(ctx, "session_repo")
+        assert hasattr(ctx, "action_repo")
+        assert hasattr(ctx, "task_repo")
+        assert hasattr(ctx, "repo_config_repo")
