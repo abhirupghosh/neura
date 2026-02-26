@@ -1,0 +1,31 @@
+{
+  "action": "created",
+  "comment": {
+    "id": 12345678,
+    "body": "Can you review this function for potential performance issues?",
+    "user": {
+      "login": "reviewer-user"
+    },
+    "created_at": "2026-02-26T10:00:00Z"
+  },
+  "issue": {
+    "number": 42,
+    "title": "Add caching layer for API responses",
+    "user": {
+      "login": "pr-author"
+    },
+    "pull_request": {
+      "url": "https://api.github.com/repos/test-owner/test-repo/pulls/42"
+    }
+  },
+  "repository": {
+    "full_name": "test-owner/test-repo",
+    "name": "test-repo",
+    "owner": {
+      "login": "test-owner"
+    }
+  },
+  "sender": {
+    "login": "reviewer-user"
+  }
+}

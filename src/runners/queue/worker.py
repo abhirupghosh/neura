@@ -12,6 +12,9 @@ from typing import Any
 from arq.connections import RedisSettings
 
 from runners.config import get_settings
+from runners.flows.base import NormalizedEvent as FlowEvent
+from runners.router.registry import FlowRegistry
+from runners.router.router import EventRouter
 from runners.server.adapters.github import NormalizedEvent
 
 logger = logging.getLogger(__name__)
@@ -20,11 +23,26 @@ logger = logging.getLogger(__name__)
 MAX_RETRIES = 3
 
 
+def _to_flow_event(event: NormalizedEvent) -> FlowEvent:
+    """Convert a GitHub adapter NormalizedEvent to a flow NormalizedEvent."""
+    parts = event.repo.split("/", 1) if event.repo else ["", ""]
+    owner = parts[0]
+    name = parts[1] if len(parts) > 1 else ""
+    return FlowEvent(
+        source=event.source,
+        event_type=event.event_type,
+        action=event.action,
+        repo_owner=owner,
+        repo_name=name,
+        payload=event.raw_payload,
+    )
+
+
 async def process_webhook_event(ctx: dict[str, Any], *, _event: dict[str, Any]) -> dict[str, Any]:
     """Process a webhook event dispatched via the queue.
 
-    This is a placeholder that logs the event; downstream processing
-    (flow routing, agent dispatch, etc.) will be wired in later.
+    Parses the event, routes it to a matching flow, and executes it.
+    Falls back to a no-op if no router is configured in the worker context.
     """
     event = NormalizedEvent(**_event)
     job_id = ctx.get("job_id", "unknown")
@@ -39,7 +57,28 @@ async def process_webhook_event(ctx: dict[str, Any], *, _event: dict[str, Any]) 
         event.pr_number,
     )
 
-    # Placeholder: actual work will be added by later tasks
+    # Try to route and execute via the flow system
+    router: EventRouter | None = ctx.get("router")
+    if router:
+        flow_event = _to_flow_event(event)
+        flow_def = router.route(flow_event)
+        if flow_def:
+            flow_context = ctx.get("flow_context", {})
+            result = await flow_def.execute(flow_event, flow_context)
+            return {
+                "status": "completed" if result.success else "failed",
+                "event_type": event.event_type,
+                "pr": event.pr_number,
+                "flow": flow_def.name,
+                "error": result.error,
+            }
+        return {
+            "status": "no_matching_flow",
+            "event_type": event.event_type,
+            "pr": event.pr_number,
+        }
+
+    # No router configured — placeholder behavior
     return {"status": "processed", "event_type": event.event_type, "pr": event.pr_number}
 
 
