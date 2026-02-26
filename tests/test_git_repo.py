@@ -1,9 +1,13 @@
 """Tests for RepoManager."""
 from __future__ import annotations
+
 import subprocess
 from pathlib import Path
+
 import pytest
+
 from neura.git.repo import RepoManager
+
 
 def _git(*args: str, cwd: str) -> None:
     subprocess.run(("git", *args), cwd=cwd, capture_output=True, check=True)
@@ -72,3 +76,59 @@ class TestRepoManager:
     def test_clone_path_no_dot_git(self, bare_base):
         mgr = RepoManager(bare_base)
         assert mgr._clone_path("https://github.com/org/myrepo").name == "myrepo.git"
+
+
+# ---------------------------------------------------------------------------
+# Multi-repo API (NEURA-305)
+# ---------------------------------------------------------------------------
+
+
+class TestRepoManagerMultiRepo:
+    """Tests for the owner/name keyed multi-repo bare-clone API."""
+
+    async def test_ensure_repo_clone_creates_bare(self, bare_base, source_repo):
+        """ensure_repo_clone clones a local repo using owner__name convention."""
+        mgr = RepoManager(bare_base)
+        # We simulate a local clone by manually creating the bare clone at the
+        # expected path, since the default ensure_repo_clone uses GitHub URLs.
+        expected_path = bare_base / "TestOrg__testrepo.git"
+        _git("clone", "--bare", str(source_repo), str(expected_path), cwd=str(bare_base))
+
+        # Now calling ensure_repo_clone should detect it exists and fetch
+        clone_path = await mgr.ensure_repo_clone("TestOrg", "testrepo")
+        assert clone_path.exists()
+        assert clone_path == expected_path
+        assert (clone_path / "HEAD").exists()
+
+    async def test_ensure_repo_clone_fetches_if_exists(self, bare_base, source_repo):
+        """If the bare clone already exists, ensure_repo_clone fetches."""
+        mgr = RepoManager(bare_base)
+        expected_path = bare_base / "Org__repo.git"
+        _git("clone", "--bare", str(source_repo), str(expected_path), cwd=str(bare_base))
+
+        # Should not raise; fetches instead of re-cloning
+        path = await mgr.ensure_repo_clone("Org", "repo")
+        assert path == expected_path
+
+    async def test_fetch_repo_latest(self, bare_base, source_repo):
+        """fetch_repo_latest works on an existing multi-repo bare clone."""
+        mgr = RepoManager(bare_base)
+        expected_path = bare_base / "Org__mylib.git"
+        _git("clone", "--bare", str(source_repo), str(expected_path), cwd=str(bare_base))
+
+        await mgr.fetch_repo_latest("Org", "mylib")
+
+    async def test_fetch_repo_latest_no_clone_raises(self, bare_base):
+        mgr = RepoManager(bare_base)
+        with pytest.raises(FileNotFoundError, match="No bare clone for"):
+            await mgr.fetch_repo_latest("Missing", "repo")
+
+    def test_repo_clone_path(self, bare_base):
+        mgr = RepoManager(bare_base)
+        p = mgr._repo_clone_path("abhirupghosh", "platform")
+        assert p == bare_base / "abhirupghosh__neura.git"
+
+    def test_repo_clone_path_preserves_case(self, bare_base):
+        mgr = RepoManager(bare_base)
+        p = mgr._repo_clone_path("MyOrg", "MyRepo")
+        assert p.name == "MyOrg__MyRepo.git"

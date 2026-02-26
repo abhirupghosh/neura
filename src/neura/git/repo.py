@@ -9,6 +9,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+_GITHUB_BASE = "https://github.com"
+
 
 class RepoManager:
     """Manages bare clones of target repositories.
@@ -20,6 +22,10 @@ class RepoManager:
     def __init__(self, base_path: Path) -> None:
         self._base_path = base_path
         self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # URL-based API (original interface, kept for backward compatibility)
+    # ------------------------------------------------------------------
 
     async def ensure_clone(self, repo_url: str) -> Path:
         """Clone *repo_url* as a bare repo if it doesn't exist yet."""
@@ -57,6 +63,61 @@ class RepoManager:
         if slug.endswith(".git"):
             slug = slug[:-4]
         return self._base_path / f"{slug}.git"
+
+    # ------------------------------------------------------------------
+    # Multi-repo API keyed by owner/name (NEURA-305)
+    # ------------------------------------------------------------------
+
+    async def ensure_repo_clone(self, owner: str, name: str) -> Path:
+        """Clone the GitHub repo ``owner/name`` as a bare clone if absent.
+
+        The bare clone is stored at ``<base_path>/<owner>__<name>.git``.
+        If it already exists, a ``git fetch origin`` is performed instead.
+
+        Returns:
+            Path to the bare clone directory.
+        """
+        clone_path = self._repo_clone_path(owner, name)
+        with self._lock:
+            if clone_path.exists():
+                logger.debug("Bare clone exists, fetching: %s", clone_path)
+                # Release the lock before the async fetch
+                need_fetch = True
+            else:
+                need_fetch = False
+                clone_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if need_fetch:
+            await self._run_git("-C", str(clone_path), "fetch", "origin")
+            logger.info("Fetched latest for %s/%s", owner, name)
+        else:
+            repo_url = f"{_GITHUB_BASE}/{owner}/{name}.git"
+            await self._run_git("clone", "--bare", repo_url, str(clone_path))
+            logger.info("Created bare clone for %s/%s at %s", owner, name, clone_path)
+
+        return clone_path
+
+    async def fetch_repo_latest(self, owner: str, name: str) -> None:
+        """Fetch the latest refs from origin for the ``owner/name`` bare clone.
+
+        Raises:
+            FileNotFoundError: If the bare clone has not been created yet.
+        """
+        clone_path = self._repo_clone_path(owner, name)
+        if not clone_path.exists():
+            raise FileNotFoundError(
+                f"No bare clone for {owner}/{name} at {clone_path}"
+            )
+        await self._run_git("-C", str(clone_path), "fetch", "origin")
+        logger.info("Fetched origin for %s/%s", owner, name)
+
+    def _repo_clone_path(self, owner: str, name: str) -> Path:
+        """Return the path to the bare clone for ``owner/name``."""
+        return self._base_path / f"{owner}__{name}.git"
+
+    # ------------------------------------------------------------------
+    # Shared helpers
+    # ------------------------------------------------------------------
 
     @staticmethod
     async def _run_git(*args: str) -> str:
