@@ -26,6 +26,15 @@ BACKEND_CLASSES: dict[str, type[AgentBackend]] = {
 }
 
 
+class SessionHandle(NamedTuple):
+    """Handle returned when spawning a sub-agent."""
+
+    session_id: str
+    parent_session_id: str
+    agent_name: str
+    working_dir: Path
+
+
 class RunningAgent(NamedTuple):
     """Snapshot of a running agent for list_running()."""
 
@@ -37,7 +46,7 @@ class RunningAgent(NamedTuple):
 class _AgentEntry:
     """Internal bookkeeping for a managed agent instance."""
 
-    __slots__ = ("agent_id", "agent_name", "backend", "definition")
+    __slots__ = ("agent_id", "agent_name", "backend", "definition", "parent_session_id")
 
     def __init__(
         self,
@@ -45,11 +54,13 @@ class _AgentEntry:
         agent_name: str,
         backend: AgentBackend,
         definition: AgentDefinition,
+        parent_session_id: str | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.agent_name = agent_name
         self.backend = backend
         self.definition = definition
+        self.parent_session_id = parent_session_id
 
 
 def _create_backend(definition: AgentDefinition) -> AgentBackend:
@@ -224,3 +235,68 @@ class AgentLifecycleManager:
             )
             for entry in self._agents.values()
         ]
+
+    async def spawn_sub_agent(
+        self,
+        parent_session_id: str,
+        task: str,
+        provider_name: str | None = None,
+    ) -> SessionHandle:
+        """Spawn a sub-agent linked to a parent session.
+
+        The sub-agent gets its own session ID but shares the parent's working
+        directory (worktree).  The parent-child relationship is tracked via the
+        ``parent_session_id`` field on the internal ``_AgentEntry``.
+
+        Args:
+            parent_session_id: Session ID of the parent agent.
+            task: The prompt/task to delegate to the sub-agent.
+            provider_name: Optional agent name override. When *None* the first
+                           registered agent is used.
+
+        Returns:
+            A :class:`SessionHandle` with the new session metadata.
+
+        Raises:
+            KeyError: If *parent_session_id* is not tracked or *provider_name*
+                      is not in the registry.
+        """
+        # Resolve the parent entry to share its working directory
+        parent_entry = self._agents.get(parent_session_id)
+        if parent_entry is None:
+            raise KeyError(f"Parent session '{parent_session_id}' not found")
+
+        # Determine which agent definition to use
+        agent_name = provider_name or parent_entry.agent_name
+        definition = self._registry.get(agent_name)
+
+        backend = _create_backend(definition)
+        child_session_id = uuid.uuid4().hex[:12]
+
+        entry = _AgentEntry(
+            agent_id=child_session_id,
+            agent_name=agent_name,
+            backend=backend,
+            definition=definition,
+            parent_session_id=parent_session_id,
+        )
+        self._agents[child_session_id] = entry
+
+        logger.info(
+            "agent.spawn_sub_agent",
+            child_session_id=child_session_id,
+            parent_session_id=parent_session_id,
+            agent_name=agent_name,
+        )
+
+        # Sub-agent shares the parent's working directory
+        # We retrieve it from the definition or fall back to a temp directory
+        working_dir = Path("/tmp/neura-work/worktrees") / parent_session_id
+
+        handle = SessionHandle(
+            session_id=child_session_id,
+            parent_session_id=parent_session_id,
+            agent_name=agent_name,
+            working_dir=working_dir,
+        )
+        return handle
