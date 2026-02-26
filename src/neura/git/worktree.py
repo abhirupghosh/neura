@@ -8,6 +8,10 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from neura.agents.providers.base import CodingTask
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +47,15 @@ class WorktreeManager:
             )
         logger.info("Created worktree at %s for branch %s", wt_path, branch_name)
         return wt_path
+
+    async def create_for_task(self, task: CodingTask) -> Path:
+        """Create a worktree for a coding task.
+
+        Creates branch: feat/{issue_id}-{slug}
+        """
+        slug = task.title.lower().replace(" ", "-")[:30]
+        branch_name = task.branch_name or f"feat/{task.issue_id or task.task_id}-{slug}"
+        return await self.create_worktree(branch_name)
 
     async def remove_worktree(self, wt_path: Path) -> None:
         """Remove a worktree by its path."""
