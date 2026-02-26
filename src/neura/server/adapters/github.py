@@ -6,22 +6,9 @@ downstream processing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from typing import Any
 
-
-@dataclass(frozen=True)
-class NormalizedEvent:
-    """Normalized representation of a webhook event."""
-
-    source: str
-    event_type: str
-    action: str
-    repo: str
-    pr_number: int | None = None
-    comment_body: str | None = None
-    sender: str = ""
-    raw_payload: dict[str, Any] = field(default_factory=dict)
+from neura.events.normalized import NormalizedEvent
 
 
 def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> NormalizedEvent:
@@ -34,8 +21,15 @@ def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> Norm
     """
     event_type = headers.get("x-github-event", "unknown")
     action = payload.get("action", "")
-    repo = payload.get("repository", {}).get("full_name", "")
+    repo_full = payload.get("repository", {}).get("full_name", "")
     sender = payload.get("sender", {}).get("login", "")
+
+    # Split "owner/repo" into separate fields
+    if "/" in repo_full:
+        repo_owner, repo_name = repo_full.split("/", 1)
+    else:
+        repo_owner = repo_full
+        repo_name = ""
 
     pr_number: int | None = None
     comment_body: str | None = None
@@ -53,13 +47,18 @@ def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> Norm
             pr_number = issue.get("number")
         comment_body = payload.get("comment", {}).get("body")
 
+    # Store comment_body inside the payload for downstream access
+    event_payload = dict(payload)
+    if comment_body is not None:
+        event_payload.setdefault("_comment_body", comment_body)
+
     return NormalizedEvent(
         source="github",
         event_type=event_type,
         action=action,
-        repo=repo,
+        repo_owner=repo_owner,
+        repo_name=repo_name,
         pr_number=pr_number,
-        comment_body=comment_body,
         sender=sender,
-        raw_payload=payload,
+        payload=event_payload,
     )

@@ -12,29 +12,13 @@ from typing import Any
 from arq.connections import RedisSettings
 
 from neura.config import get_settings
-from neura.flows.base import NormalizedEvent as FlowEvent
+from neura.events.normalized import NormalizedEvent
 from neura.router.router import EventRouter
-from neura.server.adapters.github import NormalizedEvent
 
 logger = logging.getLogger(__name__)
 
 # Maximum number of retry attempts for failed jobs
 MAX_RETRIES = 3
-
-
-def _to_flow_event(event: NormalizedEvent) -> FlowEvent:
-    """Convert a GitHub adapter NormalizedEvent to a flow NormalizedEvent."""
-    parts = event.repo.split("/", 1) if event.repo else ["", ""]
-    owner = parts[0]
-    name = parts[1] if len(parts) > 1 else ""
-    return FlowEvent(
-        source=event.source,
-        event_type=event.event_type,
-        action=event.action,
-        repo_owner=owner,
-        repo_name=name,
-        payload=event.raw_payload,
-    )
 
 
 async def process_webhook_event(ctx: dict[str, Any], *, _event: dict[str, Any]) -> dict[str, Any]:
@@ -47,23 +31,23 @@ async def process_webhook_event(ctx: dict[str, Any], *, _event: dict[str, Any]) 
     job_id = ctx.get("job_id", "unknown")
     retry_count = ctx.get("job_try", 1) - 1
 
+    repo_full = f"{event.repo_owner}/{event.repo_name}"
     logger.info(
         "Processing event job_id=%s retry=%d type=%s repo=%s pr=%s",
         job_id,
         retry_count,
         event.event_type,
-        event.repo,
+        repo_full,
         event.pr_number,
     )
 
     # Try to route and execute via the flow system
     router: EventRouter | None = ctx.get("router")
     if router:
-        flow_event = _to_flow_event(event)
-        flow_def = router.route(flow_event)
+        flow_def = router.route(event)
         if flow_def:
             flow_context = ctx.get("flow_context", {})
-            result = await flow_def.execute(flow_event, flow_context)
+            result = await flow_def.execute(event, flow_context)
             return {
                 "status": "completed" if result.success else "failed",
                 "event_type": event.event_type,

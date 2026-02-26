@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from neura.events.normalized import NormalizedEvent
 from neura.queue.manager import DEDUP_TTL_SECONDS, PR_LOCK_TTL_SECONDS, QueueManager
-from neura.server.adapters.github import NormalizedEvent
 
 
 def _make_event(**overrides: object) -> NormalizedEvent:
@@ -15,7 +15,8 @@ def _make_event(**overrides: object) -> NormalizedEvent:
         "source": "github",
         "event_type": "pull_request",
         "action": "opened",
-        "repo": "owner/repo",
+        "repo_owner": "owner",
+        "repo_name": "repo",
         "pr_number": 42,
         "sender": "user1",
     }
@@ -60,7 +61,8 @@ class TestEnqueue:
         await manager.enqueue("process_webhook_event", event)
 
         call_kwargs = mock_pool.enqueue_job.call_args[1]
-        assert call_kwargs["_event"]["repo"] == "owner/repo"
+        assert call_kwargs["_event"]["repo_owner"] == "owner"
+        assert call_kwargs["_event"]["repo_name"] == "repo"
         assert call_kwargs["_event"]["pr_number"] == 42
 
     async def test_enqueue_returns_uuid_on_none_job(

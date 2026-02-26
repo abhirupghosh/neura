@@ -2,35 +2,39 @@
 
 from __future__ import annotations
 
-from neura.server.adapters.github import NormalizedEvent, parse_github_event
+from neura.events.normalized import NormalizedEvent
+from neura.server.adapters.github import parse_github_event
 
 
 class TestNormalizedEvent:
-    def test_dataclass_fields(self) -> None:
+    def test_pydantic_fields(self) -> None:
         event = NormalizedEvent(
             source="github",
             event_type="pull_request",
             action="opened",
-            repo="owner/repo",
+            repo_owner="owner",
+            repo_name="repo",
             pr_number=42,
             sender="alice",
         )
         assert event.source == "github"
         assert event.event_type == "pull_request"
         assert event.action == "opened"
-        assert event.repo == "owner/repo"
+        assert event.repo_owner == "owner"
+        assert event.repo_name == "repo"
         assert event.pr_number == 42
         assert event.sender == "alice"
-        assert event.comment_body is None
-        assert event.raw_payload == {}
+        assert event.payload == {}
 
-    def test_frozen(self) -> None:
-        event = NormalizedEvent(source="github", event_type="ping", action="", repo="o/r")
-        try:
-            event.source = "other"  # type: ignore[misc]
-            assert False, "Should not allow mutation"
-        except AttributeError:
-            pass
+    def test_defaults(self) -> None:
+        event = NormalizedEvent(source="github", event_type="ping", action="")
+        assert event.repo_owner == ""
+        assert event.repo_name == ""
+        assert event.pr_number is None
+        assert event.sender == ""
+        assert event.payload == {}
+        assert event.id  # auto-generated
+        assert event.timestamp is not None
 
 
 class TestParsePullRequestEvent:
@@ -46,11 +50,12 @@ class TestParsePullRequestEvent:
         assert event.source == "github"
         assert event.event_type == "pull_request"
         assert event.action == "opened"
-        assert event.repo == "owner/repo"
+        assert event.repo_owner == "owner"
+        assert event.repo_name == "repo"
         assert event.pr_number == 7
         assert event.sender == "alice"
-        assert event.comment_body is None
-        assert event.raw_payload is payload
+        # Raw payload is stored in event.payload
+        assert event.payload["action"] == "opened"
 
     def test_pull_request_synchronize(self) -> None:
         headers = {"x-github-event": "pull_request"}
@@ -79,7 +84,7 @@ class TestParsePRReviewCommentEvent:
         assert event.event_type == "pull_request_review_comment"
         assert event.action == "created"
         assert event.pr_number == 5
-        assert event.comment_body == "LGTM"
+        assert event.payload.get("comment", {}).get("body") == "LGTM"
         assert event.sender == "bob"
 
 
@@ -96,7 +101,7 @@ class TestParseIssueCommentEvent:
         event = parse_github_event(headers, payload)
         assert event.event_type == "issue_comment"
         assert event.pr_number == 3
-        assert event.comment_body == "/review"
+        assert event.payload.get("comment", {}).get("body") == "/review"
 
     def test_issue_comment_not_on_pr(self) -> None:
         headers = {"x-github-event": "issue_comment"}
@@ -109,7 +114,7 @@ class TestParseIssueCommentEvent:
         }
         event = parse_github_event(headers, payload)
         assert event.pr_number is None
-        assert event.comment_body == "hello"
+        assert event.payload.get("comment", {}).get("body") == "hello"
 
 
 class TestParseUnknownEvent:
@@ -128,4 +133,3 @@ class TestParseUnknownEvent:
         event = parse_github_event(headers, payload)
         assert event.event_type == "push"
         assert event.pr_number is None
-        assert event.comment_body is None

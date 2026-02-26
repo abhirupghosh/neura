@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import structlog
 
-from neura.flows.base import FlowDefinition, NormalizedEvent
+from neura.events.normalized import NormalizedEvent
+from neura.flows.base import FlowDefinition
 from neura.router.registry import FlowRegistry
 
 logger = structlog.get_logger(__name__)

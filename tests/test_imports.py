@@ -11,10 +11,10 @@ def test_myra_package_imports() -> None:
     assert neura.__version__ == "0.1.0"
     assert neura.config is not None
 
-    from neura import agents, flows, git, github, queue, router, server
+    from neura import agents, events, flows, git, github, queue, router, server
 
     assert all(
-        mod is not None for mod in [server, queue, router, flows, agents, git, github]
+        mod is not None for mod in [server, queue, router, flows, agents, git, github, events]
     )
 
 

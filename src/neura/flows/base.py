@@ -3,24 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-
-@dataclass
-class NormalizedEvent:
-    """Minimal normalized event that all source adapters produce.
-
-    This is a placeholder that the webhook-server adapter can later extend
-    or replace.  It captures the essentials needed for flow matching.
-    """
-
-    source: str  # e.g. "github", "linear", "slack"
-    event_type: str  # e.g. "pull_request", "issue_comment"
-    action: str  # e.g. "opened", "created", "closed"
-    repo_owner: str = ""
-    repo_name: str = ""
-    payload: dict[str, Any] = field(default_factory=dict)
+from neura.events.normalized import NormalizedEvent
 
 
 @dataclass

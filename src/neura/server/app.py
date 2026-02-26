@@ -6,7 +6,8 @@ import logging
 
 from fastapi import APIRouter, Header, Request
 
-from neura.server.adapters.github import NormalizedEvent, parse_github_event
+from neura.events.normalized import NormalizedEvent
+from neura.server.adapters.github import parse_github_event
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +35,11 @@ async def github_webhook(
     event: NormalizedEvent = parse_github_event(headers, payload)
 
     logger.info(
-        "Received GitHub event: type=%s action=%s repo=%s pr=%s sender=%s",
+        "Received GitHub event: type=%s action=%s repo=%s/%s pr=%s sender=%s",
         event.event_type,
         event.action,
-        event.repo,
+        event.repo_owner,
+        event.repo_name,
         event.pr_number,
         event.sender,
     )

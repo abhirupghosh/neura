@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from neura.flows.base import FlowDefinition, NormalizedEvent
+from neura.events.normalized import NormalizedEvent
+from neura.flows.base import FlowDefinition
 
 
 class FlowRegistry:

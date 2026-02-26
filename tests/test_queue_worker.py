@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
-from unittest.mock import patch
-
-import pytest
-
+from neura.events.normalized import NormalizedEvent
 from neura.queue.worker import MAX_RETRIES, WorkerSettings, process_webhook_event
-from neura.server.adapters.github import NormalizedEvent
 
 
 def _make_event_dict(**overrides: object) -> dict:
@@ -16,11 +11,12 @@ def _make_event_dict(**overrides: object) -> dict:
         source="github",
         event_type="pull_request",
         action="opened",
-        repo="owner/repo",
+        repo_owner="owner",
+        repo_name="repo",
         pr_number=7,
         sender="author",
     )
-    d = asdict(event)
+    d = event.model_dump(mode="json")
     d.update(overrides)
     return d
 
