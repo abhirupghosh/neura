@@ -40,7 +40,7 @@ class TestSettings:
         """Settings raises ValidationError when required fields are missing."""
         monkeypatch.delenv("GITHUB_WEBHOOK_SECRET", raising=False)
         with pytest.raises(ValidationError):
-            Settings()
+            Settings(_env_file=None)
 
     def test_settings_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Settings can be overridden via environment variables."""

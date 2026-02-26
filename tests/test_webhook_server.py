@@ -11,11 +11,26 @@ from fastapi.testclient import TestClient
 from runners.main import app
 from runners.server.middleware import HMACMiddleware
 
+# Must match GITHUB_WEBHOOK_SECRET from test env / conftest settings fixture
 SECRET = "test-webhook-secret"
 
 
 def _sign(body: bytes, secret: str = SECRET) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def _post_webhook(client: TestClient, payload: dict, event: str = "pull_request") -> ...:
+    """Helper to post a signed webhook request."""
+    body = json.dumps(payload).encode()
+    return client.post(
+        "/webhook/github",
+        content=body,
+        headers={
+            "content-type": "application/json",
+            "x-github-event": event,
+            "x-hub-signature-256": _sign(body, secret="test-webhook-secret"),
+        },
+    )
 
 
 class TestHealthEndpoint:
@@ -35,11 +50,7 @@ class TestGitHubWebhookEndpoint:
             "sender": {"login": "alice"},
             "pull_request": {"number": 1},
         }
-        resp = client.post(
-            "/webhook/github",
-            json=payload,
-            headers={"x-github-event": "pull_request"},
-        )
+        resp = _post_webhook(client, payload, "pull_request")
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "accepted"
@@ -55,11 +66,7 @@ class TestGitHubWebhookEndpoint:
             "issue": {"number": 5, "pull_request": {"url": "..."}},
             "comment": {"body": "/review"},
         }
-        resp = client.post(
-            "/webhook/github",
-            json=payload,
-            headers={"x-github-event": "issue_comment"},
-        )
+        resp = _post_webhook(client, payload, "issue_comment")
         assert resp.status_code == 200
         data = resp.json()
         assert data["event_type"] == "issue_comment"
@@ -74,11 +81,7 @@ class TestGitHubWebhookEndpoint:
             "pull_request": {"number": 10},
             "comment": {"body": "Nice work!"},
         }
-        resp = client.post(
-            "/webhook/github",
-            json=payload,
-            headers={"x-github-event": "pull_request_review_comment"},
-        )
+        resp = _post_webhook(client, payload, "pull_request_review_comment")
         assert resp.status_code == 200
         data = resp.json()
         assert data["event_type"] == "pull_request_review_comment"
@@ -92,20 +95,35 @@ class TestGitHubWebhookEndpoint:
             "sender": {"login": "x"},
             "pull_request": {"number": 1},
         }
+        resp = _post_webhook(client, payload, "pull_request")
+        assert resp.status_code == 200
+
+    def test_missing_signature_rejected(self) -> None:
+        """Webhook without HMAC signature is rejected."""
+        client = TestClient(app)
+        payload = {"repository": {"full_name": "o/r"}, "sender": {"login": "x"}}
         resp = client.post(
             "/webhook/github",
             json=payload,
-            headers={"x-github-event": "pull_request"},
+            headers={"x-github-event": "push"},
         )
-        assert resp.status_code == 200
+        assert resp.status_code == 401
 
-    def test_default_event_header(self) -> None:
-        """Missing x-github-event header defaults to 'unknown'."""
+    def test_invalid_signature_rejected(self) -> None:
+        """Webhook with wrong HMAC signature is rejected."""
         client = TestClient(app)
         payload = {"repository": {"full_name": "o/r"}, "sender": {"login": "x"}}
-        resp = client.post("/webhook/github", json=payload)
-        assert resp.status_code == 200
-        assert resp.json()["event_type"] == "unknown"
+        body = json.dumps(payload).encode()
+        resp = client.post(
+            "/webhook/github",
+            content=body,
+            headers={
+                "content-type": "application/json",
+                "x-github-event": "push",
+                "x-hub-signature-256": "sha256=0000000000000000000000000000000000000000000000000000000000000000",
+            },
+        )
+        assert resp.status_code == 401
 
 
 class TestWebhookWithHMAC:

@@ -1,17 +1,34 @@
 """Application entry point."""
 
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from runners.server.app import router as webhook_router
 from runners.server.middleware import HMACMiddleware
 
-app = FastAPI(title="Neura Runners", version="0.1.0")
-app.include_router(webhook_router)
+
+def create_app() -> FastAPI:
+    """Build the FastAPI application with middleware properly configured."""
+    from runners.config import get_settings
+
+    settings = get_settings()
+    application = FastAPI(title="Neura Runners", version="0.1.0")
+    application.add_middleware(HMACMiddleware, secret=settings.GITHUB_WEBHOOK_SECRET)
+    application.include_router(webhook_router)
+
+    @application.get("/health")
+    async def health() -> dict:
+        return {"status": "ok"}
+
+    return application
 
 
-@app.get("/health")
-async def health() -> dict:
-    return {"status": "ok"}
+# When imported directly (e.g. `uvicorn runners.main:app`), build the app eagerly.
+# Tests that import `app` from server sub-modules won't trigger this.
+app = create_app()
 
 
 def main() -> None:
@@ -20,6 +37,4 @@ def main() -> None:
 
     from runners.config import get_settings
 
-    settings = get_settings()
-    app.add_middleware(HMACMiddleware, secret=settings.GITHUB_WEBHOOK_SECRET)
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level=settings.LOG_LEVEL.lower())
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_level=get_settings().LOG_LEVEL.lower())
