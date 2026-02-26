@@ -1,0 +1,52 @@
+"""Configuration system using pydantic-settings."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # GitHub
+    GITHUB_WEBHOOK_SECRET: str
+    GITHUB_APP_ID: str = ""
+    GITHUB_APP_PRIVATE_KEY: str = ""
+    GITHUB_TOKEN: str = ""
+
+    # API Keys
+    ANTHROPIC_API_KEY: str = ""
+    OPENAI_API_KEY: str = ""
+
+    # Repository
+    REPO_OWNER: str = "abhirupghosh"
+    REPO_NAME: str = "platform"
+
+    # Redis
+    REDIS_URL: str = "redis://localhost:6379"
+
+    # Claude CLI
+    CLAUDE_CLI_PATH: str = "claude"
+
+    # Server
+    PORT: int = 7891
+    ALLOWED_IPS: str = ""  # Comma-separated CIDRs; empty = allow all (rely on HMAC)
+
+    # Logging
+    LOG_LEVEL: str = "INFO"
+
+    # Paths
+    WORK_DIR: Path = Path("/tmp/neura-work")
+    BARE_CLONE_PATH: Path = Path("/tmp/neura-work/bare")
+    WORKTREES_PATH: Path = Path("/tmp/neura-work/worktrees")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached settings singleton."""
+    return Settings()

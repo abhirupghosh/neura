@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from myra.agents.schema import ToolDefinition
-from myra.agents.tools import ToolRegistry
+from neura.agents.schema import ToolDefinition
+from neura.agents.tools import ToolRegistry
 
 
 @pytest.fixture

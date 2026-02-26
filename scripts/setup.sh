@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-echo "=== Myra Setup ==="
+echo "=== Neura Setup ==="
 echo "Project root: $PROJECT_ROOT"
 echo ""
 

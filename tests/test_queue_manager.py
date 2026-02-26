@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from myra.queue.manager import DEDUP_TTL_SECONDS, PR_LOCK_TTL_SECONDS, QueueManager
-from myra.server.adapters.github import NormalizedEvent
+from neura.queue.manager import DEDUP_TTL_SECONDS, PR_LOCK_TTL_SECONDS, QueueManager
+from neura.server.adapters.github import NormalizedEvent
 
 
 def _make_event(**overrides: object) -> NormalizedEvent:
@@ -160,8 +160,8 @@ class TestPRLock:
 
 
 class TestPoolLifecycle:
-    @patch("myra.queue.manager.create_pool", new_callable=AsyncMock)
-    @patch("myra.queue.manager.get_settings")
+    @patch("neura.queue.manager.create_pool", new_callable=AsyncMock)
+    @patch("neura.queue.manager.get_settings")
     async def test_lazy_pool_creation(
         self, mock_settings: MagicMock, mock_create_pool: AsyncMock
     ) -> None:

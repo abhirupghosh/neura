@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from myra.github.comments import (
+from neura.github.comments import (
     format_error_response,
     format_review_response,
     truncate_to_github_limit,

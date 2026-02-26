@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from myra.flows.base import FlowDefinition, FlowResult, NormalizedEvent
-from myra.router.registry import FlowRegistry
-from myra.router.router import EventRouter
+from neura.flows.base import FlowDefinition, FlowResult, NormalizedEvent
+from neura.router.registry import FlowRegistry
+from neura.router.router import EventRouter
 
 
 class _PRFlow(FlowDefinition):

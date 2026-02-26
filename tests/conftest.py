@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from myra.config import Settings
+from neura.config import Settings
 
 
 @pytest.fixture
@@ -30,6 +30,6 @@ def redis_client() -> AsyncMock:
 @pytest.fixture
 def tmp_work_dir(tmp_path: Path) -> Path:
     """Provide a temporary work directory."""
-    work_dir = tmp_path / "myra-work"
+    work_dir = tmp_path / "neura-work"
     work_dir.mkdir()
     return work_dir

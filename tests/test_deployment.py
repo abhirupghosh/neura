@@ -40,8 +40,8 @@ class TestEcosystemConfig:
             text=True,
         )
         assert result.returncode == 0, f"Expected 2 apps, got error: {result.stderr}"
-        assert "myra-web" in result.stdout
-        assert "myra-worker" in result.stdout
+        assert "neura-web" in result.stdout
+        assert "neura-worker" in result.stdout
 
     def test_ecosystem_config_app_settings(self):
         """Verify each app has required settings."""
@@ -73,14 +73,14 @@ class TestEcosystemConfig:
                 "node",
                 "-e",
                 f"const c = require('{path}'); "
-                "const web = c.apps.find(a => a.name === 'myra-web'); "
+                "const web = c.apps.find(a => a.name === 'neura-web'); "
                 "const cmd = web.script + ' ' + web.args; "
-                "if (!cmd.includes('uvicorn') || !cmd.includes('myra.main:app')) process.exit(1);",
+                "if (!cmd.includes('uvicorn') || !cmd.includes('neura.main:app')) process.exit(1);",
             ],
             capture_output=True,
             text=True,
         )
-        assert result.returncode == 0, "myra-web must run uvicorn with myra.main:app"
+        assert result.returncode == 0, "neura-web must run uvicorn with neura.main:app"
 
     def test_worker_app_runs_arq(self):
         path = PROJECT_ROOT / "ecosystem.config.js"
@@ -89,14 +89,14 @@ class TestEcosystemConfig:
                 "node",
                 "-e",
                 f"const c = require('{path}'); "
-                "const w = c.apps.find(a => a.name === 'myra-worker'); "
+                "const w = c.apps.find(a => a.name === 'neura-worker'); "
                 "const cmd = w.script + ' ' + w.args; "
-                "if (!cmd.includes('myra.queue.run_worker')) process.exit(1);",
+                "if (!cmd.includes('neura.queue.run_worker')) process.exit(1);",
             ],
             capture_output=True,
             text=True,
         )
-        assert result.returncode == 0, "myra-worker must run myra.queue.run_worker"
+        assert result.returncode == 0, "neura-worker must run neura.queue.run_worker"
 
 
 class TestSetupScript:
@@ -157,8 +157,8 @@ class TestHealthCheckScript:
     def test_health_check_checks_pm2(self):
         content = (PROJECT_ROOT / "scripts" / "health_check.sh").read_text()
         assert "pm2" in content
-        assert "myra-web" in content
-        assert "myra-worker" in content
+        assert "neura-web" in content
+        assert "neura-worker" in content
 
     def test_health_check_checks_health_endpoint(self):
         content = (PROJECT_ROOT / "scripts" / "health_check.sh").read_text()

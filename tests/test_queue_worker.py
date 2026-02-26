@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
-from myra.queue.worker import MAX_RETRIES, WorkerSettings, process_webhook_event
-from myra.server.adapters.github import NormalizedEvent
+from neura.queue.worker import MAX_RETRIES, WorkerSettings, process_webhook_event
+from neura.server.adapters.github import NormalizedEvent
 
 
 def _make_event_dict(**overrides: object) -> dict:

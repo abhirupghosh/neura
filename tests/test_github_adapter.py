@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from myra.server.adapters.github import NormalizedEvent, parse_github_event
+from neura.server.adapters.github import NormalizedEvent, parse_github_event
 
 
 class TestNormalizedEvent:

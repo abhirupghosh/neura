@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from myra.agents.base import AgentStatus
-from myra.agents.claude_cli import ClaudeCLIAgent, DEFAULT_TIMEOUT_SECONDS
+from neura.agents.base import AgentStatus
+from neura.agents.claude_cli import ClaudeCLIAgent, DEFAULT_TIMEOUT_SECONDS
 
 
 @pytest.fixture
@@ -49,7 +49,7 @@ class TestClaudeCLIAgentRun:
     async def test_successful_run(self, cli_agent: ClaudeCLIAgent, tmp_path: Path) -> None:
         mock_proc = _make_mock_process(stdout=b"response text", returncode=0)
 
-        with patch("myra.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc) as mock_exec:
+        with patch("neura.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc) as mock_exec:
             result = await cli_agent.run("do something", tmp_path)
 
         mock_exec.assert_called_once()
@@ -69,7 +69,7 @@ class TestClaudeCLIAgentRun:
     async def test_run_passes_prompt_via_stdin(self, cli_agent: ClaudeCLIAgent, tmp_path: Path) -> None:
         mock_proc = _make_mock_process()
 
-        with patch("myra.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
+        with patch("neura.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
             await cli_agent.run("my prompt", tmp_path)
 
         mock_proc.communicate.assert_called_once_with(input=b"my prompt")
@@ -78,7 +78,7 @@ class TestClaudeCLIAgentRun:
     async def test_run_with_model_kwarg(self, cli_agent: ClaudeCLIAgent, tmp_path: Path) -> None:
         mock_proc = _make_mock_process()
 
-        with patch("myra.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc) as mock_exec:
+        with patch("neura.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc) as mock_exec:
             await cli_agent.run("prompt", tmp_path, model="opus")
 
         call_args = mock_exec.call_args[0]
@@ -89,7 +89,7 @@ class TestClaudeCLIAgentRun:
     async def test_nonzero_exit_code(self, cli_agent: ClaudeCLIAgent, tmp_path: Path) -> None:
         mock_proc = _make_mock_process(stdout=b"partial", stderr=b"error details", returncode=1)
 
-        with patch("myra.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
+        with patch("neura.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await cli_agent.run("prompt", tmp_path)
 
         assert result.exit_code == 1
@@ -102,7 +102,7 @@ class TestClaudeCLIAgentRun:
     async def test_nonzero_exit_no_stderr(self, cli_agent: ClaudeCLIAgent, tmp_path: Path) -> None:
         mock_proc = _make_mock_process(stdout=b"", stderr=b"", returncode=2)
 
-        with patch("myra.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
+        with patch("neura.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await cli_agent.run("prompt", tmp_path)
 
         assert result.error == "Process exited with code 2"
@@ -115,7 +115,7 @@ class TestClaudeCLIAgentRun:
         mock_proc.wait = AsyncMock()
         mock_proc.returncode = -9
 
-        with patch("myra.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
+        with patch("neura.agents.claude_cli.asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await cli_agent.run("prompt", tmp_path)
 
         mock_proc.kill.assert_called_once()
@@ -130,7 +130,7 @@ class TestClaudeCLIAgentRun:
         agent = ClaudeCLIAgent(cli_path="/nonexistent/claude")
 
         with patch(
-            "myra.agents.claude_cli.asyncio.create_subprocess_exec",
+            "neura.agents.claude_cli.asyncio.create_subprocess_exec",
             side_effect=FileNotFoundError,
         ):
             result = await agent.run("prompt", tmp_path)

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from myra.agents.comms.flow_run import (
+from neura.agents.comms.flow_run import (
     FlowRunContext,
     _flow_run_key,
     load_flow_run,

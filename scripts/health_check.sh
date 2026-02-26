@@ -3,7 +3,7 @@ set -uo pipefail
 
 healthy=true
 
-echo "=== Myra Health Check ==="
+echo "=== Neura Health Check ==="
 echo ""
 
 # --- Check PM2 processes ---
@@ -24,8 +24,8 @@ check_pm2_process() {
     fi
 }
 
-check_pm2_process "myra-web"
-check_pm2_process "myra-worker"
+check_pm2_process "neura-web"
+check_pm2_process "neura-worker"
 
 echo ""
 
