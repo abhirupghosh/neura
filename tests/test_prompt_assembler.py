@@ -10,7 +10,7 @@ from neura.agents.schema import ToolCategory, ToolDefinition, ToolTier
 
 def _tool(
     name: str,
-    tier: ToolTier = ToolTier.ALWAYS_LOADED,
+    tier: ToolTier = ToolTier.ALWAYS,
 ) -> ToolDefinition:
     return ToolDefinition(
         name=name,

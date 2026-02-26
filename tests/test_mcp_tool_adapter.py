@@ -16,7 +16,7 @@ class TestMCPToolToDefinition:
         assert td.source == "mcp"
         assert td.server_name == "filesystem"
         assert td.tier == ToolTier.DEFERRED
-        assert td.category is None
+        assert td.category == ToolCategory.CUSTOM
         assert td.tags == []
 
     def test_always_loaded_tool(self) -> None:
@@ -50,7 +50,7 @@ class TestMCPToolToDefinition:
         td = mcp_tool_to_definition(
             tool_data, server_name="s", categories=["nonexistent-category"]
         )
-        assert td.category is None
+        assert td.category == ToolCategory.CUSTOM
         assert td.tags == ["nonexistent-category"]
 
     def test_with_input_schema(self) -> None:

@@ -60,22 +60,22 @@ class TestToolRegistryFiltering:
     @pytest.fixture
     def registry(self) -> ToolRegistry:
         r = ToolRegistry()
-        r.register(_tool("rf", ToolCategory.FILESYSTEM, ToolTier.ALWAYS_LOADED))
-        r.register(_tool("wf", ToolCategory.FILESYSTEM, ToolTier.DEFERRED))
+        r.register(_tool("rf", ToolCategory.FILE, ToolTier.ALWAYS))
+        r.register(_tool("wf", ToolCategory.FILE, ToolTier.DEFERRED))
         r.register(_tool("gd", ToolCategory.GIT, ToolTier.DEFERRED))
         return r
 
     def test_list_by_category(self, registry: ToolRegistry) -> None:
-        fs = registry.list_by_category(ToolCategory.FILESYSTEM)
+        fs = registry.list_by_category(ToolCategory.FILE)
         assert len(fs) == 2
         names = {t.name for t in fs}
         assert names == {"rf", "wf"}
 
     def test_list_by_category_empty(self, registry: ToolRegistry) -> None:
-        assert registry.list_by_category(ToolCategory.DATABASE) == []
+        assert registry.list_by_category(ToolCategory.MONITORING) == []
 
     def test_list_by_tier(self, registry: ToolRegistry) -> None:
-        always = registry.list_by_tier(ToolTier.ALWAYS_LOADED)
+        always = registry.list_by_tier(ToolTier.ALWAYS)
         assert len(always) == 1
         assert always[0].name == "rf"
 
@@ -99,12 +99,12 @@ class TestToolRegistryRedisCache:
         self, registry: ToolRegistry, mock_redis: AsyncMock
     ) -> None:
         registry.register(
-            _tool("read_file", ToolCategory.FILESYSTEM, ToolTier.ALWAYS_LOADED)
+            _tool("read_file", ToolCategory.FILE, ToolTier.ALWAYS)
         )
-        await registry.cache_category(ToolCategory.FILESYSTEM)
+        await registry.cache_category(ToolCategory.FILE)
         mock_redis.set.assert_called_once()
         key = mock_redis.set.call_args[0][0]
-        assert key == "tool:filesystem"
+        assert key == "tool:category:file"
 
     @pytest.mark.asyncio
     async def test_get_cached_category_miss(

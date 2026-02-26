@@ -26,8 +26,8 @@ def _tool(
 @pytest.fixture
 def engine() -> ToolSearchEngine:
     tools = [
-        _tool("read_file", "Read a file from the filesystem", ToolCategory.FILESYSTEM),
-        _tool("write_file", "Write content to a file", ToolCategory.FILESYSTEM),
+        _tool("read_file", "Read a file from the filesystem", ToolCategory.FILE),
+        _tool("write_file", "Write content to a file", ToolCategory.FILE),
         _tool("git_diff", "Show git diff output", ToolCategory.GIT),
         _tool("git_log", "Show git commit log", ToolCategory.GIT),
         _tool("slack_send", "Send a message to Slack", ToolCategory.COMMUNICATION),

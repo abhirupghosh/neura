@@ -28,8 +28,8 @@ def _tool(
 @pytest.fixture
 def registry() -> ToolRegistry:
     r = ToolRegistry()
-    r.register(_tool("always_a", ToolTier.ALWAYS_LOADED, 100))
-    r.register(_tool("always_b", ToolTier.ALWAYS_LOADED, 100))
+    r.register(_tool("always_a", ToolTier.ALWAYS, 100))
+    r.register(_tool("always_b", ToolTier.ALWAYS, 100))
     r.register(_tool("deferred_x", ToolTier.DEFERRED, 300))
     r.register(_tool("deferred_y", ToolTier.DEFERRED, 300))
     return r
@@ -89,7 +89,7 @@ class TestToolOrchestrator:
     def test_load_triggers_eviction(self) -> None:
         """When budget is tight, loading a deferred tool evicts LRU."""
         registry = ToolRegistry()
-        registry.register(_tool("a", ToolTier.ALWAYS_LOADED, 400))
+        registry.register(_tool("a", ToolTier.ALWAYS, 400))
         registry.register(_tool("b", ToolTier.DEFERRED, 400))
         registry.register(_tool("c", ToolTier.DEFERRED, 400))
         budget = ContextBudgetManager(redis=None, default_budget=800)

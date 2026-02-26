@@ -27,7 +27,7 @@ def mcp_tool_to_definition(
     always = always_loaded or []
     tier = ToolTier.ALWAYS if name in always else ToolTier.DEFERRED
 
-    category = None
+    category = ToolCategory.CUSTOM
     if categories:
         with contextlib.suppress(ValueError):
             category = ToolCategory(categories[0])

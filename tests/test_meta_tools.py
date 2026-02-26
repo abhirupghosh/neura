@@ -25,7 +25,7 @@ def _tool(name: str, category: ToolCategory = ToolCategory.CUSTOM) -> ToolDefini
 def _setup_meta_tools() -> None:
     """Configure meta_tools with a registry and orchestrator."""
     registry = ToolRegistry()
-    registry.register(_tool("read_file", ToolCategory.FILESYSTEM))
+    registry.register(_tool("read_file", ToolCategory.FILE))
     registry.register(_tool("git_diff", ToolCategory.GIT))
     registry.register(_tool("search_code", ToolCategory.SEARCH))
     budget = ContextBudgetManager(redis=None, default_budget=2000)
@@ -45,8 +45,8 @@ class TestToolSearch:
         assert "read_file" in names
 
     def test_search_with_category(self) -> None:
-        results = meta_tools.tool_search("file", category="filesystem")
-        assert all(r["category"] == "filesystem" for r in results)
+        results = meta_tools.tool_search("file", category="file")
+        assert all(r["category"] == "file" for r in results)
 
     def test_search_invalid_category(self) -> None:
         results = meta_tools.tool_search("file", category="bogus")
@@ -79,6 +79,6 @@ class TestListCategories:
     def test_returns_all_categories(self) -> None:
         cats = meta_tools.list_categories()
         values = {c["value"] for c in cats}
-        assert "filesystem" in values
+        assert "file" in values
         assert "git" in values
         assert "meta" in values

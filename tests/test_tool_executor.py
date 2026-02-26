@@ -85,7 +85,7 @@ class TestToolExecutor:
         # list_categories does not need meta_tools configured.
         result = await executor.execute("builtin_tool")
         assert result.success
-        assert "FILESYSTEM" in result.output
+        assert "FILE" in result.output
 
 
 class TestToolExecutorMCP:

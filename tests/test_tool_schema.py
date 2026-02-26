@@ -7,22 +7,23 @@ from neura.agents.schema import ToolCategory, ToolDefinition, ToolTier
 
 class TestToolTierEnum:
     def test_values(self) -> None:
-        assert ToolTier.ALWAYS_LOADED.value == "always_loaded"
+        assert ToolTier.ALWAYS.value == "always"
         assert ToolTier.DEFERRED.value == "deferred"
 
 
 class TestToolCategoryEnum:
     def test_all_categories_exist(self) -> None:
         expected = {
-            "filesystem",
+            "issue-tracking",
+            "code-analysis",
             "git",
-            "code_analysis",
             "communication",
-            "database",
+            "monitoring",
+            "design",
             "search",
+            "file",
             "testing",
-            "deployment",
-            "mcp",
+            "memory",
             "meta",
             "custom",
         }
@@ -43,14 +44,14 @@ class TestEnhancedToolDefinition:
         td = ToolDefinition(
             name="read_file",
             description="Read a file",
-            tier=ToolTier.ALWAYS_LOADED,
-            category=ToolCategory.FILESYSTEM,
+            tier=ToolTier.ALWAYS,
+            category=ToolCategory.FILE,
             token_estimate=150,
             parameters_schema={"type": "object"},
             mcp_server="filesystem-server",
         )
-        assert td.tier == ToolTier.ALWAYS_LOADED
-        assert td.category == ToolCategory.FILESYSTEM
+        assert td.tier == ToolTier.ALWAYS
+        assert td.category == ToolCategory.FILE
         assert td.mcp_server == "filesystem-server"
 
     def test_backward_compatible(self) -> None:
@@ -68,7 +69,7 @@ class TestEnhancedToolDefinition:
     def test_serialization_roundtrip(self) -> None:
         td = ToolDefinition(
             name="test",
-            tier=ToolTier.ALWAYS_LOADED,
+            tier=ToolTier.ALWAYS,
             category=ToolCategory.GIT,
         )
         data = td.model_dump(mode="json")

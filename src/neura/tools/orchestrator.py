@@ -39,7 +39,7 @@ class ToolOrchestrator:
     # ------------------------------------------------------------------
 
     def bootstrap_session(self, session_id: str) -> list[ToolDefinition]:
-        """Load all ALWAYS_LOADED tools into *session_id*.
+        """Load all ALWAYS tools into *session_id*.
 
         Should be called once when a new session starts.
 
@@ -49,7 +49,7 @@ class ToolOrchestrator:
         Returns:
             List of tools that were loaded.
         """
-        always = self._registry.list_by_tier(ToolTier.ALWAYS_LOADED)
+        always = self._registry.list_by_tier(ToolTier.ALWAYS)
         loaded: list[ToolDefinition] = []
         for tool in always:
             self._budget.load(session_id, tool)
