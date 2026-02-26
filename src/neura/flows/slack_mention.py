@@ -65,7 +65,7 @@ class SlackMentionFlow(FlowDefinition):
         payload = event.payload
         text = payload.get("text", "")
         channel = payload.get("channel", "")
-        thread_ts = payload.get("thread_ts", "")
+        thread_ts = payload.get("thread_ts") or None
 
         intent = parse_intent(text)
         logger.info(
