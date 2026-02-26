@@ -1,4 +1,4 @@
-"""Server package — webhook ingestion and middleware."""
+"""Server package — webhook ingestion, REST API, SSE streaming, and middleware."""
 
 from neura.server.api import api_router
 from neura.server.app import router
