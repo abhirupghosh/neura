@@ -90,3 +90,105 @@ class TestEventRouter:
         event = NormalizedEvent(source="github", event_type="issues", action="opened")
         flow = router.route(event)
         assert flow is issue_flow
+
+
+# ---------------------------------------------------------------------------
+# Repo-aware routing tests (NEURA-306)
+# ---------------------------------------------------------------------------
+
+
+class TestEventRouterRepoAware:
+    """Tests for route_for_repo and route_all_for_repo."""
+
+    def test_route_for_repo_matches(self) -> None:
+        router = EventRouter(_make_registry(_PRFlow()))
+        event = NormalizedEvent(
+            source="github",
+            event_type="pull_request",
+            action="opened",
+            repo_owner="Org",
+            repo_name="repo",
+        )
+        flow = router.route_for_repo(event, "Org", "repo")
+        assert flow is not None
+        assert flow.name == "pr-review"
+
+    def test_route_for_repo_mismatch_owner(self) -> None:
+        router = EventRouter(_make_registry(_PRFlow()))
+        event = NormalizedEvent(
+            source="github",
+            event_type="pull_request",
+            action="opened",
+            repo_owner="OtherOrg",
+            repo_name="repo",
+        )
+        assert router.route_for_repo(event, "Org", "repo") is None
+
+    def test_route_for_repo_mismatch_name(self) -> None:
+        router = EventRouter(_make_registry(_PRFlow()))
+        event = NormalizedEvent(
+            source="github",
+            event_type="pull_request",
+            action="opened",
+            repo_owner="Org",
+            repo_name="other-repo",
+        )
+        assert router.route_for_repo(event, "Org", "repo") is None
+
+    def test_route_for_repo_no_flow_match(self) -> None:
+        router = EventRouter(_make_registry(_PRFlow()))
+        event = NormalizedEvent(
+            source="github",
+            event_type="push",
+            action="created",
+            repo_owner="Org",
+            repo_name="repo",
+        )
+        assert router.route_for_repo(event, "Org", "repo") is None
+
+    def test_route_all_for_repo_matches(self) -> None:
+        pr1 = _PRFlow()
+        pr2 = _PRFlow()
+        router = EventRouter(_make_registry(pr1, pr2))
+        event = NormalizedEvent(
+            source="github",
+            event_type="pull_request",
+            action="opened",
+            repo_owner="Org",
+            repo_name="repo",
+        )
+        flows = router.route_all_for_repo(event, "Org", "repo")
+        assert len(flows) == 2
+
+    def test_route_all_for_repo_mismatch(self) -> None:
+        router = EventRouter(_make_registry(_PRFlow()))
+        event = NormalizedEvent(
+            source="github",
+            event_type="pull_request",
+            action="opened",
+            repo_owner="Wrong",
+            repo_name="repo",
+        )
+        assert router.route_all_for_repo(event, "Org", "repo") == []
+
+    def test_route_for_repo_empty_owner_on_event(self) -> None:
+        """Events without repo info should not match any repo filter."""
+        router = EventRouter(_make_registry(_PRFlow()))
+        event = NormalizedEvent(
+            source="github",
+            event_type="pull_request",
+            action="opened",
+        )
+        assert router.route_for_repo(event, "Org", "repo") is None
+
+    def test_route_for_repo_case_sensitive(self) -> None:
+        """Repo matching is case-sensitive."""
+        router = EventRouter(_make_registry(_PRFlow()))
+        event = NormalizedEvent(
+            source="github",
+            event_type="pull_request",
+            action="opened",
+            repo_owner="org",
+            repo_name="Repo",
+        )
+        assert router.route_for_repo(event, "Org", "Repo") is None

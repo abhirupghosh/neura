@@ -5,6 +5,7 @@ from __future__ import annotations
 import structlog
 from fastapi import FastAPI
 
+from neura.server.api import api_router
 from neura.server.app import router as webhook_router
 from neura.server.middleware import HMACMiddleware, IPAllowlistMiddleware, RateLimitMiddleware
 
@@ -37,6 +38,7 @@ def create_app() -> FastAPI:
     application.add_middleware(IPAllowlistMiddleware, allowed_ips=settings.ALLOWED_IPS)
 
     application.include_router(webhook_router)
+    application.include_router(api_router)
 
     # Bootstrap all services
     ctx = create_app_context(settings)
