@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import structlog
 
@@ -31,6 +32,13 @@ class AppContext:
     event_router: EventRouter
     slack_client: SlackClient | None
 
+    # Database — populated when MYSQL_HOST is configured (NEURA-273)
+    db_pool: Any | None = None
+    session_repo: Any | None = None
+    action_repo: Any | None = None
+    task_repo: Any | None = None
+    repo_config_repo: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
@@ -40,6 +48,7 @@ def create_app_context(settings: Settings) -> AppContext:
     3. Create SlackClient (if configured)
     4. Register flows
     5. Create EventRouter
+    6. Optionally create DB pool and repositories
     """
     # 1. Agent registry
     AgentRegistry.reset()
