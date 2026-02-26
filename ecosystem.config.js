@@ -21,7 +21,7 @@ module.exports = {
     {
       name: "runners-worker",
       script: "uv",
-      args: "run arq runners.queue.worker.WorkerSettings",
+      args: "run python -m runners.queue.run_worker",
       cwd: __dirname,
       instances: 1,
       autorestart: true,

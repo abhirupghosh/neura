@@ -91,12 +91,12 @@ class TestEcosystemConfig:
                 f"const c = require('{path}'); "
                 "const w = c.apps.find(a => a.name === 'runners-worker'); "
                 "const cmd = w.script + ' ' + w.args; "
-                "if (!cmd.includes('arq') || !cmd.includes('runners.queue.worker')) process.exit(1);",
+                "if (!cmd.includes('runners.queue.run_worker')) process.exit(1);",
             ],
             capture_output=True,
             text=True,
         )
-        assert result.returncode == 0, "runners-worker must run arq with runners.queue.worker"
+        assert result.returncode == 0, "runners-worker must run runners.queue.run_worker"
 
 
 class TestSetupScript:
