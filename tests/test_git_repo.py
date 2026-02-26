@@ -1,0 +1,74 @@
+"""Tests for RepoManager."""
+from __future__ import annotations
+import subprocess
+from pathlib import Path
+import pytest
+from runners.git.repo import RepoManager
+
+def _git(*args: str, cwd: str) -> None:
+    subprocess.run(("git", *args), cwd=cwd, capture_output=True, check=True)
+
+def _init_repo(path: Path) -> None:
+    path.mkdir(exist_ok=True)
+    cwd = str(path)
+    _git("init", cwd=cwd)
+    _git("symbolic-ref", "HEAD", "refs/heads/main", cwd=cwd)
+    _git("config", "user.email", "test@test.com", cwd=cwd)
+    _git("config", "user.name", "Test", cwd=cwd)
+    (path / "README.md").write_text("hello")
+    _git("add", ".", cwd=cwd)
+    _git("commit", "-m", "init", cwd=cwd)
+
+@pytest.fixture
+def bare_base(tmp_path: Path) -> Path:
+    d = tmp_path / "bare"
+    d.mkdir()
+    return d
+
+@pytest.fixture
+def source_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "source"
+    _init_repo(repo)
+    return repo
+
+class TestRepoManager:
+    async def test_ensure_clone_creates_bare(self, bare_base, source_repo):
+        mgr = RepoManager(bare_base)
+        clone_path = await mgr.ensure_clone(str(source_repo))
+        assert clone_path.exists()
+        assert (clone_path / "HEAD").exists()
+
+    async def test_ensure_clone_is_idempotent(self, bare_base, source_repo):
+        mgr = RepoManager(bare_base)
+        p1 = await mgr.ensure_clone(str(source_repo))
+        p2 = await mgr.ensure_clone(str(source_repo))
+        assert p1 == p2
+
+    async def test_fetch_latest(self, bare_base, source_repo):
+        mgr = RepoManager(bare_base)
+        await mgr.ensure_clone(str(source_repo))
+        await mgr.fetch_latest(str(source_repo))
+
+    async def test_fetch_latest_no_clone_raises(self, bare_base):
+        mgr = RepoManager(bare_base)
+        with pytest.raises(FileNotFoundError):
+            await mgr.fetch_latest("https://example.com/missing.git")
+
+    async def test_get_default_branch(self, bare_base, source_repo):
+        mgr = RepoManager(bare_base)
+        await mgr.ensure_clone(str(source_repo))
+        branch = await mgr.get_default_branch(str(source_repo))
+        assert branch == "main"
+
+    async def test_get_default_branch_no_clone_raises(self, bare_base):
+        mgr = RepoManager(bare_base)
+        with pytest.raises(FileNotFoundError):
+            await mgr.get_default_branch("https://example.com/missing.git")
+
+    def test_clone_path_strips_dot_git(self, bare_base):
+        mgr = RepoManager(bare_base)
+        assert mgr._clone_path("https://github.com/org/repo.git").name == "repo.git"
+
+    def test_clone_path_no_dot_git(self, bare_base):
+        mgr = RepoManager(bare_base)
+        assert mgr._clone_path("https://github.com/org/myrepo").name == "myrepo.git"
