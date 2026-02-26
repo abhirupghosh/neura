@@ -148,3 +148,123 @@ class TestContextManager:
         async with GitHubClient(token="t") as client:
             result = await client.get_pr_files(owner="o", repo="r", pr_number=1)
         assert result == []
+
+
+# -----------------------------------------------------------------
+# NEURA-287: New PR lifecycle methods
+# -----------------------------------------------------------------
+
+
+class TestCreatePullRequest:
+    @respx.mock
+    async def test_creates_pr(self, github_client: GitHubClient) -> None:
+        route = respx.post("https://api.github.com/repos/owner/repo/pulls").mock(
+            return_value=httpx.Response(
+                201,
+                json={"number": 42, "html_url": "https://github.com/owner/repo/pull/42"},
+            )
+        )
+        result = await github_client.create_pull_request(
+            owner="owner",
+            repo="repo",
+            title="My PR",
+            body="Description",
+            head="feature-branch",
+            base="main",
+        )
+        assert result["number"] == 42
+        assert route.called
+
+    @respx.mock
+    async def test_raises_on_error(self, github_client: GitHubClient) -> None:
+        respx.post("https://api.github.com/repos/owner/repo/pulls").mock(
+            return_value=httpx.Response(422, text="Validation failed")
+        )
+        with pytest.raises(GitHubAPIError, match="422"):
+            await github_client.create_pull_request(
+                owner="owner",
+                repo="repo",
+                title="Bad PR",
+                body="x",
+                head="bad",
+                base="main",
+            )
+
+
+class TestMergePullRequest:
+    @respx.mock
+    async def test_merges_pr(self, github_client: GitHubClient) -> None:
+        route = respx.put("https://api.github.com/repos/owner/repo/pulls/42/merge").mock(
+            return_value=httpx.Response(200, json={"merged": True, "sha": "abc"})
+        )
+        result = await github_client.merge_pull_request(
+            owner="owner", repo="repo", pr_number=42, merge_method="squash"
+        )
+        assert result["merged"] is True
+        assert route.called
+
+    @respx.mock
+    async def test_merge_conflict(self, github_client: GitHubClient) -> None:
+        respx.put("https://api.github.com/repos/owner/repo/pulls/42/merge").mock(
+            return_value=httpx.Response(405, text="Not allowed")
+        )
+        with pytest.raises(GitHubAPIError, match="405"):
+            await github_client.merge_pull_request(
+                owner="owner", repo="repo", pr_number=42
+            )
+
+
+class TestGetPrStatus:
+    @respx.mock
+    async def test_returns_pr_data(self, github_client: GitHubClient) -> None:
+        pr_data = {"number": 10, "state": "open", "title": "Test PR"}
+        respx.get("https://api.github.com/repos/owner/repo/pulls/10").mock(
+            return_value=httpx.Response(200, json=pr_data)
+        )
+        result = await github_client.get_pr_status(
+            owner="owner", repo="repo", pr_number=10
+        )
+        assert result["state"] == "open"
+        assert result["number"] == 10
+
+
+class TestGetPrReviews:
+    @respx.mock
+    async def test_returns_reviews_list(self, github_client: GitHubClient) -> None:
+        reviews = [
+            {"id": 1, "state": "APPROVED", "user": {"login": "alice"}},
+            {"id": 2, "state": "CHANGES_REQUESTED", "user": {"login": "bob"}},
+        ]
+        respx.get("https://api.github.com/repos/owner/repo/pulls/10/reviews").mock(
+            return_value=httpx.Response(200, json=reviews)
+        )
+        result = await github_client.get_pr_reviews(
+            owner="owner", repo="repo", pr_number=10
+        )
+        assert len(result) == 2
+        assert result[0]["state"] == "APPROVED"
+
+
+class TestGetCombinedStatus:
+    @respx.mock
+    async def test_returns_combined(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/owner/repo/commits/abc123/status").mock(
+            return_value=httpx.Response(200, json={"state": "success"})
+        )
+        result = await github_client.get_combined_status(
+            owner="owner", repo="repo", ref="abc123"
+        )
+        assert result["state"] == "success"
+
+
+class TestReplyToReviewComment:
+    @respx.mock
+    async def test_replies_to_comment(self, github_client: GitHubClient) -> None:
+        route = respx.post(
+            "https://api.github.com/repos/owner/repo/pulls/5/comments/100/replies"
+        ).mock(return_value=httpx.Response(201, json={"id": 200}))
+        result = await github_client.reply_to_review_comment(
+            owner="owner", repo="repo", pr_number=5, comment_id=100, body="Fixed!"
+        )
+        assert result["id"] == 200
+        assert route.called
