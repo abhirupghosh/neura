@@ -16,6 +16,7 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         LOG_LEVEL: "INFO",
+        CLAUDECODE: "",
       },
     },
     {
@@ -34,6 +35,7 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         LOG_LEVEL: "INFO",
+        CLAUDECODE: "",
       },
     },
   ],
