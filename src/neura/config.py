@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     PORT: int = 7891
     ALLOWED_IPS: str = ""  # Comma-separated CIDRs; empty = allow all (rely on HMAC)
 
+    # API Authentication
+    API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
+
     # Logging
     LOG_LEVEL: str = "INFO"
 
