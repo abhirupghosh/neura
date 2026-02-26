@@ -54,6 +54,9 @@ class AppContext:
     tool_orchestrator: Any | None = None
     tool_executor: Any | None = None
 
+    # Skills (NEURA-296-300)
+    skill_registry: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
