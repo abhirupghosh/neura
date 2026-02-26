@@ -1,0 +1,40 @@
+module.exports = {
+  apps: [
+    {
+      name: "runners-web",
+      script: "uv",
+      args: "run uvicorn runners.main:app --host 0.0.0.0 --port 8000",
+      cwd: __dirname,
+      instances: 1,
+      autorestart: true,
+      max_restarts: 10,
+      restart_delay: 5000,
+      watch: false,
+      merge_logs: true,
+      out_file: "./logs/runners-web-out.log",
+      error_file: "./logs/runners-web-error.log",
+      env: {
+        NODE_ENV: "production",
+        LOG_LEVEL: "INFO",
+      },
+    },
+    {
+      name: "runners-worker",
+      script: "uv",
+      args: "run arq runners.queue.worker.WorkerSettings",
+      cwd: __dirname,
+      instances: 1,
+      autorestart: true,
+      max_restarts: 10,
+      restart_delay: 5000,
+      watch: false,
+      merge_logs: true,
+      out_file: "./logs/runners-worker-out.log",
+      error_file: "./logs/runners-worker-error.log",
+      env: {
+        NODE_ENV: "production",
+        LOG_LEVEL: "INFO",
+      },
+    },
+  ],
+};
