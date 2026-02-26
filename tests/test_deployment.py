@@ -40,8 +40,8 @@ class TestEcosystemConfig:
             text=True,
         )
         assert result.returncode == 0, f"Expected 2 apps, got error: {result.stderr}"
-        assert "runners-web" in result.stdout
-        assert "runners-worker" in result.stdout
+        assert "myra-web" in result.stdout
+        assert "myra-worker" in result.stdout
 
     def test_ecosystem_config_app_settings(self):
         """Verify each app has required settings."""
@@ -73,14 +73,14 @@ class TestEcosystemConfig:
                 "node",
                 "-e",
                 f"const c = require('{path}'); "
-                "const web = c.apps.find(a => a.name === 'runners-web'); "
+                "const web = c.apps.find(a => a.name === 'myra-web'); "
                 "const cmd = web.script + ' ' + web.args; "
-                "if (!cmd.includes('uvicorn') || !cmd.includes('runners.main:app')) process.exit(1);",
+                "if (!cmd.includes('uvicorn') || !cmd.includes('myra.main:app')) process.exit(1);",
             ],
             capture_output=True,
             text=True,
         )
-        assert result.returncode == 0, "runners-web must run uvicorn with runners.main:app"
+        assert result.returncode == 0, "myra-web must run uvicorn with myra.main:app"
 
     def test_worker_app_runs_arq(self):
         path = PROJECT_ROOT / "ecosystem.config.js"
@@ -89,14 +89,14 @@ class TestEcosystemConfig:
                 "node",
                 "-e",
                 f"const c = require('{path}'); "
-                "const w = c.apps.find(a => a.name === 'runners-worker'); "
+                "const w = c.apps.find(a => a.name === 'myra-worker'); "
                 "const cmd = w.script + ' ' + w.args; "
-                "if (!cmd.includes('runners.queue.run_worker')) process.exit(1);",
+                "if (!cmd.includes('myra.queue.run_worker')) process.exit(1);",
             ],
             capture_output=True,
             text=True,
         )
-        assert result.returncode == 0, "runners-worker must run runners.queue.run_worker"
+        assert result.returncode == 0, "myra-worker must run myra.queue.run_worker"
 
 
 class TestSetupScript:
@@ -157,8 +157,8 @@ class TestHealthCheckScript:
     def test_health_check_checks_pm2(self):
         content = (PROJECT_ROOT / "scripts" / "health_check.sh").read_text()
         assert "pm2" in content
-        assert "runners-web" in content
-        assert "runners-worker" in content
+        assert "myra-web" in content
+        assert "myra-worker" in content
 
     def test_health_check_checks_health_endpoint(self):
         content = (PROJECT_ROOT / "scripts" / "health_check.sh").read_text()

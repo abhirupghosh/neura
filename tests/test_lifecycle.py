@@ -7,15 +7,15 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from runners.agents.base import AgentBackend, AgentResult, AgentStatus
-from runners.agents.lifecycle import (
+from myra.agents.base import AgentBackend, AgentResult, AgentStatus
+from myra.agents.lifecycle import (
     BACKEND_CLASSES,
     AgentLifecycleManager,
     RunningAgent,
     _create_backend,
 )
-from runners.agents.registry import AgentRegistry
-from runners.agents.schema import AgentDefinition
+from myra.agents.registry import AgentRegistry
+from myra.agents.schema import AgentDefinition
 
 
 # ---------------------------------------------------------------------------

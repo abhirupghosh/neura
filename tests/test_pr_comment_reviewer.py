@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from runners.agents.base import AgentResult
-from runners.flows.base import NormalizedEvent
-from runners.flows.pr_comment_reviewer import (
+from myra.agents.base import AgentResult
+from myra.flows.base import NormalizedEvent
+from myra.flows.pr_comment_reviewer import (
     DEFAULT_AGENT_NAME,
     PRCommentReviewerFlow,
     _build_prompt,
@@ -327,7 +327,7 @@ class TestExecuteErrorHandling:
         )
 
         with patch(
-            "runners.flows.pr_comment_reviewer.WorktreeManager"
+            "myra.flows.pr_comment_reviewer.WorktreeManager"
         ) as MockWT:
             mock_wt = AsyncMock()
             mock_wt.create_worktree = AsyncMock(return_value=mock_wt_path)

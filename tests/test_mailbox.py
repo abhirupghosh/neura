@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from runners.agents.comms.mailbox import AgentMailbox, Message, _queue_key
+from myra.agents.comms.mailbox import AgentMailbox, Message, _queue_key
 
 
 class TestMessage:

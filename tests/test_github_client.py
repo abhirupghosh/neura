@@ -8,7 +8,7 @@ import httpx
 import pytest
 import respx
 
-from runners.github.client import GitHubAPIError, GitHubClient
+from myra.github.client import GitHubAPIError, GitHubClient
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from runners.server.adapters.github import NormalizedEvent, parse_github_event
+from myra.server.adapters.github import NormalizedEvent, parse_github_event
 
 
 class TestNormalizedEvent:

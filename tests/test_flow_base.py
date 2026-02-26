@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from runners.flows.base import FlowDefinition, FlowResult, NormalizedEvent
+from myra.flows.base import FlowDefinition, FlowResult, NormalizedEvent
 
 
 class _StubFlow(FlowDefinition):

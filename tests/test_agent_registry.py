@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from runners.agents.registry import AgentRegistry
-from runners.agents.schema import AgentDefinition
+from myra.agents.registry import AgentRegistry
+from myra.agents.schema import AgentDefinition
 
 
 @pytest.fixture(autouse=True)

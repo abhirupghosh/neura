@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from runners.agents.schema import ToolDefinition
-from runners.agents.tools import ToolRegistry
+from myra.agents.schema import ToolDefinition
+from myra.agents.tools import ToolRegistry
 
 
 @pytest.fixture

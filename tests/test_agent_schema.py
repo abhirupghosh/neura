@@ -8,7 +8,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from runners.agents.schema import AgentDefinition, ToolDefinition, load_agent_definition
+from myra.agents.schema import AgentDefinition, ToolDefinition, load_agent_definition
 
 
 class TestAgentDefinition:
@@ -90,9 +90,9 @@ class TestToolDefinition:
         tool = ToolDefinition(
             name="analyze",
             description="Analyze code",
-            function_ref="runners.tools.analyze:run",
+            function_ref="myra.tools.analyze:run",
         )
-        assert tool.function_ref == "runners.tools.analyze:run"
+        assert tool.function_ref == "myra.tools.analyze:run"
         assert tool.command_template is None
 
 

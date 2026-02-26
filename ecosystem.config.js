@@ -1,9 +1,9 @@
 module.exports = {
   apps: [
     {
-      name: "runners-web",
+      name: "myra-web",
       script: "uv",
-      args: "run uvicorn runners.main:app --host 0.0.0.0 --port 7891",
+      args: "run uvicorn myra.main:app --host 0.0.0.0 --port 7891",
       cwd: __dirname,
       instances: 1,
       autorestart: true,
@@ -11,17 +11,17 @@ module.exports = {
       restart_delay: 5000,
       watch: false,
       merge_logs: true,
-      out_file: "./logs/runners-web-out.log",
-      error_file: "./logs/runners-web-error.log",
+      out_file: "./logs/myra-web-out.log",
+      error_file: "./logs/myra-web-error.log",
       env: {
         NODE_ENV: "production",
         LOG_LEVEL: "INFO",
       },
     },
     {
-      name: "runners-worker",
+      name: "myra-worker",
       script: "uv",
-      args: "run python -m runners.queue.run_worker",
+      args: "run python -m myra.queue.run_worker",
       cwd: __dirname,
       instances: 1,
       autorestart: true,
@@ -29,8 +29,8 @@ module.exports = {
       restart_delay: 5000,
       watch: false,
       merge_logs: true,
-      out_file: "./logs/runners-worker-out.log",
-      error_file: "./logs/runners-worker-error.log",
+      out_file: "./logs/myra-worker-out.log",
+      error_file: "./logs/myra-worker-error.log",
       env: {
         NODE_ENV: "production",
         LOG_LEVEL: "INFO",

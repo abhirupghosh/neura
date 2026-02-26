@@ -8,9 +8,9 @@ import json
 
 from fastapi.testclient import TestClient
 
-from runners.config import get_settings
-from runners.main import app
-from runners.server.middleware import HMACMiddleware
+from myra.config import get_settings
+from myra.main import app
+from myra.server.middleware import HMACMiddleware
 
 # Use the actual configured secret so signatures match the running app
 SECRET = get_settings().GITHUB_WEBHOOK_SECRET
@@ -132,7 +132,7 @@ class TestWebhookWithHMAC:
         """Webhook with valid HMAC signature is accepted."""
         from fastapi import FastAPI
 
-        from runners.server.app import router as webhook_router
+        from myra.server.app import router as webhook_router
 
         test_app = FastAPI()
         test_app.include_router(webhook_router)

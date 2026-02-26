@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from runners.agents.comms.taskboard import TaskBoard, TaskItem, _agent_tasks_key, _task_key
+from myra.agents.comms.taskboard import TaskBoard, TaskItem, _agent_tasks_key, _task_key
 
 
 class TestTaskItem:

@@ -4,7 +4,7 @@ import shutil
 import subprocess
 from pathlib import Path
 import pytest
-from runners.git.worktree import WorktreeInfo, WorktreeManager
+from myra.git.worktree import WorktreeInfo, WorktreeManager
 
 def _git(*args: str, cwd: str) -> None:
     subprocess.run(("git", *args), cwd=cwd, capture_output=True, check=True)
