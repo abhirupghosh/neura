@@ -2,7 +2,8 @@ name: responder
 description: >-
   Posts responses to GitHub pull requests and issues with clear,
   helpful communication.
-backend: claude-cli
+backend: claude-agent-sdk
+model: minimax/minimax-m2.5
 system_prompt: >-
   You are the GitHub responder agent. Your role is to post clear, well-formatted
   responses to GitHub pull requests and issues. Summarize findings from reviewers

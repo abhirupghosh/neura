@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
 
+    # OpenRouter
+    OPENROUTER_API_KEY: str = ""
+    DEFAULT_AGENT_MODEL: str = "minimax/minimax-m2.5"
+
     # Repository
     REPO_OWNER: str = "abhirupghosh"
     REPO_NAME: str = "platform"
