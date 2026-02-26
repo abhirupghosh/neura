@@ -1,10 +1,11 @@
-"""Agent-callable meta-tools for dynamic tool discovery (NEURA-294).
+"""Agent-callable meta-tools for dynamic tool discovery and memory (NEURA-294, NEURA-302).
 
 These functions are designed to be registered as builtin tools so that
-an agent can search for, load, and browse tools at runtime.
+an agent can search for, load, and browse tools at runtime, and read/write
+memories across scopes.
 
-Each function operates on a module-level ``_registry`` / ``_orchestrator``
-reference that must be set via :func:`configure` before use.
+Each function operates on module-level references that must be set via
+:func:`configure` before use.
 """
 
 from __future__ import annotations
@@ -22,24 +23,28 @@ log = structlog.get_logger()
 # Module-level references, set by configure().
 _registry: ToolRegistry | None = None
 _orchestrator: ToolOrchestrator | None = None
+_memory_store: Any | None = None
 
 
 def configure(
     registry: ToolRegistry,
     orchestrator: ToolOrchestrator,
+    memory_store: Any | None = None,
 ) -> None:
-    """Wire the meta-tools to the running registry and orchestrator.
+    """Wire the meta-tools to the running registry, orchestrator, and memory store.
 
     Must be called once during application startup.
 
     Args:
         registry: The global tool registry.
         orchestrator: The tool orchestrator for session management.
+        memory_store: Optional MemoryStore for memory read/write tools.
     """
-    global _registry, _orchestrator  # noqa: PLW0603
+    global _registry, _orchestrator, _memory_store  # noqa: PLW0603
     _registry = registry
     _orchestrator = orchestrator
-    log.info("meta_tools_configured")
+    _memory_store = memory_store
+    log.info("meta_tools_configured", memory_enabled=memory_store is not None)
 
 
 # ------------------------------------------------------------------
@@ -113,3 +118,62 @@ def list_categories() -> list[dict[str, str]]:
         {"name": cat.name, "value": cat.value}
         for cat in ToolCategory
     ]
+
+
+# ------------------------------------------------------------------
+# Memory tools (NEURA-302)
+# ------------------------------------------------------------------
+
+
+async def memory_read(
+    scope: str,
+    key: str,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read memories from a specific scope.
+
+    Args:
+        scope: Memory scope -- one of "user", "chat", "repo".
+        key: The primary key within the scope (user_id, chat_id,
+            or owner/repo).
+        context: Optional context dict with user_id, channel, thread_ts,
+            repo_owner, repo_name.
+
+    Returns:
+        Dict of memory entries for the given scope and key.
+    """
+    if _memory_store is None:
+        return {"error": "Memory store not configured"}
+
+    try:
+        result = await _memory_store.read(scope, key, context)
+        return {"scope": scope, "key": key, "memories": result}
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+async def memory_write(
+    scope: str,
+    key: str,
+    value: Any,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Write a memory entry to a specific scope.
+
+    Args:
+        scope: Memory scope -- one of "user", "chat", "repo".
+        key: The primary key within the scope.
+        value: The value to store.
+        context: Optional context dict with memory_key, user_id, etc.
+
+    Returns:
+        Dict confirming the write or containing an error.
+    """
+    if _memory_store is None:
+        return {"error": "Memory store not configured"}
+
+    try:
+        await _memory_store.write(scope, key, value, context)
+        return {"scope": scope, "key": key, "status": "written"}
+    except Exception as exc:
+        return {"error": str(exc)}
