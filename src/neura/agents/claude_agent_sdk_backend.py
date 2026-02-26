@@ -202,7 +202,10 @@ class ClaudeAgentSDKBackend(AgentBackend):
             elapsed = time.monotonic() - start
             self._status = AgentStatus.FAILED
             logger.error("claude_agent_sdk.streaming_failed", error=str(exc))
-            await renderer.on_error(str(exc))
+            try:
+                await renderer.on_error(str(exc))
+            except Exception:
+                logger.warning("claude_agent_sdk.renderer_on_error_failed", original_error=str(exc))
             return AgentResult(
                 output="",
                 exit_code=1,
