@@ -45,3 +45,13 @@ def tool_lru_key(session_id: str) -> str:
 def throttle_key(scope: str, identifier: str) -> str:
     """Key for rate limiting / throttling."""
     return f"throttle:{scope}:{identifier}"
+
+
+def tool_category_key(category: str) -> str:
+    """Key for cached tools in a category."""
+    return f"tool:category:{category}"
+
+
+def token_usage_key(session_id: str) -> str:
+    """Key for accumulated token usage per session."""
+    return f"token:usage:{session_id}"

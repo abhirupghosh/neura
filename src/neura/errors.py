@@ -29,3 +29,19 @@ class WorktreeError(NeuraError):
 
 class ConfigError(NeuraError):
     """Error from configuration loading or validation."""
+
+
+class ToolNotFoundError(NeuraError):
+    """Requested tool does not exist in the registry."""
+
+
+class ToolBudgetExceededError(NeuraError):
+    """Loading a tool would exceed the session token budget."""
+
+
+class ToolExecutionError(NeuraError):
+    """Error during tool execution."""
+
+
+class SessionNotFoundError(NeuraError):
+    """Referenced session does not exist."""

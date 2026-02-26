@@ -30,6 +30,8 @@ class ToolCategory(enum.StrEnum):
     FILE = "file"
     TESTING = "testing"
     MEMORY = "memory"
+    META = "meta"
+    CUSTOM = "custom"
 
 
 class ToolDefinition(BaseModel):
@@ -39,15 +41,19 @@ class ToolDefinition(BaseModel):
     description: str = ""
     command_template: str | None = None
     function_ref: str | None = None
+    tier: ToolTier = ToolTier.DEFERRED
+    category: ToolCategory = ToolCategory.CUSTOM
+    parameters_schema: dict[str, Any] = Field(default_factory=dict)
+    token_estimate: int = 200
+    mcp_server: str | None = None
 
-    # New fields for MCP integration
+    # MCP integration fields (NEURA-277)
     source: str = "builtin"  # "mcp", "builtin", "skill"
     input_schema: dict[str, Any] = Field(default_factory=dict)
-    tier: ToolTier = ToolTier.DEFERRED
-    category: ToolCategory | None = None
     tags: list[str] = Field(default_factory=list)
-    input_examples: list[dict[str, Any]] = Field(default_factory=list)
-    token_estimate: int = 0
+    input_examples: list[dict[str, Any]] = Field(
+        default_factory=list,
+    )
     server_name: str | None = None
 
 
@@ -77,7 +83,8 @@ def load_agent_definition(path: str | Path) -> AgentDefinition:
     Raises:
         FileNotFoundError: If the file does not exist.
         yaml.YAMLError: If the file is not valid YAML.
-        pydantic.ValidationError: If the YAML content does not match the schema.
+        pydantic.ValidationError: If the YAML content does
+            not match the schema.
     """
     path = Path(path)
     with path.open() as f:
