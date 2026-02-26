@@ -19,7 +19,6 @@ build/
 *.swo
 
 # Project
-repos/
 .claude/
 *.log
 
