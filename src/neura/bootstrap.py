@@ -39,6 +39,9 @@ class AppContext:
     task_repo: Any | None = None
     repo_config_repo: Any | None = None
 
+    # MCP — populated when MCP servers are configured (NEURA-276)
+    mcp_manager: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
