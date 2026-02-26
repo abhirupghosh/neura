@@ -50,6 +50,10 @@ class AppContext:
     pr_tracker: PRTracker | None = None
     github_client: Any | None = None
 
+    # Tool Orchestration (NEURA-292-295)
+    tool_orchestrator: Any | None = None
+    tool_executor: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
