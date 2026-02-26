@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import structlog
 from fastapi import FastAPI
 
 from neura.server.app import router as webhook_router
 from neura.server.middleware import HMACMiddleware, IPAllowlistMiddleware, RateLimitMiddleware
+
+logger = structlog.get_logger(__name__)
 
 
 def create_app() -> FastAPI:
@@ -15,6 +18,9 @@ def create_app() -> FastAPI:
     1. IPAllowlistMiddleware — block non-GitHub IPs from webhook routes
     2. RateLimitMiddleware — prevent abuse (60 req/min per IP)
     3. HMACMiddleware — verify webhook payload signatures
+
+    When SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET are set, the Slack Bolt app
+    is created and mounted at /slack/events.
     """
     from neura.config import get_settings
 
@@ -27,6 +33,36 @@ def create_app() -> FastAPI:
     application.add_middleware(IPAllowlistMiddleware, allowed_ips=settings.ALLOWED_IPS)
 
     application.include_router(webhook_router)
+
+    # Conditionally enable Slack when configured
+    if settings.SLACK_BOT_TOKEN and settings.SLACK_SIGNING_SECRET:
+        from neura.server.slack import create_slack_bolt_app, mount_slack, start_socket_mode
+
+        async def _on_slack_event(event: object, context: dict) -> None:
+            say = context["say"]
+            await say("Hello world")
+
+        bolt = create_slack_bolt_app(
+            bot_token=settings.SLACK_BOT_TOKEN,
+            signing_secret=settings.SLACK_SIGNING_SECRET,
+            event_callback=_on_slack_event,
+        )
+
+        # Always mount HTTP endpoint
+        mount_slack(application, bolt)
+
+        # Also start Socket Mode if app token is available
+        if settings.SLACK_APP_TOKEN:
+
+            @application.on_event("startup")
+            async def _start_slack_socket_mode() -> None:
+                await start_socket_mode(bolt, settings.SLACK_APP_TOKEN)
+
+            logger.info("slack.enabled", mode="socket+http")
+        else:
+            logger.info("slack.enabled", mode="http")
+    else:
+        logger.info("slack.disabled", reason="SLACK_BOT_TOKEN or SLACK_SIGNING_SECRET not set")
 
     @application.get("/health")
     async def health() -> dict:

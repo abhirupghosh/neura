@@ -1,0 +1,74 @@
+"""Tests for the Slack client wrapper."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from neura.slack.client import SlackClient
+
+
+@pytest.fixture
+def mock_web_client() -> AsyncMock:
+    """Provide a mock AsyncWebClient."""
+    client = AsyncMock()
+    # Default response shape
+    response = MagicMock()
+    response.data = {"ok": True, "ts": "111.222"}
+    response.get = lambda k, d=None: response.data.get(k, d)
+    client.chat_postMessage.return_value = response
+    client.chat_update.return_value = response
+    client.reactions_add.return_value = response
+    return client
+
+
+@pytest.fixture
+def slack_client(mock_web_client: AsyncMock) -> SlackClient:
+    """Provide a SlackClient with mocked internals."""
+    client = SlackClient(token="xoxb-test-token")
+    client._client = mock_web_client
+    return client
+
+
+class TestPostMessage:
+    async def test_posts_message(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        result = await slack_client.post_message(channel="C001", text="hello")
+        mock_web_client.chat_postMessage.assert_called_once_with(
+            channel="C001", text="hello", thread_ts=None
+        )
+        assert result["ok"] is True
+
+    async def test_posts_threaded_message(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        await slack_client.post_message(channel="C001", text="reply", thread_ts="111.222")
+        mock_web_client.chat_postMessage.assert_called_once_with(
+            channel="C001", text="reply", thread_ts="111.222"
+        )
+
+
+class TestUpdateMessage:
+    async def test_updates_message(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        result = await slack_client.update_message(channel="C001", ts="111.222", text="updated")
+        mock_web_client.chat_update.assert_called_once_with(
+            channel="C001", ts="111.222", text="updated"
+        )
+        assert result["ok"] is True
+
+
+class TestAddReaction:
+    async def test_adds_reaction(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        result = await slack_client.add_reaction(
+            channel="C001", timestamp="111.222", name="thumbsup"
+        )
+        mock_web_client.reactions_add.assert_called_once_with(
+            channel="C001", timestamp="111.222", name="thumbsup"
+        )
+        assert result["ok"] is True

@@ -1,0 +1,26 @@
+display_information:
+  name: Neura
+  description: Neura AI agent — reviews PRs, answers questions, and more
+  background_color: "#1a1a2e"
+
+features:
+  bot_user:
+    display_name: Neura
+    always_online: true
+
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - chat:write
+      - reactions:write
+      - channels:read
+
+settings:
+  event_subscriptions:
+    request_url: https://neura.abhirupghosh.com:7891/slack/events
+    bot_events:
+      - app_mention
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
