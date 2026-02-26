@@ -76,7 +76,7 @@ class TestCreateAppContext:
         ctx = create_app_context(settings)
         neura_def = ctx.agent_registry.get("neura")
         assert neura_def.backend == "claude-agent-sdk"
-        assert neura_def.model == "x-ai/grok-4.1-fast"
+        assert neura_def.model == "minimax/minimax-m2.5"
 
     def test_handles_missing_agents_dir(self, settings: Settings) -> None:
         with patch("neura.bootstrap._AGENTS_DIR", Path("/nonexistent/dir")):
