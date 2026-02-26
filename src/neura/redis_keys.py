@@ -55,3 +55,18 @@ def tool_category_key(category: str) -> str:
 def token_usage_key(session_id: str) -> str:
     """Key for accumulated token usage per session."""
     return f"token:usage:{session_id}"
+
+
+def memory_chat_key(chat_id: str) -> str:
+    """Key for chat-scoped memory hash."""
+    return f"memory:chat:{chat_id}"
+
+
+def memory_user_key(user_id: str) -> str:
+    """Key for user-scoped memory cache."""
+    return f"memory:user:{user_id}"
+
+
+def memory_repo_key(owner: str, repo: str) -> str:
+    """Key for repo-scoped memory cache."""
+    return f"memory:repo:{owner}/{repo}"
