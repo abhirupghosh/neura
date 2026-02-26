@@ -16,7 +16,7 @@ from neura.server.api import (
     _sessions,
     _tasks,
 )
-from neura.server.api import router as api_router
+from neura.server.api import api_router
 from neura.server.api_auth import get_rate_limiter
 
 
