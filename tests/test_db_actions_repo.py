@@ -2,11 +2,28 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from neura.db.repositories.actions import ActionRepository
+
+
+def _make_pool_mock(insert_id: int = 1) -> MagicMock:
+    """Create a mock pool that supports acquire() -> cursor() for _execute_insert."""
+    mock_cursor = AsyncMock()
+    mock_cursor.fetchone = AsyncMock(return_value={"id": insert_id})
+    mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
+    mock_cursor.__aexit__ = AsyncMock(return_value=False)
+
+    mock_conn = AsyncMock()
+    mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_conn.__aexit__ = AsyncMock(return_value=False)
+    mock_conn.cursor = MagicMock(return_value=mock_cursor)
+
+    mock_pool = MagicMock()
+    mock_pool.acquire = MagicMock(return_value=mock_conn)
+    return mock_pool
 
 
 @pytest.fixture
@@ -14,6 +31,7 @@ def mock_db() -> AsyncMock:
     """Mock DatabasePool that returns empty results by default."""
     db = AsyncMock()
     db.execute = AsyncMock(return_value=[])
+    db.pool = _make_pool_mock(insert_id=1)
     return db
 
 
@@ -24,24 +42,29 @@ def repo(mock_db: AsyncMock) -> ActionRepository:
 
 
 class TestActionRepositoryRecord:
+    def _get_pool_cursor(self, mock_db: AsyncMock) -> AsyncMock:
+        """Retrieve the mock cursor from the mock pool chain."""
+        conn_ctx = mock_db.pool.acquire.return_value
+        conn = conn_ctx.__aenter__.return_value
+        cursor_ctx = conn.cursor.return_value
+        return cursor_ctx.__aenter__.return_value
+
     async def test_record_executes_insert(
         self, repo: ActionRepository, mock_db: AsyncMock
     ) -> None:
         """record() executes an INSERT statement."""
-        # LAST_INSERT_ID returns id
-        mock_db.execute.side_effect = [[], [{"id": 1}]]
         await repo.record("sess-001", "llm_call")
-        assert mock_db.execute.await_count >= 1
-        first_call_sql = mock_db.execute.call_args_list[0][0][0]
+        cursor = self._get_pool_cursor(mock_db)
+        first_call_sql = cursor.execute.call_args_list[0][0][0]
         assert "INSERT INTO agent_actions" in first_call_sql
 
     async def test_record_includes_session_and_action_type(
         self, repo: ActionRepository, mock_db: AsyncMock
     ) -> None:
         """record() includes session_id and action_type as columns."""
-        mock_db.execute.side_effect = [[], [{"id": 1}]]
         await repo.record("sess-abc", "tool_use")
-        sql, args = mock_db.execute.call_args_list[0][0]
+        cursor = self._get_pool_cursor(mock_db)
+        sql, args = cursor.execute.call_args_list[0][0]
         assert "session_id" in sql
         assert "action_type" in sql
         assert "sess-abc" in args
@@ -51,9 +74,9 @@ class TestActionRepositoryRecord:
         self, repo: ActionRepository, mock_db: AsyncMock
     ) -> None:
         """record() includes extra kwargs as additional columns."""
-        mock_db.execute.side_effect = [[], [{"id": 5}]]
         await repo.record("sess-001", "llm_call", tokens_in=100, tokens_out=200)
-        sql, args = mock_db.execute.call_args_list[0][0]
+        cursor = self._get_pool_cursor(mock_db)
+        sql, args = cursor.execute.call_args_list[0][0]
         assert "tokens_in" in sql
         assert "tokens_out" in sql
         assert 100 in args
@@ -63,7 +86,8 @@ class TestActionRepositoryRecord:
         self, repo: ActionRepository, mock_db: AsyncMock
     ) -> None:
         """record() returns the last insert id."""
-        mock_db.execute.side_effect = [[], [{"id": 42}]]
+        cursor = self._get_pool_cursor(mock_db)
+        cursor.fetchone = AsyncMock(return_value={"id": 42})
         result = await repo.record("sess-001", "llm_call")
         assert result == 42
 
@@ -71,7 +95,8 @@ class TestActionRepositoryRecord:
         self, repo: ActionRepository, mock_db: AsyncMock
     ) -> None:
         """record() returns 0 when LAST_INSERT_ID returns no rows."""
-        mock_db.execute.side_effect = [[], []]
+        cursor = self._get_pool_cursor(mock_db)
+        cursor.fetchone = AsyncMock(return_value=None)
         result = await repo.record("sess-001", "llm_call")
         assert result == 0
 

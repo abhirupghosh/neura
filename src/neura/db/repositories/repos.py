@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.base import BaseRepository, _validate_column_names
 
 
 class RepoConfigRepository(BaseRepository):
@@ -12,6 +12,7 @@ class RepoConfigRepository(BaseRepository):
     TABLE = "repositories"
 
     async def upsert(self, owner: str, name: str, **kwargs: Any) -> dict:
+        _validate_column_names(kwargs.keys())
         existing = await self.get(owner, name)
         if existing:
             sets = ", ".join(f"{k} = %s" for k in kwargs)

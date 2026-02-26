@@ -100,7 +100,7 @@ class TestToolExecutorMCP:
         result = await executor.execute("mcp_tool", {"arg": "value"})
         assert result.success
         mock_mcp.call_tool.assert_called_once_with(
-            server="server-a",
+            server_name="server-a",
             tool_name="mcp_tool",
             arguments={"arg": "value"},
         )

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.base import BaseRepository, _validate_column_names
 
 
 class MemoryRepository(BaseRepository):
@@ -66,6 +66,7 @@ class MemoryRepository(BaseRepository):
         """
         if not kwargs:
             return
+        _validate_column_names(kwargs.keys())
         sets = ", ".join(f"{k} = %s" for k in kwargs)
         await self._execute(
             f"UPDATE {self.TABLE} SET {sets} WHERE id = %s",

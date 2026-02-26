@@ -130,7 +130,7 @@ class ToolExecutor:
         try:
             if hasattr(self._mcp_client, "call_tool"):
                 response = await self._mcp_client.call_tool(
-                    server=tool.mcp_server,
+                    server_name=tool.mcp_server,
                     tool_name=tool.name,
                     arguments=arguments,
                 )

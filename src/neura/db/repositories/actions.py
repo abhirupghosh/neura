@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.base import BaseRepository, _validate_column_names
 
 
 class ActionRepository(BaseRepository):
@@ -12,6 +12,7 @@ class ActionRepository(BaseRepository):
     TABLE = "agent_actions"
 
     async def record(self, session_id: str, action_type: str, **kwargs: Any) -> int:
+        _validate_column_names(kwargs.keys())
         cols = ["session_id", "action_type", *list(kwargs.keys())]
         placeholders = ", ".join(["%s"] * len(cols))
         col_names = ", ".join(cols)

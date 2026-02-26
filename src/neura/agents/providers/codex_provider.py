@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,7 @@ class CodexProvider(CodingAgentProvider):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=working_dir,
-            env={"CODEX_API_KEY": self._api_key} if self._api_key else None,
+            env={**os.environ, "CODEX_API_KEY": self._api_key} if self._api_key else None,
         )
         self._processes[handle.session_id] = process
 

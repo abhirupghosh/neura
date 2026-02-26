@@ -165,8 +165,28 @@ class TestChatMemoryArchive:
     async def test_archive_with_redis_and_repo(
         self, mock_redis: AsyncMock,
     ) -> None:
+        from unittest.mock import MagicMock
+
+        # Build mock cursor (async context manager)
+        mock_cursor = AsyncMock()
+        mock_cursor.fetchone = AsyncMock(return_value={"id": 1})
+        mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
+        mock_cursor.__aexit__ = AsyncMock(return_value=False)
+
+        # Build mock connection (async context manager)
+        mock_conn = AsyncMock()
+        mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
+        mock_conn.__aexit__ = AsyncMock(return_value=False)
+        mock_conn.cursor = MagicMock(return_value=mock_cursor)
+
+        # Build mock pool
+        mock_pool = MagicMock()
+        mock_pool.acquire = MagicMock(return_value=mock_conn)
+
         mock_db = AsyncMock()
         mock_db.execute = AsyncMock(return_value=[])
+        mock_db.pool = mock_pool
+
         from neura.db.repositories.memories import MemoryRepository
 
         repo = MemoryRepository(db=mock_db)
@@ -179,8 +199,8 @@ class TestChatMemoryArchive:
         store = ChatMemoryStore(redis=mock_redis, repo=repo)
         await store.archive("C1:ts1")
 
-        # Should have written entries to MySQL
-        assert mock_db.execute.call_count >= 2
+        # Should have written entries to MySQL via the pool
+        assert mock_cursor.execute.call_count >= 2
         # Should have deleted the Redis key
         mock_redis.delete.assert_awaited_once_with("memory:chat:C1:ts1")
 

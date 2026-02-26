@@ -90,6 +90,7 @@ class TestCreateSSEStream:
 
         redis = MagicMock()
         redis.pubsub.return_value = mock_pubsub
+        redis.aclose = AsyncMock()
         return redis
 
     async def test_emits_agent_output_from_message(

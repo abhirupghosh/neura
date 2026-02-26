@@ -2,11 +2,28 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from neura.db.repositories.memories import MemoryRepository
+
+
+def _make_pool_mock(insert_id: int = 1) -> MagicMock:
+    """Create a mock pool that supports acquire() -> cursor() for _execute_insert."""
+    mock_cursor = AsyncMock()
+    mock_cursor.fetchone = AsyncMock(return_value={"id": insert_id})
+    mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
+    mock_cursor.__aexit__ = AsyncMock(return_value=False)
+
+    mock_conn = AsyncMock()
+    mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_conn.__aexit__ = AsyncMock(return_value=False)
+    mock_conn.cursor = MagicMock(return_value=mock_cursor)
+
+    mock_pool = MagicMock()
+    mock_pool.acquire = MagicMock(return_value=mock_conn)
+    return mock_pool
 
 
 @pytest.fixture
@@ -14,6 +31,7 @@ def mock_db() -> AsyncMock:
     """Mock DatabasePool that returns empty results by default."""
     db = AsyncMock()
     db.execute = AsyncMock(return_value=[])
+    db.pool = _make_pool_mock(insert_id=1)
     return db
 
 
@@ -24,27 +42,33 @@ def repo(mock_db: AsyncMock) -> MemoryRepository:
 
 
 class TestMemoryRepositoryCreate:
+    def _get_pool_cursor(self, mock_db: AsyncMock) -> AsyncMock:
+        conn_ctx = mock_db.pool.acquire.return_value
+        conn = conn_ctx.__aenter__.return_value
+        cursor_ctx = conn.cursor.return_value
+        return cursor_ctx.__aenter__.return_value
+
     async def test_create_executes_insert(
         self, repo: MemoryRepository, mock_db: AsyncMock,
     ) -> None:
-        mock_db.execute.return_value = [{"id": 1}]
         await repo.create(
             scope="user", scope_key="U12345",
             content='{"key":"lang","value":"python"}',
         )
-        sql = mock_db.execute.call_args_list[0][0][0]
+        cursor = self._get_pool_cursor(mock_db)
+        sql = cursor.execute.call_args_list[0][0][0]
         assert "INSERT INTO memories" in sql
 
     async def test_create_passes_correct_args(
         self, repo: MemoryRepository, mock_db: AsyncMock,
     ) -> None:
-        mock_db.execute.return_value = [{"id": 42}]
         await repo.create(
             scope="user", scope_key="U1",
             content='{"key":"k","value":"v"}',
             metadata_json='{"user_id":"U1"}',
         )
-        sql, args = mock_db.execute.call_args_list[0][0]
+        cursor = self._get_pool_cursor(mock_db)
+        sql, args = cursor.execute.call_args_list[0][0]
         assert "scope" in sql
         assert "scope_key" in sql
         assert "content" in sql
