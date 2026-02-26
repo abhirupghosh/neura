@@ -24,8 +24,11 @@ def create_app() -> FastAPI:
     """
     from neura.bootstrap import create_app_context
     from neura.config import get_settings
+    from neura.logging_config import setup_logging
 
     settings = get_settings()
+    setup_logging(settings.LOG_LEVEL)
+
     application = FastAPI(title="Neura", version="0.1.0")
 
     # Middleware stack (last registered = outermost = runs first)
