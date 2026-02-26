@@ -57,6 +57,9 @@ class AppContext:
     # Skills (NEURA-296-300)
     skill_registry: Any | None = None
 
+    # Memory (NEURA-301-303)
+    memory_store: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
