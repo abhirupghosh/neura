@@ -13,7 +13,6 @@ from arq.connections import RedisSettings
 
 from runners.config import get_settings
 from runners.flows.base import NormalizedEvent as FlowEvent
-from runners.router.registry import FlowRegistry
 from runners.router.router import EventRouter
 from runners.server.adapters.github import NormalizedEvent
 
@@ -82,9 +81,11 @@ async def process_webhook_event(ctx: dict[str, Any], *, _event: dict[str, Any]) 
     return {"status": "processed", "event_type": event.event_type, "pr": event.pr_number}
 
 
-def _redis_settings() -> RedisSettings:
-    """Build arq RedisSettings from the application REDIS_URL."""
-    return RedisSettings.from_dsn(get_settings().REDIS_URL)
+class _LazyRedisSettings:
+    """Descriptor that defers Redis settings resolution until first access."""
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> RedisSettings:
+        return RedisSettings.from_dsn(get_settings().REDIS_URL)
 
 
 class WorkerSettings:
@@ -94,7 +95,7 @@ class WorkerSettings:
     """
 
     functions = [process_webhook_event]
-    redis_settings = _redis_settings()
+    redis_settings = _LazyRedisSettings()
     max_jobs = 10
     job_timeout = 300  # 5 minutes
     max_tries = MAX_RETRIES
