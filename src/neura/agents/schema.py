@@ -1,11 +1,35 @@
 """Agent and tool definition schemas."""
-
 from __future__ import annotations
 
+import enum
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
+
+
+class ToolTier(enum.StrEnum):
+    """Tool loading tier — controls when tools are loaded into context."""
+
+    ALWAYS = "always"  # Always loaded into agent context
+    DEFERRED = "deferred"  # Loaded on demand via tool_search
+    PROGRAMMATIC = "programmatic"  # Only loaded programmatically
+
+
+class ToolCategory(enum.StrEnum):
+    """Functional category for organizing tools."""
+
+    ISSUE_TRACKING = "issue-tracking"
+    CODE_ANALYSIS = "code-analysis"
+    GIT = "git"
+    COMMUNICATION = "communication"
+    MONITORING = "monitoring"
+    DESIGN = "design"
+    SEARCH = "search"
+    FILE = "file"
+    TESTING = "testing"
+    MEMORY = "memory"
 
 
 class ToolDefinition(BaseModel):
@@ -15,6 +39,16 @@ class ToolDefinition(BaseModel):
     description: str = ""
     command_template: str | None = None
     function_ref: str | None = None
+
+    # New fields for MCP integration
+    source: str = "builtin"  # "mcp", "builtin", "skill"
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    tier: ToolTier = ToolTier.DEFERRED
+    category: ToolCategory | None = None
+    tags: list[str] = Field(default_factory=list)
+    input_examples: list[dict[str, Any]] = Field(default_factory=list)
+    token_estimate: int = 0
+    server_name: str | None = None
 
 
 class AgentDefinition(BaseModel):
