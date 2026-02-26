@@ -1,0 +1,304 @@
+"""Tests for MCP transport layer (NEURA-275)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from neura.errors import MCPError
+from neura.mcp.transport import HttpTransport, StdioTransport
+
+
+class TestStdioTransport:
+    def test_init(self) -> None:
+        """Transport stores command, args, and env."""
+        t = StdioTransport(command="node", args=["server.js"], env={"KEY": "val"})
+        assert t._command == "node"
+        assert t._args == ["server.js"]
+        assert t._env == {"KEY": "val"}
+
+    @pytest.mark.asyncio
+    async def test_start_creates_process(self) -> None:
+        """start() creates a subprocess."""
+        t = StdioTransport(command="echo", args=["hello"])
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+            mock_process = MagicMock()
+            mock_exec.return_value = mock_process
+            await t.start()
+            mock_exec.assert_called_once()
+            assert t._process is mock_process
+
+    @pytest.mark.asyncio
+    async def test_stop_terminates_process(self) -> None:
+        """stop() terminates a running process."""
+        t = StdioTransport(command="echo", args=[])
+        mock_process = MagicMock()
+        mock_process.returncode = None
+        mock_process.terminate = MagicMock()
+        mock_process.kill = MagicMock()
+
+        wait_future: asyncio.Future[None] = asyncio.get_event_loop().create_future()
+        wait_future.set_result(None)
+        mock_process.wait = MagicMock(return_value=wait_future)
+
+        t._process = mock_process
+        await t.stop()
+        mock_process.terminate.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_stop_kills_on_timeout(self) -> None:
+        """stop() kills the process when terminate times out."""
+        t = StdioTransport(command="echo", args=[])
+        mock_process = MagicMock()
+        mock_process.returncode = None
+        mock_process.terminate = MagicMock()
+        mock_process.kill = MagicMock()
+
+        async def slow_wait() -> None:
+            await asyncio.sleep(100)
+
+        mock_process.wait = MagicMock(return_value=slow_wait())
+        t._process = mock_process
+
+        with patch("asyncio.wait_for", side_effect=TimeoutError):
+            await t.stop()
+        mock_process.kill.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_send_request_not_started_raises(self) -> None:
+        """send_request raises MCPError when transport is not started."""
+        t = StdioTransport(command="echo", args=[])
+        with pytest.raises(MCPError, match="not started"):
+            await t.send_request("tools/list")
+
+    @pytest.mark.asyncio
+    async def test_send_request_success(self) -> None:
+        """send_request sends JSON-RPC and returns result."""
+        t = StdioTransport(command="echo", args=[])
+        response_data = {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}
+
+        mock_process = MagicMock()
+        mock_stdin = MagicMock()
+        mock_stdin.write = MagicMock()
+        mock_stdin.drain = AsyncMock()
+        mock_process.stdin = mock_stdin
+
+        read_future: asyncio.Future[bytes] = asyncio.get_event_loop().create_future()
+        read_future.set_result(json.dumps(response_data).encode() + b"\n")
+        mock_process.stdout = MagicMock()
+        mock_process.stdout.readline = MagicMock(return_value=read_future)
+
+        t._process = mock_process
+
+        result = await t.send_request("tools/list")
+        assert result == {"tools": []}
+
+    @pytest.mark.asyncio
+    async def test_send_request_error_response(self) -> None:
+        """send_request raises MCPError on error response."""
+        t = StdioTransport(command="echo", args=[])
+        response_data = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {"code": -32600, "message": "Invalid request"},
+        }
+
+        mock_process = MagicMock()
+        mock_stdin = MagicMock()
+        mock_stdin.write = MagicMock()
+        mock_stdin.drain = AsyncMock()
+        mock_process.stdin = mock_stdin
+
+        read_future: asyncio.Future[bytes] = asyncio.get_event_loop().create_future()
+        read_future.set_result(json.dumps(response_data).encode() + b"\n")
+        mock_process.stdout = MagicMock()
+        mock_process.stdout.readline = MagicMock(return_value=read_future)
+
+        t._process = mock_process
+
+        with pytest.raises(MCPError, match="MCP error"):
+            await t.send_request("tools/list")
+
+    @pytest.mark.asyncio
+    async def test_send_request_empty_response(self) -> None:
+        """send_request raises MCPError when server returns empty response."""
+        t = StdioTransport(command="echo", args=[])
+
+        mock_process = MagicMock()
+        mock_stdin = MagicMock()
+        mock_stdin.write = MagicMock()
+        mock_stdin.drain = AsyncMock()
+        mock_process.stdin = mock_stdin
+
+        read_future: asyncio.Future[bytes] = asyncio.get_event_loop().create_future()
+        read_future.set_result(b"")
+        mock_process.stdout = MagicMock()
+        mock_process.stdout.readline = MagicMock(return_value=read_future)
+
+        t._process = mock_process
+
+        with pytest.raises(MCPError, match="No response"):
+            await t.send_request("tools/list")
+
+    def test_is_alive_no_process(self) -> None:
+        """is_alive returns False when no process exists."""
+        t = StdioTransport(command="echo", args=[])
+        loop = asyncio.new_event_loop()
+        try:
+            result = loop.run_until_complete(t.is_alive())
+            assert result is False
+        finally:
+            loop.close()
+
+    def test_is_alive_running_process(self) -> None:
+        """is_alive returns True when process is running."""
+        t = StdioTransport(command="echo", args=[])
+        mock_process = MagicMock()
+        mock_process.returncode = None
+        t._process = mock_process
+        loop = asyncio.new_event_loop()
+        try:
+            result = loop.run_until_complete(t.is_alive())
+            assert result is True
+        finally:
+            loop.close()
+
+    def test_is_alive_exited_process(self) -> None:
+        """is_alive returns False when process has exited."""
+        t = StdioTransport(command="echo", args=[])
+        mock_process = MagicMock()
+        mock_process.returncode = 1
+        t._process = mock_process
+        loop = asyncio.new_event_loop()
+        try:
+            result = loop.run_until_complete(t.is_alive())
+            assert result is False
+        finally:
+            loop.close()
+
+
+class TestHttpTransport:
+    def test_init(self) -> None:
+        """Transport stores URL and headers."""
+        t = HttpTransport(url="https://mcp.test/", headers={"X-Key": "abc"})
+        assert t._url == "https://mcp.test"
+        assert t._headers == {"X-Key": "abc"}
+
+    @pytest.mark.asyncio
+    async def test_start_creates_client(self) -> None:
+        """start() creates an httpx AsyncClient."""
+        t = HttpTransport(url="https://mcp.test")
+        await t.start()
+        assert t._client is not None
+        await t.stop()
+
+    @pytest.mark.asyncio
+    async def test_stop_closes_client(self) -> None:
+        """stop() closes the httpx client."""
+        t = HttpTransport(url="https://mcp.test")
+        await t.start()
+        assert t._client is not None
+        await t.stop()
+        assert t._client is None
+
+    @pytest.mark.asyncio
+    async def test_send_request_not_started_raises(self) -> None:
+        """send_request raises MCPError when transport is not started."""
+        t = HttpTransport(url="https://mcp.test")
+        with pytest.raises(MCPError, match="not started"):
+            await t.send_request("tools/list")
+
+    @pytest.mark.asyncio
+    async def test_send_request_success(self) -> None:
+        """send_request posts JSON-RPC and returns result."""
+        t = HttpTransport(url="https://mcp.test")
+        mock_client = AsyncMock()
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"tools": [{"name": "test_tool"}]},
+        }
+        mock_client.post = AsyncMock(return_value=mock_response)
+        t._client = mock_client
+
+        result = await t.send_request("tools/list")
+        assert result == {"tools": [{"name": "test_tool"}]}
+
+    @pytest.mark.asyncio
+    async def test_send_request_error_response(self) -> None:
+        """send_request raises MCPError on error response."""
+        t = HttpTransport(url="https://mcp.test")
+        mock_client = AsyncMock()
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {"code": -32600, "message": "Invalid"},
+        }
+        mock_client.post = AsyncMock(return_value=mock_response)
+        t._client = mock_client
+
+        with pytest.raises(MCPError, match="MCP error"):
+            await t.send_request("tools/list")
+
+    @pytest.mark.asyncio
+    async def test_send_request_http_error(self) -> None:
+        """send_request raises MCPError on HTTP transport error."""
+        t = HttpTransport(url="https://mcp.test")
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(
+            side_effect=httpx.ConnectError("Connection refused")
+        )
+        t._client = mock_client
+
+        with pytest.raises(MCPError, match="HTTP transport error"):
+            await t.send_request("tools/list")
+
+    @pytest.mark.asyncio
+    async def test_is_alive_no_client(self) -> None:
+        """is_alive returns False when no client exists."""
+        t = HttpTransport(url="https://mcp.test")
+        assert await t.is_alive() is False
+
+    @pytest.mark.asyncio
+    async def test_is_alive_healthy(self) -> None:
+        """is_alive returns True when health endpoint responds OK."""
+        t = HttpTransport(url="https://mcp.test")
+        mock_client = AsyncMock()
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_client.get = AsyncMock(return_value=mock_response)
+        t._client = mock_client
+
+        assert await t.is_alive() is True
+
+    @pytest.mark.asyncio
+    async def test_is_alive_server_error(self) -> None:
+        """is_alive returns False on 500 status."""
+        t = HttpTransport(url="https://mcp.test")
+        mock_client = AsyncMock()
+        mock_response = MagicMock()
+        mock_response.status_code = 500
+        mock_client.get = AsyncMock(return_value=mock_response)
+        t._client = mock_client
+
+        assert await t.is_alive() is False
+
+    @pytest.mark.asyncio
+    async def test_is_alive_connection_error(self) -> None:
+        """is_alive returns False on connection error."""
+        t = HttpTransport(url="https://mcp.test")
+        mock_client = AsyncMock()
+        mock_client.get = AsyncMock(side_effect=httpx.ConnectError("refused"))
+        t._client = mock_client
+
+        assert await t.is_alive() is False
