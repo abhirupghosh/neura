@@ -8,8 +8,8 @@ import httpx
 import pytest
 import respx
 
-from myra.agents.base import AgentStatus
-from myra.agents.codex_app_server import (
+from neura.agents.base import AgentStatus
+from neura.agents.codex_app_server import (
     CodexAppServerAgent,
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_SECONDS,

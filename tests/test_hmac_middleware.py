@@ -8,7 +8,7 @@ import hmac
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from myra.server.middleware import HMACMiddleware
+from neura.server.middleware import HMACMiddleware
 
 SECRET = "test-secret-key"
 

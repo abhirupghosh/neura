@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from myra.config import Settings, get_settings
+from neura.config import Settings, get_settings
 
 
 class TestSettings:
@@ -34,7 +34,7 @@ class TestSettings:
         assert settings.WORKTREES_PATH is not None
         assert settings.CLAUDE_CLI_PATH == "claude"
         assert settings.LOG_LEVEL == "INFO"
-        assert Path("/tmp/myra-work") == settings.WORK_DIR
+        assert Path("/tmp/neura-work") == settings.WORK_DIR
 
     def test_settings_missing_required_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Settings raises ValidationError when required fields are missing."""

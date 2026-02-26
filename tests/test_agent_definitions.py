@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from myra.agents.schema import AgentDefinition, load_agent_definition
+from neura.agents.schema import AgentDefinition, load_agent_definition
 
 AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from myra.agents.base import AgentBackend, AgentResult, AgentStatus
+from neura.agents.base import AgentBackend, AgentResult, AgentStatus
 
 
 class TestAgentStatus:
