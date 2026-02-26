@@ -3,7 +3,7 @@ module.exports = {
     {
       name: "runners-web",
       script: "uv",
-      args: "run uvicorn runners.main:app --host 0.0.0.0 --port 8000",
+      args: "run uvicorn runners.main:app --host 0.0.0.0 --port 7891",
       cwd: __dirname,
       instances: 1,
       autorestart: true,

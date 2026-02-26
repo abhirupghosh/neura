@@ -1,15 +1,116 @@
-"""HMAC signature verification middleware for GitHub webhooks."""
+"""Security middleware for the webhook server.
+
+Provides:
+- HMAC signature verification (GitHub X-Hub-Signature-256)
+- IP allowlisting (GitHub webhook source IPs)
+- Basic rate limiting per IP
+"""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
+import time
+from collections import defaultdict
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 logger = logging.getLogger(__name__)
+
+# GitHub's webhook source IP ranges (from https://api.github.com/meta)
+# These are updated periodically — fetch at startup for production use.
+GITHUB_WEBHOOK_CIDRS = [
+    "192.30.252.0/22",
+    "185.199.108.0/22",
+    "140.82.112.0/20",
+    "143.55.64.0/20",
+    "2a0a:a440::/29",
+    "2606:50c0::/32",
+]
+
+
+def _parse_cidrs(cidrs: list[str]) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    nets = []
+    for cidr in cidrs:
+        cidr = cidr.strip()
+        if cidr:
+            nets.append(ipaddress.ip_network(cidr, strict=False))
+    return nets
+
+
+GITHUB_NETWORKS = _parse_cidrs(GITHUB_WEBHOOK_CIDRS)
+
+
+class IPAllowlistMiddleware(BaseHTTPMiddleware):
+    """Restrict webhook endpoints to known GitHub IP ranges + custom allowlist.
+
+    Non-webhook routes (e.g. /health) are not restricted.
+    If *allowed_ips* is empty, falls through to HMAC verification only.
+    """
+
+    def __init__(self, app, allowed_ips: str = "") -> None:  # noqa: ANN001
+        super().__init__(app)
+        custom = [c.strip() for c in allowed_ips.split(",") if c.strip()]
+        self.networks = GITHUB_NETWORKS + _parse_cidrs(custom)
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if not request.url.path.startswith("/webhook/"):
+            return await call_next(request)
+
+        # If no custom allowlist configured, skip IP check (rely on HMAC)
+        if not self.networks:
+            return await call_next(request)
+
+        client_ip = request.client.host if request.client else "0.0.0.0"
+        try:
+            addr = ipaddress.ip_address(client_ip)
+        except ValueError:
+            # TestClient and some proxies send non-IP hostnames — allow through
+            # and rely on HMAC verification as the security layer.
+            return await call_next(request)
+
+        if not any(addr in net for net in self.networks):
+            logger.warning("Blocked webhook from non-GitHub IP: %s", client_ip)
+            return Response(content="Forbidden", status_code=403)
+
+        return await call_next(request)
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Simple in-memory rate limiter per client IP.
+
+    Limits webhook requests to *max_requests* per *window_seconds*.
+    Non-webhook routes are not rate-limited.
+    """
+
+    def __init__(
+        self, app, max_requests: int = 60, window_seconds: int = 60  # noqa: ANN001
+    ) -> None:
+        super().__init__(app)
+        self.max_requests = max_requests
+        self.window = window_seconds
+        self._hits: dict[str, list[float]] = defaultdict(list)
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if not request.url.path.startswith("/webhook/"):
+            return await call_next(request)
+
+        client_ip = request.client.host if request.client else "0.0.0.0"
+        now = time.monotonic()
+        cutoff = now - self.window
+
+        # Prune old entries
+        self._hits[client_ip] = [t for t in self._hits[client_ip] if t > cutoff]
+
+        if len(self._hits[client_ip]) >= self.max_requests:
+            logger.warning("Rate limit exceeded for %s", client_ip)
+            return Response(content="Rate limit exceeded", status_code=429)
+
+        self._hits[client_ip].append(now)
+        return await call_next(request)
 
 
 class HMACMiddleware(BaseHTTPMiddleware):

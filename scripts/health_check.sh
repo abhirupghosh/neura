@@ -32,7 +32,8 @@ echo ""
 # --- Check health endpoint ---
 
 echo "Checking /health endpoint..."
-if response=$(curl -sf --max-time 5 http://localhost:8000/health 2>/dev/null); then
+PORT="${PORT:-7891}"
+if response=$(curl -sf --max-time 5 "http://localhost:${PORT}/health" 2>/dev/null); then
     echo "OK: /health returned: $response"
 else
     echo "FAIL: /health endpoint not reachable"

@@ -162,7 +162,7 @@ class TestHealthCheckScript:
 
     def test_health_check_checks_health_endpoint(self):
         content = (PROJECT_ROOT / "scripts" / "health_check.sh").read_text()
-        assert "localhost:8000/health" in content or "127.0.0.1:8000/health" in content
+        assert "/health" in content and "localhost" in content
 
     def test_health_check_checks_redis(self):
         content = (PROJECT_ROOT / "scripts" / "health_check.sh").read_text()

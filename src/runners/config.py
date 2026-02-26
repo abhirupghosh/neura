@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     # Claude CLI
     CLAUDE_CLI_PATH: str = "claude"
 
+    # Server
+    PORT: int = 7891
+    ALLOWED_IPS: str = ""  # Comma-separated CIDRs; empty = allow all (rely on HMAC)
+
     # Logging
     LOG_LEVEL: str = "INFO"
 

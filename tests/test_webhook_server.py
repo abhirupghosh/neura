@@ -8,11 +8,12 @@ import json
 
 from fastapi.testclient import TestClient
 
+from runners.config import get_settings
 from runners.main import app
 from runners.server.middleware import HMACMiddleware
 
-# Must match GITHUB_WEBHOOK_SECRET from test env / conftest settings fixture
-SECRET = "test-webhook-secret"
+# Use the actual configured secret so signatures match the running app
+SECRET = get_settings().GITHUB_WEBHOOK_SECRET
 
 
 def _sign(body: bytes, secret: str = SECRET) -> str:
@@ -28,7 +29,7 @@ def _post_webhook(client: TestClient, payload: dict, event: str = "pull_request"
         headers={
             "content-type": "application/json",
             "x-github-event": event,
-            "x-hub-signature-256": _sign(body, secret="test-webhook-secret"),
+            "x-hub-signature-256": _sign(body),
         },
     )
 
