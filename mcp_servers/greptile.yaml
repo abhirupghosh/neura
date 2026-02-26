@@ -1,0 +1,12 @@
+name: greptile
+description: "Greptile code analysis and search"
+transport: http
+url: "${GREPTILE_MCP_URL:-}"
+env:
+  GREPTILE_API_KEY: "${GREPTILE_API_KEY}"
+categories:
+  - code-analysis
+  - search
+always_loaded_tools:
+  - search_custom_context
+  - list_pull_requests

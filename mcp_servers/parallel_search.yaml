@@ -1,0 +1,12 @@
+name: parallel_search
+description: "Parallel code search across multiple sources"
+transport: stdio
+command: "node"
+args:
+  - "scripts/parallel_search.js"
+env: {}
+categories:
+  - search
+  - code-analysis
+always_loaded_tools:
+  - search_code
