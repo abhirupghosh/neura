@@ -127,7 +127,16 @@ class OpenRouterProxy:
             self._runner = None
         logger.info("openrouter_proxy.stopped")
 
-    async def _proxy(self, request: web.Request) -> web.Response:
+    @staticmethod
+    def _is_streaming_response(resp: aiohttp.ClientResponse) -> bool:
+        """Check if the upstream response is an SSE or chunked stream."""
+        ct = resp.headers.get("Content-Type", "")
+        if "text/event-stream" in ct:
+            return True
+        te = resp.headers.get("Transfer-Encoding", "")
+        return "chunked" in te and "application/json" not in ct
+
+    async def _proxy(self, request: web.Request) -> web.Response | web.StreamResponse:
         path = request.match_info["path"]
         upstream_url = f"{self._upstream}/{path}"
 
@@ -165,6 +174,21 @@ class OpenRouterProxy:
             headers=headers,
             data=body,
         ) as resp:
+            # Stream SSE responses chunk-by-chunk instead of buffering
+            if self._is_streaming_response(resp):
+                resp_headers = {
+                    k: v
+                    for k, v in resp.headers.items()
+                    if k.lower() not in ("transfer-encoding", "content-encoding", "content-length")
+                }
+                stream = web.StreamResponse(status=resp.status, headers=resp_headers)
+                await stream.prepare(request)
+                async for chunk in resp.content.iter_any():
+                    await stream.write(chunk)
+                await stream.write_eof()
+                return stream
+
+            # Non-streaming: buffer and return
             resp_body = await resp.read()
             if resp.status >= 400:
                 logger.warning(

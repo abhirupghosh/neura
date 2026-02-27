@@ -3,13 +3,19 @@
 Covers:
 - _flatten_content_block(): tool_result content array -> string conversion
 - _sanitize_messages(): full message rewriting for OpenRouter compatibility
+- OpenRouterProxy._is_streaming_response(): SSE/chunked detection
 """
 
 from __future__ import annotations
 
 import copy
+from unittest.mock import MagicMock
 
-from neura.agents.openrouter_proxy import _flatten_content_block, _sanitize_messages
+from neura.agents.openrouter_proxy import (
+    OpenRouterProxy,
+    _flatten_content_block,
+    _sanitize_messages,
+)
 
 # ---------------------------------------------------------------------------
 # _flatten_content_block
@@ -216,3 +222,45 @@ class TestSanitizeMessages:
         assert result[0]["content"][0]["content"] == "r1"
         assert result[1]["content"] == "plain"
         assert result[2]["content"][0]["content"] == "r2"
+
+
+# ---------------------------------------------------------------------------
+# _is_streaming_response
+# ---------------------------------------------------------------------------
+
+
+class TestIsStreamingResponse:
+    """Unit tests for OpenRouterProxy._is_streaming_response()."""
+
+    def _make_resp(self, content_type: str = "", transfer_encoding: str = "") -> MagicMock:
+        resp = MagicMock()
+        resp.headers = {}
+        if content_type:
+            resp.headers["Content-Type"] = content_type
+        if transfer_encoding:
+            resp.headers["Transfer-Encoding"] = transfer_encoding
+        return resp
+
+    def test_sse_content_type(self) -> None:
+        resp = self._make_resp(content_type="text/event-stream")
+        assert OpenRouterProxy._is_streaming_response(resp) is True
+
+    def test_sse_with_charset(self) -> None:
+        resp = self._make_resp(content_type="text/event-stream; charset=utf-8")
+        assert OpenRouterProxy._is_streaming_response(resp) is True
+
+    def test_chunked_non_json(self) -> None:
+        resp = self._make_resp(content_type="text/plain", transfer_encoding="chunked")
+        assert OpenRouterProxy._is_streaming_response(resp) is True
+
+    def test_chunked_json_not_streaming(self) -> None:
+        resp = self._make_resp(content_type="application/json", transfer_encoding="chunked")
+        assert OpenRouterProxy._is_streaming_response(resp) is False
+
+    def test_plain_json_not_streaming(self) -> None:
+        resp = self._make_resp(content_type="application/json")
+        assert OpenRouterProxy._is_streaming_response(resp) is False
+
+    def test_no_headers_not_streaming(self) -> None:
+        resp = self._make_resp()
+        assert OpenRouterProxy._is_streaming_response(resp) is False
