@@ -37,9 +37,7 @@ class TestStart:
             thread_ts="111.222",
         )
 
-    async def test_captures_message_ts(
-        self, renderer: SlackMessageRenderer
-    ) -> None:
+    async def test_captures_message_ts(self, renderer: SlackMessageRenderer) -> None:
         await renderer.start()
         assert renderer.message_ts == "1234.5678"
 

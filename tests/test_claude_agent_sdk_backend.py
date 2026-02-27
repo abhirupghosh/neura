@@ -16,10 +16,10 @@ from neura.agents.claude_agent_sdk_backend import (
     _summarize_input,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fake SDK message types — we create real subclasses so isinstance() works
 # ---------------------------------------------------------------------------
+
 
 class _FakeAssistantMessage:
     """Stand-in for claude_agent_sdk.types.AssistantMessage."""
@@ -51,6 +51,7 @@ def _tool_result_message(text: str) -> SimpleNamespace:
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def backend(monkeypatch: pytest.MonkeyPatch) -> ClaudeAgentSDKBackend:
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
@@ -61,6 +62,7 @@ def backend(monkeypatch: pytest.MonkeyPatch) -> ClaudeAgentSDKBackend:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 class TestSummarizeInput:
     def test_command(self) -> None:
@@ -107,6 +109,7 @@ class TestIsToolResult:
 # Backend properties
 # ---------------------------------------------------------------------------
 
+
 class TestBackendProperties:
     def test_name(self, backend: ClaudeAgentSDKBackend) -> None:
         assert backend.name == "claude-agent-sdk"
@@ -119,10 +122,13 @@ class TestBackendProperties:
 # _build_options
 # ---------------------------------------------------------------------------
 
+
 class TestBuildOptions:
     def test_includes_openrouter_env(self, backend: ClaudeAgentSDKBackend, tmp_path: Path) -> None:
         mock_options_cls = MagicMock()
-        with patch.dict("sys.modules", {"claude_agent_sdk": MagicMock(ClaudeAgentOptions=mock_options_cls)}):
+        with patch.dict(
+            "sys.modules", {"claude_agent_sdk": MagicMock(ClaudeAgentOptions=mock_options_cls)}
+        ):
             backend._build_options(tmp_path, model="test-model")
 
         mock_options_cls.assert_called_once()
@@ -138,9 +144,12 @@ class TestBuildOptions:
 # run()
 # ---------------------------------------------------------------------------
 
+
 class TestRun:
     @pytest.mark.asyncio
-    async def test_run_collects_final_result(self, backend: ClaudeAgentSDKBackend, tmp_path: Path) -> None:
+    async def test_run_collects_final_result(
+        self, backend: ClaudeAgentSDKBackend, tmp_path: Path
+    ) -> None:
         result_msg = _FakeResultMessage("final answer")
 
         async def fake_query(**kwargs):
@@ -152,10 +161,13 @@ class TestRun:
         mock_sdk.types.AssistantMessage = _FakeAssistantMessage
         mock_sdk.types.ResultMessage = _FakeResultMessage
 
-        with patch.dict("sys.modules", {
-            "claude_agent_sdk": mock_sdk,
-            "claude_agent_sdk.types": mock_sdk.types,
-        }):
+        with patch.dict(
+            "sys.modules",
+            {
+                "claude_agent_sdk": mock_sdk,
+                "claude_agent_sdk.types": mock_sdk.types,
+            },
+        ):
             result = await backend.run("test prompt", tmp_path)
 
         assert result.output == "final answer"
@@ -175,10 +187,13 @@ class TestRun:
         mock_sdk.types.AssistantMessage = _FakeAssistantMessage
         mock_sdk.types.ResultMessage = _FakeResultMessage
 
-        with patch.dict("sys.modules", {
-            "claude_agent_sdk": mock_sdk,
-            "claude_agent_sdk.types": mock_sdk.types,
-        }):
+        with patch.dict(
+            "sys.modules",
+            {
+                "claude_agent_sdk": mock_sdk,
+                "claude_agent_sdk.types": mock_sdk.types,
+            },
+        ):
             result = await backend.run("test", tmp_path)
 
         assert result.exit_code == 1
@@ -190,15 +205,20 @@ class TestRun:
 # run_streaming()
 # ---------------------------------------------------------------------------
 
+
 class TestRunStreaming:
     @pytest.mark.asyncio
-    async def test_streaming_calls_renderer_methods(self, backend: ClaudeAgentSDKBackend, tmp_path: Path) -> None:
+    async def test_streaming_calls_renderer_methods(
+        self, backend: ClaudeAgentSDKBackend, tmp_path: Path
+    ) -> None:
         # Build a sequence: assistant text -> tool call -> tool result -> final result
         text_block = _text_block("thinking...")
         tool_block = _tool_use_block("Grep", {"pattern": "foo"})
 
         assistant_msg = _FakeAssistantMessage(content=[text_block, tool_block])
-        tool_result = SimpleNamespace(role="tool", content=[SimpleNamespace(text="found 3 matches")])
+        tool_result = SimpleNamespace(
+            role="tool", content=[SimpleNamespace(text="found 3 matches")]
+        )
         result_msg = _FakeResultMessage("Here is the answer")
 
         async def fake_query(**kwargs):
@@ -214,10 +234,13 @@ class TestRunStreaming:
 
         renderer = AsyncMock()
 
-        with patch.dict("sys.modules", {
-            "claude_agent_sdk": mock_sdk,
-            "claude_agent_sdk.types": mock_sdk.types,
-        }):
+        with patch.dict(
+            "sys.modules",
+            {
+                "claude_agent_sdk": mock_sdk,
+                "claude_agent_sdk.types": mock_sdk.types,
+            },
+        ):
             result = await backend.run_streaming("test", tmp_path, renderer)
 
         # Verify renderer was called correctly
@@ -229,7 +252,9 @@ class TestRunStreaming:
         assert result.exit_code == 0
 
     @pytest.mark.asyncio
-    async def test_streaming_error_calls_renderer_on_error(self, backend: ClaudeAgentSDKBackend, tmp_path: Path) -> None:
+    async def test_streaming_error_calls_renderer_on_error(
+        self, backend: ClaudeAgentSDKBackend, tmp_path: Path
+    ) -> None:
         async def failing_query(**kwargs):
             raise RuntimeError("stream failed")
             yield  # noqa: E501
@@ -242,10 +267,13 @@ class TestRunStreaming:
 
         renderer = AsyncMock()
 
-        with patch.dict("sys.modules", {
-            "claude_agent_sdk": mock_sdk,
-            "claude_agent_sdk.types": mock_sdk.types,
-        }):
+        with patch.dict(
+            "sys.modules",
+            {
+                "claude_agent_sdk": mock_sdk,
+                "claude_agent_sdk.types": mock_sdk.types,
+            },
+        ):
             result = await backend.run_streaming("test", tmp_path, renderer)
 
         renderer.start.assert_called_once()
@@ -254,8 +282,12 @@ class TestRunStreaming:
         assert result.exit_code == 1
 
     @pytest.mark.asyncio
-    async def test_streaming_task_tool_delegation(self, backend: ClaudeAgentSDKBackend, tmp_path: Path) -> None:
-        task_block = _tool_use_block("Task", {"subagent_type": "researcher", "prompt": "find the bug"})
+    async def test_streaming_task_tool_delegation(
+        self, backend: ClaudeAgentSDKBackend, tmp_path: Path
+    ) -> None:
+        task_block = _tool_use_block(
+            "Task", {"subagent_type": "researcher", "prompt": "find the bug"}
+        )
         assistant_msg = _FakeAssistantMessage(content=[task_block])
         result_msg = _FakeResultMessage("done")
 
@@ -271,11 +303,14 @@ class TestRunStreaming:
 
         renderer = AsyncMock()
 
-        with patch.dict("sys.modules", {
-            "claude_agent_sdk": mock_sdk,
-            "claude_agent_sdk.types": mock_sdk.types,
-        }):
-            result = await backend.run_streaming("delegate task", tmp_path, renderer)
+        with patch.dict(
+            "sys.modules",
+            {
+                "claude_agent_sdk": mock_sdk,
+                "claude_agent_sdk.types": mock_sdk.types,
+            },
+        ):
+            await backend.run_streaming("delegate task", tmp_path, renderer)
 
         renderer.on_tool_call.assert_called_once_with("Agent: researcher", "find the bug")
 
@@ -283,6 +318,7 @@ class TestRunStreaming:
 # ---------------------------------------------------------------------------
 # stop()
 # ---------------------------------------------------------------------------
+
 
 class TestStop:
     @pytest.mark.asyncio

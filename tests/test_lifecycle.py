@@ -98,9 +98,7 @@ class TestSpawn:
         self, manager: AgentLifecycleManager, tmp_path: Path
     ) -> None:
         mock_run = AsyncMock(return_value=_make_result())
-        with patch.object(
-            BACKEND_CLASSES["claude-cli"], "run", mock_run
-        ):
+        with patch.object(BACKEND_CLASSES["claude-cli"], "run", mock_run):
             agent_id, result = await manager.spawn("test-agent", "do work", tmp_path)
 
         assert isinstance(agent_id, str) and len(agent_id) == 12
@@ -112,9 +110,7 @@ class TestSpawn:
         self, manager: AgentLifecycleManager, tmp_path: Path
     ) -> None:
         mock_run = AsyncMock(return_value=_make_result())
-        with patch.object(
-            BACKEND_CLASSES["claude-cli"], "run", mock_run
-        ):
+        with patch.object(BACKEND_CLASSES["claude-cli"], "run", mock_run):
             await manager.spawn("other-agent", "do it", tmp_path)
 
         _, kwargs = mock_run.call_args
@@ -128,13 +124,9 @@ class TestSpawn:
             await manager.spawn("no-such-agent", "prompt", tmp_path)
 
     @pytest.mark.asyncio
-    async def test_spawn_tracks_agent(
-        self, manager: AgentLifecycleManager, tmp_path: Path
-    ) -> None:
+    async def test_spawn_tracks_agent(self, manager: AgentLifecycleManager, tmp_path: Path) -> None:
         mock_run = AsyncMock(return_value=_make_result())
-        with patch.object(
-            BACKEND_CLASSES["claude-cli"], "run", mock_run
-        ):
+        with patch.object(BACKEND_CLASSES["claude-cli"], "run", mock_run):
             agent_id, _ = await manager.spawn("test-agent", "go", tmp_path)
 
         assert agent_id in manager._agents
@@ -152,8 +144,9 @@ class TestStop:
     ) -> None:
         mock_run = AsyncMock(return_value=_make_result())
         mock_stop = AsyncMock()
-        with patch.object(BACKEND_CLASSES["claude-cli"], "run", mock_run), patch.object(
-            BACKEND_CLASSES["claude-cli"], "stop", mock_stop
+        with (
+            patch.object(BACKEND_CLASSES["claude-cli"], "run", mock_run),
+            patch.object(BACKEND_CLASSES["claude-cli"], "stop", mock_stop),
         ):
             agent_id, _ = await manager.spawn("test-agent", "go", tmp_path)
             await manager.stop(agent_id)
@@ -161,9 +154,7 @@ class TestStop:
         mock_stop.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_stop_unknown_agent_raises(
-        self, manager: AgentLifecycleManager
-    ) -> None:
+    async def test_stop_unknown_agent_raises(self, manager: AgentLifecycleManager) -> None:
         with pytest.raises(KeyError, match="not found"):
             await manager.stop("nonexistent-id")
 
@@ -180,8 +171,9 @@ class TestStopAll:
     ) -> None:
         mock_run = AsyncMock(return_value=_make_result())
         mock_stop = AsyncMock()
-        with patch.object(BACKEND_CLASSES["claude-cli"], "run", mock_run), patch.object(
-            BACKEND_CLASSES["claude-cli"], "stop", mock_stop
+        with (
+            patch.object(BACKEND_CLASSES["claude-cli"], "run", mock_run),
+            patch.object(BACKEND_CLASSES["claude-cli"], "stop", mock_stop),
         ):
             await manager.spawn("test-agent", "a", tmp_path)
             await manager.spawn("other-agent", "b", tmp_path)
@@ -190,9 +182,7 @@ class TestStopAll:
         assert mock_stop.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_stop_all_on_empty_manager(
-        self, manager: AgentLifecycleManager
-    ) -> None:
+    async def test_stop_all_on_empty_manager(self, manager: AgentLifecycleManager) -> None:
         await manager.stop_all()  # should not raise
 
 
@@ -214,9 +204,7 @@ class TestGetStatus:
         assert isinstance(status, AgentStatus)
 
     @pytest.mark.asyncio
-    async def test_get_status_unknown_raises(
-        self, manager: AgentLifecycleManager
-    ) -> None:
+    async def test_get_status_unknown_raises(self, manager: AgentLifecycleManager) -> None:
         with pytest.raises(KeyError, match="not found"):
             manager.get_status("nope")
 
@@ -253,9 +241,7 @@ class TestListRunning:
 
 class TestSpawnStreaming:
     @pytest.mark.asyncio
-    async def test_spawn_streaming_returns_id_and_result(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_spawn_streaming_returns_id_and_result(self, tmp_path: Path) -> None:
         AgentRegistry.reset()
         reg = AgentRegistry()
         reg.register(_make_definition("stream-agent", backend="claude-agent-sdk"))
@@ -275,9 +261,7 @@ class TestSpawnStreaming:
         mock_run_streaming.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_spawn_streaming_passes_model_and_system_prompt(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_spawn_streaming_passes_model_and_system_prompt(self, tmp_path: Path) -> None:
         AgentRegistry.reset()
         reg = AgentRegistry()
         defn = AgentDefinition(
@@ -295,18 +279,14 @@ class TestSpawnStreaming:
         renderer = AsyncMock()
 
         with patch.object(ClaudeAgentSDKBackend, "run_streaming", mock_run_streaming):
-            await manager.spawn_streaming(
-                "stream-agent", "do it", tmp_path, renderer
-            )
+            await manager.spawn_streaming("stream-agent", "do it", tmp_path, renderer)
 
         _, kwargs = mock_run_streaming.call_args
         assert kwargs["model"] == "x-ai/grok-4.1-fast"
         assert kwargs["system_prompt"] == "You are helpful"
 
     @pytest.mark.asyncio
-    async def test_spawn_streaming_non_streaming_backend_raises(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_spawn_streaming_non_streaming_backend_raises(self, tmp_path: Path) -> None:
         AgentRegistry.reset()
         reg = AgentRegistry()
         reg.register(_make_definition("cli-agent", backend="claude-cli"))

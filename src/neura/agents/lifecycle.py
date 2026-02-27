@@ -56,9 +56,7 @@ def _create_backend(definition: AgentDefinition) -> AgentBackend:
     """Instantiate the correct AgentBackend subclass for *definition*."""
     cls = BACKEND_CLASSES.get(definition.backend)
     if cls is None:
-        raise ValueError(
-            f"Unknown backend '{definition.backend}' for agent '{definition.name}'"
-        )
+        raise ValueError(f"Unknown backend '{definition.backend}' for agent '{definition.name}'")
     kwargs: dict[str, object] = {"timeout": definition.timeout_seconds}
     return cls(**kwargs)
 
@@ -153,9 +151,7 @@ class AgentLifecycleManager:
         agent_id = uuid.uuid4().hex[:12]
 
         if not hasattr(backend, "run_streaming"):
-            raise ValueError(
-                f"Backend '{definition.backend}' does not support streaming"
-            )
+            raise ValueError(f"Backend '{definition.backend}' does not support streaming")
 
         entry = _AgentEntry(
             agent_id=agent_id,

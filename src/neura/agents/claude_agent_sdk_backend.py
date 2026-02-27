@@ -12,7 +12,6 @@ from neura.agents.base import AgentBackend, AgentResult, AgentStatus
 from neura.config import get_settings
 
 if TYPE_CHECKING:
-    from neura.agents.registry import AgentRegistry
     from neura.slack.renderer import SlackMessageRenderer
 
 logger = structlog.get_logger(__name__)
@@ -59,7 +58,9 @@ class ClaudeAgentSDKBackend(AgentBackend):
     - run_streaming(): Streams SDK messages to a SlackMessageRenderer
     """
 
-    def __init__(self, *, timeout: float = DEFAULT_TIMEOUT_SECONDS, api_key: str | None = None) -> None:
+    def __init__(
+        self, *, timeout: float = DEFAULT_TIMEOUT_SECONDS, api_key: str | None = None
+    ) -> None:
         self._timeout = timeout
         self._api_key = api_key or get_settings().OPENROUTER_API_KEY
         self._status = AgentStatus.IDLE
