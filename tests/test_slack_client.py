@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -36,18 +36,22 @@ class TestPostMessage:
         self, slack_client: SlackClient, mock_web_client: AsyncMock
     ) -> None:
         result = await slack_client.post_message(channel="C001", text="hello")
-        mock_web_client.chat_postMessage.assert_called_once_with(
-            channel="C001", text="hello", thread_ts=None
-        )
+        call_kwargs = mock_web_client.chat_postMessage.call_args[1]
+        assert call_kwargs["channel"] == "C001"
+        assert call_kwargs["text"] == "hello"
+        assert call_kwargs["thread_ts"] is None
+        assert call_kwargs["blocks"][0]["type"] == "section"
+        assert call_kwargs["blocks"][0]["text"]["type"] == "mrkdwn"
         assert result["ok"] is True
 
     async def test_posts_threaded_message(
         self, slack_client: SlackClient, mock_web_client: AsyncMock
     ) -> None:
         await slack_client.post_message(channel="C001", text="reply", thread_ts="111.222")
-        mock_web_client.chat_postMessage.assert_called_once_with(
-            channel="C001", text="reply", thread_ts="111.222"
-        )
+        call_kwargs = mock_web_client.chat_postMessage.call_args[1]
+        assert call_kwargs["channel"] == "C001"
+        assert call_kwargs["text"] == "reply"
+        assert call_kwargs["thread_ts"] == "111.222"
 
 
 class TestUpdateMessage:
@@ -55,9 +59,11 @@ class TestUpdateMessage:
         self, slack_client: SlackClient, mock_web_client: AsyncMock
     ) -> None:
         result = await slack_client.update_message(channel="C001", ts="111.222", text="updated")
-        mock_web_client.chat_update.assert_called_once_with(
-            channel="C001", ts="111.222", text="updated"
-        )
+        call_kwargs = mock_web_client.chat_update.call_args[1]
+        assert call_kwargs["channel"] == "C001"
+        assert call_kwargs["ts"] == "111.222"
+        assert call_kwargs["text"] == "updated"
+        assert call_kwargs["blocks"][0]["text"]["type"] == "mrkdwn"
         assert result["ok"] is True
 
 

@@ -14,11 +14,19 @@ from neura.config import get_settings
 from neura.server.api import _tasks, api_router
 from neura.server.api_auth import get_rate_limiter
 
-SECRET = get_settings().GITHUB_WEBHOOK_SECRET
+_settings = get_settings()
+SECRET = _settings.GITHUB_WEBHOOK_SECRET
+LINEAR_SECRET = _settings.LINEAR_WEBHOOK_SECRET
 
 
 def _sign(body: bytes, secret: str = SECRET) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def _sign_linear(body: bytes) -> str:
+    return (
+        "sha256=" + hmac.new((LINEAR_SECRET or SECRET).encode(), body, hashlib.sha256).hexdigest()
+    )
 
 
 AUTH_HEADER = {"Authorization": "Bearer test-api-token"}
@@ -153,7 +161,7 @@ class TestLinearWebhookEndpoint:
             content=body,
             headers={
                 "content-type": "application/json",
-                "x-hub-signature-256": _sign(body),
+                "linear-signature": _sign_linear(body),
             },
         )
         assert resp.status_code == 200
@@ -182,7 +190,7 @@ class TestLinearWebhookEndpoint:
             content=body,
             headers={
                 "content-type": "application/json",
-                "x-hub-signature-256": _sign(body),
+                "linear-signature": _sign_linear(body),
             },
         )
         assert resp.status_code == 200

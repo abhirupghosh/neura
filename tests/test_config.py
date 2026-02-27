@@ -108,14 +108,21 @@ class TestSettings:
     def test_linear_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Linear settings default to empty strings."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-        settings = Settings()
+        monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+        monkeypatch.delenv("LINEAR_TEAM_ID", raising=False)
+        monkeypatch.delenv("LINEAR_WEBHOOK_SECRET", raising=False)
+        settings = Settings(_env_file=None)
         assert settings.LINEAR_API_KEY == ""
         assert settings.LINEAR_TEAM_ID == ""
+        assert settings.LINEAR_WEBHOOK_SECRET == ""
 
     def test_sentry_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Sentry settings default to empty strings."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-        settings = Settings()
+        monkeypatch.delenv("SENTRY_DSN", raising=False)
+        monkeypatch.delenv("SENTRY_ORG", raising=False)
+        monkeypatch.delenv("SENTRY_AUTH_TOKEN", raising=False)
+        settings = Settings(_env_file=None)
         assert settings.SENTRY_DSN == ""
         assert settings.SENTRY_ORG == ""
         assert settings.SENTRY_AUTH_TOKEN == ""
@@ -123,7 +130,9 @@ class TestSettings:
     def test_openrouter_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """OpenRouter settings have sensible defaults."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-        settings = Settings()
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("DEFAULT_AGENT_MODEL", raising=False)
+        settings = Settings(_env_file=None)
         assert settings.OPENROUTER_API_KEY == ""
         assert settings.DEFAULT_AGENT_MODEL == "minimax/minimax-m2.5"
 
