@@ -1,3 +1,12 @@
+const crypto = require("crypto");
+
+// Generate a stable NEXTAUTH_SECRET if not provided via environment.
+// Falls back to a deterministic key derived from the machine hostname so
+// restarts don't invalidate existing sessions.
+const nextauthSecret =
+  process.env.NEXTAUTH_SECRET ||
+  crypto.createHash("sha256").update("neura-" + require("os").hostname()).digest("hex");
+
 module.exports = {
   apps: [
     {
@@ -17,8 +26,8 @@ module.exports = {
         NODE_ENV: "production",
         PORT: "7891",
         BACKEND_URL: "http://127.0.0.1:7892",
-        NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET,
-        NEXTAUTH_URL: process.env.NEXTAUTH_URL,
+        NEXTAUTH_SECRET: nextauthSecret,
+        NEXTAUTH_URL: process.env.NEXTAUTH_URL || "https://neura.abhirupghosh.com",
         API_AUTH_TOKEN: process.env.API_AUTH_TOKEN,
       },
     },

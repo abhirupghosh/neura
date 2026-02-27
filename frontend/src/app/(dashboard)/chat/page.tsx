@@ -8,8 +8,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { ChatMessage } from "@/components/chat-message";
-import { sendChatMessage, listChatSessions, getChatSessionMessages } from "@/lib/api";
-import type { PlaygroundMessage } from "@/lib/types";
+import { sendChatMessage, listChatSessions, getChatSessionMessages, connectSSE } from "@/lib/api";
+import type { PlaygroundMessage, ToolCallEvent, ToolResultEvent, AgentDelegateEvent } from "@/lib/types";
 
 interface ChatSession {
   session_id: string;
@@ -33,10 +33,16 @@ export default function ChatPage() {
   const [isSending, setIsSending] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const esRef = useRef<EventSource | null>(null);
 
   // Load session list
   useEffect(() => {
     listChatSessions().then(setSessions).catch(console.error);
+  }, []);
+
+  // Cleanup EventSource on unmount
+  useEffect(() => {
+    return () => { esRef.current?.close(); };
   }, []);
 
   // Auto-scroll to bottom
@@ -50,15 +56,18 @@ export default function ChatPage() {
 
     setInput("");
 
-    // Add user message
+    // Generate session ID client-side for new chats so we can connect SSE before POST
+    const sid = sessionId ?? crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+    const isNewSession = !sessionId;
+    if (isNewSession) setSessionId(sid);
+
+    // Add user message + thinking placeholder
     const userMsg: PlaygroundMessage = {
       id: crypto.randomUUID(),
       role: "user",
       content: text,
       timestamp: new Date().toISOString(),
     };
-
-    // Add thinking placeholder
     const thinkingMsg: PlaygroundMessage = {
       id: crypto.randomUUID(),
       role: "assistant",
@@ -66,59 +75,141 @@ export default function ChatPage() {
       timestamp: new Date().toISOString(),
       isStreaming: true,
     };
-
     setMessages((prev) => [...prev, userMsg, thinkingMsg]);
     setIsSending(true);
 
-    try {
-      const result = await sendChatMessage({
-        message: text,
-        session_id: sessionId || undefined,
-      });
-
-      if (!sessionId) {
-        setSessionId(result.session_id);
-        // Refresh sessions list
-        listChatSessions().then(setSessions).catch(console.error);
-      }
-
-      // Replace thinking placeholder with actual response
-      if (result.message) {
-        setMessages((prev) => [
-          ...prev.slice(0, -1),
-          {
-            id: result.message!.id,
-            role: "assistant",
-            content: result.message!.content,
-            timestamp: result.message!.timestamp,
-            isStreaming: false,
-          },
-        ]);
-      } else {
-        // Remove the thinking placeholder when no message is returned
-        setMessages((prev) => prev.slice(0, -1));
-      }
-    } catch (err) {
+    // Helper: update the last assistant message in-place
+    const updateLastAssistant = (
+      updater: (msg: PlaygroundMessage) => PlaygroundMessage
+    ) => {
       setMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (last?.role === "assistant") {
-          return [
-            ...prev.slice(0, -1),
-            {
-              ...last,
-              content: `**Error:** Failed to send message. ${err}`,
-              isStreaming: false,
-            },
-          ];
-        }
-        return prev;
+        const idx = prev.length - 1;
+        if (idx < 0 || prev[idx].role !== "assistant") return prev;
+        const updated = [...prev];
+        updated[idx] = updater(updated[idx]);
+        return updated;
       });
-    } finally {
-      setIsSending(false);
-    }
+    };
+
+    // Track whether SSE delivered a terminal event
+    let sseCompleted = false;
+
+    // Close any previous EventSource
+    esRef.current?.close();
+
+    // Connect SSE before firing POST so no events are missed
+    esRef.current = connectSSE(
+      sid,
+      (event: string, data: unknown) => {
+        const d = data as Record<string, unknown>;
+        switch (event) {
+          case "thinking":
+            // No-op — placeholder already shows dots via isStreaming && !content
+            break;
+          case "tool_call":
+            updateLastAssistant((msg) => ({
+              ...msg,
+              toolCalls: [
+                ...(msg.toolCalls ?? []),
+                { tool_name: d.tool_name as string, input: d.input as string } satisfies ToolCallEvent,
+              ],
+            }));
+            break;
+          case "tool_result":
+            updateLastAssistant((msg) => ({
+              ...msg,
+              toolResults: [
+                ...(msg.toolResults ?? []),
+                { tool_name: d.tool_name as string, output: d.output as string } satisfies ToolResultEvent,
+              ],
+            }));
+            break;
+          case "agent_delegate":
+            updateLastAssistant((msg) => ({
+              ...msg,
+              agentDelegations: [
+                ...(msg.agentDelegations ?? []),
+                { agent_type: d.agent_type as string, prompt: d.prompt as string } satisfies AgentDelegateEvent,
+              ],
+            }));
+            break;
+          case "complete":
+            sseCompleted = true;
+            updateLastAssistant((msg) => ({
+              ...msg,
+              content: (d.text as string) ?? msg.content,
+              isStreaming: false,
+            }));
+            esRef.current?.close();
+            esRef.current = null;
+            setIsSending(false);
+            break;
+          case "error":
+            sseCompleted = true;
+            updateLastAssistant((msg) => ({
+              ...msg,
+              content: `**Error:** ${(d.message as string) || "Unknown error"}`,
+              isStreaming: false,
+            }));
+            esRef.current?.close();
+            esRef.current = null;
+            setIsSending(false);
+            break;
+        }
+      },
+      () => {
+        // SSE connection error — close and let the POST promise handle it
+        esRef.current?.close();
+        esRef.current = null;
+      }
+    );
+
+    // Fire POST (non-blocking relative to SSE)
+    sendChatMessage({ message: text, session_id: sid })
+      .then((result) => {
+        if (isNewSession) {
+          listChatSessions().then(setSessions).catch(console.error);
+        }
+        // If SSE already delivered the complete event, nothing to do.
+        // Otherwise fall back to the POST response.
+        if (!sseCompleted && result.message) {
+          updateLastAssistant((msg) =>
+            msg.isStreaming
+              ? {
+                  ...msg,
+                  id: result.message!.id,
+                  content: result.message!.content,
+                  timestamp: result.message!.timestamp,
+                  isStreaming: false,
+                }
+              : msg
+          );
+          esRef.current?.close();
+          esRef.current = null;
+          setIsSending(false);
+        }
+      })
+      .catch((err) => {
+        if (!sseCompleted) {
+          updateLastAssistant((msg) =>
+            msg.isStreaming
+              ? {
+                  ...msg,
+                  content: `**Error:** Failed to send message. ${err}`,
+                  isStreaming: false,
+                }
+              : msg
+          );
+          esRef.current?.close();
+          esRef.current = null;
+          setIsSending(false);
+        }
+      });
   }
 
   async function loadSession(id: string) {
+    esRef.current?.close();
+    esRef.current = null;
     setSessionId(id);
     try {
       const msgs = await getChatSessionMessages(id);
@@ -137,6 +228,8 @@ export default function ChatPage() {
   }
 
   function startNewChat() {
+    esRef.current?.close();
+    esRef.current = null;
     setMessages([]);
     setSessionId(null);
     setIsSending(false);

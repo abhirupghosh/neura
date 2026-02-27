@@ -1,7 +1,7 @@
 "use client";
 
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { Streamdown } from "streamdown";
+import { code } from "@streamdown/code";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { ToolCallCard } from "@/components/tool-call-card";
 import { cn } from "@/lib/utils";
@@ -57,11 +57,13 @@ export function ChatMessage({ message, userInitials = "U" }: ChatMessageProps) {
             {isUser ? (
               <p className="whitespace-pre-wrap">{message.content}</p>
             ) : (
-              <div className="prose prose-sm prose-invert max-w-none [&_pre]:bg-background [&_pre]:rounded [&_pre]:p-3 [&_code]:text-xs">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {message.content}
-                </ReactMarkdown>
-              </div>
+              <Streamdown
+                className="prose prose-sm prose-invert max-w-none [&_pre]:bg-background [&_pre]:rounded [&_pre]:p-3 [&_code]:text-xs"
+                plugins={{ code }}
+                isAnimating={!!message.isStreaming}
+              >
+                {message.content}
+              </Streamdown>
             )}
           </div>
         )}
