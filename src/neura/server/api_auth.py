@@ -19,7 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 logger = structlog.get_logger(__name__)
 
-_bearer_scheme = HTTPBearer()
+_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _get_api_auth_token() -> str:
@@ -42,15 +42,21 @@ def verify_api_token(token: str) -> bool:
 
 
 async def api_auth_dependency(
-    credentials: HTTPAuthorizationCredentials = Depends(_bearer_scheme),  # noqa: B008
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # noqa: B008
 ) -> str:
     """FastAPI dependency that enforces bearer-token authentication.
 
     Returns the validated token string on success.
+    When API_AUTH_TOKEN is not configured, auth is disabled and all requests pass.
 
     Raises:
         HTTPException 401: When the token is missing or invalid.
     """
+    expected = _get_api_auth_token()
+    if not expected:
+        return ""
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Invalid or missing API token")
     token = credentials.credentials
     if not verify_api_token(token):
         logger.warning("api.auth_failed", token_prefix=token[:8] if len(token) >= 8 else "***")
@@ -116,7 +122,8 @@ async def rate_limit_dependency(
         HTTPException 429: When the rate limit is exceeded.
     """
     limiter = get_rate_limiter()
-    if not limiter.is_allowed(token):
-        logger.warning("api.rate_limited", token_prefix=token[:8] if len(token) >= 8 else "***")
+    key = token if token else (request.client.host if request.client else "unknown")
+    if not limiter.is_allowed(key):
+        logger.warning("api.rate_limited", key=key[:8] if len(key) >= 8 else "***")
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     return token

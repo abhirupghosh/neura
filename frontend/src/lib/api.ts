@@ -1,0 +1,230 @@
+// All API calls go through the Next.js server-side proxy at /api/proxy/*,
+// which injects the API_AUTH_TOKEN header so the secret never reaches the browser.
+// e.g. apiFetch("/api/tasks") → fetch("/api/proxy/tasks")
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+
+function proxyPath(path: string): string {
+  // Convert /api/foo/bar → /api/proxy/foo/bar
+  if (path.startsWith("/api/")) {
+    return `/api/proxy/${path.slice(5)}`;
+  }
+  return path;
+}
+
+async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(options.headers as Record<string, string>),
+  };
+
+  const res = await fetch(`${API_BASE}${proxyPath(path)}`, { ...options, headers });
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+// ---------- Tasks ----------
+
+import type {
+  TaskResponse,
+  SessionResponse,
+  MemoryEntry,
+  ChatSession,
+  ChatMessage,
+  Workspace,
+} from "./types";
+
+export async function listTasks(status?: string): Promise<TaskResponse[]> {
+  const qs = status ? `?status=${status}` : "";
+  const res = await apiFetch<{ tasks: TaskResponse[]; count: number }>(
+    `/api/tasks${qs}`
+  );
+  return res.tasks;
+}
+
+export async function createTask(data: {
+  title: string;
+  description?: string;
+  assigned_to?: string;
+}): Promise<TaskResponse> {
+  return apiFetch<TaskResponse>("/api/tasks", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+// ---------- Sessions ----------
+
+export async function listSessions(): Promise<SessionResponse[]> {
+  const res = await apiFetch<{ sessions: SessionResponse[]; count: number }>(
+    "/api/sessions"
+  );
+  return res.sessions;
+}
+
+export async function getSessionActions(sessionId: string) {
+  return apiFetch<unknown[]>(`/api/sessions/${sessionId}/actions`);
+}
+
+// ---------- Memory ----------
+
+export async function readMemory(
+  namespace: string,
+  key?: string
+): Promise<MemoryEntry[]> {
+  const qs = new URLSearchParams({ namespace });
+  if (key) qs.set("key", key);
+  const res = await apiFetch<{ entries: MemoryEntry[]; count: number }>(
+    `/api/memory?${qs}`
+  );
+  return res.entries;
+}
+
+export async function writeMemory(data: {
+  key: string;
+  value: string;
+  namespace: string;
+}): Promise<MemoryEntry> {
+  return apiFetch<MemoryEntry>("/api/memory", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteMemory(
+  namespace: string,
+  key: string
+): Promise<void> {
+  const qs = new URLSearchParams({ namespace, key });
+  const res = await fetch(
+    `${API_BASE}/api/proxy/memory?${qs}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
+}
+
+// ---------- Chats ----------
+
+export async function listChats(_userId: string): Promise<ChatSession[]> {
+  // Backend /api/chat/sessions does not filter by user; parameter kept for API compat
+  return apiFetch<ChatSession[]>("/api/chat/sessions");
+}
+
+export async function getChatMessages(
+  chatId: string
+): Promise<ChatMessage[]> {
+  return apiFetch<ChatMessage[]>(`/api/chat/${chatId}/messages`);
+}
+
+// ---------- Workspaces ----------
+
+export async function listWorkspaces(): Promise<Workspace[]> {
+  return apiFetch<Workspace[]>("/api/workspaces");
+}
+
+export async function getWorkspace(id: string): Promise<Workspace> {
+  return apiFetch<Workspace>(`/api/workspaces/${id}`);
+}
+
+// ---------- Live Chat ----------
+
+export interface ChatSendResult {
+  session_id: string;
+  message?: {
+    id: string;
+    session_id: string;
+    role: string;
+    content: string;
+    timestamp: string;
+  } | null;
+}
+
+export async function sendChatMessage(data: {
+  message: string;
+  session_id?: string;
+}): Promise<ChatSendResult> {
+  return apiFetch<ChatSendResult>("/api/chat", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+interface ChatSessionItem {
+  session_id: string;
+  title: string;
+  created_at: string;
+  message_count: number;
+  source?: string;
+}
+
+export async function listChatSessions(): Promise<ChatSessionItem[]> {
+  return apiFetch<ChatSessionItem[]>("/api/chat/sessions");
+}
+
+interface ChatMessageItem {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  timestamp: string;
+  source?: string;
+}
+
+export async function getChatSessionMessages(
+  sessionId: string
+): Promise<ChatMessageItem[]> {
+  return apiFetch<ChatMessageItem[]>(`/api/chat/${sessionId}/messages`);
+}
+
+// ---------- SSE ----------
+
+export function connectSSE(
+  sessionId: string,
+  onEvent: (event: string, data: unknown) => void,
+  onError?: (err: Event) => void
+): EventSource {
+  // Route through the proxy so the auth token is added server-side.
+  // EventSource doesn't support custom headers, but the proxy handles auth.
+  const url = `${API_BASE}/api/proxy/chat/${sessionId}/stream`;
+  const es = new EventSource(url);
+
+  es.onmessage = (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      onEvent(data._event || "message", data);
+    } catch {
+      onEvent("message", e.data);
+    }
+  };
+
+  // Listen for typed events
+  for (const type of [
+    "thinking",
+    "text_delta",
+    "tool_call",
+    "tool_result",
+    "agent_delegate",
+    "complete",
+    "error",
+  ]) {
+    es.addEventListener(type, (e: MessageEvent) => {
+      try {
+        onEvent(type, JSON.parse(e.data));
+      } catch {
+        onEvent(type, e.data);
+      }
+    });
+  }
+
+  if (onError) {
+    es.onerror = onError;
+  }
+
+  return es;
+}

@@ -1,0 +1,79 @@
+/**
+ * Server-side proxy that forwards API requests to the FastAPI backend,
+ * injecting the API_AUTH_TOKEN header so the secret never reaches the browser.
+ *
+ * Client code calls  /api/proxy/tasks  →  this handler  →  BACKEND_URL/api/tasks
+ */
+import { NextRequest, NextResponse } from "next/server";
+
+const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
+const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
+
+async function handler(
+  req: NextRequest,
+  { params }: { params: Promise<{ path: string[] }> }
+): Promise<NextResponse> {
+  const { path } = await params;
+  const backendPath = `/api/${path.join("/")}`;
+  const url = new URL(backendPath, BACKEND_URL);
+
+  // Forward query string
+  req.nextUrl.searchParams.forEach((value, key) => {
+    url.searchParams.set(key, value);
+  });
+
+  const headers: Record<string, string> = {
+    "Content-Type": req.headers.get("content-type") || "application/json",
+  };
+
+  if (API_AUTH_TOKEN) {
+    headers["Authorization"] = `Bearer ${API_AUTH_TOKEN}`;
+  }
+
+  // Forward the request body for non-GET methods
+  let body: string | null = null;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    body = await req.text();
+  }
+
+  try {
+    const backendRes = await fetch(url.toString(), {
+      method: req.method,
+      headers,
+      body,
+    });
+
+    // For SSE streams, pipe through directly
+    if (backendRes.headers.get("content-type")?.includes("text/event-stream")) {
+      return new NextResponse(backendRes.body, {
+        status: backendRes.status,
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
+
+    // For 204 No Content, return empty body
+    if (backendRes.status === 204) {
+      return new NextResponse(null, { status: 204 });
+    }
+
+    const data = await backendRes.text();
+    return new NextResponse(data, {
+      status: backendRes.status,
+      headers: { "Content-Type": backendRes.headers.get("content-type") || "application/json" },
+    });
+  } catch (err) {
+    console.error("[proxy] Backend request failed:", err);
+    return NextResponse.json({ error: "Backend unavailable" }, { status: 502 });
+  }
+}
+
+export const GET = handler;
+export const POST = handler;
+export const PUT = handler;
+export const DELETE = handler;
+export const PATCH = handler;
