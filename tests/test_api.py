@@ -17,6 +17,7 @@ from neura.server.api import (
     _repo_configs,
     _sessions,
     _tasks,
+    _workspaces,
     api_router,
 )
 from neura.server.api_auth import get_rate_limiter
@@ -34,6 +35,7 @@ def _clear_stores() -> None:
     _mcp_servers.clear()
     _chat_sessions.clear()
     _chat_messages.clear()
+    _workspaces.clear()
     _slack_threads.clear()
     get_rate_limiter().reset()
 
