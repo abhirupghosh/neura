@@ -3,10 +3,26 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field
+
+_ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
+
+
+def _resolve_value(val: str) -> str:
+    """Resolve all ${VAR} and ${VAR:-default} references in a string."""
+
+    def _replace(m: re.Match[str]) -> str:
+        ref = m.group(1)
+        if ":-" in ref:
+            env_name, default = ref.split(":-", 1)
+            return os.environ.get(env_name, default)
+        return os.environ.get(ref, "")
+
+    return _ENV_VAR_RE.sub(_replace, val)
 
 
 class MCPServerConfig(BaseModel):
@@ -18,38 +34,22 @@ class MCPServerConfig(BaseModel):
     command: str | None = None  # For stdio transport
     args: list[str] = Field(default_factory=list)
     url: str | None = None  # For http transport
+    headers: dict[str, str] = Field(default_factory=dict)
     env: dict[str, str] = Field(default_factory=dict)
     categories: list[str] = Field(default_factory=list)
     always_loaded_tools: list[str] = Field(default_factory=list)
 
     def resolve_env(self) -> dict[str, str]:
         """Resolve ${VAR} references in env values from os.environ."""
-        resolved = {}
-        for key, val in self.env.items():
-            if val.startswith("${") and val.endswith("}"):
-                env_ref = val[2:-1]
-                # Handle default: ${VAR:-default}
-                if ":-" in env_ref:
-                    env_name, default = env_ref.split(":-", 1)
-                    resolved[key] = os.environ.get(env_name, default)
-                else:
-                    resolved[key] = os.environ.get(env_ref, "")
-            else:
-                resolved[key] = val
-        return resolved
+        return {k: _resolve_value(v) for k, v in self.env.items()}
+
+    def resolve_headers(self) -> dict[str, str]:
+        """Resolve ${VAR} references in header values from os.environ."""
+        return {k: _resolve_value(v) for k, v in self.headers.items()}
 
     def resolve_url(self) -> str:
         """Resolve ${VAR} references in the URL."""
-        if not self.url:
-            return ""
-        url = self.url
-        if url.startswith("${") and url.endswith("}"):
-            env_ref = url[2:-1]
-            if ":-" in env_ref:
-                env_name, default = env_ref.split(":-", 1)
-                return os.environ.get(env_name, default)
-            return os.environ.get(env_ref, "")
-        return url
+        return _resolve_value(self.url) if self.url else ""
 
 
 def load_mcp_configs(config_dir: str | Path) -> list[MCPServerConfig]:

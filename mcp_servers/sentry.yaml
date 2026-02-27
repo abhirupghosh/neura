@@ -1,7 +1,9 @@
 name: sentry
 description: "Sentry error monitoring integration"
 transport: http
-url: "${SENTRY_MCP_URL:-}"
+url: "https://mcp.sentry.dev/mcp"
+headers:
+  Authorization: "Bearer ${SENTRY_AUTH_TOKEN}"
 env:
   SENTRY_AUTH_TOKEN: "${SENTRY_AUTH_TOKEN}"
   SENTRY_ORG: "${SENTRY_ORG}"
