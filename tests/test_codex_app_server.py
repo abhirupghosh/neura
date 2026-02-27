@@ -10,10 +10,10 @@ import respx
 
 from neura.agents.base import AgentStatus
 from neura.agents.codex_app_server import (
-    CodexAppServerAgent,
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_SECONDS,
     OPENAI_RESPONSES_URL,
+    CodexAppServerAgent,
     _extract_output,
 )
 
@@ -97,9 +97,7 @@ class TestCodexAppServerRun:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_run_with_model_kwarg(
-        self, agent: CodexAppServerAgent, tmp_path: Path
-    ) -> None:
+    async def test_run_with_model_kwarg(self, agent: CodexAppServerAgent, tmp_path: Path) -> None:
         route = respx.post(OPENAI_RESPONSES_URL).mock(
             return_value=httpx.Response(200, json=_success_body())
         )
@@ -113,12 +111,8 @@ class TestCodexAppServerRun:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_api_error_response(
-        self, agent: CodexAppServerAgent, tmp_path: Path
-    ) -> None:
-        respx.post(OPENAI_RESPONSES_URL).mock(
-            return_value=httpx.Response(429, text="rate limited")
-        )
+    async def test_api_error_response(self, agent: CodexAppServerAgent, tmp_path: Path) -> None:
+        respx.post(OPENAI_RESPONSES_URL).mock(return_value=httpx.Response(429, text="rate limited"))
 
         result = await agent.run("prompt", tmp_path)
 
@@ -130,9 +124,7 @@ class TestCodexAppServerRun:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_server_error_response(
-        self, agent: CodexAppServerAgent, tmp_path: Path
-    ) -> None:
+    async def test_server_error_response(self, agent: CodexAppServerAgent, tmp_path: Path) -> None:
         respx.post(OPENAI_RESPONSES_URL).mock(
             return_value=httpx.Response(500, text="internal server error")
         )
@@ -146,9 +138,7 @@ class TestCodexAppServerRun:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_timeout_handling(
-        self, agent: CodexAppServerAgent, tmp_path: Path
-    ) -> None:
+    async def test_timeout_handling(self, agent: CodexAppServerAgent, tmp_path: Path) -> None:
         respx.post(OPENAI_RESPONSES_URL).mock(side_effect=httpx.ReadTimeout("timed out"))
 
         result = await agent.run("prompt", tmp_path)
@@ -160,12 +150,8 @@ class TestCodexAppServerRun:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_connection_error(
-        self, agent: CodexAppServerAgent, tmp_path: Path
-    ) -> None:
-        respx.post(OPENAI_RESPONSES_URL).mock(
-            side_effect=httpx.ConnectError("connection refused")
-        )
+    async def test_connection_error(self, agent: CodexAppServerAgent, tmp_path: Path) -> None:
+        respx.post(OPENAI_RESPONSES_URL).mock(side_effect=httpx.ConnectError("connection refused"))
 
         result = await agent.run("prompt", tmp_path)
 
@@ -176,12 +162,8 @@ class TestCodexAppServerRun:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_empty_output_body(
-        self, agent: CodexAppServerAgent, tmp_path: Path
-    ) -> None:
-        respx.post(OPENAI_RESPONSES_URL).mock(
-            return_value=httpx.Response(200, json={"output": []})
-        )
+    async def test_empty_output_body(self, agent: CodexAppServerAgent, tmp_path: Path) -> None:
+        respx.post(OPENAI_RESPONSES_URL).mock(return_value=httpx.Response(200, json={"output": []}))
 
         result = await agent.run("prompt", tmp_path)
 

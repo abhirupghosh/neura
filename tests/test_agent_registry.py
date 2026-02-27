@@ -85,12 +85,8 @@ class TestAgentRegistry:
 
     def test_load_from_directory(self, registry: AgentRegistry, tmp_path: Path) -> None:
         """load_from_directory loads all YAML files from a directory."""
-        (tmp_path / "agent1.yaml").write_text(
-            yaml.dump({"name": "agent-1", "backend": "cli"})
-        )
-        (tmp_path / "agent2.yml").write_text(
-            yaml.dump({"name": "agent-2", "backend": "openai"})
-        )
+        (tmp_path / "agent1.yaml").write_text(yaml.dump({"name": "agent-1", "backend": "cli"}))
+        (tmp_path / "agent2.yml").write_text(yaml.dump({"name": "agent-2", "backend": "openai"}))
         # Non-YAML files should be ignored
         (tmp_path / "readme.txt").write_text("not an agent")
 

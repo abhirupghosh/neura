@@ -1,0 +1,16 @@
+name: github
+description: "GitHub API integration via MCP"
+transport: stdio
+command: "npx"
+args:
+  - "-y"
+  - "@modelcontextprotocol/server-github"
+env:
+  GITHUB_TOKEN: "${GITHUB_TOKEN}"
+categories:
+  - git
+  - code-analysis
+always_loaded_tools:
+  - search_repositories
+  - get_file_contents
+  - create_pull_request

@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import structlog
 
 from neura.agents.lifecycle import AgentLifecycleManager
 from neura.agents.registry import AgentRegistry
 from neura.config import Settings
+from neura.flows.coding_task import CodingTaskFlow
+from neura.flows.merge_cleanup import MergeCleanupFlow
+from neura.flows.review_response import ReviewResponseFlow
 from neura.flows.slack_mention import SlackMentionFlow
+from neura.github.pr_tracker import PRTracker
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
 from neura.slack.client import SlackClient
@@ -31,6 +36,30 @@ class AppContext:
     event_router: EventRouter
     slack_client: SlackClient | None
 
+    # Database — populated when MYSQL_HOST is configured (NEURA-273)
+    db_pool: Any | None = None
+    session_repo: Any | None = None
+    action_repo: Any | None = None
+    task_repo: Any | None = None
+    repo_config_repo: Any | None = None
+
+    # MCP — populated when MCP servers are configured (NEURA-276)
+    mcp_manager: Any | None = None
+
+    # PR Workflow (NEURA-287-291)
+    pr_tracker: PRTracker | None = None
+    github_client: Any | None = None
+
+    # Tool Orchestration (NEURA-292-295)
+    tool_orchestrator: Any | None = None
+    tool_executor: Any | None = None
+
+    # Skills (NEURA-296-300)
+    skill_registry: Any | None = None
+
+    # Memory (NEURA-301-303)
+    memory_store: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
@@ -40,6 +69,7 @@ def create_app_context(settings: Settings) -> AppContext:
     3. Create SlackClient (if configured)
     4. Register flows
     5. Create EventRouter
+    6. Optionally create DB pool and repositories
     """
     # 1. Agent registry
     AgentRegistry.reset()
@@ -47,9 +77,15 @@ def create_app_context(settings: Settings) -> AppContext:
     agents_dir = _AGENTS_DIR
     if agents_dir.is_dir():
         registry.load_from_directory(agents_dir)
-        logger.info("bootstrap.agents_loaded", count=len(registry.list_agents()))
+        logger.info(
+            "bootstrap.agents_loaded",
+            count=len(registry.list_agents()),
+        )
     else:
-        logger.warning("bootstrap.agents_dir_missing", path=str(agents_dir))
+        logger.warning(
+            "bootstrap.agents_dir_missing",
+            path=str(agents_dir),
+        )
 
     # 2. Lifecycle manager
     lifecycle = AgentLifecycleManager(registry=registry)
@@ -73,12 +109,41 @@ def create_app_context(settings: Settings) -> AppContext:
         except json.JSONDecodeError:
             logger.error("bootstrap.slack_user_map_invalid", raw=settings.SLACK_USER_MAP[:100])
 
-    # 4. Flow registry
+    # 4. GitHub client
+    from neura.github.client import GitHubClient
+
+    github_client = GitHubClient(token=settings.GITHUB_TOKEN)
+
+    # 5. PR tracker
+    pr_tracker = PRTracker(slack_client=slack_client)
+
+    # 6. Flow registry
     flow_registry = FlowRegistry()
     flow_registry.register(SlackMentionFlow())
-    logger.info("bootstrap.flows_registered", count=len(flow_registry.list_flows()))
+    flow_registry.register(
+        CodingTaskFlow(
+            github_client=github_client,
+            slack_client=slack_client,
+        ),
+    )
+    flow_registry.register(
+        ReviewResponseFlow(
+            github_client=github_client,
+            slack_client=slack_client,
+        ),
+    )
+    flow_registry.register(
+        MergeCleanupFlow(
+            github_client=github_client,
+            slack_client=slack_client,
+        ),
+    )
+    logger.info(
+        "bootstrap.flows_registered",
+        count=len(flow_registry.list_flows()),
+    )
 
-    # 5. Event router
+    # 7. Event router
     event_router = EventRouter(registry=flow_registry)
 
     logger.info("bootstrap.complete")
@@ -88,4 +153,6 @@ def create_app_context(settings: Settings) -> AppContext:
         flow_registry=flow_registry,
         event_router=event_router,
         slack_client=slack_client,
+        pr_tracker=pr_tracker,
+        github_client=github_client,
     )

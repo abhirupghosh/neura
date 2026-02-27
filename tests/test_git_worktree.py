@@ -1,13 +1,19 @@
 """Tests for WorktreeManager."""
+
 from __future__ import annotations
+
 import shutil
 import subprocess
 from pathlib import Path
+
 import pytest
-from neura.git.worktree import WorktreeInfo, WorktreeManager
+
+from neura.git.worktree import WorktreeManager
+
 
 def _git(*args: str, cwd: str) -> None:
     subprocess.run(("git", *args), cwd=cwd, capture_output=True, check=True)
+
 
 def _init_repo(path: Path) -> None:
     path.mkdir(exist_ok=True)
@@ -20,6 +26,7 @@ def _init_repo(path: Path) -> None:
     _git("add", ".", cwd=cwd)
     _git("commit", "-m", "init", cwd=cwd)
 
+
 @pytest.fixture
 def bare_clone(tmp_path: Path) -> Path:
     source = tmp_path / "source"
@@ -28,11 +35,13 @@ def bare_clone(tmp_path: Path) -> Path:
     _git("clone", "--bare", str(source), str(bare), cwd=str(tmp_path))
     return bare
 
+
 @pytest.fixture
 def wt_base(tmp_path: Path) -> Path:
     d = tmp_path / "worktrees"
     d.mkdir()
     return d
+
 
 class TestWorktreeManager:
     async def test_create_worktree_new_branch(self, bare_clone, wt_base):
@@ -90,8 +99,84 @@ class TestWorktreeManager:
         assert result[0].branch == "refs/heads/main"
 
     def test_parse_worktree_list_multiple(self):
-        raw = "worktree /tmp/bare.git\nHEAD abc123\nbranch refs/heads/main\n\nworktree /tmp/wt/feat\nHEAD def456\nbranch refs/heads/feat\n"
+        raw = (
+            "worktree /tmp/bare.git\nHEAD abc123\nbranch refs/heads/main\n\n"
+            "worktree /tmp/wt/feat\nHEAD def456\nbranch refs/heads/feat\n"
+        )
         result = WorktreeManager._parse_worktree_list(raw)
         assert len(result) == 2
         assert result[1].path == Path("/tmp/wt/feat")
         assert result[1].commit == "def456"
+
+
+# ---------------------------------------------------------------------------
+# Per-repo worktree API (NEURA-305)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def multi_repo_setup(tmp_path: Path):
+    """Set up a bare clone at the owner__name.git path convention."""
+    source = tmp_path / "source"
+    _init_repo(source)
+    # The bare clone lives under <bare_base_parent>/Org__myrepo.git
+    bare_base_parent = tmp_path / "bare"
+    bare_base_parent.mkdir()
+    bare = bare_base_parent / "Org__myrepo.git"
+    _git("clone", "--bare", str(source), str(bare), cwd=str(tmp_path))
+    wt_base = tmp_path / "worktrees"
+    wt_base.mkdir()
+    return bare_base_parent, wt_base
+
+
+class TestWorktreeManagerPerRepo:
+    """Tests for create_for_repo and list_worktrees_for_repo."""
+
+    async def test_create_for_repo_new_branch(self, multi_repo_setup):
+        bare_base_parent, wt_base = multi_repo_setup
+        # We need bare_path to point to a dummy; create_for_repo constructs
+        # its own path using bare_path.parent
+        bare_path = bare_base_parent / "Org__myrepo.git"
+        mgr = WorktreeManager(bare_path, wt_base)
+        wt_path = await mgr.create_for_repo("Org", "myrepo", "feature-x")
+        assert wt_path.exists()
+        assert (wt_path / "README.md").exists()
+        # Should be under the per-repo directory
+        assert "Org__myrepo" in str(wt_path)
+
+    async def test_create_for_repo_existing_branch(self, multi_repo_setup):
+        bare_base_parent, wt_base = multi_repo_setup
+        bare_path = bare_base_parent / "Org__myrepo.git"
+        mgr = WorktreeManager(bare_path, wt_base)
+        wt_path = await mgr.create_for_repo("Org", "myrepo", "main")
+        assert wt_path.exists()
+        assert (wt_path / "README.md").exists()
+
+    async def test_list_worktrees_for_repo(self, multi_repo_setup):
+        bare_base_parent, wt_base = multi_repo_setup
+        bare_path = bare_base_parent / "Org__myrepo.git"
+        mgr = WorktreeManager(bare_path, wt_base)
+
+        # Create two worktrees
+        await mgr.create_for_repo("Org", "myrepo", "feat-1")
+        await mgr.create_for_repo("Org", "myrepo", "feat-2")
+
+        paths = await mgr.list_worktrees_for_repo("Org", "myrepo")
+        assert len(paths) == 2
+        assert all(p.is_dir() for p in paths)
+
+    async def test_list_worktrees_for_repo_empty(self, multi_repo_setup):
+        _, wt_base = multi_repo_setup
+        bare_path = Path("/dummy")  # Not used for listing
+        mgr = WorktreeManager(bare_path, wt_base)
+        paths = await mgr.list_worktrees_for_repo("NoSuch", "repo")
+        assert paths == []
+
+    async def test_create_for_repo_directory_structure(self, multi_repo_setup):
+        """Verify the directory layout: worktrees/<owner>__<name>/<branch>-<uuid>."""
+        bare_base_parent, wt_base = multi_repo_setup
+        bare_path = bare_base_parent / "Org__myrepo.git"
+        mgr = WorktreeManager(bare_path, wt_base)
+        wt_path = await mgr.create_for_repo("Org", "myrepo", "my-branch")
+        assert wt_path.parent == wt_base / "Org__myrepo"
+        assert wt_path.name.startswith("my-branch-")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
@@ -18,8 +18,8 @@ class TaskItem(BaseModel):
     assigned_to: str = ""
     status: str = "pending"
     result: str | None = None
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 def _task_key(task_id: str) -> str:
@@ -83,7 +83,7 @@ class TaskBoard:
             task.status = status
         if result is not None:
             task.result = result
-        task.updated_at = datetime.now(timezone.utc)
+        task.updated_at = datetime.now(UTC)
         await self._redis.hset(_task_key(task_id), mapping={"data": task.model_dump_json()})
 
     async def get_task(self, task_id: str) -> TaskItem:

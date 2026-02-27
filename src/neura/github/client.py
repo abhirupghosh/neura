@@ -172,3 +172,119 @@ class GitHubClient:
         data = response.json()
         content = data.get("content", "")
         return base64.b64decode(content).decode("utf-8")
+
+    # -----------------------------------------------------------------
+    # Pull-request lifecycle (NEURA-287)
+    # -----------------------------------------------------------------
+
+    async def create_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        title: str,
+        body: str,
+        head: str,
+        base: str,
+    ) -> dict[str, Any]:
+        """Create a new pull request.
+
+        POST /repos/{owner}/{repo}/pulls
+        """
+        url = f"/repos/{owner}/{repo}/pulls"
+        payload = {
+            "title": title,
+            "body": body,
+            "head": head,
+            "base": base,
+        }
+        logger.info(
+            "github.create_pull_request",
+            owner=owner,
+            repo=repo,
+            head=head,
+            base=base,
+        )
+        response = await self._request("POST", url, json=payload)
+        return response.json()
+
+    async def merge_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        merge_method: str = "squash",
+    ) -> dict[str, Any]:
+        """Merge an existing pull request.
+
+        PUT /repos/{owner}/{repo}/pulls/{pr_number}/merge
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/merge"
+        payload = {"merge_method": merge_method}
+        logger.info(
+            "github.merge_pull_request",
+            owner=owner,
+            repo=repo,
+            pr_number=pr_number,
+            merge_method=merge_method,
+        )
+        response = await self._request("PUT", url, json=payload)
+        return response.json()
+
+    async def get_pr_status(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> dict[str, Any]:
+        """Get the current status of a pull request.
+
+        GET /repos/{owner}/{repo}/pulls/{pr_number}
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}"
+        response = await self._request("GET", url)
+        return response.json()
+
+    async def get_pr_reviews(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> list[dict[str, Any]]:
+        """Get all reviews on a pull request.
+
+        GET /repos/{owner}/{repo}/pulls/{pr_number}/reviews
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
+        response = await self._request("GET", url)
+        return response.json()
+
+    async def get_combined_status(
+        self,
+        owner: str,
+        repo: str,
+        ref: str,
+    ) -> dict[str, Any]:
+        """Get the combined commit status for a ref.
+
+        GET /repos/{owner}/{repo}/commits/{ref}/status
+        """
+        url = f"/repos/{owner}/{repo}/commits/{ref}/status"
+        response = await self._request("GET", url)
+        return response.json()
+
+    async def reply_to_review_comment(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        comment_id: int,
+        body: str,
+    ) -> dict[str, Any]:
+        """Reply to a specific review comment on a pull request.
+
+        POST /repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}/replies
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}/replies"
+        payload = {"body": body}
+        response = await self._request("POST", url, json=payload)
+        return response.json()

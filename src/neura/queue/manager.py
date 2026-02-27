@@ -7,13 +7,12 @@ from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import asdict
 
 from arq import ArqRedis, create_pool
 from arq.connections import RedisSettings
 
 from neura.config import get_settings
-from neura.server.adapters.github import NormalizedEvent
+from neura.events.normalized import NormalizedEvent
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +55,14 @@ class QueueManager:
         """
         pool = await self._get_pool()
         job_id = str(uuid.uuid4())
+        repo_full = f"{event.repo_owner}/{event.repo_name}"
         job = await pool.enqueue_job(
             job_name,
-            _event=asdict(event),
+            _event=event.model_dump(mode="json"),
             _job_id=job_id,
             **kwargs,
         )
-        logger.info("Enqueued job %s (%s) for %s", job_id, job_name, event.repo)
+        logger.info("Enqueued job %s (%s) for %s", job_id, job_name, repo_full)
         return job.job_id if job else job_id
 
     # ------------------------------------------------------------------
@@ -70,7 +70,8 @@ class QueueManager:
     # ------------------------------------------------------------------
 
     def _dedup_key(self, event: NormalizedEvent) -> str:
-        return f"dedup:{event.repo}:{event.pr_number}:{event.event_type}:{event.action}"
+        repo_full = f"{event.repo_owner}/{event.repo_name}"
+        return f"dedup:{repo_full}:{event.pr_number}:{event.event_type}:{event.action}"
 
     async def is_duplicate(self, event: NormalizedEvent) -> bool:
         """Return True if an identical event was recently enqueued."""

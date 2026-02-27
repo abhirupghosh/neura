@@ -121,7 +121,9 @@ class TestGitHubWebhookEndpoint:
             headers={
                 "content-type": "application/json",
                 "x-github-event": "push",
-                "x-hub-signature-256": "sha256=0000000000000000000000000000000000000000000000000000000000000000",
+                "x-hub-signature-256": (
+                    "sha256=0000000000000000000000000000000000000000000000000000000000000000"
+                ),
             },
         )
         assert resp.status_code == 401

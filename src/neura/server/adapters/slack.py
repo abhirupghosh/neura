@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from neura.flows.base import NormalizedEvent
+from neura.events.normalized import NormalizedEvent
 
 
 def parse_slack_event(event: dict[str, Any]) -> NormalizedEvent:

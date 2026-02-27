@@ -6,7 +6,9 @@ import logging
 
 from fastapi import APIRouter, Header, Request
 
-from neura.server.adapters.github import NormalizedEvent, parse_github_event
+from neura.events.normalized import NormalizedEvent
+from neura.server.adapters.github import parse_github_event
+from neura.server.adapters.linear import parse_linear_webhook
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +36,36 @@ async def github_webhook(
     event: NormalizedEvent = parse_github_event(headers, payload)
 
     logger.info(
-        "Received GitHub event: type=%s action=%s repo=%s pr=%s sender=%s",
+        "Received GitHub event: type=%s action=%s repo=%s/%s pr=%s sender=%s",
         event.event_type,
         event.action,
-        event.repo,
+        event.repo_owner,
+        event.repo_name,
         event.pr_number,
         event.sender,
+    )
+
+    # TODO: enqueue event for async processing via arq job queue
+    return {"status": "accepted", "event_type": event.event_type, "action": event.action}
+
+
+@router.post("/linear")
+async def linear_webhook(request: Request) -> dict:
+    """Receive a Linear webhook delivery.
+
+    Returns 200 immediately. Downstream processing (via job queue) is
+    handled asynchronously in a later phase.
+    """
+    payload: dict = await request.json()
+
+    event = parse_linear_webhook(payload)
+
+    logger.info(
+        "Received Linear event: type=%s action=%s team=%s title=%s",
+        event.event_type,
+        event.action,
+        event.payload.get("team_key", ""),
+        event.payload.get("title", ""),
     )
 
     # TODO: enqueue event for async processing via arq job queue

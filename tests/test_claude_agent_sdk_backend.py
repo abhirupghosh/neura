@@ -124,16 +124,24 @@ class TestBackendProperties:
 
 
 class TestBuildOptions:
-    def test_includes_openrouter_env(self, backend: ClaudeAgentSDKBackend, tmp_path: Path) -> None:
+    @pytest.mark.asyncio
+    async def test_includes_openrouter_env(
+        self, backend: ClaudeAgentSDKBackend, tmp_path: Path
+    ) -> None:
         mock_options_cls = MagicMock()
-        with patch.dict(
-            "sys.modules", {"claude_agent_sdk": MagicMock(ClaudeAgentOptions=mock_options_cls)}
+        mock_proxy = MagicMock()
+        mock_proxy.base_url = "http://127.0.0.1:9999/api"
+        with (
+            patch.dict(
+                "sys.modules", {"claude_agent_sdk": MagicMock(ClaudeAgentOptions=mock_options_cls)}
+            ),
+            patch.object(ClaudeAgentSDKBackend, "_ensure_proxy", return_value=mock_proxy),
         ):
-            backend._build_options(tmp_path, model="test-model")
+            await backend._build_options(tmp_path, model="test-model")
 
         mock_options_cls.assert_called_once()
         call_kwargs = mock_options_cls.call_args[1]
-        assert call_kwargs["env"]["ANTHROPIC_BASE_URL"] == "https://openrouter.ai/api"
+        assert call_kwargs["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9999/api"
         assert call_kwargs["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-or-test-key"
         assert call_kwargs["env"]["ANTHROPIC_API_KEY"] == ""
         assert call_kwargs["model"] == "test-model"

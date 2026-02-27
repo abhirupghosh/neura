@@ -29,9 +29,35 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
 
+    # MySQL
+    MYSQL_HOST: str = "localhost"
+    MYSQL_PORT: int = 3306
+    MYSQL_USER: str = "neura"
+    MYSQL_PASSWORD: str = ""
+    MYSQL_DATABASE: str = "neura"
+
     # OpenRouter
     OPENROUTER_API_KEY: str = ""
     DEFAULT_AGENT_MODEL: str = "minimax/minimax-m2.5"
+
+    # Linear
+    LINEAR_API_KEY: str = ""
+    LINEAR_TEAM_ID: str = ""
+    LINEAR_WEBHOOK_SECRET: str = ""
+
+    # Sentry
+    SENTRY_DSN: str = ""
+    SENTRY_ORG: str = ""
+    SENTRY_AUTH_TOKEN: str = ""
+
+    # Greptile
+    GREPTILE_API_KEY: str = ""
+
+    # Figma
+    FIGMA_ACCESS_TOKEN: str = ""
+
+    # Codex
+    CODEX_API_KEY: str = ""
 
     # Repository
     REPO_OWNER: str = "abhirupghosh"
@@ -46,6 +72,9 @@ class Settings(BaseSettings):
     # Server
     PORT: int = 7891
     ALLOWED_IPS: str = ""  # Comma-separated CIDRs; empty = allow all (rely on HMAC)
+
+    # API Authentication
+    API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
 
     # Logging
     LOG_LEVEL: str = "INFO"

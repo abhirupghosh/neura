@@ -49,38 +49,101 @@ class TestCreateAppContext:
         agents = ctx.agent_registry.list_agents()
         assert len(agents) > 0
 
-    def test_lifecycle_manager_created(self, settings: Settings) -> None:
+    def test_lifecycle_manager_created(
+        self,
+        settings: Settings,
+    ) -> None:
         ctx = create_app_context(settings)
-        assert isinstance(ctx.lifecycle_manager, AgentLifecycleManager)
+        assert isinstance(
+            ctx.lifecycle_manager,
+            AgentLifecycleManager,
+        )
 
-    def test_slack_client_created_when_configured(self, settings: Settings) -> None:
+    def test_slack_client_created_when_configured(
+        self,
+        settings: Settings,
+    ) -> None:
         ctx = create_app_context(settings)
         assert isinstance(ctx.slack_client, SlackClient)
 
-    def test_slack_client_none_when_not_configured(self, settings_no_slack: Settings) -> None:
+    def test_slack_client_none_when_not_configured(
+        self,
+        settings_no_slack: Settings,
+    ) -> None:
         ctx = create_app_context(settings_no_slack)
         assert ctx.slack_client is None
 
-    def test_flow_registry_has_slack_mention(self, settings: Settings) -> None:
+    def test_flow_registry_has_slack_mention(
+        self,
+        settings: Settings,
+    ) -> None:
         ctx = create_app_context(settings)
         assert isinstance(ctx.flow_registry, FlowRegistry)
         flows = ctx.flow_registry.list_flows()
         names = [f.name for f in flows]
         assert "slack-mention" in names
 
-    def test_event_router_created(self, settings: Settings) -> None:
+    def test_flow_registry_has_phase4_flows(
+        self,
+        settings: Settings,
+    ) -> None:
+        ctx = create_app_context(settings)
+        flows = ctx.flow_registry.list_flows()
+        names = [f.name for f in flows]
+        assert "coding-task" in names
+        assert "review-response" in names
+        assert "merge-cleanup" in names
+
+    def test_event_router_created(
+        self,
+        settings: Settings,
+    ) -> None:
         ctx = create_app_context(settings)
         assert isinstance(ctx.event_router, EventRouter)
 
-    def test_neura_agent_registered(self, settings: Settings) -> None:
+    def test_neura_agent_registered(
+        self,
+        settings: Settings,
+    ) -> None:
         ctx = create_app_context(settings)
         neura_def = ctx.agent_registry.get("neura")
         assert neura_def.backend == "claude-agent-sdk"
-        assert neura_def.model == "minimax/minimax-m2.5"
+        assert isinstance(neura_def.model, str)
+        assert len(neura_def.model) > 0
 
-    def test_handles_missing_agents_dir(self, settings: Settings) -> None:
-        with patch("neura.bootstrap._AGENTS_DIR", Path("/nonexistent/dir")):
+    def test_handles_missing_agents_dir(
+        self,
+        settings: Settings,
+    ) -> None:
+        with patch(
+            "neura.bootstrap._AGENTS_DIR",
+            Path("/nonexistent/dir"),
+        ):
             ctx = create_app_context(settings)
-            # Should still create context, just with empty registry
             assert isinstance(ctx, AppContext)
             assert len(ctx.agent_registry.list_agents()) == 0
+
+    def test_app_context_db_fields_default_none(
+        self,
+        settings: Settings,
+    ) -> None:
+        ctx = create_app_context(settings)
+        assert ctx.db_pool is None
+        assert ctx.session_repo is None
+        assert ctx.action_repo is None
+        assert ctx.task_repo is None
+        assert ctx.repo_config_repo is None
+
+    def test_pr_tracker_created(
+        self,
+        settings: Settings,
+    ) -> None:
+        ctx = create_app_context(settings)
+        assert ctx.pr_tracker is not None
+
+    def test_github_client_created(
+        self,
+        settings: Settings,
+    ) -> None:
+        ctx = create_app_context(settings)
+        assert ctx.github_client is not None

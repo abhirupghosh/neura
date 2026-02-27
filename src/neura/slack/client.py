@@ -16,6 +16,19 @@ class SlackClient:
     def __init__(self, token: str) -> None:
         self._client = AsyncWebClient(token=token)
 
+    @staticmethod
+    def _mrkdwn_blocks(text: str) -> list[dict[str, Any]]:
+        """Build Slack Block Kit section blocks from mrkdwn text.
+
+        Slack limits section blocks to 3000 chars, so we split if needed.
+        """
+        max_block = 3000
+        blocks: list[dict[str, Any]] = []
+        while text:
+            chunk, text = text[:max_block], text[max_block:]
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": chunk}})
+        return blocks
+
     async def post_message(
         self,
         channel: str,
@@ -26,6 +39,7 @@ class SlackClient:
         response = await self._client.chat_postMessage(
             channel=channel,
             text=text,
+            blocks=self._mrkdwn_blocks(text),
             thread_ts=thread_ts,
         )
         logger.info(
@@ -47,6 +61,7 @@ class SlackClient:
             channel=channel,
             ts=ts,
             text=text,
+            blocks=self._mrkdwn_blocks(text),
         )
         logger.info("slack.message_updated", channel=channel, ts=ts)
         return response.data  # type: ignore[return-value]

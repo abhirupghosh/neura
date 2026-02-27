@@ -13,11 +13,16 @@ import structlog
 
 from neura.agents.base import AgentResult
 from neura.agents.lifecycle import AgentLifecycleManager
-from neura.flows.base import FlowDefinition, FlowResult, NormalizedEvent
+from neura.events.normalized import NormalizedEvent
+from neura.flows.base import FlowDefinition, FlowResult
 from neura.git.repo import RepoManager
 from neura.git.worktree import WorktreeManager
 from neura.github.client import GitHubClient
-from neura.github.comments import format_error_response, format_review_response, truncate_to_github_limit
+from neura.github.comments import (
+    format_error_response,
+    format_review_response,
+    truncate_to_github_limit,
+)
 from neura.queue.manager import QueueManager
 
 logger = structlog.get_logger(__name__)
@@ -111,7 +116,9 @@ class PRCommentReviewerFlow(FlowDefinition):
 
         if not github:
             return FlowResult(
-                success=False, output="", duration_seconds=time.monotonic() - start,
+                success=False,
+                output="",
+                duration_seconds=time.monotonic() - start,
                 error="GitHubClient not available",
             )
 
@@ -122,7 +129,9 @@ class PRCommentReviewerFlow(FlowDefinition):
             if not lock_acquired:
                 logger.info("pr_comment_review.lock_busy", pr_key=pr_key)
                 return FlowResult(
-                    success=False, output="", duration_seconds=time.monotonic() - start,
+                    success=False,
+                    output="",
+                    duration_seconds=time.monotonic() - start,
                     error=f"PR {pr_key} is already being processed",
                 )
 
@@ -159,7 +168,9 @@ class PRCommentReviewerFlow(FlowDefinition):
                 working_dir = worktree_path or context.get("working_dir")
                 if working_dir:
                     _, agent_result = await lifecycle.spawn(
-                        self._agent_name, prompt, working_dir,
+                        self._agent_name,
+                        prompt,
+                        working_dir,
                     )
                     logger.info(
                         "pr_comment_review.agent_done",
@@ -231,7 +242,9 @@ class PRCommentReviewerFlow(FlowDefinition):
 
     @staticmethod
     def _extract_pr_number(event: NormalizedEvent) -> int | None:
-        """Extract PR number from the event payload."""
+        """Extract PR number from the event, checking the top-level field first."""
+        if event.pr_number is not None:
+            return event.pr_number
         payload = event.payload
         if event.event_type == "pull_request_review_comment":
             return payload.get("pull_request", {}).get("number")
@@ -251,7 +264,6 @@ class PRCommentReviewerFlow(FlowDefinition):
         if event.event_type == "pull_request_review_comment":
             return payload.get("pull_request", {}).get("head", {}).get("ref", "main")
         if event.event_type == "issue_comment":
-            pr_data = payload.get("issue", {}).get("pull_request", {})
             # issue_comment payloads don't include full PR head info,
             # fall back to a generated branch name
             return f"pr-{payload.get('issue', {}).get('number', 0)}"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
@@ -20,13 +20,13 @@ class FlowRunContext(BaseModel):
     agents_involved: list[str] = Field(default_factory=list)
     current_phase: str = "init"
     artifacts: dict[str, str] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     def add_artifact(self, key: str, value: str) -> None:
         """Store an artifact in the flow context."""
         self.artifacts[key] = value
-        self.updated_at = datetime.now(timezone.utc)
+        self.updated_at = datetime.now(UTC)
 
     def get_artifact(self, key: str) -> str | None:
         """Retrieve an artifact by key, or None if missing."""
@@ -35,7 +35,7 @@ class FlowRunContext(BaseModel):
     def set_phase(self, phase: str) -> None:
         """Update the current phase of the flow."""
         self.current_phase = phase
-        self.updated_at = datetime.now(timezone.utc)
+        self.updated_at = datetime.now(UTC)
 
 
 def _flow_run_key(flow_run_id: str) -> str:

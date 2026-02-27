@@ -8,7 +8,8 @@ from typing import Any
 
 import structlog
 
-from neura.flows.base import FlowDefinition, FlowResult, NormalizedEvent
+from neura.events.normalized import NormalizedEvent
+from neura.flows.base import FlowDefinition, FlowResult
 
 logger = structlog.get_logger(__name__)
 

@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import asyncio
 
+import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from slack_bolt.adapter.fastapi.async_handler import AsyncSlackRequestHandler
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
-
-import structlog
 
 from neura.flows.base import NormalizedEvent
 from neura.server.adapters.slack import parse_slack_event

@@ -8,6 +8,10 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from neura.agents.providers.base import CodingTask
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +32,10 @@ class WorktreeManager:
         self._bare_path = bare_path
         self._worktrees_path = worktrees_path
 
+    # ------------------------------------------------------------------
+    # Original (single-repo) API
+    # ------------------------------------------------------------------
+
     async def create_worktree(self, branch_name: str) -> Path:
         """Create a new worktree checked out at *branch_name*."""
         wt_name = f"{branch_name}-{uuid.uuid4().hex[:8]}"
@@ -35,14 +43,34 @@ class WorktreeManager:
         self._worktrees_path.mkdir(parents=True, exist_ok=True)
         if await self._branch_exists(branch_name):
             await self._run_git(
-                "-C", str(self._bare_path), "worktree", "add", str(wt_path), branch_name,
+                "-C",
+                str(self._bare_path),
+                "worktree",
+                "add",
+                str(wt_path),
+                branch_name,
             )
         else:
             await self._run_git(
-                "-C", str(self._bare_path), "worktree", "add", "-b", branch_name, str(wt_path),
+                "-C",
+                str(self._bare_path),
+                "worktree",
+                "add",
+                "-b",
+                branch_name,
+                str(wt_path),
             )
         logger.info("Created worktree at %s for branch %s", wt_path, branch_name)
         return wt_path
+
+    async def create_for_task(self, task: CodingTask) -> Path:
+        """Create a worktree for a coding task.
+
+        Creates branch: feat/{issue_id}-{slug}
+        """
+        slug = task.title.lower().replace(" ", "-")[:30]
+        branch_name = task.branch_name or f"feat/{task.issue_id or task.task_id}-{slug}"
+        return await self.create_worktree(branch_name)
 
     async def remove_worktree(self, wt_path: Path) -> None:
         """Remove a worktree by its path."""
@@ -56,9 +84,7 @@ class WorktreeManager:
 
     async def list_worktrees(self) -> list[WorktreeInfo]:
         """List all worktrees associated with the bare clone."""
-        stdout = await self._run_git(
-            "-C", str(self._bare_path), "worktree", "list", "--porcelain"
-        )
+        stdout = await self._run_git("-C", str(self._bare_path), "worktree", "list", "--porcelain")
         return self._parse_worktree_list(stdout)
 
     async def cleanup_stale(self) -> int:
@@ -71,13 +97,87 @@ class WorktreeManager:
             logger.info("Pruned %d stale worktree(s)", pruned)
         return pruned
 
-    async def _branch_exists(self, branch_name: str) -> bool:
-        try:
+    # ------------------------------------------------------------------
+    # Multi-repo worktree API (NEURA-305)
+    # ------------------------------------------------------------------
+
+    async def create_for_repo(self, owner: str, name: str, branch: str) -> Path:
+        """Create a worktree for a specific ``owner/name`` repository.
+
+        Worktrees are placed under ``<worktrees_path>/<owner>__<name>/<branch>-<uuid>``.
+        The bare clone is resolved using the ``{owner}__{name}.git`` convention
+        established by :class:`RepoManager`.
+
+        Args:
+            owner: Repository owner (e.g. ``abhirupghosh``).
+            name: Repository name (e.g. ``platform``).
+            branch: Branch to check out (created if it does not exist).
+
+        Returns:
+            Path to the new worktree directory.
+        """
+        bare_path = self._bare_path.parent / f"{owner}__{name}.git"
+        repo_wt_dir = self._worktrees_path / f"{owner}__{name}"
+        repo_wt_dir.mkdir(parents=True, exist_ok=True)
+
+        wt_name = f"{branch}-{uuid.uuid4().hex[:8]}"
+        wt_path = repo_wt_dir / wt_name
+
+        if await self._branch_exists_in(bare_path, branch):
             await self._run_git(
-                "-C", str(self._bare_path),
-                "rev-parse", "--verify", f"refs/heads/{branch_name}",
+                "-C",
+                str(bare_path),
+                "worktree",
+                "add",
+                str(wt_path),
+                branch,
             )
-            return True
+        else:
+            await self._run_git(
+                "-C",
+                str(bare_path),
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(wt_path),
+            )
+        logger.info("Created worktree for %s/%s at %s (branch=%s)", owner, name, wt_path, branch)
+        return wt_path
+
+    async def list_worktrees_for_repo(self, owner: str, name: str) -> list[Path]:
+        """List worktree directories for a specific ``owner/name`` repository.
+
+        Returns:
+            A list of paths to existing worktree directories.
+        """
+        repo_wt_dir = self._worktrees_path / f"{owner}__{name}"
+        if not repo_wt_dir.exists():
+            return []
+        return sorted(p for p in repo_wt_dir.iterdir() if p.is_dir())
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    async def _branch_exists(self, branch_name: str) -> bool:
+        return await self._branch_exists_in(self._bare_path, branch_name)
+
+    @staticmethod
+    async def _branch_exists_in(bare_path: Path, branch_name: str) -> bool:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "git",
+                "-C",
+                str(bare_path),
+                "rev-parse",
+                "--verify",
+                f"refs/heads/{branch_name}",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await proc.communicate()
+            return proc.returncode == 0
         except RuntimeError:
             return False
 
@@ -103,8 +203,10 @@ class WorktreeManager:
     @staticmethod
     async def _run_git(*args: str) -> str:
         proc = await asyncio.create_subprocess_exec(
-            "git", *args,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            "git",
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode != 0:

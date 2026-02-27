@@ -62,7 +62,7 @@ class ClaudeCLIAgent(AgentBackend):
                     self._process.communicate(input=prompt.encode()),
                     timeout=self._timeout,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self._process.kill()
                 await self._process.wait()
                 elapsed = time.monotonic() - start

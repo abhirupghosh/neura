@@ -1,0 +1,14 @@
+name: greptile
+description: "Greptile code analysis and search"
+transport: http
+url: "https://api.greptile.com/mcp"
+headers:
+  Authorization: "Bearer ${GREPTILE_API_KEY}"
+env:
+  GREPTILE_API_KEY: "${GREPTILE_API_KEY}"
+categories:
+  - code-analysis
+  - search
+always_loaded_tools:
+  - search_custom_context
+  - list_pull_requests

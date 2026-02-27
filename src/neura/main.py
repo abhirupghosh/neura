@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import dotenv
 import structlog
 from fastapi import FastAPI
 
+from neura.server.api import api_router
 from neura.server.app import router as webhook_router
 from neura.server.middleware import HMACMiddleware, IPAllowlistMiddleware, RateLimitMiddleware
+
+# Load .env into os.environ so that MCP config resolvers (which use
+# os.environ.get) can access API keys like LINEAR_API_KEY, GREPTILE_API_KEY, etc.
+# Must happen after stdlib/third-party imports but before app creation.
+dotenv.load_dotenv()
 
 logger = structlog.get_logger(__name__)
 
@@ -24,19 +31,28 @@ def create_app() -> FastAPI:
     """
     from neura.bootstrap import create_app_context
     from neura.config import get_settings
+    from neura.logging_config import setup_logging
 
     settings = get_settings()
+    setup_logging(settings.LOG_LEVEL)
+
     application = FastAPI(title="Neura", version="0.1.0")
 
     # Middleware stack (last registered = outermost = runs first)
-    application.add_middleware(HMACMiddleware, secret=settings.GITHUB_WEBHOOK_SECRET)
+    application.add_middleware(
+        HMACMiddleware,
+        secret=settings.GITHUB_WEBHOOK_SECRET,
+        linear_secret=settings.LINEAR_WEBHOOK_SECRET or None,
+    )
     application.add_middleware(RateLimitMiddleware, max_requests=60, window_seconds=60)
     application.add_middleware(IPAllowlistMiddleware, allowed_ips=settings.ALLOWED_IPS)
 
     application.include_router(webhook_router)
+    application.include_router(api_router)
 
     # Bootstrap all services
     ctx = create_app_context(settings)
+    application.state.ctx = ctx
 
     # Conditionally enable Slack when configured
     if settings.SLACK_BOT_TOKEN and settings.SLACK_SIGNING_SECRET:
@@ -90,6 +106,17 @@ def create_app() -> FastAPI:
             logger.info("slack.enabled", mode="http")
     else:
         logger.info("slack.disabled", reason="SLACK_BOT_TOKEN or SLACK_SIGNING_SECRET not set")
+
+    @application.on_event("shutdown")
+    async def _shutdown_openrouter_proxy() -> None:
+        from neura.agents.claude_agent_sdk_backend import ClaudeAgentSDKBackend
+
+        await ClaudeAgentSDKBackend.shutdown_proxy()
+
+    @application.on_event("shutdown")
+    async def _shutdown_github_client() -> None:
+        if ctx.github_client:
+            await ctx.github_client.close()
 
     @application.get("/health")
     async def health() -> dict:

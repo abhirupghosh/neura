@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "skills": [
+    {
+      "name": "coding-task",
+      "path": "coding-task/SKILL.md",
+      "description": "Implement coding tasks from issues -- build features, fix bugs, create modules"
+    },
+    {
+      "name": "pr-review-response",
+      "path": "pr-review-response/SKILL.md",
+      "description": "Respond to pull request review comments by addressing feedback and making changes"
+    },
+    {
+      "name": "slack-triage",
+      "path": "slack-triage/SKILL.md",
+      "description": "Triage and respond to Slack messages by routing to appropriate actions"
+    },
+    {
+      "name": "codebase-research",
+      "path": "codebase-research/SKILL.md",
+      "description": "Research and analyze codebases to answer questions and map architecture"
+    }
+  ]
+}

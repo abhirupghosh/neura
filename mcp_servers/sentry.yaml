@@ -1,0 +1,14 @@
+name: sentry
+description: "Sentry error monitoring integration"
+transport: http
+url: "https://mcp.sentry.dev/mcp"
+headers:
+  Authorization: "Bearer ${SENTRY_AUTH_TOKEN}"
+env:
+  SENTRY_AUTH_TOKEN: "${SENTRY_AUTH_TOKEN}"
+  SENTRY_ORG: "${SENTRY_ORG}"
+categories:
+  - monitoring
+always_loaded_tools:
+  - search_issues
+  - get_issue_details
