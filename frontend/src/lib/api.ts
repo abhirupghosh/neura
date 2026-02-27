@@ -160,6 +160,7 @@ interface ChatSessionItem {
   title: string;
   created_at: string;
   message_count: number;
+  source?: string;
 }
 
 export async function listChatSessions(): Promise<ChatSessionItem[]> {
@@ -172,6 +173,7 @@ interface ChatMessageItem {
   role: string;
   content: string;
   timestamp: string;
+  source?: string;
 }
 
 export async function getChatSessionMessages(

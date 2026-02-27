@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 
 from neura.server.api import (
     _actions,
+    _chat_messages,
+    _chat_sessions,
     _mcp_servers,
     _memory,
     _repo_configs,
@@ -18,6 +20,7 @@ from neura.server.api import (
     api_router,
 )
 from neura.server.api_auth import get_rate_limiter
+from neura.slack.thread_store import _slack_threads, record_interaction
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +32,9 @@ def _clear_stores() -> None:
     _memory.clear()
     _repo_configs.clear()
     _mcp_servers.clear()
+    _chat_sessions.clear()
+    _chat_messages.clear()
+    _slack_threads.clear()
     get_rate_limiter().reset()
 
 
@@ -342,3 +348,99 @@ class TestRateLimiting:
             assert resp.status_code == 429
         finally:
             limiter.max_requests = original_max
+
+
+# ---------------------------------------------------------------------------
+# Slack threads in chat endpoints
+# ---------------------------------------------------------------------------
+
+
+class TestSlackThreadsInChat:
+    def test_slack_thread_appears_in_chat_sessions(self, client: TestClient) -> None:
+        """Slack threads show up in GET /api/chat/sessions with source='slack'."""
+        record_interaction(
+            thread_ts="1700000000.000001",
+            channel_id="C123",
+            channel_name="general",
+            slack_user_id="U999",
+            user_text="Hello Neura, help me with a bug",
+            neura_response="Sure, I can help!",
+        )
+
+        resp = client.get("/api/chat/sessions", headers=AUTH_HEADER)
+        assert resp.status_code == 200
+        sessions = resp.json()
+        assert len(sessions) == 1
+
+        slack_session = sessions[0]
+        assert slack_session["source"] == "slack"
+        assert slack_session["session_id"] == "slack:1700000000.000001"
+        assert slack_session["title"].startswith("#general:")
+        assert slack_session["message_count"] == 2
+
+    def test_slack_thread_messages_returned(self, client: TestClient) -> None:
+        """GET /api/chat/slack:{thread_ts}/messages returns Slack messages."""
+        record_interaction(
+            thread_ts="1700000000.000002",
+            channel_id="C123",
+            channel_name="dev",
+            slack_user_id="U888",
+            user_text="Deploy the app",
+            neura_response="Deploying now.",
+        )
+
+        resp = client.get("/api/chat/slack:1700000000.000002/messages", headers=AUTH_HEADER)
+        assert resp.status_code == 200
+        messages = resp.json()
+        assert len(messages) == 2
+        assert messages[0]["role"] == "user"
+        assert messages[0]["source"] == "slack"
+        assert messages[1]["role"] == "assistant"
+        assert messages[1]["source"] == "slack"
+        assert messages[1]["content"] == "Deploying now."
+
+    def test_chat_sessions_default_source_is_chat(self, client: TestClient) -> None:
+        """Existing chat sessions return source='chat'."""
+        from neura.server.api import ChatSessionResponse, _chat_sessions
+
+        _chat_sessions["test-123"] = ChatSessionResponse(
+            session_id="test-123",
+            title="Test chat",
+            message_count=1,
+        )
+
+        resp = client.get("/api/chat/sessions", headers=AUTH_HEADER)
+        sessions = resp.json()
+        assert len(sessions) == 1
+        assert sessions[0]["source"] == "chat"
+        assert sessions[0]["session_id"] == "test-123"
+
+    def test_mixed_chat_and_slack_sessions(self, client: TestClient) -> None:
+        """Chat and Slack sessions are merged and sorted by created_at."""
+        from neura.server.api import ChatSessionResponse, _chat_sessions
+
+        _chat_sessions["chat-1"] = ChatSessionResponse(
+            session_id="chat-1",
+            title="Chat session",
+            message_count=1,
+        )
+        record_interaction(
+            thread_ts="1700000000.000003",
+            channel_id="C123",
+            channel_name="general",
+            slack_user_id="U777",
+            user_text="Question for Neura",
+            neura_response="Answer",
+        )
+
+        resp = client.get("/api/chat/sessions", headers=AUTH_HEADER)
+        sessions = resp.json()
+        assert len(sessions) == 2
+        sources = {s["source"] for s in sessions}
+        assert sources == {"chat", "slack"}
+
+    def test_slack_messages_unknown_thread_returns_empty(self, client: TestClient) -> None:
+        """GET /api/chat/slack:unknown/messages returns empty list."""
+        resp = client.get("/api/chat/slack:unknown/messages", headers=AUTH_HEADER)
+        assert resp.status_code == 200
+        assert resp.json() == []

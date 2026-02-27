@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
-import { MessageSquare, Plus, Send } from "lucide-react";
+import { Hash, MessageSquare, Plus, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -16,6 +16,7 @@ interface ChatSession {
   title: string;
   created_at: string;
   message_count: number;
+  source?: string;
 }
 
 export default function ChatPage() {
@@ -32,6 +33,7 @@ export default function ChatPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [activeSource, setActiveSource] = useState<string | undefined>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const esRef = useRef<EventSource | null>(null);
 
@@ -211,6 +213,8 @@ export default function ChatPage() {
     esRef.current?.close();
     esRef.current = null;
     setSessionId(id);
+    const found = sessions.find((s) => s.session_id === id);
+    setActiveSource(found?.source);
     try {
       const msgs = await getChatSessionMessages(id);
       setMessages(
@@ -232,6 +236,7 @@ export default function ChatPage() {
     esRef.current = null;
     setMessages([]);
     setSessionId(null);
+    setActiveSource(undefined);
     setIsSending(false);
   }
 
@@ -270,7 +275,12 @@ export default function ChatPage() {
                   }`}
                   onClick={() => loadSession(s.session_id)}
                 >
-                  <p className="truncate font-medium">{s.title}</p>
+                  <p className="truncate font-medium flex items-center gap-1">
+                    {s.source === "slack" && (
+                      <Hash className="h-3 w-3 shrink-0 text-purple-500" />
+                    )}
+                    {s.title}
+                  </p>
                   <p className="truncate text-[10px]">
                     {new Date(s.created_at).toLocaleDateString()}
                   </p>
@@ -313,28 +323,36 @@ export default function ChatPage() {
 
         {/* Input */}
         <div className="border-t pt-3">
-          <div className="flex gap-2">
-            <Textarea
-              className="min-h-[44px] max-h-32 resize-none"
-              placeholder="Message Neura..."
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              rows={1}
-              disabled={isSending}
-            />
-            <Button
-              size="icon"
-              className="h-11 w-11 shrink-0"
-              onClick={handleSend}
-              disabled={!input.trim() || isSending}
-            >
-              <Send className="h-4 w-4" />
-            </Button>
-          </div>
-          <p className="mt-1 text-[10px] text-muted-foreground text-center">
-            Neura may make mistakes. Verify important information.
-          </p>
+          {activeSource === "slack" ? (
+            <p className="text-xs text-muted-foreground text-center py-2">
+              This is a Slack conversation. Reply in Slack to continue.
+            </p>
+          ) : (
+            <>
+              <div className="flex gap-2">
+                <Textarea
+                  className="min-h-[44px] max-h-32 resize-none"
+                  placeholder="Message Neura..."
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  rows={1}
+                  disabled={isSending}
+                />
+                <Button
+                  size="icon"
+                  className="h-11 w-11 shrink-0"
+                  onClick={handleSend}
+                  disabled={!input.trim() || isSending}
+                >
+                  <Send className="h-4 w-4" />
+                </Button>
+              </div>
+              <p className="mt-1 text-[10px] text-muted-foreground text-center">
+                Neura may make mistakes. Verify important information.
+              </p>
+            </>
+          )}
         </div>
       </div>
     </div>

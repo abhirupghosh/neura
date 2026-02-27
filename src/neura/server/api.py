@@ -440,6 +440,7 @@ class ChatMessageResponse(BaseModel):
     role: str  # "user" or "assistant"
     content: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    source: str = "chat"
 
 
 class ChatSessionResponse(BaseModel):
@@ -449,6 +450,7 @@ class ChatSessionResponse(BaseModel):
     title: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     message_count: int = 0
+    source: str = "chat"
 
 
 _chat_sessions: dict[str, ChatSessionResponse] = {}
@@ -591,13 +593,52 @@ async def send_chat_message(body: ChatMessageRequest) -> ChatSendResponse:
 
 @api_router.get("/chat/sessions", response_model=list[ChatSessionResponse])
 async def list_chat_sessions() -> list[ChatSessionResponse]:
-    """List all chat sessions."""
-    return list(_chat_sessions.values())
+    """List all chat sessions, including Slack threads."""
+    from neura.slack.thread_store import list_threads
+
+    sessions: list[ChatSessionResponse] = list(_chat_sessions.values())
+
+    for thread in list_threads():
+        created = (
+            datetime.fromisoformat(thread.created_at) if thread.created_at else datetime.now(UTC)
+        )
+        title = f"#{thread.channel_name}: {thread.user_text[:40]}"
+        sessions.append(
+            ChatSessionResponse(
+                session_id=f"slack:{thread.thread_ts}",
+                title=title,
+                created_at=created,
+                message_count=thread.message_count,
+                source="slack",
+            )
+        )
+
+    sessions.sort(key=lambda s: s.created_at, reverse=True)
+    return sessions
 
 
 @api_router.get("/chat/{session_id}/messages", response_model=list[ChatMessageResponse])
 async def get_chat_messages(session_id: str) -> list[ChatMessageResponse]:
-    """Get all messages for a chat session."""
+    """Get all messages for a chat session (including Slack threads)."""
+    if session_id.startswith("slack:"):
+        from neura.slack.thread_store import get_thread
+
+        thread_ts = session_id[6:]
+        thread = get_thread(thread_ts)
+        if thread is None:
+            return []
+        return [
+            ChatMessageResponse(
+                id=msg.message_id,
+                session_id=session_id,
+                role="assistant" if msg.sender == "neura" else "user",
+                content=msg.content,
+                timestamp=datetime.fromisoformat(msg.timestamp),
+                source="slack",
+            )
+            for msg in thread.messages
+        ]
+
     return _chat_messages.get(session_id, [])
 
 
