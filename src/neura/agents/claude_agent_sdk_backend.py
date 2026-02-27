@@ -1,4 +1,8 @@
-"""Claude Agent SDK backend — routes through OpenRouter."""
+"""Claude Agent SDK backend — routes through OpenRouter via local proxy.
+
+The local proxy rewrites Anthropic-format tool results (array content blocks)
+to plain strings that OpenRouter accepts.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +13,9 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from neura.agents.base import AgentBackend, AgentResult, AgentStatus
+from neura.agents.openrouter_proxy import OpenRouterProxy
 from neura.config import get_settings
+from neura.mcp.server_config import load_mcp_configs
 
 if TYPE_CHECKING:
     from neura.slack.renderer import SlackMessageRenderer
@@ -17,6 +23,12 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 300
+
+# Path to MCP server YAML definitions
+_MCP_SERVERS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "mcp_servers"
+
+# Module-level singleton proxy (started lazily, shared across all backend instances)
+_proxy: OpenRouterProxy | None = None
 
 
 def _summarize_input(tool_input: dict[str, Any]) -> str:
@@ -59,11 +71,23 @@ class ClaudeAgentSDKBackend(AgentBackend):
     """
 
     def __init__(
-        self, *, timeout: float = DEFAULT_TIMEOUT_SECONDS, api_key: str | None = None
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        api_key: str | None = None,
     ) -> None:
         self._timeout = timeout
         self._api_key = api_key or get_settings().OPENROUTER_API_KEY
         self._status = AgentStatus.IDLE
+
+    @staticmethod
+    async def _ensure_proxy() -> OpenRouterProxy:
+        """Start the shared OpenRouter proxy if not already running."""
+        global _proxy  # noqa: PLW0603
+        if _proxy is None:
+            _proxy = OpenRouterProxy(upstream="https://openrouter.ai")
+            await _proxy.start()
+        return _proxy
 
     @property
     def name(self) -> str:
@@ -73,13 +97,54 @@ class ClaudeAgentSDKBackend(AgentBackend):
     def status(self) -> AgentStatus:
         return self._status
 
-    def _build_options(self, working_dir: Path, **kwargs: Any) -> Any:
+    @staticmethod
+    def _build_mcp_servers() -> dict[str, Any]:
+        """Load MCP server configs from YAML and convert to SDK format."""
+        configs = load_mcp_configs(_MCP_SERVERS_DIR)
+        servers: dict[str, Any] = {}
+        for cfg in configs:
+            if cfg.transport == "stdio" and cfg.command:
+                servers[cfg.name] = {
+                    "type": "stdio",
+                    "command": cfg.command,
+                    "args": cfg.args,
+                    "env": cfg.resolve_env(),
+                }
+            elif cfg.transport == "http":
+                url = cfg.resolve_url()
+                if not url:
+                    continue
+                headers = cfg.resolve_headers()
+                # Skip servers with empty auth tokens (not yet configured)
+                if any(v.endswith("Bearer ") or v == "Bearer " for v in headers.values()):
+                    logger.debug("claude_agent_sdk.mcp_skipped_empty_auth", name=cfg.name)
+                    continue
+                server_cfg: dict[str, Any] = {
+                    "type": "http",
+                    "url": url,
+                }
+                if headers:
+                    server_cfg["headers"] = headers
+                servers[cfg.name] = server_cfg
+        if servers:
+            logger.info("claude_agent_sdk.mcp_servers_loaded", count=len(servers))
+        return servers
+
+    async def _build_options(self, working_dir: Path, **kwargs: Any) -> Any:
         """Build ClaudeAgentOptions for the SDK query call."""
         from claude_agent_sdk import ClaudeAgentOptions
 
         model = str(kwargs.get("model") or get_settings().DEFAULT_AGENT_MODEL)
         system_prompt = str(kwargs.get("system_prompt") or "")
         max_turns = int(kwargs.get("max_turns", 10))
+
+        def _on_stderr(line: str) -> None:
+            logger.warning("claude_cli.stderr", line=line.rstrip())
+
+        mcp_servers = self._build_mcp_servers()
+
+        # Route through local proxy to rewrite tool results for OpenRouter
+        proxy = await self._ensure_proxy()
 
         return ClaudeAgentOptions(
             model=model,
@@ -88,12 +153,14 @@ class ClaudeAgentSDKBackend(AgentBackend):
             permission_mode="bypassPermissions",
             max_turns=max_turns,
             allowed_tools=kwargs.get("allowed_tools") or [],
+            mcp_servers=mcp_servers,
             env={
-                "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+                "ANTHROPIC_BASE_URL": proxy.base_url,
                 "ANTHROPIC_AUTH_TOKEN": self._api_key,
                 "ANTHROPIC_API_KEY": "",
                 "CLAUDECODE": "",  # Allow launching inside a Claude Code session
             },
+            stderr=_on_stderr,
         )
 
     async def run(self, prompt: str, working_dir: Path, **kwargs: object) -> AgentResult:
@@ -107,7 +174,7 @@ class ClaudeAgentSDKBackend(AgentBackend):
         final = ""
 
         try:
-            options = self._build_options(working_dir, **kwargs)
+            options = await self._build_options(working_dir, **kwargs)
 
             async for message in query(prompt=prompt, options=options):
                 if isinstance(message, ResultMessage):
@@ -156,7 +223,7 @@ class ClaudeAgentSDKBackend(AgentBackend):
         final = ""
 
         try:
-            options = self._build_options(working_dir, **kwargs)
+            options = await self._build_options(working_dir, **kwargs)
             await renderer.start()
 
             async for message in query(prompt=prompt, options=options):
