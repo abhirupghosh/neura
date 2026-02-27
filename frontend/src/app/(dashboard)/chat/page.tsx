@@ -94,6 +94,9 @@ export default function ChatPage() {
             isStreaming: false,
           },
         ]);
+      } else {
+        // Remove the thinking placeholder when no message is returned
+        setMessages((prev) => prev.slice(0, -1));
       }
     } catch (err) {
       setMessages((prev) => {

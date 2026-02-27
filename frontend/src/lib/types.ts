@@ -34,11 +34,9 @@ export interface MemoryEntry {
 }
 
 export interface ChatSession {
-  id: string;
-  participants: string[];
-  last_message: string;
-  last_activity: string;
-  source: string;
+  session_id: string;
+  title: string;
+  created_at: string;
   message_count: number;
 }
 

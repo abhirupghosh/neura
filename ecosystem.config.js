@@ -18,7 +18,7 @@ module.exports = {
         PORT: "7891",
         BACKEND_URL: "http://127.0.0.1:7892",
         NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET,
-        NEXTAUTH_URL: process.env.NEXTAUTH_URL || "https://neura.abhirupghosh.com",
+        NEXTAUTH_URL: process.env.NEXTAUTH_URL,
         API_AUTH_TOKEN: process.env.API_AUTH_TOKEN,
       },
     },
