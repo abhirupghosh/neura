@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -403,6 +403,266 @@ async def write_memory(body: MemoryWriteRequest) -> MemoryEntry:
     _memory[body.namespace][body.key] = entry
     logger.info("api.memory_written", namespace=body.namespace, key=body.key)
     return entry
+
+
+@api_router.delete("/memory", status_code=204)
+async def delete_memory(
+    namespace: str = Query(default="default"),
+    key: str = Query(...),
+) -> None:
+    """Delete a memory entry from the specified namespace."""
+    ns_store = _memory.get(namespace)
+    if ns_store is None or key not in ns_store:
+        raise HTTPException(status_code=404, detail="Memory entry not found")
+    del ns_store[key]
+    if not ns_store:
+        del _memory[namespace]
+    logger.info("api.memory_deleted", namespace=namespace, key=key)
+
+
+# ---------------------------------------------------------------------------
+# Chat endpoints (frontend playground)
+# ---------------------------------------------------------------------------
+
+
+class ChatMessageRequest(BaseModel):
+    """Request body for sending a chat message."""
+
+    message: str
+    session_id: str | None = None
+
+
+class ChatMessageResponse(BaseModel):
+    """Stored chat message."""
+
+    id: str
+    session_id: str
+    role: str  # "user" or "assistant"
+    content: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ChatSessionResponse(BaseModel):
+    """A chat session for the playground."""
+
+    session_id: str
+    title: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    message_count: int = 0
+
+
+_chat_sessions: dict[str, ChatSessionResponse] = {}
+_chat_messages: dict[str, list[ChatMessageResponse]] = {}  # session_id -> messages
+
+
+def _build_chat_prompt(session_id: str, user_message: str) -> str:
+    """Build a prompt that includes conversation history for multi-turn context.
+
+    Note: The current user message has already been appended to
+    ``_chat_messages[session_id]`` before this function is called, so the
+    history already contains it.  We therefore iterate the history (which
+    includes the latest user message) without appending ``user_message``
+    again — avoiding the duplicate-message bug.
+    """
+    history = _chat_messages.get(session_id, [])
+    if not history:
+        return user_message
+
+    # Include up to the last 20 messages for context (to avoid token overflow)
+    recent = history[-20:]
+    parts: list[str] = ["Below is the conversation so far. Reply to the latest user message.\n"]
+    for msg in recent:
+        role = "User" if msg.role == "user" else "Assistant"
+        parts.append(f"[{role}]: {msg.content}")
+    return "\n\n".join(parts)
+
+
+async def _run_agent_for_chat(session_id: str, user_message: str) -> str:
+    """Run the real Neura agent and return the response text.
+
+    Uses the same code path as the Slack mention flow:
+    AgentLifecycleManager -> ClaudeAgentSDKBackend -> OpenRouter.
+
+    Includes prior conversation history so the agent has multi-turn context.
+    Also publishes SSE events to Redis for any stream subscribers.
+    """
+    from pathlib import Path
+
+    from redis.asyncio import Redis
+
+    from neura.agents.lifecycle import AgentLifecycleManager
+    from neura.agents.registry import AgentRegistry
+    from neura.config import get_settings
+    from neura.server.chat_renderer import ChatStreamRenderer
+
+    settings = get_settings()
+    redis = Redis.from_url(settings.REDIS_URL)
+    channel = f"stream:{session_id}"
+
+    try:
+        # Ensure agents are loaded
+        registry = AgentRegistry()
+        if not registry.list_agents():
+            agents_dir = Path(__file__).resolve().parent.parent.parent.parent / "agents"
+            if agents_dir.is_dir():
+                registry.load_from_directory(agents_dir)
+
+        renderer = ChatStreamRenderer(redis, channel)
+        manager = AgentLifecycleManager(registry)
+
+        work_dir = Path("/tmp/neura-work")
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        # Build prompt with conversation history
+        prompt = _build_chat_prompt(session_id, user_message)
+
+        _agent_id, result = await manager.spawn_streaming("neura", prompt, work_dir, renderer)
+
+        return result.output or result.error or "No response from agent."
+
+    except Exception as exc:
+        logger.error("api.chat_agent_error", error=str(exc), session_id=session_id)
+        # Notify SSE subscribers of the error
+        import json
+
+        await redis.publish(channel, json.dumps({"_event": "error", "message": str(exc)}))
+        return f"Error: {exc}"
+    finally:
+        await redis.aclose()
+
+
+class ChatSendResponse(BaseModel):
+    """Response from sending a chat message."""
+
+    session_id: str
+    message: ChatMessageResponse | None = None
+
+
+@api_router.post("/chat", response_model=ChatSendResponse, status_code=201)
+async def send_chat_message(body: ChatMessageRequest) -> ChatSendResponse:
+    """Send a message to the chat playground.
+
+    Stores the user message and runs the Neura agent to generate a
+    response.  Also publishes SSE events to Redis for stream subscribers.
+    """
+    import uuid
+
+    session_id = body.session_id or uuid.uuid4().hex[:12]
+    now = datetime.now(UTC)
+
+    # Create session if new
+    if session_id not in _chat_sessions:
+        title = body.message[:50] + ("..." if len(body.message) > 50 else "")
+        _chat_sessions[session_id] = ChatSessionResponse(
+            session_id=session_id,
+            title=title,
+            created_at=now,
+        )
+        _chat_messages[session_id] = []
+
+    # Store user message
+    user_msg = ChatMessageResponse(
+        id=uuid.uuid4().hex[:12],
+        session_id=session_id,
+        role="user",
+        content=body.message,
+        timestamp=now,
+    )
+    _chat_messages[session_id].append(user_msg)
+    _chat_sessions[session_id].message_count = len(_chat_messages[session_id])
+
+    logger.info("api.chat_message", session_id=session_id)
+
+    # Run the real agent (same path as Slack mentions)
+    reply = await _run_agent_for_chat(session_id, body.message)
+
+    assistant_msg = ChatMessageResponse(
+        id=uuid.uuid4().hex[:12],
+        session_id=session_id,
+        role="assistant",
+        content=reply,
+        timestamp=datetime.now(UTC),
+    )
+    _chat_messages[session_id].append(assistant_msg)
+    _chat_sessions[session_id].message_count = len(_chat_messages[session_id])
+
+    return ChatSendResponse(session_id=session_id, message=assistant_msg)
+
+
+@api_router.get("/chat/sessions", response_model=list[ChatSessionResponse])
+async def list_chat_sessions() -> list[ChatSessionResponse]:
+    """List all chat sessions."""
+    return list(_chat_sessions.values())
+
+
+@api_router.get("/chat/{session_id}/messages", response_model=list[ChatMessageResponse])
+async def get_chat_messages(session_id: str) -> list[ChatMessageResponse]:
+    """Get all messages for a chat session."""
+    return _chat_messages.get(session_id, [])
+
+
+@api_router.get("/chat/{session_id}/stream")
+async def stream_chat_session(session_id: str) -> StreamingResponse:
+    """Stream real-time chat events for a session via Server-Sent Events."""
+    from redis.asyncio import Redis
+
+    from neura.config import get_settings
+    from neura.server.sse import create_sse_stream
+
+    settings = get_settings()
+    channel = f"stream:{session_id}"
+
+    async def _sse_with_cleanup() -> AsyncGenerator[str, None]:
+        redis = Redis.from_url(settings.REDIS_URL)
+        try:
+            async for event in create_sse_stream(redis, channel):
+                yield event
+        finally:
+            await redis.aclose()
+
+    return StreamingResponse(
+        _sse_with_cleanup(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Workspace endpoints (frontend dashboard)
+# ---------------------------------------------------------------------------
+
+
+class WorkspaceResponse(BaseModel):
+    """A workspace."""
+
+    id: str
+    name: str
+    description: str = ""
+    participants: list[str] = Field(default_factory=list)
+    thread_count: int = 0
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+_workspaces: dict[str, WorkspaceResponse] = {}
+
+
+@api_router.get("/workspaces", response_model=list[WorkspaceResponse])
+async def list_workspaces() -> list[WorkspaceResponse]:
+    """List all workspaces."""
+    return list(_workspaces.values())
+
+
+@api_router.get("/workspaces/{workspace_id}", response_model=WorkspaceResponse)
+async def get_workspace(workspace_id: str) -> WorkspaceResponse:
+    """Get a single workspace by ID."""
+    ws = _workspaces.get(workspace_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    return ws
 
 
 # ---------------------------------------------------------------------------

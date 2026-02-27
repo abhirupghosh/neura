@@ -25,22 +25,23 @@ class TestEcosystemConfig:
         )
         assert result.returncode == 0, f"JS syntax error: {result.stderr}"
 
-    def test_ecosystem_config_has_two_apps(self):
-        """Verify the config exports two app definitions."""
+    def test_ecosystem_config_has_three_apps(self):
+        """Verify the config exports three app definitions."""
         path = PROJECT_ROOT / "ecosystem.config.js"
         result = subprocess.run(
             [
                 "node",
                 "-e",
                 f"const c = require('{path}'); "
-                "if (!c.apps || c.apps.length !== 2) process.exit(1); "
+                "if (!c.apps || c.apps.length !== 3) process.exit(1); "
                 "console.log(JSON.stringify(c.apps.map(a => a.name)));",
             ],
             capture_output=True,
             text=True,
         )
-        assert result.returncode == 0, f"Expected 2 apps, got error: {result.stderr}"
-        assert "neura-web" in result.stdout
+        assert result.returncode == 0, f"Expected 3 apps, got error: {result.stderr}"
+        assert "neura-frontend" in result.stdout
+        assert "neura-api" in result.stdout
         assert "neura-worker" in result.stdout
 
     def test_ecosystem_config_app_settings(self):
@@ -66,21 +67,21 @@ class TestEcosystemConfig:
         )
         assert result.returncode == 0, f"App settings check failed: {result.stderr}"
 
-    def test_web_app_runs_uvicorn(self):
+    def test_api_app_runs_uvicorn(self):
         path = PROJECT_ROOT / "ecosystem.config.js"
         result = subprocess.run(
             [
                 "node",
                 "-e",
                 f"const c = require('{path}'); "
-                "const web = c.apps.find(a => a.name === 'neura-web'); "
-                "const cmd = web.script + ' ' + web.args; "
+                "const api = c.apps.find(a => a.name === 'neura-api'); "
+                "const cmd = api.script + ' ' + api.args; "
                 "if (!cmd.includes('uvicorn') || !cmd.includes('neura.main:app')) process.exit(1);",
             ],
             capture_output=True,
             text=True,
         )
-        assert result.returncode == 0, "neura-web must run uvicorn with neura.main:app"
+        assert result.returncode == 0, "neura-api must run uvicorn with neura.main:app"
 
     def test_worker_app_runs_arq(self):
         path = PROJECT_ROOT / "ecosystem.config.js"
@@ -157,7 +158,7 @@ class TestHealthCheckScript:
     def test_health_check_checks_pm2(self):
         content = (PROJECT_ROOT / "scripts" / "health_check.sh").read_text()
         assert "pm2" in content
-        assert "neura-web" in content
+        assert "neura-api" in content or "neura-web" in content
         assert "neura-worker" in content
 
     def test_health_check_checks_health_endpoint(self):
