@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -21,7 +20,7 @@ class RepoManager:
 
     def __init__(self, base_path: Path) -> None:
         self._base_path = base_path
-        self._lock = threading.Lock()
+        self._async_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # URL-based API (original interface, kept for backward compatibility)
@@ -30,13 +29,13 @@ class RepoManager:
     async def ensure_clone(self, repo_url: str) -> Path:
         """Clone *repo_url* as a bare repo if it doesn't exist yet."""
         clone_path = self._clone_path(repo_url)
-        with self._lock:
+        async with self._async_lock:
             if clone_path.exists():
                 logger.debug("Bare clone already exists at %s", clone_path)
                 return clone_path
             clone_path.parent.mkdir(parents=True, exist_ok=True)
-        await self._run_git("clone", "--bare", repo_url, str(clone_path))
-        logger.info("Created bare clone at %s", clone_path)
+            await self._run_git("clone", "--bare", repo_url, str(clone_path))
+            logger.info("Created bare clone at %s", clone_path)
         return clone_path
 
     async def fetch_latest(self, repo_url: str) -> None:
@@ -76,22 +75,16 @@ class RepoManager:
             Path to the bare clone directory.
         """
         clone_path = self._repo_clone_path(owner, name)
-        with self._lock:
+        async with self._async_lock:
             if clone_path.exists():
                 logger.debug("Bare clone exists, fetching: %s", clone_path)
-                # Release the lock before the async fetch
-                need_fetch = True
+                await self._run_git("-C", str(clone_path), "fetch", "origin")
+                logger.info("Fetched latest for %s/%s", owner, name)
             else:
-                need_fetch = False
                 clone_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if need_fetch:
-            await self._run_git("-C", str(clone_path), "fetch", "origin")
-            logger.info("Fetched latest for %s/%s", owner, name)
-        else:
-            repo_url = f"{_GITHUB_BASE}/{owner}/{name}.git"
-            await self._run_git("clone", "--bare", repo_url, str(clone_path))
-            logger.info("Created bare clone for %s/%s at %s", owner, name, clone_path)
+                repo_url = f"{_GITHUB_BASE}/{owner}/{name}.git"
+                await self._run_git("clone", "--bare", repo_url, str(clone_path))
+                logger.info("Created bare clone for %s/%s at %s", owner, name, clone_path)
 
         return clone_path
 

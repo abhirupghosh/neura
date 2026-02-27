@@ -92,6 +92,21 @@ class ClaudeAgentSDKBackend(AgentBackend):
                 await _proxy.start()
         return _proxy
 
+    @staticmethod
+    async def shutdown_proxy() -> None:
+        """Stop the shared OpenRouter proxy and release its resources.
+
+        Safe to call even if the proxy was never started.  Should be
+        invoked during application shutdown (e.g. via FastAPI's
+        ``on_event("shutdown")``).
+        """
+        global _proxy  # noqa: PLW0603
+        async with _proxy_lock:
+            if _proxy is not None:
+                await _proxy.stop()
+                _proxy = None
+                logger.info("claude_agent_sdk.proxy_stopped")
+
     @property
     def name(self) -> str:
         return "claude-agent-sdk"

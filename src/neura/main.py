@@ -106,6 +106,12 @@ def create_app() -> FastAPI:
     else:
         logger.info("slack.disabled", reason="SLACK_BOT_TOKEN or SLACK_SIGNING_SECRET not set")
 
+    @application.on_event("shutdown")
+    async def _shutdown_openrouter_proxy() -> None:
+        from neura.agents.claude_agent_sdk_backend import ClaudeAgentSDKBackend
+
+        await ClaudeAgentSDKBackend.shutdown_proxy()
+
     @application.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
