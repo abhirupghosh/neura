@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from typing import Any
 
@@ -41,7 +42,9 @@ class SlackMentionFlow(FlowDefinition):
         payload = event.payload
         text = payload.get("text", "")
         channel = payload.get("channel", "")
-        thread_ts = payload.get("thread_ts") or None
+        slack_user_id = payload.get("user", "")
+        ts = payload.get("ts", "")
+        thread_ts = payload.get("thread_ts") or ts
 
         logger.info(
             "slack_mention.start",
@@ -71,6 +74,9 @@ class SlackMentionFlow(FlowDefinition):
                 error="Lifecycle manager or Slack client not available",
             )
 
+        # Resolve human-readable channel name for persistence
+        channel_name = await slack_client.get_channel_name(channel)
+
         # Create renderer for streaming output
         renderer = SlackMessageRenderer(
             slack_client=slack_client,
@@ -93,6 +99,23 @@ class SlackMentionFlow(FlowDefinition):
                 duration=elapsed,
                 success=result.success,
             )
+
+            # Persist interaction to thread store
+            try:
+                from neura.slack.thread_store import record_interaction
+
+                record_interaction(
+                    thread_ts=thread_ts,
+                    channel_id=channel,
+                    channel_name=channel_name,
+                    slack_user_id=slack_user_id,
+                    user_text=text,
+                    neura_response=result.output,
+                    success=result.success,
+                )
+            except Exception as persist_exc:
+                logger.error("slack_mention.persist_failed", error=str(persist_exc))
+
             return FlowResult(
                 success=result.success,
                 output=result.output,
@@ -103,10 +126,25 @@ class SlackMentionFlow(FlowDefinition):
         except Exception as exc:
             elapsed = time.monotonic() - start
             logger.error("slack_mention.agent_failed", error=str(exc))
-            try:
+            with contextlib.suppress(Exception):
                 await renderer.on_error(f"Agent error: {exc}")
-            except Exception:
-                pass
+
+            # Persist failed interaction to thread store
+            try:
+                from neura.slack.thread_store import record_interaction
+
+                record_interaction(
+                    thread_ts=thread_ts,
+                    channel_id=channel,
+                    channel_name=channel_name,
+                    slack_user_id=slack_user_id,
+                    user_text=text,
+                    neura_response=str(exc),
+                    success=False,
+                )
+            except Exception as persist_exc:
+                logger.error("slack_mention.persist_failed", error=str(persist_exc))
+
             return FlowResult(
                 success=False,
                 output="",

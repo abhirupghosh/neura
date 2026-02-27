@@ -60,6 +60,19 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client = SlackClient(token=settings.SLACK_BOT_TOKEN)
         logger.info("bootstrap.slack_client_created")
 
+    # 3b. Configure Slack user map
+    if settings.SLACK_USER_MAP:
+        import json
+
+        from neura.slack.thread_store import configure_user_map
+
+        try:
+            user_map = json.loads(settings.SLACK_USER_MAP)
+            configure_user_map(user_map)
+            logger.info("bootstrap.slack_user_map_configured", count=len(user_map))
+        except json.JSONDecodeError:
+            logger.error("bootstrap.slack_user_map_invalid", raw=settings.SLACK_USER_MAP[:100])
+
     # 4. Flow registry
     flow_registry = FlowRegistry()
     flow_registry.register(SlackMentionFlow())

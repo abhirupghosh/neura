@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     SLACK_BOT_TOKEN: str = ""
     SLACK_SIGNING_SECRET: str = ""
     SLACK_APP_TOKEN: str = ""
+    SLACK_USER_MAP: str = ""  # JSON: Slack IDs to emails or [canonical, ...aliases]
 
     # API Keys
     ANTHROPIC_API_KEY: str = ""

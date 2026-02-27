@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from neura.agents.base import AgentBackend, AgentResult, AgentStatus
+from neura.agents.base import AgentResult, AgentStatus
 from neura.agents.claude_agent_sdk_backend import ClaudeAgentSDKBackend
 from neura.agents.lifecycle import (
     BACKEND_CLASSES,
@@ -17,7 +17,6 @@ from neura.agents.lifecycle import (
 )
 from neura.agents.registry import AgentRegistry
 from neura.agents.schema import AgentDefinition
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -317,3 +316,19 @@ class TestSpawnStreaming:
         renderer = AsyncMock()
         with pytest.raises(ValueError, match="does not support streaming"):
             await manager.spawn_streaming("cli-agent", "go", tmp_path, renderer)
+
+    @pytest.mark.asyncio
+    async def test_spawn_streaming_non_streaming_backend_does_not_leak_entry(
+        self, tmp_path: Path
+    ) -> None:
+        AgentRegistry.reset()
+        reg = AgentRegistry()
+        reg.register(_make_definition("cli-agent", backend="claude-cli"))
+        manager = AgentLifecycleManager(registry=reg)
+        AgentRegistry.reset()
+
+        renderer = AsyncMock()
+        with pytest.raises(ValueError, match="does not support streaming"):
+            await manager.spawn_streaming("cli-agent", "go", tmp_path, renderer)
+
+        assert len(manager._agents) == 0

@@ -8,7 +8,7 @@ Maps SDK message stream to Slack updates:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import structlog
 
@@ -46,6 +46,8 @@ class SlackMessageRenderer:
             thread_ts=self.thread_ts,
         )
         self.message_ts = resp.get("ts")
+        if not self.message_ts:
+            raise RuntimeError("Failed to get message timestamp from Slack API")
 
     async def on_tool_call(self, tool_name: str, tool_input_summary: str) -> None:
         """Post tool invocation as a thread reply."""

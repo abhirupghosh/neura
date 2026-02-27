@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, NamedTuple
 import structlog
 
 from neura.agents.base import AgentBackend, AgentResult, AgentStatus
-from neura.agents.claude_cli import ClaudeCLIAgent
 from neura.agents.claude_agent_sdk_backend import ClaudeAgentSDKBackend
+from neura.agents.claude_cli import ClaudeCLIAgent
 from neura.agents.registry import AgentRegistry
 from neura.agents.schema import AgentDefinition
 
@@ -152,6 +152,11 @@ class AgentLifecycleManager:
         backend = _create_backend(definition)
         agent_id = uuid.uuid4().hex[:12]
 
+        if not hasattr(backend, "run_streaming"):
+            raise ValueError(
+                f"Backend '{definition.backend}' does not support streaming"
+            )
+
         entry = _AgentEntry(
             agent_id=agent_id,
             agent_name=agent_name,
@@ -166,11 +171,6 @@ class AgentLifecycleManager:
             agent_name=agent_name,
             backend=definition.backend,
         )
-
-        if not hasattr(backend, "run_streaming"):
-            raise ValueError(
-                f"Backend '{definition.backend}' does not support streaming"
-            )
 
         kwargs: dict[str, object] = {}
         if definition.model:

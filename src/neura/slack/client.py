@@ -65,3 +65,12 @@ class SlackClient:
         )
         logger.info("slack.reaction_added", channel=channel, emoji=name)
         return response.data  # type: ignore[return-value]
+
+    async def get_channel_name(self, channel_id: str) -> str:
+        """Fetch the human-readable channel name, falling back to the raw ID."""
+        try:
+            response = await self._client.conversations_info(channel=channel_id)
+            return response["channel"]["name"]
+        except Exception:
+            logger.warning("slack.channel_name_fallback", channel_id=channel_id)
+            return channel_id

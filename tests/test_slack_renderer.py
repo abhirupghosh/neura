@@ -129,6 +129,14 @@ class TestOnError:
         assert "Something went wrong" in call_kwargs["text"]
 
 
+class TestStartFailure:
+    async def test_raises_when_ts_missing(self, mock_slack_client: AsyncMock) -> None:
+        mock_slack_client.post_message.return_value = {"ok": True}
+        r = SlackMessageRenderer(slack_client=mock_slack_client, channel="C001")
+        with pytest.raises(RuntimeError, match="Failed to get message timestamp"):
+            await r.start()
+
+
 class TestInitialization:
     def test_initial_state(self, mock_slack_client: AsyncMock) -> None:
         r = SlackMessageRenderer(slack_client=mock_slack_client, channel="C123")
