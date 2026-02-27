@@ -77,3 +77,61 @@ class TestParseSlackEvent:
         assert result.event_type == "unknown"
         assert result.payload["text"] == ""
         assert result.payload["channel"] == ""
+
+    def test_message_thread_reply_action(self) -> None:
+        """A message event with thread_ts != ts should get action='thread_reply'."""
+        event = {
+            "type": "message",
+            "text": "follow-up question",
+            "channel": "C001",
+            "user": "U999",
+            "ts": "222.333",
+            "thread_ts": "111.222",
+            "team": "T001",
+        }
+        result = parse_slack_event(event)
+        assert result.source == "slack"
+        assert result.event_type == "message"
+        assert result.action == "thread_reply"
+        assert result.payload["text"] == "follow-up question"
+        assert result.payload["thread_ts"] == "111.222"
+        assert result.payload["ts"] == "222.333"
+
+    def test_message_top_level_action(self) -> None:
+        """A top-level message (no thread_ts) should get action='mention'."""
+        event = {
+            "type": "message",
+            "text": "just a message",
+            "channel": "C001",
+            "user": "U999",
+            "ts": "111.222",
+        }
+        result = parse_slack_event(event)
+        assert result.action == "mention"
+
+    def test_message_parent_same_ts(self) -> None:
+        """A thread parent (thread_ts == ts) should get action='mention'."""
+        event = {
+            "type": "message",
+            "text": "thread parent",
+            "channel": "C001",
+            "user": "U999",
+            "ts": "111.222",
+            "thread_ts": "111.222",
+        }
+        result = parse_slack_event(event)
+        assert result.action == "mention"
+
+    def test_app_mention_in_thread_stays_mention(self) -> None:
+        """An app_mention event in a thread should still be action='mention'."""
+        event = {
+            "type": "app_mention",
+            "text": "<@UBOT123> help me",
+            "channel": "C001",
+            "user": "U999",
+            "ts": "222.333",
+            "thread_ts": "111.222",
+        }
+        result = parse_slack_event(event)
+        assert result.action == "mention"
+        assert result.event_type == "app_mention"

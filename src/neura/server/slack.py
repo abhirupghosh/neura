@@ -64,6 +64,35 @@ def create_slack_bolt_app(
         if event_callback is not None:
             await event_callback(normalized, {"say": say})  # type: ignore[misc]
 
+    @bolt.event("message")
+    async def handle_message(event: dict, say: object) -> None:
+        """Handle messages in threads where Neura previously participated."""
+        # Skip bot messages to prevent infinite loops
+        if event.get("bot_id") or event.get("subtype"):
+            return
+
+        # Only handle thread replies (not top-level messages)
+        thread_ts = event.get("thread_ts")
+        ts = event.get("ts", "")
+        if not thread_ts or thread_ts == ts:
+            return
+
+        # Only respond in threads Neura has participated in
+        from neura.slack.thread_store import get_thread
+
+        if get_thread(thread_ts) is None:
+            return
+
+        normalized = parse_slack_event(event)
+        logger.info(
+            "slack.thread_reply",
+            channel=normalized.payload.get("channel"),
+            user=normalized.payload.get("user"),
+            thread_ts=thread_ts,
+        )
+        if event_callback is not None:
+            await event_callback(normalized, {"say": say})  # type: ignore[misc]
+
     _bolt_app = bolt
     return bolt
 

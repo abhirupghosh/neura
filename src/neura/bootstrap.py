@@ -15,6 +15,7 @@ from neura.flows.coding_task import CodingTaskFlow
 from neura.flows.merge_cleanup import MergeCleanupFlow
 from neura.flows.review_response import ReviewResponseFlow
 from neura.flows.slack_mention import SlackMentionFlow
+from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 from neura.github.pr_tracker import PRTracker
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
@@ -120,6 +121,7 @@ def create_app_context(settings: Settings) -> AppContext:
     # 6. Flow registry
     flow_registry = FlowRegistry()
     flow_registry.register(SlackMentionFlow())
+    flow_registry.register(SlackThreadReplyFlow())
     flow_registry.register(
         CodingTaskFlow(
             github_client=github_client,

@@ -7,6 +7,7 @@ from neura.flows.merge_cleanup import MergeCleanupFlow
 from neura.flows.pr_comment_reviewer import PRCommentReviewerFlow
 from neura.flows.review_response import ReviewResponseFlow
 from neura.flows.slack_mention import SlackMentionFlow
+from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 
 __all__ = [
     "CodingTaskFlow",
@@ -17,4 +18,5 @@ __all__ = [
     "PRCommentReviewerFlow",
     "ReviewResponseFlow",
     "SlackMentionFlow",
+    "SlackThreadReplyFlow",
 ]
