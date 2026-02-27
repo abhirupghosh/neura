@@ -110,6 +110,23 @@ class ContextBudgetManager:
             evicted.append(evicted_name)
             log.debug("budget_evict", session_id=session_id, evicted=evicted_name)
 
+        # Guard: if after evicting all possible tools there is still not enough
+        # room, refuse to load the tool (it exceeds the total budget).
+        if (session.budget - self._used_tokens(session)) < tool.token_estimate:
+            log.warning(
+                "budget_exceeded",
+                session_id=session_id,
+                tool=tool.name,
+                tool_tokens=tool.token_estimate,
+                available=session.budget - self._used_tokens(session),
+                budget=session.budget,
+            )
+            raise ValueError(
+                f"Tool '{tool.name}' requires {tool.token_estimate} tokens but "
+                f"only {session.budget - self._used_tokens(session)} available "
+                f"(budget={session.budget})"
+            )
+
         session.tools[tool.name] = tool
         self._persist_lru(session_id, session)
 

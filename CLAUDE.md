@@ -32,7 +32,7 @@ mcp_servers/            # YAML configs for MCP servers (Linear, Greptile, Sentry
 
 ## CI/CD
 
-**GitHub Actions** — `.github/workflows/ci.yml`
+**GitHub Actions** — `.github/workflows/ci.yml` *(planned — not yet added to the repo)*
 
 Triggers on push/PR to `main` and `develop`. Two jobs:
 
