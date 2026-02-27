@@ -150,3 +150,4 @@ class TestMCPServerRegistry:
 
         await registry.invalidate_cache("test-server")
         mock_redis.delete.assert_called_once_with("mcp:test-server:tools")
+        assert "test-server" not in registry._tool_cache

@@ -203,6 +203,8 @@ class MCPServerListResponse(BaseModel):
 
 # ---------------------------------------------------------------------------
 # In-memory stores (will be replaced by Redis / DB in production)
+# TODO(SAI): Replace with DB/Redis-backed implementations before
+# production deployment to support multi-instance scaling.
 # ---------------------------------------------------------------------------
 
 _tasks: dict[str, TaskResponse] = {}

@@ -94,6 +94,8 @@ class RateLimiter:
 
 
 # Module-level singleton — shared across requests.
+# TODO(SAI): Replace in-memory rate limiter with Redis-backed implementation
+# for multi-instance deployments.
 _rate_limiter = RateLimiter(max_requests=100, window_seconds=60)
 
 

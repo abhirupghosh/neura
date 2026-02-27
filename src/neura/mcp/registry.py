@@ -82,7 +82,11 @@ class MCPServerRegistry:
         return tools
 
     async def invalidate_cache(self, server_name: str | None = None) -> None:
-        """Invalidate tool cache for a server or all servers."""
+        """Invalidate tool cache for a server or all servers.
+
+        Clears both the in-memory cache and the corresponding Redis keys
+        so stale tool definitions are not served after invalidation.
+        """
         if server_name:
             self._tool_cache.pop(server_name, None)
             if self._redis:
