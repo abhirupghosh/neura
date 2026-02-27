@@ -12,6 +12,11 @@ from typing import Any
 from neura.db.repositories.base import BaseRepository, _validate_column_names
 
 
+def _escape_like(s: str) -> str:
+    """Escape SQL LIKE wildcard characters."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class MemoryRepository(BaseRepository):
     """CRUD operations for the memories table."""
 
@@ -139,7 +144,7 @@ class MemoryRepository(BaseRepository):
             f"SELECT * FROM {self.TABLE} "
             "WHERE scope = %s AND scope_key = %s AND content LIKE %s "
             "ORDER BY created_at DESC",
-            (scope, scope_key, f"%{query}%"),
+            (scope, scope_key, f"%{_escape_like(query)}%"),
         )
 
     async def get_by_scope_and_content_key(
@@ -168,6 +173,6 @@ class MemoryRepository(BaseRepository):
             f"SELECT * FROM {self.TABLE} "
             "WHERE scope = %s AND scope_key = %s AND content LIKE %s "
             "LIMIT 1",
-            (scope, scope_key, f"%{search_pattern}%"),
+            (scope, scope_key, f"%{_escape_like(search_pattern)}%"),
         )
         return rows[0] if rows else None

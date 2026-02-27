@@ -9,6 +9,7 @@ Provides:
 
 from __future__ import annotations
 
+import hmac
 import time
 from collections import defaultdict
 
@@ -37,7 +38,7 @@ def verify_api_token(token: str) -> bool:
     if not expected:
         # Auth is disabled when no token is configured — allow everything.
         return True
-    return token == expected
+    return hmac.compare_digest(token, expected)
 
 
 async def api_auth_dependency(

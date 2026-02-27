@@ -6,6 +6,7 @@ to plain strings that OpenRouter accepts.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,7 @@ _MCP_SERVERS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "mcp_s
 
 # Module-level singleton proxy (started lazily, shared across all backend instances)
 _proxy: OpenRouterProxy | None = None
+_proxy_lock = asyncio.Lock()
 
 
 def _summarize_input(tool_input: dict[str, Any]) -> str:
@@ -84,9 +86,10 @@ class ClaudeAgentSDKBackend(AgentBackend):
     async def _ensure_proxy() -> OpenRouterProxy:
         """Start the shared OpenRouter proxy if not already running."""
         global _proxy  # noqa: PLW0603
-        if _proxy is None:
-            _proxy = OpenRouterProxy(upstream="https://openrouter.ai")
-            await _proxy.start()
+        async with _proxy_lock:
+            if _proxy is None:
+                _proxy = OpenRouterProxy(upstream="https://openrouter.ai")
+                await _proxy.start()
         return _proxy
 
     @property
