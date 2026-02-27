@@ -68,10 +68,12 @@ class SlackMessageRenderer:
 
     async def on_complete(self, final_text: str, *, model: str = "", duration: float = 0) -> None:
         """Update main message with final clean response."""
+        from neura.slack.markdown import md_to_slack
+
         await self.slack_client.update_message(
             channel=self.channel,
             ts=self.message_ts,
-            text=final_text,
+            text=md_to_slack(final_text),
         )
 
     async def on_error(self, error_text: str) -> None:
