@@ -99,6 +99,6 @@ class MCPClientManager:
             url = config.resolve_url()
             if not url:
                 raise MCPError(f"HTTP transport requires 'url' for server '{config.name}'")
-            return HttpTransport(url=url)
+            return HttpTransport(url=url, headers=config.resolve_headers())
         else:
             raise MCPError(f"Unknown transport '{config.transport}' for server '{config.name}'")

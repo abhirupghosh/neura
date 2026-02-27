@@ -41,9 +41,8 @@ def _extract_task_description(event: NormalizedEvent) -> str:
         return payload.get("text", "").strip()
 
     if event.source == "linear":
-        issue = payload.get("data", {})
-        title = issue.get("title", "")
-        description = issue.get("description", "")
+        title = payload.get("title", "")
+        description = payload.get("description", "")
         return f"{title}\n\n{description}".strip()
 
     # Generic fallback

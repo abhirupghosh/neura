@@ -9,6 +9,7 @@ per-token rate limiting via :func:`rate_limit_dependency`.
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -293,11 +294,18 @@ async def stream_session(session_id: str) -> StreamingResponse:
     from neura.server.sse import create_sse_stream
 
     settings = get_settings()
-    redis = Redis.from_url(settings.REDIS_URL)
     channel = f"stream:{session_id}"
 
+    async def _sse_with_cleanup() -> AsyncGenerator[str, None]:
+        redis = Redis.from_url(settings.REDIS_URL)
+        try:
+            async for event in create_sse_stream(redis, channel):
+                yield event
+        finally:
+            await redis.aclose()
+
     return StreamingResponse(
-        create_sse_stream(redis, channel),
+        _sse_with_cleanup(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

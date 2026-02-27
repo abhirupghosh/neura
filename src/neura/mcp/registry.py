@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Any
 
@@ -80,9 +81,17 @@ class MCPServerRegistry:
 
         return tools
 
-    def invalidate_cache(self, server_name: str | None = None) -> None:
+    async def invalidate_cache(self, server_name: str | None = None) -> None:
         """Invalidate tool cache for a server or all servers."""
         if server_name:
             self._tool_cache.pop(server_name, None)
+            if self._redis:
+                with contextlib.suppress(Exception):
+                    await self._redis.delete(f"mcp:{server_name}:tools")
         else:
+            if self._redis:
+                keys = [f"mcp:{name}:tools" for name in self._tool_cache]
+                with contextlib.suppress(Exception):
+                    for key in keys:
+                        await self._redis.delete(key)
             self._tool_cache.clear()

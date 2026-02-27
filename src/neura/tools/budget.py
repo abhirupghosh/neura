@@ -6,6 +6,7 @@ enforces a token budget, evicting least-recently-used tools when needed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -180,7 +181,7 @@ class ContextBudgetManager:
     # ------------------------------------------------------------------
 
     def _persist_lru(self, session_id: str, session: _SessionBudget) -> None:
-        """Best-effort persist session LRU order to Redis.
+        """Best-effort persist session LRU order to Redis via fire-and-forget.
 
         We store just the ordered list of tool names; tool definitions
         are looked up from the registry on reload.
@@ -189,10 +190,16 @@ class ContextBudgetManager:
             return
         key = tool_lru_key(session_id)
         data = json.dumps(list(session.tools.keys()))
-        # Fire-and-forget — caller is not async so we cannot await.
-        # In production, callers should use the async variant or
-        # a background task.  For now we just store locally.
         try:
-            self._redis.set(key, data, ex=_LRU_TTL)  # type: ignore[union-attr]
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._async_persist_lru(key, data, session_id))
+        except RuntimeError:
+            # No running event loop — skip Redis persistence.
+            log.debug("redis_persist_lru_no_loop", session_id=session_id)
+
+    async def _async_persist_lru(self, key: str, data: str, session_id: str) -> None:
+        """Coroutine that actually persists LRU data to Redis."""
+        try:
+            await self._redis.set(key, data, ex=_LRU_TTL)
         except Exception:
             log.warning("redis_persist_lru_failed", session_id=session_id, exc_info=True)

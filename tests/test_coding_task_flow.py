@@ -86,10 +86,8 @@ class TestHelpers:
             action="created",
             text="",
         )
-        event.payload["data"] = {
-            "title": "Add dark mode",
-            "description": "Support dark mode toggle",
-        }
+        event.payload["title"] = "Add dark mode"
+        event.payload["description"] = "Support dark mode toggle"
         desc = _extract_task_description(event)
         assert "Add dark mode" in desc
         assert "Support dark mode toggle" in desc

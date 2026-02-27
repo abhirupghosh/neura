@@ -105,6 +105,7 @@ class HttpTransport(MCPTransport):
         self._url = url.rstrip("/")
         self._headers = headers or {}
         self._client: httpx.AsyncClient | None = None
+        self._request_id = 0
 
     async def start(self) -> None:
         self._client = httpx.AsyncClient(
@@ -124,9 +125,10 @@ class HttpTransport(MCPTransport):
         if not self._client:
             raise MCPError("HTTP transport not started")
 
+        self._request_id += 1
         request = {
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": self._request_id,
             "method": method,
             "params": params or {},
         }

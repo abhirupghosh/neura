@@ -120,21 +120,33 @@ class TestMCPServerRegistry:
         all_tools = await registry.discover_all_tools()
         assert "bad-server" not in all_tools
 
-    def test_invalidate_cache_specific(self, mock_manager: MCPClientManager) -> None:
+    @pytest.mark.asyncio
+    async def test_invalidate_cache_specific(self, mock_manager: MCPClientManager) -> None:
         """invalidate_cache clears cache for specific server."""
         registry = MCPServerRegistry(mock_manager)
         registry._tool_cache["test-server"] = [ToolDefinition(name="t", source="mcp")]
         registry._tool_cache["other"] = [ToolDefinition(name="o", source="mcp")]
 
-        registry.invalidate_cache("test-server")
+        await registry.invalidate_cache("test-server")
         assert "test-server" not in registry._tool_cache
         assert "other" in registry._tool_cache
 
-    def test_invalidate_cache_all(self, mock_manager: MCPClientManager) -> None:
+    @pytest.mark.asyncio
+    async def test_invalidate_cache_all(self, mock_manager: MCPClientManager) -> None:
         """invalidate_cache with no arg clears all caches."""
         registry = MCPServerRegistry(mock_manager)
         registry._tool_cache["s1"] = [ToolDefinition(name="t", source="mcp")]
         registry._tool_cache["s2"] = [ToolDefinition(name="t", source="mcp")]
 
-        registry.invalidate_cache()
+        await registry.invalidate_cache()
         assert registry._tool_cache == {}
+
+    @pytest.mark.asyncio
+    async def test_invalidate_cache_clears_redis(self, mock_manager: MCPClientManager) -> None:
+        """invalidate_cache also deletes Redis keys."""
+        mock_redis = AsyncMock()
+        registry = MCPServerRegistry(mock_manager, redis=mock_redis)
+        registry._tool_cache["test-server"] = [ToolDefinition(name="t", source="mcp")]
+
+        await registry.invalidate_cache("test-server")
+        mock_redis.delete.assert_called_once_with("mcp:test-server:tools")

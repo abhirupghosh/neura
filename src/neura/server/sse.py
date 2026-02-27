@@ -137,5 +137,4 @@ async def create_sse_stream(
     finally:
         await pubsub.unsubscribe(channel)
         await pubsub.close()
-        await redis.aclose()
         logger.info("sse.unsubscribed", channel=channel)
