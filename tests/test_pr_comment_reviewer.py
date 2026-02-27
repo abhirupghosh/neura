@@ -12,11 +12,9 @@ import pytest
 from neura.agents.base import AgentResult
 from neura.flows.base import NormalizedEvent
 from neura.flows.pr_comment_reviewer import (
-    DEFAULT_AGENT_NAME,
     PRCommentReviewerFlow,
     _build_prompt,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -115,7 +113,9 @@ def mock_lifecycle() -> AsyncMock:
 
 
 @pytest.fixture
-def flow(mock_github: AsyncMock, mock_queue: AsyncMock, mock_lifecycle: AsyncMock) -> PRCommentReviewerFlow:
+def flow(
+    mock_github: AsyncMock, mock_queue: AsyncMock, mock_lifecycle: AsyncMock
+) -> PRCommentReviewerFlow:
     """Create a PRCommentReviewerFlow with mocked dependencies."""
     return PRCommentReviewerFlow(
         github_client=mock_github,
@@ -326,13 +326,11 @@ class TestExecuteErrorHandling:
             lifecycle_manager=mock_lifecycle,
         )
 
-        with patch(
-            "neura.flows.pr_comment_reviewer.WorktreeManager"
-        ) as MockWT:
+        with patch("neura.flows.pr_comment_reviewer.WorktreeManager") as mock_wt_cls:
             mock_wt = AsyncMock()
             mock_wt.create_worktree = AsyncMock(return_value=mock_wt_path)
             mock_wt.remove_worktree = AsyncMock()
-            MockWT.return_value = mock_wt
+            mock_wt_cls.return_value = mock_wt
 
             event = _make_event(
                 event_type="issue_comment",

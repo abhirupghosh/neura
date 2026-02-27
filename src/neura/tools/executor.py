@@ -90,16 +90,12 @@ class ToolExecutor:
             elif tool.command_template:
                 result = self._execute_command_template(tool, arguments)
             else:
-                result = ToolResult(
-                    error=f"Tool '{tool_name}' has no execution backend configured"
-                )
+                result = ToolResult(error=f"Tool '{tool_name}' has no execution backend configured")
         except ToolExecutionError:
             raise
         except Exception as exc:
             log.error("tool_execution_error", tool=tool_name, exc_info=True)
-            raise ToolExecutionError(
-                f"Tool '{tool_name}' execution failed: {exc}"
-            ) from exc
+            raise ToolExecutionError(f"Tool '{tool_name}' execution failed: {exc}") from exc
         finally:
             elapsed_ms = (time.monotonic() - start) * 1000
 

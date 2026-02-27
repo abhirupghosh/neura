@@ -1,4 +1,5 @@
 """Tests for provider registry and selection (NEURA-280)."""
+
 from __future__ import annotations
 
 import pytest
@@ -55,7 +56,8 @@ class TestSelectProviderForTask:
     def test_provider_hint_takes_priority(self) -> None:
         task = CodingTask(task_id="t-1", title="Test", provider_hint="codex")
         result = select_provider_for_task(
-            task, repo_default="claude-sdk",
+            task,
+            repo_default="claude-sdk",
             global_default="claude-sdk",
         )
         assert result == "codex"

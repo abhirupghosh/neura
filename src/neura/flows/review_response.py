@@ -189,7 +189,8 @@ class ReviewResponseFlow(FlowDefinition):
             slack_channel = context.get("slack_channel", "")
             if slack and slack_channel:
                 await _safe_slack_post(
-                    slack, slack_channel,
+                    slack,
+                    slack_channel,
                     f"PR {pr_key} has been approved by reviewer.",
                     None,
                 )
@@ -208,7 +209,11 @@ class ReviewResponseFlow(FlowDefinition):
                     "with the relevant context."
                 )
                 await github.reply_to_review_comment(
-                    owner, repo_name, pr_number, comment_id, reply,
+                    owner,
+                    repo_name,
+                    pr_number,
+                    comment_id,
+                    reply,
                 )
             return FlowResult(
                 success=True,
@@ -258,7 +263,9 @@ class ReviewResponseFlow(FlowDefinition):
                 working_dir = worktree_path or context.get("working_dir")
                 if working_dir:
                     _, agent_result = await lifecycle.spawn(
-                        self._agent_name, prompt, working_dir,
+                        self._agent_name,
+                        prompt,
+                        working_dir,
                     )
                     logger.info(
                         "review_response.agent_done",
@@ -269,8 +276,7 @@ class ReviewResponseFlow(FlowDefinition):
             # Step 3: Reply to the review comment on GitHub
             if agent_result and agent_result.success:
                 reply_body = (
-                    f"Applied fix (round {review_round}).\n\n"
-                    f"Changes pushed to `{pr_branch}`."
+                    f"Applied fix (round {review_round}).\n\nChanges pushed to `{pr_branch}`."
                 )
             elif agent_result:
                 error_detail = agent_result.error or "Agent could not apply the fix"
@@ -285,18 +291,26 @@ class ReviewResponseFlow(FlowDefinition):
 
             if comment_id:
                 await github.reply_to_review_comment(
-                    owner, repo_name, pr_number, comment_id, reply_body,
+                    owner,
+                    repo_name,
+                    pr_number,
+                    comment_id,
+                    reply_body,
                 )
             else:
                 await github.post_issue_comment(
-                    owner, repo_name, pr_number, reply_body,
+                    owner,
+                    repo_name,
+                    pr_number,
+                    reply_body,
                 )
 
             # Step 4: Notify Slack
             slack_channel = context.get("slack_channel", "")
             if slack and slack_channel:
                 await _safe_slack_post(
-                    slack, slack_channel,
+                    slack,
+                    slack_channel,
                     f"Review round {review_round} for {pr_key}: fix applied.",
                     None,
                 )
@@ -382,14 +396,10 @@ class ReviewResponseFlow(FlowDefinition):
 
     @staticmethod
     def _extract_pr_branch(event: NormalizedEvent) -> str:
-        return (
-            event.payload.get("pull_request", {}).get("head", {}).get("ref", "main")
-        )
+        return event.payload.get("pull_request", {}).get("head", {}).get("ref", "main")
 
 
-async def _safe_slack_post(
-    slack: Any, channel: str, text: str, thread_ts: str | None
-) -> None:
+async def _safe_slack_post(slack: Any, channel: str, text: str, thread_ts: str | None) -> None:
     """Post to Slack, swallowing errors so the main flow is not interrupted."""
     try:
         await slack.post_message(channel=channel, text=text, thread_ts=thread_ts)

@@ -104,10 +104,7 @@ class ContextBudgetManager:
 
         evicted: list[str] = []
         # Evict LRU tools until there is room.
-        while (
-            session.tools
-            and (session.budget - self._used_tokens(session)) < tool.token_estimate
-        ):
+        while session.tools and (session.budget - self._used_tokens(session)) < tool.token_estimate:
             evicted_name, _ = session.tools.popitem(last=False)
             evicted.append(evicted_name)
             log.debug("budget_evict", session_id=session_id, evicted=evicted_name)

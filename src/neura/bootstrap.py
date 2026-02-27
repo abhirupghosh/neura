@@ -83,7 +83,8 @@ def create_app_context(settings: Settings) -> AppContext:
         )
     else:
         logger.warning(
-            "bootstrap.agents_dir_missing", path=str(agents_dir),
+            "bootstrap.agents_dir_missing",
+            path=str(agents_dir),
         )
 
     # 2. Lifecycle manager

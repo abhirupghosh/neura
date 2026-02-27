@@ -65,9 +65,7 @@ class TestEnqueue:
         assert call_kwargs["_event"]["repo_name"] == "repo"
         assert call_kwargs["_event"]["pr_number"] == 42
 
-    async def test_enqueue_returns_uuid_on_none_job(
-        self, mock_pool: AsyncMock
-    ) -> None:
+    async def test_enqueue_returns_uuid_on_none_job(self, mock_pool: AsyncMock) -> None:
         mock_pool.enqueue_job.return_value = None
         mgr = QueueManager(pool=mock_pool)
         event = _make_event()
@@ -111,9 +109,7 @@ class TestDeduplication:
         assert "42" in key
         assert call_args[1]["px"] == DEDUP_TTL_SECONDS * 1000
 
-    async def test_mark_seen_custom_ttl(
-        self, manager: QueueManager, mock_pool: AsyncMock
-    ) -> None:
+    async def test_mark_seen_custom_ttl(self, manager: QueueManager, mock_pool: AsyncMock) -> None:
         event = _make_event()
         await manager.mark_seen(event, ttl=60)
 
@@ -132,9 +128,7 @@ class TestDeduplication:
 
 
 class TestPRLock:
-    async def test_acquire_success(
-        self, manager: QueueManager, mock_pool: AsyncMock
-    ) -> None:
+    async def test_acquire_success(self, manager: QueueManager, mock_pool: AsyncMock) -> None:
         mock_pool.set.return_value = True
         result = await manager.acquire_pr_lock("owner/repo#42")
 
@@ -144,9 +138,7 @@ class TestPRLock:
         assert call_args[1]["nx"] is True
         assert call_args[1]["px"] == PR_LOCK_TTL_SECONDS * 1000
 
-    async def test_acquire_failure(
-        self, manager: QueueManager, mock_pool: AsyncMock
-    ) -> None:
+    async def test_acquire_failure(self, manager: QueueManager, mock_pool: AsyncMock) -> None:
         mock_pool.set.return_value = None
         result = await manager.acquire_pr_lock("owner/repo#42")
         assert result is False

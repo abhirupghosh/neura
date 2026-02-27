@@ -1,4 +1,5 @@
 """Tool definition repository -- stub for Phase 5."""
+
 from __future__ import annotations
 
 from neura.db.repositories.base import BaseRepository

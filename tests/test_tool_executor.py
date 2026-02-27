@@ -33,9 +33,7 @@ def _tool(
 def registry() -> ToolRegistry:
     r = ToolRegistry()
     r.register(_tool("cmd_tool", command_template="echo {message}"))
-    r.register(
-        _tool("builtin_tool", function_ref="neura.tools.meta_tools.list_categories")
-    )
+    r.register(_tool("builtin_tool", function_ref="neura.tools.meta_tools.list_categories"))
     r.register(_tool("mcp_tool", mcp_server="test-server"))
     r.register(_tool("no_backend"))
     return r

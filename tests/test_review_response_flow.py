@@ -95,9 +95,7 @@ class TestMatches:
 
     def test_matches_review_submitted(self) -> None:
         flow = ReviewResponseFlow()
-        event = _make_review_event(
-            event_type="pull_request_review", action="submitted"
-        )
+        event = _make_review_event(event_type="pull_request_review", action="submitted")
         assert flow.matches(event) is True
 
     def test_does_not_match_non_github(self) -> None:
@@ -172,9 +170,7 @@ class TestExecute:
         assert result.success is True
         github_mock.reply_to_review_comment.assert_awaited_once()
 
-    async def test_multiple_review_rounds(
-        self, github_mock: AsyncMock
-    ) -> None:
+    async def test_multiple_review_rounds(self, github_mock: AsyncMock) -> None:
         flow = ReviewResponseFlow(github_client=github_mock)
 
         # Round 1

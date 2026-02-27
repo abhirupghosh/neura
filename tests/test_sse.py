@@ -128,9 +128,7 @@ class TestCreateSSEStream:
         self, mock_redis: AsyncMock, mock_pubsub: AsyncMock
     ) -> None:
         """A message with _event field uses that as the SSE event type."""
-        message_data = json.dumps(
-            {"_event": "agent_status", "status": "running"}
-        ).encode()
+        message_data = json.dumps({"_event": "agent_status", "status": "running"}).encode()
 
         call_count = 0
 
@@ -268,9 +266,7 @@ class TestCreateSSEStream:
         monkeypatch.setattr(time, "monotonic", fake_monotonic)
 
         frames: list[str] = []
-        gen = create_sse_stream(
-            mock_redis, "stream:test-hb", heartbeat_interval=15.0
-        )
+        gen = create_sse_stream(mock_redis, "stream:test-hb", heartbeat_interval=15.0)
         async for frame in gen:
             frames.append(frame)
             if len(frames) >= 1:

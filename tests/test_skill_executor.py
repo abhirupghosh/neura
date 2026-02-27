@@ -192,9 +192,7 @@ class TestExecuteSkill:
         assembler.add_section.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_execute_handles_failure(
-        self, executor: SkillExecutor, tmp_path: Path
-    ) -> None:
+    async def test_execute_handles_failure(self, executor: SkillExecutor, tmp_path: Path) -> None:
         """Returns failure result when run_fn raises."""
         run_fn = AsyncMock(side_effect=RuntimeError("Agent crashed"))
         context = {
@@ -207,9 +205,7 @@ class TestExecuteSkill:
         assert "Agent crashed" in result.error
 
     @pytest.mark.asyncio
-    async def test_execute_without_run_fn(
-        self, executor: SkillExecutor, tmp_path: Path
-    ) -> None:
+    async def test_execute_without_run_fn(self, executor: SkillExecutor, tmp_path: Path) -> None:
         """Succeeds even without a run_fn (dry run)."""
         context = {"working_dir": tmp_path}
         skill = _make_skill()
@@ -218,9 +214,7 @@ class TestExecuteSkill:
         assert result.output == ""
 
     @pytest.mark.asyncio
-    async def test_execute_with_references(
-        self, executor: SkillExecutor, tmp_path: Path
-    ) -> None:
+    async def test_execute_with_references(self, executor: SkillExecutor, tmp_path: Path) -> None:
         """Copies references during execution."""
         skill_dir = tmp_path / "skill"
         skill_dir.mkdir()

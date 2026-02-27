@@ -1,4 +1,5 @@
 """Codex SDK provider — spawns Node.js bridge for OpenAI Codex."""
+
 from __future__ import annotations
 
 import asyncio
@@ -131,9 +132,7 @@ class CodexProvider(CodingAgentProvider):
         process = self._processes.get(session.session_id)
         if process and process.returncode is None:
             if process.stdin:
-                stop_msg = (
-                    json.dumps({"type": "stop", "session_id": session.session_id}) + "\n"
-                )
+                stop_msg = json.dumps({"type": "stop", "session_id": session.session_id}) + "\n"
                 process.stdin.write(stop_msg.encode())
                 await process.stdin.drain()
             try:

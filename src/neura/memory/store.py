@@ -187,7 +187,8 @@ class MemoryStore:
 
     @staticmethod
     def _parse_repo_key(
-        key: str, context: dict[str, Any],
+        key: str,
+        context: dict[str, Any],
     ) -> tuple[str, str]:
         """Extract owner and repo from key or context.
 

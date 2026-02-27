@@ -255,9 +255,7 @@ class TestHttpTransport:
         """send_request raises MCPError on HTTP transport error."""
         t = HttpTransport(url="https://mcp.test")
         mock_client = AsyncMock()
-        mock_client.post = AsyncMock(
-            side_effect=httpx.ConnectError("Connection refused")
-        )
+        mock_client.post = AsyncMock(side_effect=httpx.ConnectError("Connection refused"))
         t._client = mock_client
 
         with pytest.raises(MCPError, match="HTTP transport error"):

@@ -123,9 +123,7 @@ class TestMCPServerRegistry:
     def test_invalidate_cache_specific(self, mock_manager: MCPClientManager) -> None:
         """invalidate_cache clears cache for specific server."""
         registry = MCPServerRegistry(mock_manager)
-        registry._tool_cache["test-server"] = [
-            ToolDefinition(name="t", source="mcp")
-        ]
+        registry._tool_cache["test-server"] = [ToolDefinition(name="t", source="mcp")]
         registry._tool_cache["other"] = [ToolDefinition(name="o", source="mcp")]
 
         registry.invalidate_cache("test-server")

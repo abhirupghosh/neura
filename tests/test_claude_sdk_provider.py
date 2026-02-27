@@ -97,10 +97,7 @@ class TestClaudeSDKProviderStartSession:
 
         mock_backend.run.assert_called_once()
         call_kwargs = mock_backend.run.call_args
-        prompt = (
-            call_kwargs.kwargs.get("prompt")
-            or call_kwargs[0][0]
-        )
+        prompt = call_kwargs.kwargs.get("prompt") or call_kwargs[0][0]
         assert "Add feature" in prompt
         assert "Add dark mode" in prompt
 
@@ -151,9 +148,7 @@ class TestClaudeSDKProviderStartSession:
 
         assert h1.session_id != h2.session_id
 
-    async def test_start_session_passes_model(
-        self, mock_backend: AsyncMock
-    ) -> None:
+    async def test_start_session_passes_model(self, mock_backend: AsyncMock) -> None:
         provider = ClaudeSDKProvider(model="my-model")
         with patch(
             "neura.agents.claude_cli.ClaudeCLIAgent",
@@ -258,9 +253,7 @@ class TestClaudeSDKProviderStop:
 
 
 class TestClaudeSDKProviderGetStatus:
-    async def test_get_status_returns_handle_status(
-        self, provider: ClaudeSDKProvider
-    ) -> None:
+    async def test_get_status_returns_handle_status(self, provider: ClaudeSDKProvider) -> None:
         handle = SessionHandle(
             session_id="s-1", provider="claude-sdk", status=SessionStatus.RUNNING
         )

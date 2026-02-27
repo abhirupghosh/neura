@@ -1,4 +1,5 @@
 """Task repository."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -23,9 +24,7 @@ class TaskRepository(BaseRepository):
         return {"id": task_id, **kwargs}
 
     async def get(self, task_id: str) -> dict | None:
-        rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE id = %s", (task_id,)
-        )
+        rows = await self._execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (task_id,))
         return rows[0] if rows else None
 
     async def update_status(self, task_id: str, status: str) -> None:

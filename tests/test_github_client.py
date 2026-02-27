@@ -209,9 +209,7 @@ class TestMergePullRequest:
             return_value=httpx.Response(405, text="Not allowed")
         )
         with pytest.raises(GitHubAPIError, match="405"):
-            await github_client.merge_pull_request(
-                owner="owner", repo="repo", pr_number=42
-            )
+            await github_client.merge_pull_request(owner="owner", repo="repo", pr_number=42)
 
 
 class TestGetPrStatus:
@@ -221,9 +219,7 @@ class TestGetPrStatus:
         respx.get("https://api.github.com/repos/owner/repo/pulls/10").mock(
             return_value=httpx.Response(200, json=pr_data)
         )
-        result = await github_client.get_pr_status(
-            owner="owner", repo="repo", pr_number=10
-        )
+        result = await github_client.get_pr_status(owner="owner", repo="repo", pr_number=10)
         assert result["state"] == "open"
         assert result["number"] == 10
 
@@ -238,9 +234,7 @@ class TestGetPrReviews:
         respx.get("https://api.github.com/repos/owner/repo/pulls/10/reviews").mock(
             return_value=httpx.Response(200, json=reviews)
         )
-        result = await github_client.get_pr_reviews(
-            owner="owner", repo="repo", pr_number=10
-        )
+        result = await github_client.get_pr_reviews(owner="owner", repo="repo", pr_number=10)
         assert len(result) == 2
         assert result[0]["state"] == "APPROVED"
 
@@ -251,9 +245,7 @@ class TestGetCombinedStatus:
         respx.get("https://api.github.com/repos/owner/repo/commits/abc123/status").mock(
             return_value=httpx.Response(200, json={"state": "success"})
         )
-        result = await github_client.get_combined_status(
-            owner="owner", repo="repo", ref="abc123"
-        )
+        result = await github_client.get_combined_status(owner="owner", repo="repo", ref="abc123")
         assert result["state"] == "success"
 
 

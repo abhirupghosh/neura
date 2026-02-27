@@ -70,12 +70,14 @@ class MemoryRetrieval:
             try:
                 results = await self._store.search(s, query, context)
                 for r in results:
-                    entries.append(MemoryEntry(
-                        key=r.get("key", ""),
-                        value=r.get("value", ""),
-                        scope=s,
-                        relevance_score=r.get("score", 0.0),
-                    ))
+                    entries.append(
+                        MemoryEntry(
+                            key=r.get("key", ""),
+                            value=r.get("value", ""),
+                            scope=s,
+                            relevance_score=r.get("score", 0.0),
+                        )
+                    )
             except Exception:
                 log.debug("memory_retrieval.scope_search_failed", scope=s.value)
 
@@ -122,7 +124,8 @@ class MemoryRetrieval:
 
     @staticmethod
     def _rank(
-        entries: list[MemoryEntry], query: str,
+        entries: list[MemoryEntry],
+        query: str,
     ) -> list[MemoryEntry]:
         """Re-rank entries by keyword overlap with the query.
 

@@ -48,14 +48,7 @@ def skill_dir(tmp_path: Path) -> Path:
     review = tmp_path / "review"
     review.mkdir()
     (review / "SKILL.md").write_text(
-        "---\n"
-        "name: review\n"
-        "description: Review PRs\n"
-        "---\n"
-        "\n"
-        "# Review\n"
-        "\n"
-        "Review instructions.\n"
+        "---\nname: review\ndescription: Review PRs\n---\n\n# Review\n\nReview instructions.\n"
     )
 
     # A non-skill directory (should be ignored)

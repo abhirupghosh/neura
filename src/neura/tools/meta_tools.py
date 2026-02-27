@@ -114,10 +114,7 @@ def list_categories() -> list[dict[str, str]]:
     Returns:
         List of dicts with ``name`` and ``value`` keys.
     """
-    return [
-        {"name": cat.name, "value": cat.value}
-        for cat in ToolCategory
-    ]
+    return [{"name": cat.name, "value": cat.value} for cat in ToolCategory]
 
 
 # ------------------------------------------------------------------

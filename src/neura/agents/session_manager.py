@@ -1,4 +1,5 @@
 """Agent session manager — creates, resumes, and tracks sessions."""
+
 from __future__ import annotations
 
 from typing import Any

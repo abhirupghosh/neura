@@ -128,9 +128,7 @@ class TestExecute:
         assert "pull/42" in result.output
         github_mock.create_pull_request.assert_awaited_once()
 
-    async def test_posts_slack_status(
-        self, github_mock: AsyncMock, slack_mock: AsyncMock
-    ) -> None:
+    async def test_posts_slack_status(self, github_mock: AsyncMock, slack_mock: AsyncMock) -> None:
         flow = CodingTaskFlow(
             github_client=github_mock,
             slack_client=slack_mock,

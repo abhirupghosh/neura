@@ -400,7 +400,9 @@ async def get_repo_config(owner: str, name: str) -> RepoConfigResponse:
     config = _repo_configs.get(full_name)
     if config is None:
         return RepoConfigResponse(
-            owner=owner, name=name, full_name=full_name,
+            owner=owner,
+            name=name,
+            full_name=full_name,
         )
     return config
 
@@ -416,7 +418,9 @@ async def update_repo_config(
     existing = _repo_configs.get(full_name)
     if existing is None:
         existing = RepoConfigResponse(
-            owner=owner, name=name, full_name=full_name,
+            owner=owner,
+            name=name,
+            full_name=full_name,
         )
 
     if body.default_branch is not None:

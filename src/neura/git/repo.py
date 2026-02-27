@@ -52,9 +52,7 @@ class RepoManager:
         clone_path = self._clone_path(repo_url)
         if not clone_path.exists():
             raise FileNotFoundError(f"No bare clone at {clone_path}")
-        stdout = await self._run_git(
-            "-C", str(clone_path), "symbolic-ref", "--short", "HEAD"
-        )
+        stdout = await self._run_git("-C", str(clone_path), "symbolic-ref", "--short", "HEAD")
         return stdout.strip()
 
     def _clone_path(self, repo_url: str) -> Path:
@@ -105,9 +103,7 @@ class RepoManager:
         """
         clone_path = self._repo_clone_path(owner, name)
         if not clone_path.exists():
-            raise FileNotFoundError(
-                f"No bare clone for {owner}/{name} at {clone_path}"
-            )
+            raise FileNotFoundError(f"No bare clone for {owner}/{name} at {clone_path}")
         await self._run_git("-C", str(clone_path), "fetch", "origin")
         logger.info("Fetched origin for %s/%s", owner, name)
 
@@ -123,8 +119,10 @@ class RepoManager:
     async def _run_git(*args: str) -> str:
         """Run a git command and return its stdout."""
         proc = await asyncio.create_subprocess_exec(
-            "git", *args,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            "git",
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode != 0:

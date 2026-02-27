@@ -43,11 +43,22 @@ class WorktreeManager:
         self._worktrees_path.mkdir(parents=True, exist_ok=True)
         if await self._branch_exists(branch_name):
             await self._run_git(
-                "-C", str(self._bare_path), "worktree", "add", str(wt_path), branch_name,
+                "-C",
+                str(self._bare_path),
+                "worktree",
+                "add",
+                str(wt_path),
+                branch_name,
             )
         else:
             await self._run_git(
-                "-C", str(self._bare_path), "worktree", "add", "-b", branch_name, str(wt_path),
+                "-C",
+                str(self._bare_path),
+                "worktree",
+                "add",
+                "-b",
+                branch_name,
+                str(wt_path),
             )
         logger.info("Created worktree at %s for branch %s", wt_path, branch_name)
         return wt_path
@@ -73,9 +84,7 @@ class WorktreeManager:
 
     async def list_worktrees(self) -> list[WorktreeInfo]:
         """List all worktrees associated with the bare clone."""
-        stdout = await self._run_git(
-            "-C", str(self._bare_path), "worktree", "list", "--porcelain"
-        )
+        stdout = await self._run_git("-C", str(self._bare_path), "worktree", "list", "--porcelain")
         return self._parse_worktree_list(stdout)
 
     async def cleanup_stale(self) -> int:
@@ -116,15 +125,24 @@ class WorktreeManager:
 
         if await self._branch_exists_in(bare_path, branch):
             await self._run_git(
-                "-C", str(bare_path), "worktree", "add", str(wt_path), branch,
+                "-C",
+                str(bare_path),
+                "worktree",
+                "add",
+                str(wt_path),
+                branch,
             )
         else:
             await self._run_git(
-                "-C", str(bare_path), "worktree", "add", "-b", branch, str(wt_path),
+                "-C",
+                str(bare_path),
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(wt_path),
             )
-        logger.info(
-            "Created worktree for %s/%s at %s (branch=%s)", owner, name, wt_path, branch
-        )
+        logger.info("Created worktree for %s/%s at %s (branch=%s)", owner, name, wt_path, branch)
         return wt_path
 
     async def list_worktrees_for_repo(self, owner: str, name: str) -> list[Path]:
@@ -149,9 +167,14 @@ class WorktreeManager:
     async def _branch_exists_in(bare_path: Path, branch_name: str) -> bool:
         try:
             proc = await asyncio.create_subprocess_exec(
-                "git", "-C", str(bare_path),
-                "rev-parse", "--verify", f"refs/heads/{branch_name}",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                "git",
+                "-C",
+                str(bare_path),
+                "rev-parse",
+                "--verify",
+                f"refs/heads/{branch_name}",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
             await proc.communicate()
             return proc.returncode == 0
@@ -180,8 +203,10 @@ class WorktreeManager:
     @staticmethod
     async def _run_git(*args: str) -> str:
         proc = await asyncio.create_subprocess_exec(
-            "git", *args,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            "git",
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode != 0:

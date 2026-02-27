@@ -71,9 +71,7 @@ class TestSessionRepositoryGet:
         result = await repo.get("nonexistent")
         assert result is None
 
-    async def test_get_queries_by_id(
-        self, repo: SessionRepository, mock_db: AsyncMock
-    ) -> None:
+    async def test_get_queries_by_id(self, repo: SessionRepository, mock_db: AsyncMock) -> None:
         """get() passes the session id as query argument."""
         mock_db.execute.return_value = []
         await repo.get("sess-123")

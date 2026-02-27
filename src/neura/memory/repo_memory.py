@@ -57,7 +57,11 @@ class RepoMemoryStore:
         return {k: v["value"] for k, v in entries.items()}
 
     async def write(
-        self, owner: str, repo: str, key: str, value: Any,
+        self,
+        owner: str,
+        repo: str,
+        key: str,
+        value: Any,
     ) -> None:
         """Write or update a memory entry for a repository.
 
@@ -73,7 +77,9 @@ class RepoMemoryStore:
 
         if self._repo is not None:
             existing = await self._repo.get_by_scope_and_content_key(
-                self.SCOPE, scope_key, key,
+                self.SCOPE,
+                scope_key,
+                key,
             )
             if existing:
                 await self._repo.update(existing["id"], content=content)
@@ -93,15 +99,16 @@ class RepoMemoryStore:
         now = datetime.now(tz=UTC).isoformat()
         self._cache[scope_key][key] = {
             "value": value,
-            "created_at": (
-                self._cache.get(scope_key, {}).get(key, {}).get("created_at", now)
-            ),
+            "created_at": (self._cache.get(scope_key, {}).get(key, {}).get("created_at", now)),
             "updated_at": now,
         }
         log.debug("repo_memory.write_fallback", owner=owner, repo=repo, key=key)
 
     async def search(
-        self, owner: str, repo: str, query: str,
+        self,
+        owner: str,
+        repo: str,
+        query: str,
     ) -> list[dict[str, Any]]:
         """Search repo memories by keyword.
 
@@ -117,7 +124,9 @@ class RepoMemoryStore:
 
         if self._repo is not None:
             rows = await self._repo.search_by_content(
-                self.SCOPE, scope_key, query,
+                self.SCOPE,
+                scope_key,
+                query,
             )
             return self._rows_to_search_results(rows, query)
 
@@ -143,7 +152,9 @@ class RepoMemoryStore:
 
         if self._repo is not None:
             existing = await self._repo.get_by_scope_and_content_key(
-                self.SCOPE, scope_key, key,
+                self.SCOPE,
+                scope_key,
+                key,
             )
             if existing:
                 await self._repo.delete(existing["id"])
@@ -193,7 +204,8 @@ class RepoMemoryStore:
 
     @staticmethod
     def _rows_to_search_results(
-        rows: list[dict], query: str,
+        rows: list[dict],
+        query: str,
     ) -> list[dict[str, Any]]:
         """Convert DB rows to search result dicts with relevance scores."""
         results: list[dict[str, Any]] = []

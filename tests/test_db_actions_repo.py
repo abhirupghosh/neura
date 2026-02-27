@@ -49,9 +49,7 @@ class TestActionRepositoryRecord:
         cursor_ctx = conn.cursor.return_value
         return cursor_ctx.__aenter__.return_value
 
-    async def test_record_executes_insert(
-        self, repo: ActionRepository, mock_db: AsyncMock
-    ) -> None:
+    async def test_record_executes_insert(self, repo: ActionRepository, mock_db: AsyncMock) -> None:
         """record() executes an INSERT statement."""
         await repo.record("sess-001", "llm_call")
         cursor = self._get_pool_cursor(mock_db)
@@ -70,9 +68,7 @@ class TestActionRepositoryRecord:
         assert "sess-abc" in args
         assert "tool_use" in args
 
-    async def test_record_includes_kwargs(
-        self, repo: ActionRepository, mock_db: AsyncMock
-    ) -> None:
+    async def test_record_includes_kwargs(self, repo: ActionRepository, mock_db: AsyncMock) -> None:
         """record() includes extra kwargs as additional columns."""
         await repo.record("sess-001", "llm_call", tokens_in=100, tokens_out=200)
         cursor = self._get_pool_cursor(mock_db)

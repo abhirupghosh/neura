@@ -89,9 +89,7 @@ class MCPClientManager:
         """Create the appropriate transport for a server config."""
         if config.transport == "stdio":
             if not config.command:
-                raise MCPError(
-                    f"Stdio transport requires 'command' for server '{config.name}'"
-                )
+                raise MCPError(f"Stdio transport requires 'command' for server '{config.name}'")
             return StdioTransport(
                 command=config.command,
                 args=config.args,
@@ -103,6 +101,4 @@ class MCPClientManager:
                 raise MCPError(f"HTTP transport requires 'url' for server '{config.name}'")
             return HttpTransport(url=url)
         else:
-            raise MCPError(
-                f"Unknown transport '{config.transport}' for server '{config.name}'"
-            )
+            raise MCPError(f"Unknown transport '{config.transport}' for server '{config.name}'")

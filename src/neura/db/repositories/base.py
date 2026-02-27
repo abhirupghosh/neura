@@ -1,4 +1,5 @@
 """Base repository with common DB operations."""
+
 from __future__ import annotations
 
 import re

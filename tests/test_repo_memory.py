@@ -30,7 +30,8 @@ class TestRepoMemoryRead:
         assert result == {"formatter": "black", "test_framework": "pytest"}
 
     async def test_read_different_repos_isolated(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app1", "key", "val1")
         await store.write("acme", "app2", "key", "val2")
@@ -45,7 +46,8 @@ class TestRepoMemoryWrite:
         assert result.get("convention") == "async/await"
 
     async def test_write_overwrites_existing(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "convention", "callbacks")
         await store.write("acme", "app", "convention", "async/await")
@@ -53,7 +55,8 @@ class TestRepoMemoryWrite:
         assert result["convention"] == "async/await"
 
     async def test_write_preserves_created_at(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "key", "val1")
         created = store._cache["acme/app"]["key"]["created_at"]
@@ -63,7 +66,8 @@ class TestRepoMemoryWrite:
 
 class TestRepoMemorySearch:
     async def test_search_finds_by_key(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "formatter", "black")
         results = await store.search("acme", "app", "formatter")
@@ -71,7 +75,8 @@ class TestRepoMemorySearch:
         assert results[0]["key"] == "formatter"
 
     async def test_search_finds_by_value(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "formatter", "black")
         results = await store.search("acme", "app", "black")
@@ -83,7 +88,8 @@ class TestRepoMemorySearch:
         assert len(results) == 0
 
     async def test_search_case_insensitive(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "Formatter", "Black")
         results = await store.search("acme", "app", "black")
@@ -92,7 +98,8 @@ class TestRepoMemorySearch:
 
 class TestRepoMemoryDelete:
     async def test_delete_removes_entry(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "key", "val")
         await store.delete("acme", "app", "key")
@@ -100,12 +107,14 @@ class TestRepoMemoryDelete:
         assert "key" not in result
 
     async def test_delete_nonexistent_is_noop(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.delete("acme", "app", "nonexistent")
 
     async def test_delete_preserves_other_keys(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "keep", "yes")
         await store.write("acme", "app", "remove", "no")
@@ -120,7 +129,8 @@ class TestRepoMemoryListAll:
         assert result == []
 
     async def test_list_all_returns_entries(
-        self, store: RepoMemoryStore,
+        self,
+        store: RepoMemoryStore,
     ) -> None:
         await store.write("acme", "app", "a", "1")
         await store.write("acme", "app", "b", "2")

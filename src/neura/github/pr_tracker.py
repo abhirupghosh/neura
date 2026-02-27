@@ -237,9 +237,7 @@ class PRTracker:
     # Internal notification helpers
     # -----------------------------------------------------------------
 
-    async def _notify_check_change(
-        self, pr: TrackedPR, old_status: str, new_status: str
-    ) -> None:
+    async def _notify_check_change(self, pr: TrackedPR, old_status: str, new_status: str) -> None:
         """Notify Slack about a CI status change."""
         emoji = {
             "success": "white_check_mark",
@@ -255,9 +253,7 @@ class PRTracker:
         # Use a default channel; callers can override via notify_slack()
         await self.notify_slack("general", message)
 
-    async def _notify_review(
-        self, pr: TrackedPR, reviewer: str, review_state: str
-    ) -> None:
+    async def _notify_review(self, pr: TrackedPR, reviewer: str, review_state: str) -> None:
         """Notify Slack about a review event."""
         state_desc = {
             "APPROVED": "approved",

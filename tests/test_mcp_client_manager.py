@@ -76,9 +76,7 @@ class TestMCPClientManager:
     async def test_start_all_handles_failures(self) -> None:
         """start_all continues past individual server failures."""
         mgr = MCPClientManager()
-        good_config = MCPServerConfig(
-            name="good", transport="http", url="https://mcp.test"
-        )
+        good_config = MCPServerConfig(name="good", transport="http", url="https://mcp.test")
         bad_config = MCPServerConfig(name="bad", transport="websocket")
 
         with patch.object(HttpTransport, "start", new_callable=AsyncMock):
@@ -139,9 +137,7 @@ class TestMCPClientManager:
         """discover_tools handles list result directly."""
         mgr = MCPClientManager()
         mock_transport = AsyncMock()
-        mock_transport.send_request = AsyncMock(
-            return_value=[{"name": "tool1"}]
-        )
+        mock_transport.send_request = AsyncMock(return_value=[{"name": "tool1"}])
         mgr._transports["server1"] = mock_transport
 
         tools = await mgr.discover_tools("server1")

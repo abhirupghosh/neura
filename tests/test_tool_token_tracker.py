@@ -92,9 +92,7 @@ class TestTokenTrackerRedis:
     ) -> None:
         existing = json.dumps({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
         mock_redis.get.return_value = existing
-        await tracker.record(
-            "s1", TokenUsage(prompt_tokens=5, completion_tokens=3, total_tokens=8)
-        )
+        await tracker.record("s1", TokenUsage(prompt_tokens=5, completion_tokens=3, total_tokens=8))
         stored_data = json.loads(mock_redis.set.call_args[0][1])
         assert stored_data["prompt_tokens"] == 15
         assert stored_data["completion_tokens"] == 8

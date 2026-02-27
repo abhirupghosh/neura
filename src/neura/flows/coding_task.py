@@ -175,7 +175,9 @@ class CodingTaskFlow(FlowDefinition):
                 working_dir = worktree_path or context.get("working_dir")
                 if working_dir:
                     _, agent_result = await lifecycle.spawn(
-                        self._agent_name, prompt, working_dir,
+                        self._agent_name,
+                        prompt,
+                        working_dir,
                     )
                     logger.info(
                         "coding_task.agent_done",
@@ -187,7 +189,8 @@ class CodingTaskFlow(FlowDefinition):
                 error_msg = agent_result.error or "Agent failed to complete the coding task"
                 if slack and slack_channel:
                     await _safe_slack_post(
-                        slack, slack_channel,
+                        slack,
+                        slack_channel,
                         f"Coding task failed: {error_msg}",
                         thread_ts,
                     )
@@ -228,7 +231,8 @@ class CodingTaskFlow(FlowDefinition):
             # Step 4: Post completion to Slack
             if slack and slack_channel:
                 await _safe_slack_post(
-                    slack, slack_channel,
+                    slack,
+                    slack_channel,
                     f"PR created: <{pr_url}|#{pr_number} {pr_title}>",
                     thread_ts,
                 )
@@ -248,7 +252,8 @@ class CodingTaskFlow(FlowDefinition):
 
             if slack and slack_channel:
                 await _safe_slack_post(
-                    slack, slack_channel,
+                    slack,
+                    slack_channel,
                     f"Coding task failed: {exc}",
                     thread_ts,
                 )
@@ -272,9 +277,7 @@ class CodingTaskFlow(FlowDefinition):
                     )
 
 
-async def _safe_slack_post(
-    slack: Any, channel: str, text: str, thread_ts: str | None
-) -> None:
+async def _safe_slack_post(slack: Any, channel: str, text: str, thread_ts: str | None) -> None:
     """Post to Slack, swallowing errors so the main flow is not interrupted."""
     try:
         await slack.post_message(channel=channel, text=text, thread_ts=thread_ts)

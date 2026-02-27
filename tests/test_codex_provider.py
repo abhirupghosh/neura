@@ -51,9 +51,7 @@ class TestCodexProviderName:
 
 
 class TestCodexProviderStartSession:
-    async def test_start_session_returns_running_handle(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_start_session_returns_running_handle(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -66,9 +64,7 @@ class TestCodexProviderStartSession:
         assert handle.status == SessionStatus.RUNNING
         assert handle.session_id == "t-1"
 
-    async def test_start_session_launches_node_subprocess(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_start_session_launches_node_subprocess(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -81,9 +77,7 @@ class TestCodexProviderStartSession:
         call_args = mock_exec.call_args
         assert call_args[0][0] == "node"
 
-    async def test_start_session_writes_start_json_to_stdin(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_start_session_writes_start_json_to_stdin(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -100,9 +94,7 @@ class TestCodexProviderStartSession:
         assert msg["task"] == "Add tests"
         assert msg["description"] == "Write unit tests"
 
-    async def test_start_session_drains_stdin(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_start_session_drains_stdin(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -113,9 +105,7 @@ class TestCodexProviderStartSession:
 
         mock_proc.stdin.drain.assert_called_once()
 
-    async def test_start_session_stores_worktree_path(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_start_session_stores_worktree_path(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -126,9 +116,7 @@ class TestCodexProviderStartSession:
 
         assert handle.worktree_path == "/tmp/work"
 
-    async def test_start_session_registers_process(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_start_session_registers_process(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -141,9 +129,7 @@ class TestCodexProviderStartSession:
 
 
 class TestCodexProviderSendFollowup:
-    async def test_send_followup_writes_to_stdin(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_send_followup_writes_to_stdin(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -165,9 +151,7 @@ class TestCodexProviderSendFollowup:
         assert msg["message"] == "Also add docstrings"
         mock_proc.stdin.drain.assert_called_once()
 
-    async def test_send_followup_raises_for_dead_process(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_send_followup_raises_for_dead_process(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process(returncode=0)
 
         with patch(
@@ -180,18 +164,14 @@ class TestCodexProviderSendFollowup:
         with pytest.raises(ProviderError):
             await provider.send_followup(handle, "message")
 
-    async def test_send_followup_raises_for_unknown_session(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_send_followup_raises_for_unknown_session(self, provider: CodexProvider) -> None:
         handle = SessionHandle(session_id="unknown", provider="codex")
         with pytest.raises(ProviderError):
             await provider.send_followup(handle, "message")
 
 
 class TestCodexProviderStop:
-    async def test_stop_sends_stop_message_and_waits(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_stop_sends_stop_message_and_waits(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -209,9 +189,7 @@ class TestCodexProviderStop:
         msg = json.loads(written.decode())
         assert msg["type"] == "stop"
 
-    async def test_stop_removes_process_from_registry(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_stop_removes_process_from_registry(self, provider: CodexProvider) -> None:
         mock_proc = _make_mock_process()
 
         with patch(
@@ -224,9 +202,7 @@ class TestCodexProviderStop:
         await provider.stop(handle)
         assert session_id not in provider._processes
 
-    async def test_stop_no_op_for_unknown_session(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_stop_no_op_for_unknown_session(self, provider: CodexProvider) -> None:
         handle = SessionHandle(session_id="unknown", provider="codex")
         # Should not raise
         await provider.stop(handle)
@@ -272,9 +248,7 @@ class TestCodexProviderGetStatus:
         status = await provider.get_status(handle)
         assert status == SessionStatus.FAILED
 
-    async def test_get_status_stopped_when_no_process(
-        self, provider: CodexProvider
-    ) -> None:
+    async def test_get_status_stopped_when_no_process(self, provider: CodexProvider) -> None:
         handle = SessionHandle(session_id="unknown", provider="codex")
         status = await provider.get_status(handle)
         assert status == SessionStatus.STOPPED

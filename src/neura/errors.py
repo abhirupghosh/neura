@@ -1,4 +1,5 @@
 """Centralized error hierarchy for the Neura platform."""
+
 from __future__ import annotations
 
 

@@ -16,9 +16,7 @@ from neura.mcp.server_config import MCPServerConfig
 def mock_manager() -> MCPClientManager:
     """Create a manager with a mock healthy transport."""
     mgr = MCPClientManager()
-    config = MCPServerConfig(
-        name="test-server", transport="http", url="https://mcp.test"
-    )
+    config = MCPServerConfig(name="test-server", transport="http", url="https://mcp.test")
     mgr._configs["test-server"] = config
     mock_transport = AsyncMock()
     mock_transport.is_alive = AsyncMock(return_value=True)
@@ -59,9 +57,7 @@ class TestMCPHealthMonitor:
     async def test_check_all_unhealthy_triggers_restart(self) -> None:
         """Unhealthy server triggers restart attempt."""
         mgr = MCPClientManager()
-        config = MCPServerConfig(
-            name="sick", transport="http", url="https://mcp.test"
-        )
+        config = MCPServerConfig(name="sick", transport="http", url="https://mcp.test")
         mgr._configs["sick"] = config
 
         mock_transport = AsyncMock()
@@ -81,9 +77,7 @@ class TestMCPHealthMonitor:
     async def test_max_restarts_respected(self) -> None:
         """After MAX_RESTARTS, no more restarts are attempted."""
         mgr = MCPClientManager()
-        config = MCPServerConfig(
-            name="flaky", transport="http", url="https://mcp.test"
-        )
+        config = MCPServerConfig(name="flaky", transport="http", url="https://mcp.test")
         mgr._configs["flaky"] = config
 
         mock_transport = AsyncMock()
@@ -105,9 +99,7 @@ class TestMCPHealthMonitor:
     async def test_restart_failure_increments_count(self) -> None:
         """Failed restart still increments the counter."""
         mgr = MCPClientManager()
-        config = MCPServerConfig(
-            name="broken", transport="http", url="https://mcp.test"
-        )
+        config = MCPServerConfig(name="broken", transport="http", url="https://mcp.test")
         mgr._configs["broken"] = config
 
         mock_transport = AsyncMock()
@@ -133,9 +125,7 @@ class TestMCPHealthMonitor:
     async def test_redis_health_status_written(self) -> None:
         """Health status is written to Redis."""
         mgr = MCPClientManager()
-        config = MCPServerConfig(
-            name="srv", transport="http", url="https://mcp.test"
-        )
+        config = MCPServerConfig(name="srv", transport="http", url="https://mcp.test")
         mgr._configs["srv"] = config
 
         mock_transport = AsyncMock()
@@ -146,17 +136,13 @@ class TestMCPHealthMonitor:
         monitor = MCPHealthMonitor(mgr, redis=mock_redis, check_interval=30)
         await monitor._check_all()
 
-        mock_redis.set.assert_called_once_with(
-            "mcp:srv:health", "healthy", ex=60
-        )
+        mock_redis.set.assert_called_once_with("mcp:srv:health", "healthy", ex=60)
 
     @pytest.mark.asyncio
     async def test_redis_failure_ignored(self) -> None:
         """Redis failures during health check are silently ignored."""
         mgr = MCPClientManager()
-        config = MCPServerConfig(
-            name="srv", transport="http", url="https://mcp.test"
-        )
+        config = MCPServerConfig(name="srv", transport="http", url="https://mcp.test")
         mgr._configs["srv"] = config
 
         mock_transport = AsyncMock()

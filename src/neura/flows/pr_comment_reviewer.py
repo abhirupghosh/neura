@@ -116,7 +116,9 @@ class PRCommentReviewerFlow(FlowDefinition):
 
         if not github:
             return FlowResult(
-                success=False, output="", duration_seconds=time.monotonic() - start,
+                success=False,
+                output="",
+                duration_seconds=time.monotonic() - start,
                 error="GitHubClient not available",
             )
 
@@ -127,7 +129,9 @@ class PRCommentReviewerFlow(FlowDefinition):
             if not lock_acquired:
                 logger.info("pr_comment_review.lock_busy", pr_key=pr_key)
                 return FlowResult(
-                    success=False, output="", duration_seconds=time.monotonic() - start,
+                    success=False,
+                    output="",
+                    duration_seconds=time.monotonic() - start,
                     error=f"PR {pr_key} is already being processed",
                 )
 
@@ -164,7 +168,9 @@ class PRCommentReviewerFlow(FlowDefinition):
                 working_dir = worktree_path or context.get("working_dir")
                 if working_dir:
                     _, agent_result = await lifecycle.spawn(
-                        self._agent_name, prompt, working_dir,
+                        self._agent_name,
+                        prompt,
+                        working_dir,
                     )
                     logger.info(
                         "pr_comment_review.agent_done",

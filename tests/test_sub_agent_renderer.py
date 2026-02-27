@@ -93,9 +93,7 @@ class TestSubAgentRenderer:
         # Explicit flush should be safe even when empty
         await renderer.flush("s1")
 
-    async def test_flush_all(
-        self, renderer: SubAgentRenderer, slack_mock: AsyncMock
-    ) -> None:
+    async def test_flush_all(self, renderer: SubAgentRenderer, slack_mock: AsyncMock) -> None:
         renderer.router.register("s1", "Agent1", "C1", "ts1")
         renderer.router.register("s2", "Agent2", "C2", "ts2")
 

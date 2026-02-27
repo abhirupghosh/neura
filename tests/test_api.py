@@ -15,8 +15,8 @@ from neura.server.api import (
     _repo_configs,
     _sessions,
     _tasks,
+    api_router,
 )
-from neura.server.api import api_router
 from neura.server.api_auth import get_rate_limiter
 
 
@@ -206,9 +206,7 @@ class TestMemoryEndpoints:
         assert data["value"] == "This is the project context"
 
         # Read it back
-        resp = client.get(
-            "/api/memory", params={"key": "project-context"}, headers=AUTH_HEADER
-        )
+        resp = client.get("/api/memory", params={"key": "project-context"}, headers=AUTH_HEADER)
         data = resp.json()
         assert data["count"] == 1
         assert data["entries"][0]["key"] == "project-context"
@@ -314,9 +312,7 @@ class TestAPIAuth:
 
     def test_invalid_token_rejected(self, client: TestClient) -> None:
         """Requests with wrong bearer token return 401."""
-        resp = client.get(
-            "/api/tasks", headers={"Authorization": "Bearer wrong-token"}
-        )
+        resp = client.get("/api/tasks", headers={"Authorization": "Bearer wrong-token"})
         assert resp.status_code == 401
 
     def test_valid_token_accepted(self, client: TestClient) -> None:

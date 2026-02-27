@@ -135,21 +135,15 @@ class TestLoadMCPConfigs:
     def test_load_skips_empty_yaml(self, tmp_path: Path) -> None:
         """Empty YAML files are skipped."""
         (tmp_path / "empty.yaml").write_text("")
-        (tmp_path / "good.yaml").write_text(
-            yaml.dump({"name": "good", "transport": "stdio"})
-        )
+        (tmp_path / "good.yaml").write_text(yaml.dump({"name": "good", "transport": "stdio"}))
         configs = load_mcp_configs(tmp_path)
         assert len(configs) == 1
         assert configs[0].name == "good"
 
     def test_load_sorted_alphabetically(self, tmp_path: Path) -> None:
         """Config files are loaded in alphabetical order."""
-        (tmp_path / "z-last.yaml").write_text(
-            yaml.dump({"name": "last", "transport": "stdio"})
-        )
-        (tmp_path / "a-first.yaml").write_text(
-            yaml.dump({"name": "first", "transport": "stdio"})
-        )
+        (tmp_path / "z-last.yaml").write_text(yaml.dump({"name": "last", "transport": "stdio"}))
+        (tmp_path / "a-first.yaml").write_text(yaml.dump({"name": "first", "transport": "stdio"}))
         configs = load_mcp_configs(tmp_path)
         assert configs[0].name == "first"
         assert configs[1].name == "last"

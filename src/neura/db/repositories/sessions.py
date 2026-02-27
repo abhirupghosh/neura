@@ -1,4 +1,5 @@
 """Agent session repository."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -23,9 +24,7 @@ class SessionRepository(BaseRepository):
         return {"id": session_id, **kwargs}
 
     async def get(self, session_id: str) -> dict | None:
-        rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE id = %s", (session_id,)
-        )
+        rows = await self._execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (session_id,))
         return rows[0] if rows else None
 
     async def update_status(self, session_id: str, status: str) -> None:
@@ -34,9 +33,7 @@ class SessionRepository(BaseRepository):
             (status, session_id),
         )
 
-    async def list_by_pr(
-        self, repo_owner: str, repo_name: str, pr_number: int
-    ) -> list[dict]:
+    async def list_by_pr(self, repo_owner: str, repo_name: str, pr_number: int) -> list[dict]:
         return await self._execute(
             f"SELECT * FROM {self.TABLE} "
             "WHERE repo_owner = %s AND repo_name = %s AND pr_number = %s "

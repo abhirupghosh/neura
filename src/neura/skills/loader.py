@@ -121,9 +121,7 @@ class SkillLoader:
                 skills.append(skill)
                 logger.info("skill.discovered", name=skill.name, path=str(skill_file))
             except (ValueError, yaml.YAMLError) as exc:
-                logger.warning(
-                    "skill.load_error", path=str(skill_file), error=str(exc)
-                )
+                logger.warning("skill.load_error", path=str(skill_file), error=str(exc))
 
         logger.info("skill.directory_scan_complete", dir=str(dir_path), count=len(skills))
         return skills

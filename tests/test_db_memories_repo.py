@@ -49,10 +49,13 @@ class TestMemoryRepositoryCreate:
         return cursor_ctx.__aenter__.return_value
 
     async def test_create_executes_insert(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         await repo.create(
-            scope="user", scope_key="U12345",
+            scope="user",
+            scope_key="U12345",
             content='{"key":"lang","value":"python"}',
         )
         cursor = self._get_pool_cursor(mock_db)
@@ -60,10 +63,13 @@ class TestMemoryRepositoryCreate:
         assert "INSERT INTO memories" in sql
 
     async def test_create_passes_correct_args(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         await repo.create(
-            scope="user", scope_key="U1",
+            scope="user",
+            scope_key="U1",
             content='{"key":"k","value":"v"}',
             metadata_json='{"user_id":"U1"}',
         )
@@ -77,7 +83,9 @@ class TestMemoryRepositoryCreate:
 
 class TestMemoryRepositoryGet:
     async def test_get_returns_row_when_found(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         row = {"id": 1, "scope": "user", "content": "{}"}
         mock_db.execute.return_value = [row]
@@ -85,14 +93,18 @@ class TestMemoryRepositoryGet:
         assert result == row
 
     async def test_get_returns_none_when_not_found(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         result = await repo.get(999)
         assert result is None
 
     async def test_get_queries_by_id(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         await repo.get(42)
@@ -103,7 +115,9 @@ class TestMemoryRepositoryGet:
 
 class TestMemoryRepositoryUpdate:
     async def test_update_executes_update(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         await repo.update(1, content='{"key":"k","value":"new"}')
         sql, args = mock_db.execute.call_args[0]
@@ -112,7 +126,9 @@ class TestMemoryRepositoryUpdate:
         assert 1 in args
 
     async def test_update_with_no_kwargs_is_noop(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         await repo.update(1)
         mock_db.execute.assert_not_awaited()
@@ -120,7 +136,9 @@ class TestMemoryRepositoryUpdate:
 
 class TestMemoryRepositoryDelete:
     async def test_delete_executes_delete(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         await repo.delete(1)
         sql, args = mock_db.execute.call_args[0]
@@ -130,7 +148,9 @@ class TestMemoryRepositoryDelete:
 
 class TestMemoryRepositoryListByScope:
     async def test_list_by_scope_returns_rows(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         rows = [{"id": 1}, {"id": 2}]
         mock_db.execute.return_value = rows
@@ -138,7 +158,9 @@ class TestMemoryRepositoryListByScope:
         assert result == rows
 
     async def test_list_by_scope_queries_correct_fields(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         await repo.list_by_scope("repo", "acme/app")
@@ -148,7 +170,9 @@ class TestMemoryRepositoryListByScope:
         assert "acme/app" in args
 
     async def test_list_by_scope_orders_by_created_at(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         await repo.list_by_scope("user", "U1")
@@ -158,7 +182,9 @@ class TestMemoryRepositoryListByScope:
 
 class TestMemoryRepositoryListByUser:
     async def test_list_by_user_calls_list_by_scope(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         await repo.list_by_user("U1")
@@ -170,7 +196,9 @@ class TestMemoryRepositoryListByUser:
 
 class TestMemoryRepositorySearchByContent:
     async def test_search_by_content_uses_like(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         await repo.search_by_content("user", "U1", "python")
@@ -179,7 +207,9 @@ class TestMemoryRepositorySearchByContent:
         assert "%python%" in args
 
     async def test_search_by_content_returns_rows(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         rows = [{"id": 1, "content": '{"key":"lang","value":"python"}'}]
         mock_db.execute.return_value = rows
@@ -189,7 +219,9 @@ class TestMemoryRepositorySearchByContent:
 
 class TestMemoryRepositoryGetByContentKey:
     async def test_get_by_scope_and_content_key_returns_match(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         row = {"id": 1, "content": '{"key":"lang","value":"python"}'}
         mock_db.execute.return_value = [row]
@@ -197,14 +229,18 @@ class TestMemoryRepositoryGetByContentKey:
         assert result == row
 
     async def test_get_by_scope_and_content_key_returns_none(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         result = await repo.get_by_scope_and_content_key("user", "U1", "nope")
         assert result is None
 
     async def test_get_by_scope_and_content_key_uses_like(
-        self, repo: MemoryRepository, mock_db: AsyncMock,
+        self,
+        repo: MemoryRepository,
+        mock_db: AsyncMock,
     ) -> None:
         mock_db.execute.return_value = []
         await repo.get_by_scope_and_content_key("user", "U1", "lang")

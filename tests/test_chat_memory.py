@@ -44,7 +44,8 @@ class TestChatMemoryRead:
         assert result == {"topic": "design", "decision": "use REST"}
 
     async def test_read_different_chats_isolated(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.write("C1:ts1", "key", "val1")
         await store.write("C2:ts2", "key", "val2")
@@ -67,18 +68,21 @@ class TestChatMemoryRedis:
         await store.write("C1:ts1", "topic", "API design")
         mock_redis.hset.assert_awaited_once()
         mock_redis.expire.assert_awaited_once_with(
-            "memory:chat:C1:ts1", CHAT_MEMORY_TTL,
+            "memory:chat:C1:ts1",
+            CHAT_MEMORY_TTL,
         )
 
     async def test_delete_from_redis(self, mock_redis: AsyncMock) -> None:
         store = ChatMemoryStore(redis=mock_redis)
         await store.delete("C1:ts1", "topic")
         mock_redis.hdel.assert_awaited_once_with(
-            "memory:chat:C1:ts1", "topic",
+            "memory:chat:C1:ts1",
+            "topic",
         )
 
     async def test_redis_read_fallback_on_error(
-        self, mock_redis: AsyncMock,
+        self,
+        mock_redis: AsyncMock,
     ) -> None:
         mock_redis.hgetall.side_effect = Exception("connection error")
         store = ChatMemoryStore(redis=mock_redis)
@@ -94,7 +98,8 @@ class TestChatMemoryWrite:
         assert result.get("pref") == "concise"
 
     async def test_write_overwrites_existing(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.write("C1:ts1", "pref", "verbose")
         await store.write("C1:ts1", "pref", "concise")
@@ -102,7 +107,8 @@ class TestChatMemoryWrite:
         assert result["pref"] == "concise"
 
     async def test_write_preserves_created_at(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.write("C1:ts1", "key", "val1")
         created = store._cache["C1:ts1"]["key"]["created_at"]
@@ -112,14 +118,16 @@ class TestChatMemoryWrite:
 
 class TestChatMemorySearch:
     async def test_search_finds_by_key(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.write("C1:ts1", "topic", "API design")
         results = await store.search("C1:ts1", "topic")
         assert len(results) >= 1
 
     async def test_search_finds_by_value(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.write("C1:ts1", "topic", "API design")
         results = await store.search("C1:ts1", "API")
@@ -133,7 +141,8 @@ class TestChatMemorySearch:
 
 class TestChatMemoryDelete:
     async def test_delete_removes_entry(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.write("C1:ts1", "key", "val")
         await store.delete("C1:ts1", "key")
@@ -141,12 +150,14 @@ class TestChatMemoryDelete:
         assert "key" not in result
 
     async def test_delete_nonexistent_is_noop(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.delete("C1:ts1", "nonexistent")
 
     async def test_delete_preserves_other_keys(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         await store.write("C1:ts1", "keep", "yes")
         await store.write("C1:ts1", "remove", "no")
@@ -157,13 +168,15 @@ class TestChatMemoryDelete:
 
 class TestChatMemoryArchive:
     async def test_archive_skips_without_backends(
-        self, store: ChatMemoryStore,
+        self,
+        store: ChatMemoryStore,
     ) -> None:
         # Should not raise even without redis/repo
         await store.archive("C1:ts1")
 
     async def test_archive_with_redis_and_repo(
-        self, mock_redis: AsyncMock,
+        self,
+        mock_redis: AsyncMock,
     ) -> None:
         from unittest.mock import MagicMock
 

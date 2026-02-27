@@ -63,7 +63,9 @@ class UserMemoryStore:
 
         if self._repo is not None:
             existing = await self._repo.get_by_scope_and_content_key(
-                self.SCOPE, user_id, key,
+                self.SCOPE,
+                user_id,
+                key,
             )
             if existing:
                 await self._repo.update(existing["id"], content=content)
@@ -109,11 +111,13 @@ class UserMemoryStore:
         for key, entry in entries.items():
             value_str = str(entry["value"]).lower()
             if query_lower in key.lower() or query_lower in value_str:
-                results.append({
-                    "key": key,
-                    "value": entry["value"],
-                    "score": 1.0,
-                })
+                results.append(
+                    {
+                        "key": key,
+                        "value": entry["value"],
+                        "score": 1.0,
+                    }
+                )
         return results
 
     async def delete(self, user_id: str, key: str) -> None:
@@ -125,7 +129,9 @@ class UserMemoryStore:
         """
         if self._repo is not None:
             existing = await self._repo.get_by_scope_and_content_key(
-                self.SCOPE, user_id, key,
+                self.SCOPE,
+                user_id,
+                key,
             )
             if existing:
                 await self._repo.delete(existing["id"])
@@ -169,7 +175,8 @@ class UserMemoryStore:
 
     @staticmethod
     def _rows_to_search_results(
-        rows: list[dict], query: str,
+        rows: list[dict],
+        query: str,
     ) -> list[dict[str, Any]]:
         """Convert DB rows to search result dicts with relevance scores."""
         results: list[dict[str, Any]] = []

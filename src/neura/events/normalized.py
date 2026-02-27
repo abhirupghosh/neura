@@ -1,4 +1,5 @@
 """Unified normalized event model for all webhook sources."""
+
 from __future__ import annotations
 
 import uuid

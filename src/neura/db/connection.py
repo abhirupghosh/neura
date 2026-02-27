@@ -1,4 +1,5 @@
 """Database connection pool using aiomysql."""
+
 from __future__ import annotations
 
 import aiomysql

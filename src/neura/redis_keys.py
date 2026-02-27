@@ -1,4 +1,5 @@
 """Redis key pattern helpers for consistent key naming across the application."""
+
 from __future__ import annotations
 
 

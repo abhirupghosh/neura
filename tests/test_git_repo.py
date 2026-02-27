@@ -1,4 +1,5 @@
 """Tests for RepoManager."""
+
 from __future__ import annotations
 
 import subprocess
@@ -12,6 +13,7 @@ from neura.git.repo import RepoManager
 def _git(*args: str, cwd: str) -> None:
     subprocess.run(("git", *args), cwd=cwd, capture_output=True, check=True)
 
+
 def _init_repo(path: Path) -> None:
     path.mkdir(exist_ok=True)
     cwd = str(path)
@@ -23,17 +25,20 @@ def _init_repo(path: Path) -> None:
     _git("add", ".", cwd=cwd)
     _git("commit", "-m", "init", cwd=cwd)
 
+
 @pytest.fixture
 def bare_base(tmp_path: Path) -> Path:
     d = tmp_path / "bare"
     d.mkdir()
     return d
 
+
 @pytest.fixture
 def source_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "source"
     _init_repo(repo)
     return repo
+
 
 class TestRepoManager:
     async def test_ensure_clone_creates_bare(self, bare_base, source_repo):

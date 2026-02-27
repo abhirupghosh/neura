@@ -1,4 +1,5 @@
 """Abstract base for coding agent providers."""
+
 from __future__ import annotations
 
 import enum

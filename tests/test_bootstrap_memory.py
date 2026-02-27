@@ -26,7 +26,8 @@ def _reset_registry():
 
 class TestAppContextMemoryStore:
     def test_memory_store_defaults_to_none(
-        self, settings: Settings,
+        self,
+        settings: Settings,
     ) -> None:
         ctx = create_app_context(settings)
         assert ctx.memory_store is None

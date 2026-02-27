@@ -51,12 +51,15 @@ class MemoryRepository(BaseRepository):
             Dict of the row or None if not found.
         """
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE id = %s", (memory_id,),
+            f"SELECT * FROM {self.TABLE} WHERE id = %s",
+            (memory_id,),
         )
         return rows[0] if rows else None
 
     async def update(
-        self, memory_id: int, **kwargs: Any,
+        self,
+        memory_id: int,
+        **kwargs: Any,
     ) -> None:
         """Update fields of an existing memory.
 
@@ -80,11 +83,14 @@ class MemoryRepository(BaseRepository):
             memory_id: Primary key of the row to delete.
         """
         await self._execute(
-            f"DELETE FROM {self.TABLE} WHERE id = %s", (memory_id,),
+            f"DELETE FROM {self.TABLE} WHERE id = %s",
+            (memory_id,),
         )
 
     async def list_by_scope(
-        self, scope: str, scope_key: str,
+        self,
+        scope: str,
+        scope_key: str,
     ) -> list[dict]:
         """List all memories for a given scope and scope_key.
 
@@ -114,7 +120,10 @@ class MemoryRepository(BaseRepository):
         return await self.list_by_scope("user", user_id)
 
     async def search_by_content(
-        self, scope: str, scope_key: str, query: str,
+        self,
+        scope: str,
+        scope_key: str,
+        query: str,
     ) -> list[dict]:
         """Search memories by content substring within a scope.
 
@@ -134,7 +143,10 @@ class MemoryRepository(BaseRepository):
         )
 
     async def get_by_scope_and_content_key(
-        self, scope: str, scope_key: str, content_key: str,
+        self,
+        scope: str,
+        scope_key: str,
+        content_key: str,
     ) -> dict | None:
         """Find a memory by its scope, scope_key, and the key inside content JSON.
 

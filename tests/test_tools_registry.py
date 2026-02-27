@@ -95,12 +95,8 @@ class TestToolRegistryRedisCache:
         return ToolRegistry(redis=mock_redis)
 
     @pytest.mark.asyncio
-    async def test_cache_category(
-        self, registry: ToolRegistry, mock_redis: AsyncMock
-    ) -> None:
-        registry.register(
-            _tool("read_file", ToolCategory.FILE, ToolTier.ALWAYS)
-        )
+    async def test_cache_category(self, registry: ToolRegistry, mock_redis: AsyncMock) -> None:
+        registry.register(_tool("read_file", ToolCategory.FILE, ToolTier.ALWAYS))
         await registry.cache_category(ToolCategory.FILE)
         mock_redis.set.assert_called_once()
         key = mock_redis.set.call_args[0][0]
@@ -159,9 +155,7 @@ class TestToolRegistryDB:
     @pytest.mark.asyncio
     async def test_load_from_db(self) -> None:
         mock_db = AsyncMock()
-        mock_db.load_tool_definitions.return_value = [
-            {"name": "t1", "description": "Test tool"}
-        ]
+        mock_db.load_tool_definitions.return_value = [{"name": "t1", "description": "Test tool"}]
         registry = ToolRegistry(db=mock_db)
         tools = await registry.load_from_db()
         assert len(tools) == 1

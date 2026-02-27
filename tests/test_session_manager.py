@@ -1,4 +1,5 @@
 """Tests for SessionManager (NEURA-284)."""
+
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
@@ -34,7 +35,8 @@ def task() -> CodingTask:
 class TestCreateSession:
     async def test_returns_handle(self, mock_provider: AsyncMock, task: CodingTask) -> None:
         handle = SessionHandle(
-            session_id="t-1", provider="claude-sdk",
+            session_id="t-1",
+            provider="claude-sdk",
             status=SessionStatus.COMPLETED,
         )
         mock_provider.start_session.return_value = handle
@@ -47,7 +49,8 @@ class TestCreateSession:
         self, mock_provider: AsyncMock, mock_session_repo: AsyncMock, task: CodingTask
     ) -> None:
         handle = SessionHandle(
-            session_id="t-1", provider="claude-sdk",
+            session_id="t-1",
+            provider="claude-sdk",
             status=SessionStatus.COMPLETED,
         )
         mock_provider.start_session.return_value = handle
@@ -59,7 +62,8 @@ class TestCreateSession:
         self, mock_provider: AsyncMock, mock_redis: AsyncMock, task: CodingTask
     ) -> None:
         handle = SessionHandle(
-            session_id="t-1", provider="claude-sdk",
+            session_id="t-1",
+            provider="claude-sdk",
             status=SessionStatus.COMPLETED,
         )
         mock_provider.start_session.return_value = handle
@@ -71,7 +75,8 @@ class TestCreateSession:
 class TestResumeSession:
     async def test_calls_followup(self, mock_provider: AsyncMock) -> None:
         handle = SessionHandle(
-            session_id="t-1", provider="claude-sdk",
+            session_id="t-1",
+            provider="claude-sdk",
             status=SessionStatus.RUNNING,
         )
         mock_provider.send_followup.return_value = handle
@@ -99,9 +104,11 @@ class TestFindSessionForPR:
     async def test_finds_in_db(self, mock_session_repo: AsyncMock) -> None:
         mock_session_repo.list_by_pr.return_value = [
             {
-                "id": "s-db", "provider": "codex",
+                "id": "s-db",
+                "provider": "codex",
                 "status": "completed",
-                "worktree_path": "/tmp", "branch_name": "fix",
+                "worktree_path": "/tmp",
+                "branch_name": "fix",
             }
         ]
         mgr = SessionManager(session_repo=mock_session_repo)
@@ -116,7 +123,9 @@ class TestGetActiveSessions:
         assert mgr.get_active_sessions() == []
 
     async def test_tracks_created_sessions(
-        self, mock_provider: AsyncMock, task: CodingTask,
+        self,
+        mock_provider: AsyncMock,
+        task: CodingTask,
     ) -> None:
         handle = SessionHandle(session_id="t-1", provider="claude-sdk")
         mock_provider.start_session.return_value = handle

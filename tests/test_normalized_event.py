@@ -121,8 +121,19 @@ class TestNormalizedEventModelDump:
         """model_dump() includes all field names."""
         event = NormalizedEvent(source="github", event_type="pull_request", action="opened")
         d = event.model_dump()
-        for key in ("id", "source", "event_type", "action", "repo_owner", "repo_name",
-                     "pr_number", "issue_id", "sender", "payload", "timestamp"):
+        for key in (
+            "id",
+            "source",
+            "event_type",
+            "action",
+            "repo_owner",
+            "repo_name",
+            "pr_number",
+            "issue_id",
+            "sender",
+            "payload",
+            "timestamp",
+        ):
             assert key in d
 
     def test_model_dump_values(self) -> None:

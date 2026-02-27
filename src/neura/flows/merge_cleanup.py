@@ -118,8 +118,7 @@ class MergeCleanupFlow(FlowDefinition):
             # Safety: head branch must not be protected
             if head_branch in PROTECTED_BRANCHES:
                 error_msg = (
-                    f"Refusing to merge PR {pr_key}: head branch "
-                    f"'{head_branch}' is protected"
+                    f"Refusing to merge PR {pr_key}: head branch '{head_branch}' is protected"
                 )
                 logger.warning("merge_cleanup.protected_branch", pr_key=pr_key, branch=head_branch)
                 return FlowResult(
@@ -157,10 +156,7 @@ class MergeCleanupFlow(FlowDefinition):
 
             # Step 3: Verify at least one approved review
             reviews = await github.get_pr_reviews(owner, repo_name, pr_number)
-            has_approval = any(
-                r.get("state", "").upper() == APPROVED_REVIEW_STATE
-                for r in reviews
-            )
+            has_approval = any(r.get("state", "").upper() == APPROVED_REVIEW_STATE for r in reviews)
             if not has_approval:
                 logger.info("merge_cleanup.no_approval", pr_key=pr_key)
                 return FlowResult(
@@ -172,7 +168,10 @@ class MergeCleanupFlow(FlowDefinition):
 
             # Step 4: Merge the PR
             merge_result = await github.merge_pull_request(
-                owner, repo_name, pr_number, merge_method="squash",
+                owner,
+                repo_name,
+                pr_number,
+                merge_method="squash",
             )
             merged = merge_result.get("merged", False)
             if not merged:
@@ -193,9 +192,7 @@ class MergeCleanupFlow(FlowDefinition):
 
                     repo_url = context.get("repo_url", f"https://github.com/{repo_full}.git")
                     bare_path = await repo_mgr.ensure_clone(repo_url)
-                    worktrees_path = context.get(
-                        "worktrees_path", bare_path.parent / "worktrees"
-                    )
+                    worktrees_path = context.get("worktrees_path", bare_path.parent / "worktrees")
                     worktree_mgr = WorktreeManager(bare_path, worktrees_path)
                     pruned = await worktree_mgr.cleanup_stale()
                     logger.info("merge_cleanup.worktrees_pruned", count=pruned)
@@ -207,7 +204,8 @@ class MergeCleanupFlow(FlowDefinition):
             if slack and slack_channel:
                 pr_url = pr_data.get("html_url", "")
                 await _safe_slack_post(
-                    slack, slack_channel,
+                    slack,
+                    slack_channel,
                     (
                         f"PR merged and cleaned up: "
                         f"<{pr_url}|{pr_key}> (`{head_branch}` -> `{base_branch}`)"
@@ -261,9 +259,7 @@ class MergeCleanupFlow(FlowDefinition):
         return None
 
 
-async def _safe_slack_post(
-    slack: Any, channel: str, text: str, thread_ts: str | None
-) -> None:
+async def _safe_slack_post(slack: Any, channel: str, text: str, thread_ts: str | None) -> None:
     """Post to Slack, swallowing errors so the merge flow is not interrupted."""
     try:
         await slack.post_message(channel=channel, text=text, thread_ts=thread_ts)

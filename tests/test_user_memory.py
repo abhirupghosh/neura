@@ -30,7 +30,8 @@ class TestUserMemoryRead:
         assert result == {"language": "python", "theme": "dark"}
 
     async def test_read_different_users_isolated(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "key", "val1")
         await store.write("U2", "key", "val2")
@@ -45,7 +46,8 @@ class TestUserMemoryWrite:
         assert result.get("pref") == "concise"
 
     async def test_write_overwrites_existing(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "pref", "verbose")
         await store.write("U1", "pref", "concise")
@@ -53,7 +55,8 @@ class TestUserMemoryWrite:
         assert result["pref"] == "concise"
 
     async def test_write_preserves_created_at(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "key", "val1")
         created = store._cache["U1"]["key"]["created_at"]
@@ -63,7 +66,8 @@ class TestUserMemoryWrite:
 
 class TestUserMemorySearch:
     async def test_search_finds_by_key(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "language", "python")
         results = await store.search("U1", "language")
@@ -71,7 +75,8 @@ class TestUserMemorySearch:
         assert results[0]["key"] == "language"
 
     async def test_search_finds_by_value(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "language", "python")
         results = await store.search("U1", "python")
@@ -83,7 +88,8 @@ class TestUserMemorySearch:
         assert len(results) == 0
 
     async def test_search_case_insensitive(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "Language", "Python")
         results = await store.search("U1", "python")
@@ -96,7 +102,8 @@ class TestUserMemorySearch:
 
 class TestUserMemoryDelete:
     async def test_delete_removes_entry(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "key", "val")
         await store.delete("U1", "key")
@@ -104,14 +111,16 @@ class TestUserMemoryDelete:
         assert "key" not in result
 
     async def test_delete_nonexistent_key_is_noop(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.delete("U1", "nonexistent")
         result = await store.read("U1")
         assert result == {}
 
     async def test_delete_preserves_other_keys(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "keep", "yes")
         await store.write("U1", "remove", "no")
@@ -126,7 +135,8 @@ class TestUserMemoryListAll:
         assert result == []
 
     async def test_list_all_returns_entries(
-        self, store: UserMemoryStore,
+        self,
+        store: UserMemoryStore,
     ) -> None:
         await store.write("U1", "a", "1")
         await store.write("U1", "b", "2")

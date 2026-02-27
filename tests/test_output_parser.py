@@ -1,4 +1,5 @@
 """Tests for agent output parser (NEURA-286)."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace

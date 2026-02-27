@@ -100,9 +100,7 @@ async def create_sse_stream(
 
     try:
         while True:
-            message = await pubsub.get_message(
-                ignore_subscribe_messages=True, timeout=1.0
-            )
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
 
             if message is None:
                 # Check if we need to send a heartbeat.

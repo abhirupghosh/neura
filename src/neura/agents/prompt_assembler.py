@@ -229,7 +229,9 @@ class PromptAssembler:
             try:
                 owner, repo_name = repo.split("/", 1)
                 repo_memories = await self._memory_store.read(
-                    "repo", repo, {"repo_owner": owner, "repo_name": repo_name},
+                    "repo",
+                    repo,
+                    {"repo_owner": owner, "repo_name": repo_name},
                 )
                 if repo_memories:
                     parts = [f"- {k}: {v}" for k, v in repo_memories.items()]
@@ -254,9 +256,7 @@ class PromptAssembler:
             try:
                 chat_memories = await self._memory_store.read("chat", chat_id)
                 if chat_memories:
-                    memories.extend(
-                        f"[chat] {k}: {v}" for k, v in chat_memories.items()
-                    )
+                    memories.extend(f"[chat] {k}: {v}" for k, v in chat_memories.items())
             except Exception:
                 log.debug("prompt_assembler.chat_memory_failed", chat_id=chat_id)
 

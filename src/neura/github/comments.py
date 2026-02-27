@@ -32,7 +32,10 @@ def format_error_response(error: str) -> str:
     Returns:
         A markdown-formatted error string.
     """
-    return f"> **Error:** {error}\n\n_The automated review could not be completed. Please review manually._"
+    return (
+        f"> **Error:** {error}\n\n"
+        "_The automated review could not be completed. Please review manually._"
+    )
 
 
 def truncate_to_github_limit(text: str, limit: int = _DEFAULT_GITHUB_COMMENT_LIMIT) -> str:

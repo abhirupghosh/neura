@@ -25,27 +25,37 @@ async def populated_store() -> MemoryStore:
 
     # User memories
     await store.write(
-        MemoryScope.USER, "U1", "python",
+        MemoryScope.USER,
+        "U1",
+        "python",
         context={"user_id": "U1", "memory_key": "language"},
     )
     await store.write(
-        MemoryScope.USER, "U1", "dark",
+        MemoryScope.USER,
+        "U1",
+        "dark",
         context={"user_id": "U1", "memory_key": "theme"},
     )
 
     # Chat memories
     await store.write(
-        MemoryScope.CHAT, "C1:ts1", "API design discussion",
+        MemoryScope.CHAT,
+        "C1:ts1",
+        "API design discussion",
         context={"memory_key": "topic"},
     )
 
     # Repo memories
     await store.write(
-        MemoryScope.REPO, "acme/app", "use black formatter",
+        MemoryScope.REPO,
+        "acme/app",
+        "use black formatter",
         context={"repo_owner": "acme", "repo_name": "app", "memory_key": "formatter"},
     )
     await store.write(
-        MemoryScope.REPO, "acme/app", "use pytest for testing",
+        MemoryScope.REPO,
+        "acme/app",
+        "use pytest for testing",
         context={"repo_owner": "acme", "repo_name": "app", "memory_key": "testing"},
     )
 
@@ -78,36 +88,43 @@ class TestMemoryEntry:
 
 class TestMemoryRetrievalSearch:
     async def test_search_user_scope(
-        self, retrieval: MemoryRetrieval,
+        self,
+        retrieval: MemoryRetrieval,
     ) -> None:
         results = await retrieval.search(
-            "python", scope=MemoryScope.USER,
+            "python",
+            scope=MemoryScope.USER,
             context={"user_id": "U1"},
         )
         assert len(results) >= 1
         assert any(e.key == "language" for e in results)
 
     async def test_search_repo_scope(
-        self, retrieval: MemoryRetrieval,
+        self,
+        retrieval: MemoryRetrieval,
     ) -> None:
         results = await retrieval.search(
-            "formatter", scope=MemoryScope.REPO,
+            "formatter",
+            scope=MemoryScope.REPO,
             context={"repo_owner": "acme", "repo_name": "app"},
         )
         assert len(results) >= 1
         assert any(e.key == "formatter" for e in results)
 
     async def test_search_chat_scope(
-        self, retrieval: MemoryRetrieval,
+        self,
+        retrieval: MemoryRetrieval,
     ) -> None:
         results = await retrieval.search(
-            "API", scope=MemoryScope.CHAT,
+            "API",
+            scope=MemoryScope.CHAT,
             context={"chat_id": "C1:ts1"},
         )
         assert len(results) >= 1
 
     async def test_search_all_scopes(
-        self, retrieval: MemoryRetrieval,
+        self,
+        retrieval: MemoryRetrieval,
     ) -> None:
         results = await retrieval.search(
             "python",
@@ -121,17 +138,20 @@ class TestMemoryRetrievalSearch:
         assert len(results) >= 1
 
     async def test_search_respects_limit(
-        self, retrieval: MemoryRetrieval,
+        self,
+        retrieval: MemoryRetrieval,
     ) -> None:
         results = await retrieval.search(
-            "use", scope=MemoryScope.REPO,
+            "use",
+            scope=MemoryScope.REPO,
             context={"repo_owner": "acme", "repo_name": "app"},
             limit=1,
         )
         assert len(results) <= 1
 
     async def test_search_returns_sorted_by_score(
-        self, retrieval: MemoryRetrieval,
+        self,
+        retrieval: MemoryRetrieval,
     ) -> None:
         results = await retrieval.search(
             "python language",
@@ -143,7 +163,8 @@ class TestMemoryRetrievalSearch:
                 assert results[i].relevance_score >= results[i + 1].relevance_score
 
     async def test_search_no_match(
-        self, retrieval: MemoryRetrieval,
+        self,
+        retrieval: MemoryRetrieval,
     ) -> None:
         results = await retrieval.search(
             "nonexistent_xyz_123",
@@ -168,7 +189,8 @@ class TestResolveScopes:
 
     def test_scope_from_context_repo(self) -> None:
         scopes = MemoryRetrieval._resolve_scopes(
-            None, {"repo_owner": "acme", "repo_name": "app"},
+            None,
+            {"repo_owner": "acme", "repo_name": "app"},
         )
         assert MemoryScope.REPO in scopes
 
@@ -185,12 +207,16 @@ class TestRanking:
     def test_rank_boosts_keyword_matches(self) -> None:
         entries = [
             MemoryEntry(
-                key="language", value="python",
-                scope=MemoryScope.USER, relevance_score=1.0,
+                key="language",
+                value="python",
+                scope=MemoryScope.USER,
+                relevance_score=1.0,
             ),
             MemoryEntry(
-                key="theme", value="dark",
-                scope=MemoryScope.USER, relevance_score=1.0,
+                key="theme",
+                value="dark",
+                scope=MemoryScope.USER,
+                relevance_score=1.0,
             ),
         ]
         ranked = MemoryRetrieval._rank(entries, "python")

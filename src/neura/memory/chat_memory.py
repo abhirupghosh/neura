@@ -64,8 +64,9 @@ class ChatMemoryStore:
                 raw = await self._redis.hgetall(self._redis_key(chat_id))
                 if raw:
                     return {
-                        k.decode() if isinstance(k, bytes) else k:
-                        json.loads(v.decode() if isinstance(v, bytes) else v)
+                        k.decode() if isinstance(k, bytes) else k: json.loads(
+                            v.decode() if isinstance(v, bytes) else v
+                        )
                         for k, v in raw.items()
                     }
             except Exception:
@@ -106,7 +107,9 @@ class ChatMemoryStore:
             content = json.dumps({"key": key, "value": value})
             metadata = json.dumps({"chat_id": chat_id})
             existing = await self._repo.get_by_scope_and_content_key(
-                self.SCOPE, chat_id, key,
+                self.SCOPE,
+                chat_id,
+                key,
             )
             if existing:
                 await self._repo.update(existing["id"], content=content)
@@ -167,7 +170,9 @@ class ChatMemoryStore:
         # Remove from MySQL
         if self._repo is not None:
             existing = await self._repo.get_by_scope_and_content_key(
-                self.SCOPE, chat_id, key,
+                self.SCOPE,
+                chat_id,
+                key,
             )
             if existing:
                 await self._repo.delete(existing["id"])
@@ -204,7 +209,9 @@ class ChatMemoryStore:
                 metadata = json.dumps({"chat_id": chat_id, "archived": True})
 
                 existing = await self._repo.get_by_scope_and_content_key(
-                    self.SCOPE, chat_id, mem_key,
+                    self.SCOPE,
+                    chat_id,
+                    mem_key,
                 )
                 if existing:
                     await self._repo.update(existing["id"], content=content)

@@ -72,9 +72,7 @@ class TestMatches:
 
     def test_does_not_match_non_github(self) -> None:
         flow = MergeCleanupFlow()
-        event = NormalizedEvent(
-            source="slack", event_type="check_suite", action="completed"
-        )
+        event = NormalizedEvent(source="slack", event_type="check_suite", action="completed")
         assert flow.matches(event) is False
 
 
@@ -105,12 +103,8 @@ class TestExecute:
     def slack_mock(self) -> AsyncMock:
         return AsyncMock()
 
-    async def test_merges_approved_pr(
-        self, github_mock: AsyncMock, slack_mock: AsyncMock
-    ) -> None:
-        flow = MergeCleanupFlow(
-            github_client=github_mock, slack_client=slack_mock
-        )
+    async def test_merges_approved_pr(self, github_mock: AsyncMock, slack_mock: AsyncMock) -> None:
+        flow = MergeCleanupFlow(github_client=github_mock, slack_client=slack_mock)
         event = _make_check_event()
         result = await flow.execute(event, {"slack_channel": "C123"})
 
@@ -169,9 +163,7 @@ class TestExecute:
     async def test_posts_slack_notification(
         self, github_mock: AsyncMock, slack_mock: AsyncMock
     ) -> None:
-        flow = MergeCleanupFlow(
-            github_client=github_mock, slack_client=slack_mock
-        )
+        flow = MergeCleanupFlow(github_client=github_mock, slack_client=slack_mock)
         event = _make_check_event()
         await flow.execute(event, {"slack_channel": "C123"})
 

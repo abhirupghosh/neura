@@ -1,4 +1,5 @@
 """Tests for WorktreeManager."""
+
 from __future__ import annotations
 
 import shutil
@@ -13,6 +14,7 @@ from neura.git.worktree import WorktreeManager
 def _git(*args: str, cwd: str) -> None:
     subprocess.run(("git", *args), cwd=cwd, capture_output=True, check=True)
 
+
 def _init_repo(path: Path) -> None:
     path.mkdir(exist_ok=True)
     cwd = str(path)
@@ -24,6 +26,7 @@ def _init_repo(path: Path) -> None:
     _git("add", ".", cwd=cwd)
     _git("commit", "-m", "init", cwd=cwd)
 
+
 @pytest.fixture
 def bare_clone(tmp_path: Path) -> Path:
     source = tmp_path / "source"
@@ -32,11 +35,13 @@ def bare_clone(tmp_path: Path) -> Path:
     _git("clone", "--bare", str(source), str(bare), cwd=str(tmp_path))
     return bare
 
+
 @pytest.fixture
 def wt_base(tmp_path: Path) -> Path:
     d = tmp_path / "worktrees"
     d.mkdir()
     return d
+
 
 class TestWorktreeManager:
     async def test_create_worktree_new_branch(self, bare_clone, wt_base):

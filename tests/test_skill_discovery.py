@@ -127,9 +127,7 @@ class TestActivateSkill:
 
 
 class TestToolBudget:
-    def test_budget_deducted_on_activate(
-        self, budgeted_discovery: SkillDiscovery
-    ) -> None:
+    def test_budget_deducted_on_activate(self, budgeted_discovery: SkillDiscovery) -> None:
         """Activating a skill deducts from tool budget."""
         budgeted_discovery.activate_skill("session-1", "coding-task")
         # coding-task has 2 tools, budget was 5, so 3 remaining

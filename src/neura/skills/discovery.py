@@ -62,9 +62,7 @@ class SkillDiscovery:
         logger.debug("skill_discovery.search", query=query, result_count=len(results))
         return results
 
-    def activate_skill(
-        self, session_id: str, skill_name: str
-    ) -> dict[str, Any]:
+    def activate_skill(self, session_id: str, skill_name: str) -> dict[str, Any]:
         """Activate a skill for a specific session.
 
         Loads the skill definition and tracks it as active for the session.

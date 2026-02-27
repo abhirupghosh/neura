@@ -1,4 +1,5 @@
 """Skill repository -- stub for Phase 6."""
+
 from __future__ import annotations
 
 from neura.db.repositories.base import BaseRepository

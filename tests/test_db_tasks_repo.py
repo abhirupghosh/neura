@@ -24,9 +24,7 @@ def repo(mock_db: AsyncMock) -> TaskRepository:
 
 
 class TestTaskRepositoryCreate:
-    async def test_create_executes_insert(
-        self, repo: TaskRepository, mock_db: AsyncMock
-    ) -> None:
+    async def test_create_executes_insert(self, repo: TaskRepository, mock_db: AsyncMock) -> None:
         """create() executes an INSERT statement."""
         await repo.create("task-001", status="pending")
         mock_db.execute.assert_awaited_once()
@@ -84,9 +82,7 @@ class TestTaskRepositoryGet:
         result = await repo.get("nonexistent")
         assert result is None
 
-    async def test_get_queries_by_id(
-        self, repo: TaskRepository, mock_db: AsyncMock
-    ) -> None:
+    async def test_get_queries_by_id(self, repo: TaskRepository, mock_db: AsyncMock) -> None:
         """get() passes the task id as query argument."""
         mock_db.execute.return_value = []
         await repo.get("task-xyz")
@@ -140,9 +136,7 @@ class TestTaskRepositoryListByRepo:
         assert "acme" in args
         assert "myapp" in args
 
-    async def test_list_by_repo_orders_desc(
-        self, repo: TaskRepository, mock_db: AsyncMock
-    ) -> None:
+    async def test_list_by_repo_orders_desc(self, repo: TaskRepository, mock_db: AsyncMock) -> None:
         """list_by_repo() orders results by created_at DESC."""
         mock_db.execute.return_value = []
         await repo.list_by_repo("owner", "repo")

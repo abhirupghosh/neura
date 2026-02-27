@@ -117,9 +117,7 @@ class TestDatabasePoolExecute:
         await pool.execute("SELECT * FROM test WHERE id = %s", (42,))
         cursor.execute.assert_awaited_once_with("SELECT * FROM test WHERE id = %s", (42,))
 
-    async def test_execute_returns_empty_list_when_no_description(
-        self, pool: DatabasePool
-    ) -> None:
+    async def test_execute_returns_empty_list_when_no_description(self, pool: DatabasePool) -> None:
         """execute() returns [] for queries with no result set (INSERT, UPDATE)."""
         mock_cursor = MagicMock()
         mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
@@ -164,9 +162,7 @@ class TestDatabasePoolExecuteMany:
         mock_pool.acquire = MagicMock(return_value=mock_conn)
         pool._pool = mock_pool
 
-        result = await pool.execute_many(
-            "INSERT INTO t VALUES (%s)", [(1,), (2,), (3,)]
-        )
+        result = await pool.execute_many("INSERT INTO t VALUES (%s)", [(1,), (2,), (3,)])
         assert result == 3
         mock_cursor.executemany.assert_awaited_once_with(
             "INSERT INTO t VALUES (%s)", [(1,), (2,), (3,)]
@@ -174,9 +170,7 @@ class TestDatabasePoolExecuteMany:
 
 
 class TestDatabasePoolHealthCheck:
-    async def test_health_check_returns_true_when_healthy(
-        self, pool: DatabasePool
-    ) -> None:
+    async def test_health_check_returns_true_when_healthy(self, pool: DatabasePool) -> None:
         """health_check() returns True when SELECT 1 succeeds."""
         rows = [{"1": 1}]
         mock_cursor = MagicMock()
@@ -198,17 +192,13 @@ class TestDatabasePoolHealthCheck:
         result = await pool.health_check()
         assert result is True
 
-    async def test_health_check_returns_false_on_exception(
-        self, pool: DatabasePool
-    ) -> None:
+    async def test_health_check_returns_false_on_exception(self, pool: DatabasePool) -> None:
         """health_check() returns False when an exception is raised."""
         # Pool not connected — execute will raise RuntimeError
         result = await pool.health_check()
         assert result is False
 
-    async def test_health_check_returns_false_when_empty_result(
-        self, pool: DatabasePool
-    ) -> None:
+    async def test_health_check_returns_false_when_empty_result(self, pool: DatabasePool) -> None:
         """health_check() returns False when SELECT 1 returns no rows."""
         mock_cursor = MagicMock()
         mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)

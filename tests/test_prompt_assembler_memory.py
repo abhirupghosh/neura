@@ -25,27 +25,37 @@ async def memory_store() -> MemoryStore:
 
     # User memories
     await store.write(
-        MemoryScope.USER, "U1", "python",
+        MemoryScope.USER,
+        "U1",
+        "python",
         context={"user_id": "U1", "memory_key": "preferred_language"},
     )
     await store.write(
-        MemoryScope.USER, "U1", "concise",
+        MemoryScope.USER,
+        "U1",
+        "concise",
         context={"user_id": "U1", "memory_key": "output_style"},
     )
 
     # Chat memories
     await store.write(
-        MemoryScope.CHAT, "C1:ts1", "API design",
+        MemoryScope.CHAT,
+        "C1:ts1",
+        "API design",
         context={"memory_key": "topic"},
     )
 
     # Repo memories
     await store.write(
-        MemoryScope.REPO, "acme/app", "use black formatter",
+        MemoryScope.REPO,
+        "acme/app",
+        "use black formatter",
         context={"repo_owner": "acme", "repo_name": "app", "memory_key": "formatter"},
     )
     await store.write(
-        MemoryScope.REPO, "acme/app", "prefer async/await",
+        MemoryScope.REPO,
+        "acme/app",
+        "prefer async/await",
         context={"repo_owner": "acme", "repo_name": "app", "memory_key": "coding_style"},
     )
 
@@ -62,7 +72,8 @@ def assembler(memory_store: MemoryStore) -> PromptAssembler:
 
 class TestBuildMemoryContext:
     async def test_returns_repo_context(
-        self, assembler: PromptAssembler,
+        self,
+        assembler: PromptAssembler,
     ) -> None:
         repo_ctx, user_ctx, memories = await assembler.build_memory_context(
             repo="acme/app",
@@ -72,7 +83,8 @@ class TestBuildMemoryContext:
         assert "black" in repo_ctx
 
     async def test_returns_user_context(
-        self, assembler: PromptAssembler,
+        self,
+        assembler: PromptAssembler,
     ) -> None:
         repo_ctx, user_ctx, memories = await assembler.build_memory_context(
             user_id="U1",
@@ -82,7 +94,8 @@ class TestBuildMemoryContext:
         assert "python" in user_ctx
 
     async def test_returns_chat_memories(
-        self, assembler: PromptAssembler,
+        self,
+        assembler: PromptAssembler,
     ) -> None:
         repo_ctx, user_ctx, memories = await assembler.build_memory_context(
             chat_id="C1:ts1",
@@ -91,7 +104,8 @@ class TestBuildMemoryContext:
         assert any("[chat]" in m for m in memories)
 
     async def test_all_contexts(
-        self, assembler: PromptAssembler,
+        self,
+        assembler: PromptAssembler,
     ) -> None:
         repo_ctx, user_ctx, memories = await assembler.build_memory_context(
             user_id="U1",
@@ -115,7 +129,8 @@ class TestBuildMemoryContext:
         assert memories is None
 
     async def test_empty_contexts(
-        self, assembler: PromptAssembler,
+        self,
+        assembler: PromptAssembler,
     ) -> None:
         repo_ctx, user_ctx, memories = await assembler.build_memory_context()
         assert repo_ctx is None
@@ -123,7 +138,8 @@ class TestBuildMemoryContext:
         assert memories is None
 
     async def test_nonexistent_user(
-        self, assembler: PromptAssembler,
+        self,
+        assembler: PromptAssembler,
     ) -> None:
         repo_ctx, user_ctx, memories = await assembler.build_memory_context(
             user_id="U999",
@@ -134,7 +150,8 @@ class TestBuildMemoryContext:
 
 class TestAssembleWithMemoryContext:
     async def test_assemble_with_memory_context(
-        self, assembler: PromptAssembler,
+        self,
+        assembler: PromptAssembler,
     ) -> None:
         repo_ctx, user_ctx, memories = await assembler.build_memory_context(
             user_id="U1",

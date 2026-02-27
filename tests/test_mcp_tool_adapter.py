@@ -30,26 +30,20 @@ class TestMCPToolToDefinition:
     def test_deferred_tool(self) -> None:
         """Tool not in always_loaded list gets DEFERRED tier."""
         tool_data = {"name": "delete_file", "description": "Delete a file"}
-        td = mcp_tool_to_definition(
-            tool_data, server_name="fs", always_loaded=["read_file"]
-        )
+        td = mcp_tool_to_definition(tool_data, server_name="fs", always_loaded=["read_file"])
         assert td.tier == ToolTier.DEFERRED
 
     def test_with_valid_category(self) -> None:
         """First category from list is used if valid."""
         tool_data = {"name": "search", "description": "Search"}
-        td = mcp_tool_to_definition(
-            tool_data, server_name="s", categories=["search", "general"]
-        )
+        td = mcp_tool_to_definition(tool_data, server_name="s", categories=["search", "general"])
         assert td.category == ToolCategory.SEARCH
         assert td.tags == ["search", "general"]
 
     def test_with_invalid_category(self) -> None:
         """Invalid category is gracefully ignored."""
         tool_data = {"name": "tool", "description": "A tool"}
-        td = mcp_tool_to_definition(
-            tool_data, server_name="s", categories=["nonexistent-category"]
-        )
+        td = mcp_tool_to_definition(tool_data, server_name="s", categories=["nonexistent-category"])
         assert td.category == ToolCategory.CUSTOM
         assert td.tags == ["nonexistent-category"]
 

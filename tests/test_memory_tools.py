@@ -52,7 +52,9 @@ class TestMemoryRead:
 
     async def test_read_after_write(self) -> None:
         await meta_tools.memory_write(
-            "user", "U1", "python",
+            "user",
+            "U1",
+            "python",
             context={"user_id": "U1", "memory_key": "language"},
         )
         result = await meta_tools.memory_read("user", "U1")
@@ -65,7 +67,9 @@ class TestMemoryRead:
 
     async def test_read_chat_scope(self) -> None:
         await meta_tools.memory_write(
-            "chat", "C1:ts1", "API design",
+            "chat",
+            "C1:ts1",
+            "API design",
             context={"memory_key": "topic"},
         )
         result = await meta_tools.memory_read("chat", "C1:ts1")
@@ -73,7 +77,9 @@ class TestMemoryRead:
 
     async def test_read_repo_scope(self) -> None:
         await meta_tools.memory_write(
-            "repo", "acme/app", "black",
+            "repo",
+            "acme/app",
+            "black",
             context={"repo_owner": "acme", "repo_name": "app", "memory_key": "formatter"},
         )
         result = await meta_tools.memory_read("repo", "acme/app")
@@ -83,7 +89,9 @@ class TestMemoryRead:
 class TestMemoryWrite:
     async def test_write_user(self) -> None:
         result = await meta_tools.memory_write(
-            "user", "U1", "dark",
+            "user",
+            "U1",
+            "dark",
             context={"user_id": "U1", "memory_key": "theme"},
         )
         assert result["status"] == "written"
@@ -95,7 +103,9 @@ class TestMemoryWrite:
 
     async def test_write_returns_scope_and_key(self) -> None:
         result = await meta_tools.memory_write(
-            "chat", "C1:ts1", "notes",
+            "chat",
+            "C1:ts1",
+            "notes",
             context={"memory_key": "type"},
         )
         assert result["scope"] == "chat"

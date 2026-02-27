@@ -3,6 +3,7 @@
 Revision ID: 001
 Create Date: 2025-02-26
 """
+
 from __future__ import annotations
 
 import sqlalchemy as sa
@@ -30,9 +31,7 @@ def upgrade() -> None:
         sa.Column("parent_session", sa.String(36), nullable=True),
         sa.Column("task_id", sa.String(36), nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
     )
 
     # agent_actions
@@ -60,9 +59,7 @@ def upgrade() -> None:
         sa.Column("content", sa.Text, nullable=False),
         sa.Column("metadata_json", sa.Text, nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
         sa.Index("idx_memories_scope", "scope", "scope_key"),
     )
 
@@ -79,9 +76,7 @@ def upgrade() -> None:
         sa.Column("input_schema_json", sa.Text, nullable=True),
         sa.Column("token_estimate", sa.Integer, nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
     )
 
     # skills
@@ -94,9 +89,7 @@ def upgrade() -> None:
         sa.Column("content_md", sa.Text, nullable=True),
         sa.Column("metadata_json", sa.Text, nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
     )
 
     # tasks
@@ -114,9 +107,7 @@ def upgrade() -> None:
         sa.Column("priority", sa.Integer, nullable=True),
         sa.Column("labels_json", sa.Text, nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
     )
 
     # repositories
@@ -130,9 +121,7 @@ def upgrade() -> None:
         sa.Column("auto_merge", sa.Boolean, server_default=sa.text("0")),
         sa.Column("config_json", sa.Text, nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
         sa.UniqueConstraint("owner", "name", name="uq_repo_owner_name"),
     )
 

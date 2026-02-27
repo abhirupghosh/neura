@@ -89,31 +89,42 @@ class TestMemoryStoreWrite:
 class TestMemoryStoreSearch:
     async def test_search_user(self, store: MemoryStore) -> None:
         await store.write(
-            MemoryScope.USER, "U1", "python",
+            MemoryScope.USER,
+            "U1",
+            "python",
             context={"user_id": "U1", "memory_key": "language"},
         )
         results = await store.search(
-            MemoryScope.USER, "python", context={"user_id": "U1"},
+            MemoryScope.USER,
+            "python",
+            context={"user_id": "U1"},
         )
         assert len(results) >= 1
 
     async def test_search_chat(self, store: MemoryStore) -> None:
         await store.write(
-            MemoryScope.CHAT, "C1:ts1", "API design patterns",
+            MemoryScope.CHAT,
+            "C1:ts1",
+            "API design patterns",
             context={"memory_key": "topic"},
         )
         results = await store.search(
-            MemoryScope.CHAT, "API", context={"chat_id": "C1:ts1"},
+            MemoryScope.CHAT,
+            "API",
+            context={"chat_id": "C1:ts1"},
         )
         assert len(results) >= 1
 
     async def test_search_repo(self, store: MemoryStore) -> None:
         await store.write(
-            MemoryScope.REPO, "acme/app", "pytest",
+            MemoryScope.REPO,
+            "acme/app",
+            "pytest",
             context={"repo_owner": "acme", "repo_name": "app", "memory_key": "test_framework"},
         )
         results = await store.search(
-            MemoryScope.REPO, "pytest",
+            MemoryScope.REPO,
+            "pytest",
             context={"repo_owner": "acme", "repo_name": "app"},
         )
         assert len(results) >= 1
@@ -122,11 +133,14 @@ class TestMemoryStoreSearch:
 class TestMemoryStoreDelete:
     async def test_delete_user(self, store: MemoryStore) -> None:
         await store.write(
-            MemoryScope.USER, "U1", "val",
+            MemoryScope.USER,
+            "U1",
+            "val",
             context={"user_id": "U1", "memory_key": "k"},
         )
         await store.delete(
-            MemoryScope.USER, "U1",
+            MemoryScope.USER,
+            "U1",
             context={"user_id": "U1", "memory_key": "k"},
         )
         result = await store.read(MemoryScope.USER, "U1")
@@ -134,11 +148,14 @@ class TestMemoryStoreDelete:
 
     async def test_delete_chat(self, store: MemoryStore) -> None:
         await store.write(
-            MemoryScope.CHAT, "C1:ts1", "val",
+            MemoryScope.CHAT,
+            "C1:ts1",
+            "val",
             context={"memory_key": "k"},
         )
         await store.delete(
-            MemoryScope.CHAT, "C1:ts1",
+            MemoryScope.CHAT,
+            "C1:ts1",
             context={"memory_key": "k"},
         )
         result = await store.read(MemoryScope.CHAT, "C1:ts1")
@@ -146,11 +163,14 @@ class TestMemoryStoreDelete:
 
     async def test_delete_repo(self, store: MemoryStore) -> None:
         await store.write(
-            MemoryScope.REPO, "a/b", "val",
+            MemoryScope.REPO,
+            "a/b",
+            "val",
             context={"repo_owner": "a", "repo_name": "b", "memory_key": "k"},
         )
         await store.delete(
-            MemoryScope.REPO, "a/b",
+            MemoryScope.REPO,
+            "a/b",
             context={"repo_owner": "a", "repo_name": "b", "memory_key": "k"},
         )
         result = await store.read(MemoryScope.REPO, "a/b")
@@ -165,14 +185,16 @@ class TestParseRepoKey:
 
     def test_parse_from_context(self) -> None:
         owner, repo = MemoryStore._parse_repo_key(
-            "ignored", {"repo_owner": "acme", "repo_name": "app"},
+            "ignored",
+            {"repo_owner": "acme", "repo_name": "app"},
         )
         assert owner == "acme"
         assert repo == "app"
 
     def test_context_takes_precedence(self) -> None:
         owner, repo = MemoryStore._parse_repo_key(
-            "other/repo", {"repo_owner": "acme", "repo_name": "app"},
+            "other/repo",
+            {"repo_owner": "acme", "repo_name": "app"},
         )
         assert owner == "acme"
         assert repo == "app"
