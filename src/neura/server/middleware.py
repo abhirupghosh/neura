@@ -1,7 +1,7 @@
 """Security middleware for the webhook server.
 
 Provides:
-- HMAC signature verification (GitHub X-Hub-Signature-256)
+- HMAC signature verification (GitHub and Linear webhooks)
 - IP allowlisting (GitHub webhook source IPs)
 - Basic rate limiting per IP
 """
@@ -45,9 +45,9 @@ GITHUB_NETWORKS = _parse_cidrs(GITHUB_WEBHOOK_CIDRS)
 
 
 class IPAllowlistMiddleware(BaseHTTPMiddleware):
-    """Restrict webhook endpoints to known GitHub IP ranges + custom allowlist.
+    """Restrict GitHub webhook endpoints to known IP ranges + custom allowlist.
 
-    Non-webhook routes (e.g. /health) are not restricted.
+    Non-webhook routes and non-GitHub webhooks (e.g. /webhook/linear) are not restricted.
     If *allowed_ips* is empty, falls through to HMAC verification only.
     """
 
@@ -57,10 +57,10 @@ class IPAllowlistMiddleware(BaseHTTPMiddleware):
         self.networks = GITHUB_NETWORKS + _parse_cidrs(custom)
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        if not request.url.path.startswith("/webhook/"):
+        # Only apply IP allowlist to GitHub webhooks
+        if not request.url.path.startswith("/webhook/github"):
             return await call_next(request)
 
-        # If no custom allowlist configured, skip IP check (rely on HMAC)
         if not self.networks:
             return await call_next(request)
 
@@ -87,7 +87,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     """
 
     def __init__(
-        self, app, max_requests: int = 60, window_seconds: int = 60  # noqa: ANN001
+        self,
+        app,
+        max_requests: int = 60,
+        window_seconds: int = 60,  # noqa: ANN001
     ) -> None:
         super().__init__(app)
         self.max_requests = max_requests
@@ -114,34 +117,58 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 
 class HMACMiddleware(BaseHTTPMiddleware):
-    """Verify GitHub X-Hub-Signature-256 on webhook routes.
+    """Verify webhook signatures for GitHub and Linear.
 
-    If *secret* is empty or ``None`` the middleware is a no-op (dev mode).
+    Supports:
+    - GitHub: ``X-Hub-Signature-256`` header (sha256 HMAC)
+    - Linear: ``Linear-Signature`` header (sha256 HMAC)
+
+    If the relevant secret is empty/None, verification is skipped for that
+    provider (dev mode).
     """
 
-    def __init__(self, app, secret: str | None = None) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        app,  # noqa: ANN001
+        secret: str | None = None,
+        linear_secret: str | None = None,
+    ) -> None:
         super().__init__(app)
-        self.secret = secret
+        self.github_secret = secret
+        self.linear_secret = linear_secret
+
+    def _get_signature_pair(self, request: Request) -> tuple[str | None, str | None]:
+        """Return (secret, signature_header) for the request's webhook provider."""
+        path = request.url.path
+        if path.startswith("/webhook/github"):
+            return self.github_secret, request.headers.get("x-hub-signature-256")
+        if path.startswith("/webhook/linear"):
+            return self.linear_secret, request.headers.get("linear-signature")
+        return None, None
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        if not self.secret:
-            return await call_next(request)
-
-        # Only verify webhook paths
         if not request.url.path.startswith("/webhook/"):
             return await call_next(request)
 
-        signature_header = request.headers.get("x-hub-signature-256")
+        secret, signature_header = self._get_signature_pair(request)
+
+        # No secret configured for this provider — skip verification
+        if not secret:
+            return await call_next(request)
+
         if not signature_header:
             return Response(content="Missing signature", status_code=401)
 
         body = await request.body()
 
-        expected = "sha256=" + hmac.new(
-            self.secret.encode(),
-            body,
-            hashlib.sha256,
-        ).hexdigest()
+        expected = (
+            "sha256="
+            + hmac.new(
+                secret.encode(),
+                body,
+                hashlib.sha256,
+            ).hexdigest()
+        )
 
         if not hmac.compare_digest(expected, signature_header):
             logger.warning("HMAC signature mismatch on %s", request.url.path)

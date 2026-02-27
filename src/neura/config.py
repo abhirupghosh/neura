@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     # Linear
     LINEAR_API_KEY: str = ""
     LINEAR_TEAM_ID: str = ""
+    LINEAR_WEBHOOK_SECRET: str = ""
 
     # Sentry
     SENTRY_DSN: str = ""

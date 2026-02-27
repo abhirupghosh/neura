@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import dotenv
 import structlog
 from fastapi import FastAPI
 
 from neura.server.api import api_router
 from neura.server.app import router as webhook_router
 from neura.server.middleware import HMACMiddleware, IPAllowlistMiddleware, RateLimitMiddleware
+
+# Load .env into os.environ so that MCP config resolvers (which use
+# os.environ.get) can access API keys like LINEAR_API_KEY, GREPTILE_API_KEY, etc.
+# Must happen after stdlib/third-party imports but before app creation.
+dotenv.load_dotenv()
 
 logger = structlog.get_logger(__name__)
 
@@ -33,7 +39,11 @@ def create_app() -> FastAPI:
     application = FastAPI(title="Neura", version="0.1.0")
 
     # Middleware stack (last registered = outermost = runs first)
-    application.add_middleware(HMACMiddleware, secret=settings.GITHUB_WEBHOOK_SECRET)
+    application.add_middleware(
+        HMACMiddleware,
+        secret=settings.GITHUB_WEBHOOK_SECRET,
+        linear_secret=settings.LINEAR_WEBHOOK_SECRET or None,
+    )
     application.add_middleware(RateLimitMiddleware, max_requests=60, window_seconds=60)
     application.add_middleware(IPAllowlistMiddleware, allowed_ips=settings.ALLOWED_IPS)
 
