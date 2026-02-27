@@ -14,19 +14,19 @@ export const USERS: User[] = [
     id: "abhirup",
     name: "Abhirup Ghosh",
     email: "abhirup.ghosh@abhirupghosh.com",
-    passwordHash: "$2b$10$.9vHRGEfssRIyEAqBPmS7esGmgLG2MX3viGbJKc6KKGnCBwhXRi.a", // neura-admin-2024
+    passwordHash: "$2b$10$.9vHRGEfssRIyEAqBPmS7esGmgLG2MX3viGbJKc6KKGnCBwhXRi.a",
   },
   {
     id: "sam",
     name: "Sam Rivera",
     email: "sam.basu@abhirupghosh.com",
-    passwordHash: "$2b$10$jMHCDpIHUBDM8K8a//9N9.YsPIAXUxyRN1tpX5yOKMV683rDOHISm", // neura-sam-2024
+    passwordHash: "$2b$10$jMHCDpIHUBDM8K8a//9N9.YsPIAXUxyRN1tpX5yOKMV683rDOHISm",
   },
   {
     id: "girish",
     name: "Girish Koppar",
     email: "girish.koppar@abhirupghosh.com",
-    passwordHash: "$2b$10$TWU7Sckv/BkRHmNnHo1us.YlIfsa9vi9hRbOAbsJ37oTmOohy0AEO", // neura-girish-2024
+    passwordHash: "$2b$10$TWU7Sckv/BkRHmNnHo1us.YlIfsa9vi9hRbOAbsJ37oTmOohy0AEO",
   },
 ];
 
