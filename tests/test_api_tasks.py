@@ -24,9 +24,8 @@ def _sign(body: bytes, secret: str = SECRET) -> str:
 
 
 def _sign_linear(body: bytes) -> str:
-    return (
-        "sha256=" + hmac.new((LINEAR_SECRET or SECRET).encode(), body, hashlib.sha256).hexdigest()
-    )
+    # Linear sends raw hex digest (no "sha256=" prefix), unlike GitHub.
+    return hmac.new((LINEAR_SECRET or SECRET).encode(), body, hashlib.sha256).hexdigest()
 
 
 AUTH_HEADER = {"Authorization": "Bearer test-api-token"}

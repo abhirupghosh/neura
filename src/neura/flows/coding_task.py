@@ -41,8 +41,11 @@ def _extract_task_description(event: NormalizedEvent) -> str:
         return payload.get("text", "").strip()
 
     if event.source == "linear":
-        title = payload.get("title", "")
-        description = payload.get("description", "")
+        # The Linear adapter flattens data into payload, but raw webhooks
+        # may nest it under a "data" key.  Check both paths.
+        data = payload.get("data", payload) if isinstance(payload.get("data"), dict) else payload
+        title = data.get("title", "") or payload.get("title", "")
+        description = data.get("description", "") or payload.get("description", "")
         return f"{title}\n\n{description}".strip()
 
     # Generic fallback

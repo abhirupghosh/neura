@@ -369,6 +369,9 @@ class ReviewResponseFlow(FlowDefinition):
 
     @staticmethod
     def _extract_pr_number(event: NormalizedEvent) -> int | None:
+        # Prefer the top-level NormalizedEvent.pr_number when set.
+        if event.pr_number is not None:
+            return event.pr_number
         payload = event.payload
         if event.event_type == "pull_request_review":
             return payload.get("pull_request", {}).get("number")

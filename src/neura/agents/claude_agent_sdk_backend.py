@@ -30,6 +30,9 @@ _MCP_SERVERS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "mcp_s
 
 # Module-level singleton proxy (started lazily, shared across all backend instances)
 _proxy: OpenRouterProxy | None = None
+# NOTE: asyncio.Lock() at module level is safe on Python 3.10+ (no longer
+# bound to a running event loop at creation time).  This project targets
+# Python 3.11 so the pattern is correct.
 _proxy_lock = asyncio.Lock()
 
 
@@ -134,7 +137,10 @@ class ClaudeAgentSDKBackend(AgentBackend):
                     continue
                 headers = cfg.resolve_headers()
                 # Skip servers with empty auth tokens (not yet configured)
-                if any(v.endswith("Bearer ") or v == "Bearer " for v in headers.values()):
+                if any(
+                    v.strip() == "" or v.endswith("Bearer ") or v == "Bearer "
+                    for v in headers.values()
+                ):
                     logger.debug("claude_agent_sdk.mcp_skipped_empty_auth", name=cfg.name)
                     continue
                 server_cfg: dict[str, Any] = {
