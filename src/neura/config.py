@@ -23,10 +23,15 @@ class Settings(BaseSettings):
     SLACK_BOT_TOKEN: str = ""
     SLACK_SIGNING_SECRET: str = ""
     SLACK_APP_TOKEN: str = ""
+    SLACK_USER_MAP: str = ""  # JSON: Slack IDs to emails or [canonical, ...aliases]
 
     # API Keys
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
+
+    # OpenRouter
+    OPENROUTER_API_KEY: str = ""
+    DEFAULT_AGENT_MODEL: str = "minimax/minimax-m2.5"
 
     # Repository
     REPO_OWNER: str = "abhirupghosh"

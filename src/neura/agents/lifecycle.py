@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import structlog
 
 from neura.agents.base import AgentBackend, AgentResult, AgentStatus
+from neura.agents.claude_agent_sdk_backend import ClaudeAgentSDKBackend
 from neura.agents.claude_cli import ClaudeCLIAgent
 from neura.agents.registry import AgentRegistry
 from neura.agents.schema import AgentDefinition
+
+if TYPE_CHECKING:
+    from neura.slack.renderer import SlackMessageRenderer
 
 logger = structlog.get_logger(__name__)
 
 # Maps backend name strings to their implementing classes.
 BACKEND_CLASSES: dict[str, type[AgentBackend]] = {
     "claude-cli": ClaudeCLIAgent,
+    "claude-agent-sdk": ClaudeAgentSDKBackend,
 }
 
 
@@ -51,9 +56,7 @@ def _create_backend(definition: AgentDefinition) -> AgentBackend:
     """Instantiate the correct AgentBackend subclass for *definition*."""
     cls = BACKEND_CLASSES.get(definition.backend)
     if cls is None:
-        raise ValueError(
-            f"Unknown backend '{definition.backend}' for agent '{definition.name}'"
-        )
+        raise ValueError(f"Unknown backend '{definition.backend}' for agent '{definition.name}'")
     kwargs: dict[str, object] = {"timeout": definition.timeout_seconds}
     return cls(**kwargs)
 
@@ -108,8 +111,70 @@ class AgentLifecycleManager:
         kwargs: dict[str, object] = {}
         if definition.model:
             kwargs["model"] = definition.model
+        if definition.system_prompt:
+            kwargs["system_prompt"] = definition.system_prompt
 
         result = await backend.run(prompt, working_dir, **kwargs)
+
+        logger.info(
+            "agent.finished",
+            agent_id=agent_id,
+            exit_code=result.exit_code,
+            duration=result.duration_seconds,
+        )
+        return agent_id, result
+
+    async def spawn_streaming(
+        self,
+        agent_name: str,
+        prompt: str,
+        working_dir: Path,
+        renderer: SlackMessageRenderer,
+    ) -> tuple[str, AgentResult]:
+        """Spawn an agent with streaming output to a SlackMessageRenderer.
+
+        Args:
+            agent_name: Name of a registered agent definition.
+            prompt: The prompt to send to the agent.
+            working_dir: Working directory for the agent process.
+            renderer: Slack renderer that receives streaming callbacks.
+
+        Returns:
+            A tuple of (agent_id, AgentResult).
+
+        Raises:
+            KeyError: If *agent_name* is not found in the registry.
+            ValueError: If the backend doesn't support streaming.
+        """
+        definition = self._registry.get(agent_name)
+        backend = _create_backend(definition)
+        agent_id = uuid.uuid4().hex[:12]
+
+        if not hasattr(backend, "run_streaming"):
+            raise ValueError(f"Backend '{definition.backend}' does not support streaming")
+
+        entry = _AgentEntry(
+            agent_id=agent_id,
+            agent_name=agent_name,
+            backend=backend,
+            definition=definition,
+        )
+        self._agents[agent_id] = entry
+
+        logger.info(
+            "agent.spawn_streaming",
+            agent_id=agent_id,
+            agent_name=agent_name,
+            backend=definition.backend,
+        )
+
+        kwargs: dict[str, object] = {}
+        if definition.model:
+            kwargs["model"] = definition.model
+        if definition.system_prompt:
+            kwargs["system_prompt"] = definition.system_prompt
+
+        result = await backend.run_streaming(prompt, working_dir, renderer, **kwargs)
 
         logger.info(
             "agent.finished",

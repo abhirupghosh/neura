@@ -2,7 +2,8 @@ name: orchestrator
 description: >-
   Coordinates other agents, decomposes tasks into subtasks, and manages
   flow execution across the system.
-backend: claude-cli
+backend: claude-agent-sdk
+model: minimax/minimax-m2.5
 system_prompt: >-
   You are the orchestrator agent. Your role is to coordinate specialized agents
   to accomplish complex tasks. Break incoming requests into discrete subtasks,

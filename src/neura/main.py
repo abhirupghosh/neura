@@ -22,6 +22,7 @@ def create_app() -> FastAPI:
     When SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET are set, the Slack Bolt app
     is created and mounted at /slack/events.
     """
+    from neura.bootstrap import create_app_context
     from neura.config import get_settings
 
     settings = get_settings()
@@ -34,13 +35,39 @@ def create_app() -> FastAPI:
 
     application.include_router(webhook_router)
 
+    # Bootstrap all services
+    ctx = create_app_context(settings)
+
     # Conditionally enable Slack when configured
     if settings.SLACK_BOT_TOKEN and settings.SLACK_SIGNING_SECRET:
         from neura.server.slack import create_slack_bolt_app, mount_slack, start_socket_mode
 
         async def _on_slack_event(event: object, context: dict) -> None:
-            say = context["say"]
-            await say("Hello world")
+            """Route Slack events through the flow system."""
+            from neura.flows.base import NormalizedEvent
+
+            if not isinstance(event, NormalizedEvent):
+                logger.warning("slack.unexpected_event_type", type=type(event).__name__)
+                return
+
+            flow = ctx.event_router.route(event)
+            if flow is None:
+                logger.info("slack.no_matching_flow", event_type=event.event_type)
+                return
+
+            flow_context: dict = {
+                "slack_client": ctx.slack_client,
+                "lifecycle_manager": ctx.lifecycle_manager,
+                "work_dir": str(settings.WORK_DIR),
+            }
+
+            result = await flow.execute(event, flow_context)
+            logger.info(
+                "slack.flow_executed",
+                flow=flow.name,
+                success=result.success,
+                duration=result.duration_seconds,
+            )
 
         bolt = create_slack_bolt_app(
             bot_token=settings.SLACK_BOT_TOKEN,

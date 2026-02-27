@@ -16,9 +16,10 @@ AGENT_FILES = [
     "reviewer.yaml",
     "editor.yaml",
     "responder.yaml",
+    "neura.yaml",
 ]
 
-VALID_BACKENDS = {"claude-cli"}
+VALID_BACKENDS = {"claude-cli", "claude-agent-sdk"}
 
 EXPECTED_TOOLS: dict[str, list[str]] = {
     "orchestrator": ["task_board", "agent_mailbox", "flow_control"],
@@ -26,6 +27,7 @@ EXPECTED_TOOLS: dict[str, list[str]] = {
     "reviewer": ["diff_viewer", "file_reader", "comment_poster"],
     "editor": ["file_editor", "git_commit", "test_runner"],
     "responder": ["github_comment", "format_response"],
+    "neura": [],
 }
 
 
@@ -50,7 +52,7 @@ class TestAgentYAMLFiles:
         assert agent_def.description
         assert agent_def.backend
         assert agent_def.system_prompt
-        assert agent_def.tools
+        assert isinstance(agent_def.tools, list)
 
     def test_backend_is_valid(self, agent_def: AgentDefinition) -> None:
         assert agent_def.backend in VALID_BACKENDS
