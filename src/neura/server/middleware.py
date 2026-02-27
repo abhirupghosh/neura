@@ -137,20 +137,24 @@ class HMACMiddleware(BaseHTTPMiddleware):
         self.github_secret = secret
         self.linear_secret = linear_secret
 
-    def _get_signature_pair(self, request: Request) -> tuple[str | None, str | None]:
-        """Return (secret, signature_header) for the request's webhook provider."""
+    def _get_signature_info(self, request: Request) -> tuple[str | None, str | None, bool]:
+        """Return (secret, signature_header, use_sha256_prefix) for the webhook provider.
+
+        GitHub uses the ``sha256=<hex>`` format in ``X-Hub-Signature-256``.
+        Linear sends the raw hex digest in ``Linear-Signature``.
+        """
         path = request.url.path
         if path.startswith("/webhook/github"):
-            return self.github_secret, request.headers.get("x-hub-signature-256")
+            return self.github_secret, request.headers.get("x-hub-signature-256"), True
         if path.startswith("/webhook/linear"):
-            return self.linear_secret, request.headers.get("linear-signature")
-        return None, None
+            return self.linear_secret, request.headers.get("linear-signature"), False
+        return None, None, False
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         if not request.url.path.startswith("/webhook/"):
             return await call_next(request)
 
-        secret, signature_header = self._get_signature_pair(request)
+        secret, signature_header, use_prefix = self._get_signature_info(request)
 
         # No secret configured for this provider — skip verification
         if not secret:
@@ -161,14 +165,14 @@ class HMACMiddleware(BaseHTTPMiddleware):
 
         body = await request.body()
 
-        expected = (
-            "sha256="
-            + hmac.new(
-                secret.encode(),
-                body,
-                hashlib.sha256,
-            ).hexdigest()
-        )
+        hex_digest = hmac.new(
+            secret.encode(),
+            body,
+            hashlib.sha256,
+        ).hexdigest()
+
+        # GitHub uses "sha256=<hex>" format; Linear sends raw hex.
+        expected = f"sha256={hex_digest}" if use_prefix else hex_digest
 
         if not hmac.compare_digest(expected, signature_header):
             logger.warning("HMAC signature mismatch on %s", request.url.path)

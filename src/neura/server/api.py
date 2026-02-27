@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -324,19 +324,26 @@ async def stream_session(session_id: str) -> StreamingResponse:
 
 @api_router.get("/tools", response_model=ToolListResponse)
 async def list_tools(
+    request: Request,
     category: str | None = Query(default=None),
 ) -> ToolListResponse:
     """List all registered tools, optionally filtered by category."""
-    from neura.agents.tools import ToolRegistry
+    # Use the application-level tool registry from AppContext when available,
+    # rather than creating a new empty ToolRegistry on every request.
+    tool_defs: list = []
+    ctx = getattr(request.app.state, "ctx", None)
+    if ctx is not None and ctx.tool_executor is not None:
+        registry = ctx.tool_executor._registry
+        tool_defs = registry.list_all()
+    elif ctx is not None and hasattr(ctx, "tool_registry") and ctx.tool_registry is not None:
+        tool_defs = ctx.tool_registry.list_all()
 
-    registry = ToolRegistry()
-    tool_defs = registry.list_tools()
     tools = [
         ToolResponse(
             name=td.name,
             description=td.description,
-            command_template=td.command_template,
-            function_ref=td.function_ref,
+            command_template=getattr(td, "command_template", None),
+            function_ref=getattr(td, "function_ref", None),
         )
         for td in tool_defs
     ]

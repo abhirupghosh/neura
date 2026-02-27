@@ -103,7 +103,8 @@ class TestHMACNonWebhookRoutes:
 
 class TestLinearHMACVerification:
     def _sign_linear(self, body: bytes, secret: str = LINEAR_SECRET) -> str:
-        return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        # Linear sends raw hex digest (no "sha256=" prefix, unlike GitHub).
+        return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
     def test_valid_linear_signature_passes(self) -> None:
         client = TestClient(_make_app(linear_secret=LINEAR_SECRET))
@@ -126,7 +127,7 @@ class TestLinearHMACVerification:
         resp = client.post(
             "/webhook/linear",
             content=b'{"type":"Issue"}',
-            headers={"linear-signature": "sha256=bad"},
+            headers={"linear-signature": "bad"},
         )
         assert resp.status_code == 401
 

@@ -52,6 +52,7 @@ def create_app() -> FastAPI:
 
     # Bootstrap all services
     ctx = create_app_context(settings)
+    application.state.ctx = ctx
 
     # Conditionally enable Slack when configured
     if settings.SLACK_BOT_TOKEN and settings.SLACK_SIGNING_SECRET:
@@ -111,6 +112,11 @@ def create_app() -> FastAPI:
         from neura.agents.claude_agent_sdk_backend import ClaudeAgentSDKBackend
 
         await ClaudeAgentSDKBackend.shutdown_proxy()
+
+    @application.on_event("shutdown")
+    async def _shutdown_github_client() -> None:
+        if ctx.github_client:
+            await ctx.github_client.close()
 
     @application.get("/health")
     async def health() -> dict:
