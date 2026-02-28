@@ -71,3 +71,13 @@ def memory_user_key(user_id: str) -> str:
 def memory_repo_key(owner: str, repo: str) -> str:
     """Key for repo-scoped memory cache."""
     return f"memory:repo:{owner}/{repo}"
+
+
+def browser_test_run_key(run_id: str) -> str:
+    """Key for browser test run state."""
+    return f"browser_test:run:{run_id}"
+
+
+def browser_test_stream_key(run_id: str) -> str:
+    """Key for browser test run SSE streaming channel."""
+    return f"browser_test:stream:{run_id}"

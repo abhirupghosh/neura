@@ -61,6 +61,11 @@ class AppContext:
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
 
+    # Browser Testing
+    browser_test_repo: Any | None = None
+    browser_test_run_repo: Any | None = None
+    browser_test_credential_repo: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
