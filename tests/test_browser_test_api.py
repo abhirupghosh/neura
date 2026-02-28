@@ -261,6 +261,27 @@ class TestBrowserTestCredentials:
         assert "username" not in data
         assert "password" not in data
 
+    def test_create_credential_without_key_returns_400(self, client: TestClient) -> None:
+        from neura.config import Settings
+
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY="",
+        )
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            resp = client.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "Cred",
+                    "domain": "example.com",
+                    "username": "u",
+                    "password": "p",
+                },
+            )
+        assert resp.status_code == 400
+        assert "not configured" in resp.json()["detail"].lower()
+
     def test_list_credentials(self, client: TestClient) -> None:
         from cryptography.fernet import Fernet
 

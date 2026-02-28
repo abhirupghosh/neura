@@ -268,22 +268,26 @@ def _complete_run(run_id: str, result: dict[str, Any]) -> None:
 async def create_credential(body: CredentialCreateRequest, request: Request) -> CredentialResponse:
     """Create an encrypted credential entry."""
     from neura.browser.crypto import encrypt
+    from neura.errors import CredentialDecryptionError
 
     cred_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
 
-    cred_data = {
-        "name": body.name,
-        "domain": body.domain,
-        "username_encrypted": encrypt(body.username),
-        "password_encrypted": encrypt(body.password),
-        "extra_fields_encrypted": (
-            encrypt(json.dumps(body.extra_fields)) if body.extra_fields else None
-        ),
-        "created_by": "",
-        "created_at": now,
-        "updated_at": now,
-    }
+    try:
+        cred_data = {
+            "name": body.name,
+            "domain": body.domain,
+            "username_encrypted": encrypt(body.username),
+            "password_encrypted": encrypt(body.password),
+            "extra_fields_encrypted": (
+                encrypt(json.dumps(body.extra_fields)) if body.extra_fields else None
+            ),
+            "created_by": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+    except CredentialDecryptionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     ctx = _get_app_ctx(request)
     if ctx and ctx.browser_test_credential_repo:
