@@ -764,3 +764,25 @@ async def list_mcp_servers() -> MCPServerListResponse:
     """
     servers = list(_mcp_servers.values())
     return MCPServerListResponse(servers=servers, count=len(servers))
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator health check (NEURA-366)
+# ---------------------------------------------------------------------------
+
+
+@api_router.get("/health/orchestrator")
+async def orchestrator_health(request: Request) -> dict[str, Any]:
+    """Health check for the CLI agent orchestrator."""
+    ctx = getattr(request.app.state, "ctx", None)
+    orch = getattr(ctx, "orchestrator", None) if ctx else None
+    if not orch:
+        return {"status": "unavailable", "active_sessions": 0}
+    active = sum(
+        1 for s in orch.sessions.values() if s.status in ("running", "waiting", "initializing")
+    )
+    return {
+        "status": "ok",
+        "active_sessions": active,
+        "total_sessions": len(orch.sessions),
+    }
