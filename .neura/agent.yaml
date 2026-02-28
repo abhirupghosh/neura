@@ -1,0 +1,11 @@
+repo: neura
+language: python
+framework: fastapi
+test_command: "uv run pytest"
+lint_command: "uv run ruff check src tests"
+format_command: "uv run ruff format src tests"
+build_command: "uv sync --extra dev"
+deploy_script: "scripts/deploy.sh"
+log_dir: "${LOG_DIR:-/tmp/neura/logs}"
+api_port: "${API_PORT:-7891}"
+worker_port: "${WORKER_PORT:-8001}"
