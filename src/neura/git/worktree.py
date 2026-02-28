@@ -10,7 +10,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from neura.agents.providers.base import CodingTask
@@ -64,40 +64,90 @@ class WorktreeManager:
     # Original (single-repo) API
     # ------------------------------------------------------------------
 
-    async def create_worktree(self, branch_name: str) -> Path:
-        """Create a new worktree checked out at *branch_name*."""
-        wt_name = f"{branch_name}-{uuid.uuid4().hex[:8]}"
-        wt_path = self._worktrees_path / wt_name
-        self._worktrees_path.mkdir(parents=True, exist_ok=True)
-        if await self._branch_exists(branch_name):
-            await self._run_git(
-                "-C",
-                str(self._bare_path),
-                "worktree",
-                "add",
-                str(wt_path),
-                branch_name,
-            )
-        else:
-            await self._run_git(
-                "-C",
-                str(self._bare_path),
-                "worktree",
-                "add",
-                "-b",
-                branch_name,
-                str(wt_path),
-            )
-        logger.info("Created worktree at %s for branch %s", wt_path, branch_name)
-        return wt_path
+    async def create_worktree(
+        self, branch_name: str
+    ) -> dict[str, Any]:
+        """Create a new worktree checked out at *branch_name*.
 
-    async def create_for_task(self, task: CodingTask) -> Path:
+        Returns:
+            A dict with keys ``worktree_path`` (:class:`~pathlib.Path`),
+            ``branch`` (str), ``base_commit`` (str), and
+            ``base_branch`` (str).
+        """
+        branch_name = self.sanitize_branch_name(branch_name)
+        lock = self._get_lock(branch_name)
+
+        with lock:
+            await self._ensure_repo_has_commits(self._bare_path)
+
+            # Capture base state before creating the worktree.
+            base_commit = (
+                await self._run_git(
+                    "-C", str(self._bare_path), "rev-parse", "HEAD"
+                )
+            ).strip()
+            try:
+                base_branch = (
+                    await self._run_git(
+                        "-C",
+                        str(self._bare_path),
+                        "symbolic-ref",
+                        "--short",
+                        "HEAD",
+                    )
+                ).strip()
+            except RuntimeError:
+                base_branch = "HEAD"
+
+            wt_name = f"{branch_name}-{uuid.uuid4().hex[:8]}"
+            wt_path = self._worktrees_path / wt_name
+            self._worktrees_path.mkdir(parents=True, exist_ok=True)
+
+            if await self._branch_exists(branch_name):
+                await self._run_git(
+                    "-C",
+                    str(self._bare_path),
+                    "worktree",
+                    "add",
+                    str(wt_path),
+                    branch_name,
+                )
+            else:
+                await self._run_git(
+                    "-C",
+                    str(self._bare_path),
+                    "worktree",
+                    "add",
+                    "-b",
+                    branch_name,
+                    str(wt_path),
+                )
+
+        logger.info(
+            "Created worktree at %s for branch %s", wt_path, branch_name
+        )
+        return {
+            "worktree_path": wt_path,
+            "branch": branch_name,
+            "base_commit": base_commit,
+            "base_branch": base_branch,
+        }
+
+    async def create_for_task(
+        self, task: CodingTask
+    ) -> dict[str, Any]:
         """Create a worktree for a coding task.
 
         Creates branch: feat/{issue_id}-{slug}
+
+        Returns:
+            Same dict as :meth:`create_worktree`.
         """
         slug = task.title.lower().replace(" ", "-")[:30]
-        branch_name = task.branch_name or f"feat/{task.issue_id or task.task_id}-{slug}"
+        branch_name = (
+            task.branch_name
+            or f"feat/{task.issue_id or task.task_id}-{slug}"
+        )
         return await self.create_worktree(branch_name)
 
     async def remove_worktree(self, wt_path: Path) -> None:
