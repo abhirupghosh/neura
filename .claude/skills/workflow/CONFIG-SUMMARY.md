@@ -22,6 +22,10 @@ CLAUDE.md                                  → Project memory: workflow rules, c
 .claude/commands/check-pr-loop.md          → /check-pr-loop: Greptile monitor (4 cycles × 15 min)
 .claude/commands/update-linear.md          → /update-linear <ID> <status> <notes>: ticket status + comment
 .claude/commands/log-bug.md                → /log-bug [summary]: log bug fix to Linear + local journal
+.claude/commands/run-prd.md                → /run-prd: autonomous PRD-to-PR orchestration instructions
+scripts/run-prd.sh                         → Shell entry: worktree creation + delegates to Python runner
+src/neura/orchestrator/__init__.py         → Orchestrator package init
+src/neura/orchestrator/prd_runner.py       → PRDRunner: Claude subprocess with stream-json tracking
 .claude/agents/feature-implementer.md      → Workflow: full-access agent (tools omitted → inherits ALL)
 .claude/agents/linear-manager.md           → Workflow: Linear-only agent (explicit MCP tool list)
 .claude/agents/greptile-monitor.md         → Workflow: Greptile review agent (MCP wildcard + editing)
@@ -122,6 +126,7 @@ Every `fix` commit must be logged via `/log-bug`:
 | Multi-layer integration / E2E tests | `e2e-testing` | Integration test files |
 | Unit tests for src/neura/ modules | `backend-testing` | `tests/test_*.py` |
 | CI/CD, Docker, deployment, env config | `infrastructure` | CI/CD, pyproject.toml |
+| Autonomous PRD-to-PR pipeline | `scripts/run-prd.sh` + `prd_runner.py` | Worktree + subprocess + stream-json |
 
 All team agents use `isolation: worktree` (each gets its own git worktree), `permissionMode: bypassPermissions`, and preload the `neura-dev-workflow` skill with domain-specific patterns embedded.
 
