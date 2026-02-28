@@ -786,3 +786,19 @@ async def orchestrator_health(request: Request) -> dict[str, Any]:
         "active_sessions": active,
         "total_sessions": len(orch.sessions),
     }
+
+
+# ---------------------------------------------------------------------------
+# Graceful shutdown (NEURA-366)
+# ---------------------------------------------------------------------------
+
+
+def setup_graceful_shutdown(orchestrator: Any) -> None:
+    """Register SIGTERM handler to kill all managed CLI processes."""
+    import signal as _signal
+
+    def _handler(signum: int, frame: Any) -> None:
+        for sid in list(orchestrator.sessions):
+            orchestrator._pm.kill(sid)
+
+    _signal.signal(_signal.SIGTERM, _handler)
