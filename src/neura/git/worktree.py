@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 import threading
 import uuid
@@ -41,6 +42,23 @@ class WorktreeManager:
             if key not in self._locks:
                 self._locks[key] = threading.Lock()
             return self._locks[key]
+
+    @staticmethod
+    def sanitize_branch_name(raw: str) -> str:
+        """Normalise *raw* into a valid, URL-safe git branch name.
+
+        Rules:
+        - Lowercase, spaces replaced with hyphens.
+        - Strip characters outside ``[a-z0-9/-]``.
+        - Collapse consecutive hyphens into one.
+        - Max 100 characters.
+        - Strip leading/trailing hyphens and slashes.
+        """
+        name = raw.lower().replace(" ", "-")
+        name = re.sub(r"[^a-z0-9/-]", "", name)
+        name = re.sub(r"-{2,}", "-", name)
+        name = name[:100]
+        return name.strip("-/")
 
     # ------------------------------------------------------------------
     # Original (single-repo) API
