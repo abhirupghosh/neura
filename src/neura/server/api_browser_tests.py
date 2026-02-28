@@ -575,6 +575,16 @@ async def update_browser_test(
     test_id: str, body: BrowserTestCreateRequest, request: Request
 ) -> BrowserTestResponse:
     """Update a browser test definition."""
+    # Validate credential_id exists if provided
+    if body.credential_id:
+        ctx_check = _get_app_ctx(request)
+        if ctx_check and ctx_check.browser_test_credential_repo:
+            cred = await ctx_check.browser_test_credential_repo.get(body.credential_id)
+        else:
+            cred = _credentials.get(body.credential_id)
+        if not cred:
+            raise HTTPException(status_code=400, detail="credential_id does not exist")
+
     now = datetime.now(UTC)
     update_data = {
         "name": body.name,
