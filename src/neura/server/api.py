@@ -1021,3 +1021,41 @@ async def stream_cli_session(
 
 
 api_router.include_router(cli_router)
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator health check (NEURA-366)
+# ---------------------------------------------------------------------------
+
+
+@api_router.get("/health/orchestrator")
+async def orchestrator_health(request: Request) -> dict[str, Any]:
+    """Health check for the CLI agent orchestrator."""
+    ctx = getattr(request.app.state, "ctx", None)
+    orch = getattr(ctx, "orchestrator", None) if ctx else None
+    if not orch:
+        return {"status": "unavailable", "active_sessions": 0}
+    active = sum(
+        1 for s in orch.sessions.values() if s.status in ("running", "waiting", "initializing")
+    )
+    return {
+        "status": "ok",
+        "active_sessions": active,
+        "total_sessions": len(orch.sessions),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Graceful shutdown (NEURA-366)
+# ---------------------------------------------------------------------------
+
+
+def setup_graceful_shutdown(orchestrator: Any) -> None:
+    """Register SIGTERM handler to kill all managed CLI processes."""
+    import signal as _signal
+
+    def _handler(signum: int, frame: Any) -> None:
+        for sid in list(orchestrator.sessions):
+            orchestrator._pm.kill(sid)
+
+    _signal.signal(_signal.SIGTERM, _handler)
