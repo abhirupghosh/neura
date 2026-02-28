@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     BARE_CLONE_PATH: Path = Path("/tmp/neura-work/bare")
     WORKTREES_PATH: Path = Path("/tmp/neura-work/worktrees")
 
+    # Per-worktree isolation
+    LOG_DIR: Path = Path("/tmp/neura/logs")
+    WORKER_PORT: int = 8001
+    WORKTREE_ID: str = ""  # Set by agent runtime, used in PM2 process names
+
 
 @lru_cache
 def get_settings() -> Settings:
