@@ -11,6 +11,7 @@ from typing import Any
 
 from arq.connections import RedisSettings
 
+from neura.browser.executor import execute_browser_test
 from neura.config import get_settings
 from neura.events.normalized import NormalizedEvent
 from neura.router.router import EventRouter
@@ -78,7 +79,7 @@ class WorkerSettings:
     Start with: ``arq neura.queue.worker.WorkerSettings``
     """
 
-    functions = [process_webhook_event]
+    functions = [process_webhook_event, execute_browser_test]
     redis_settings = _LazyRedisSettings()
     max_jobs = 10
     job_timeout = 300  # 5 minutes
