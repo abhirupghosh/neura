@@ -76,7 +76,7 @@ class TestBrowserTestRepository:
     ) -> None:
         db.set_rows([{"id": "t1"}])
         await repo.list_all(tag="smoke")
-        assert "LIKE" in db.last_query
+        assert "JSON_CONTAINS" in db.last_query
 
 
 class TestBrowserTestRunRepository:

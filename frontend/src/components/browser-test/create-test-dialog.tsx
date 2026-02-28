@@ -35,7 +35,7 @@ export function CreateTestDialog({
   const [credentialId, setCredentialId] = useState<string | null>(null);
   const [tags, setTags] = useState<string[]>([]);
   const [newTag, setNewTag] = useState("");
-  const [timeout, setTimeout] = useState(120);
+  const [timeout, setTimeoutSec] = useState(120);
   const [submitting, setSubmitting] = useState(false);
 
   function addAssertion() {
@@ -81,7 +81,7 @@ export function CreateTestDialog({
     setAssertions([]);
     setCredentialId(null);
     setTags([]);
-    setTimeout(120);
+    setTimeoutSec(120);
   }
 
   return (
@@ -204,7 +204,7 @@ export function CreateTestDialog({
             <Input
               type="number"
               value={timeout}
-              onChange={(e) => setTimeout(Number(e.target.value))}
+              onChange={(e) => setTimeoutSec(Number(e.target.value))}
             />
           </div>
           <Button

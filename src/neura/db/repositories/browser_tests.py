@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from neura.db.repositories.base import BaseRepository, _validate_column_names
@@ -41,7 +42,8 @@ class BrowserTestRepository(BaseRepository):
     async def list_all(self, tag: str | None = None) -> list[dict]:
         if tag:
             return await self._execute(
-                f"SELECT * FROM {self.TABLE} WHERE tags_json LIKE %s ORDER BY created_at DESC",
-                (f"%{tag}%",),
+                f"SELECT * FROM {self.TABLE} WHERE JSON_CONTAINS(tags_json, %s)"
+                " ORDER BY created_at DESC",
+                (json.dumps(tag),),
             )
         return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC")

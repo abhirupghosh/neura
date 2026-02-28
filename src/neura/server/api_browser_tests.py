@@ -7,6 +7,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -408,7 +409,7 @@ async def webhook_trigger(body: WebhookTriggerRequest, request: Request) -> dict
     else:
         all_tests = list(_tests.values())
 
-    matching = [t for t in all_tests if body.domain in t.get("target_url", "")]
+    matching = [t for t in all_tests if urlparse(t.get("target_url", "")).hostname == body.domain]
     triggered: list[str] = []
     now = datetime.now(UTC)
     queue_manager = getattr(ctx, "queue_manager", None) if ctx else None
@@ -665,7 +666,10 @@ async def list_browser_test_runs(test_id: str, request: Request) -> BrowserTestR
         runs = await ctx.browser_test_run_repo.list_by_test(test_id)
     else:
         runs = [r for r in _runs.values() if r["test_id"] == test_id]
-        runs.sort(key=lambda r: r.get("created_at", datetime.min), reverse=True)
+        runs.sort(
+            key=lambda r: r.get("created_at", datetime.min.replace(tzinfo=UTC)),
+            reverse=True,
+        )
         runs = runs[:50]
 
     responses = [_run_to_response(r) for r in runs]
