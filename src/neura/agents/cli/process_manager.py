@@ -237,9 +237,7 @@ class ProcessManager:
             managed.status = SessionStatus.WAITING
 
         elif isinstance(parsed, ClaudeResultMessage):
-            managed.status = (
-                SessionStatus.ERROR if parsed.is_error else SessionStatus.COMPLETED
-            )
+            managed.status = SessionStatus.ERROR if parsed.is_error else SessionStatus.COMPLETED
 
         # Only fire callback on actual status change
         if managed.status != old_status and managed.status_callback:
