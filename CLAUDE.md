@@ -112,28 +112,46 @@ All agents in this repo (including subagents spawned via the Task tool) operate 
 | Completeness check | Stop | Blocks stopping if phases uncommitted, tests not run, or Linear not updated |
 | Context loader | SessionStart | Loads git status, open PR, active Linear ticket from branch name |
 
-### Agents
+### Workflow Agents
 
 | Agent | Location | MCP Access | Purpose |
 |-------|----------|------------|---------|
-| `feature-implementer` | `.claude/agents/feature-implementer.md` | All (inherits) | Full-access agent for end-to-end feature implementation: code, tests, commits, Linear updates, PR creation |
-| `linear-manager` | `.claude/agents/linear-manager.md` | Linear only | Scoped agent for ticket operations: status transitions, comments, implementation plans |
-| `greptile-monitor` | `.claude/agents/greptile-monitor.md` | Greptile only | Monitors PR reviews, addresses comments, pushes fixes, re-checks until score >= 4/5 |
-| `pre-pr-reviewer` | `.claude/agents/pre-pr-reviewer.md` | All (inherits) | Reviews branch diff before PR for correctness, security, testing, code quality, architecture. Outputs score X/5 |
+| `feature-implementer` | `.claude/agents/feature-implementer.md` | All (inherits) | Full-access agent for end-to-end feature implementation |
+| `linear-manager` | `.claude/agents/linear-manager.md` | Linear only | Ticket operations: status, comments, implementation plans |
+| `greptile-monitor` | `.claude/agents/greptile-monitor.md` | Greptile only | PR review monitoring, auto-fix, re-check until >= 4/5 |
+| `pre-pr-reviewer` | `.claude/agents/pre-pr-reviewer.md` | All (inherits) | Branch diff review: correctness, security, testing, architecture |
 
-All subagents use `permissionMode: bypassPermissions` since all instances run in sandboxed environments.
+### Implementation Team Agents
+
+Specialized teammates for parallel implementation work. Each runs in an isolated worktree with `permissionMode: bypassPermissions` and has domain-specific patterns embedded as its system prompt.
+
+| Agent | Location | Owns | Description |
+|-------|----------|------|-------------|
+| `frontend` | `.claude/agents/frontend.md` | `frontend/` | Next.js 16, React 19, Tailwind 4, shadcn, SWR, SSE, NextAuth |
+| `backend` | `.claude/agents/backend.md` | `src/neura/` (app logic) | FastAPI, Pydantic, async agents, flows, webhooks, MCP, tools |
+| `database` | `.claude/agents/database.md` | `src/neura/db/`, `memory/`, `redis_keys.py` | MySQL (aiomysql), Alembic migrations, repository pattern, Redis |
+| `frontend-testing` | `.claude/agents/frontend-testing.md` | `tests/test_browser_*` | Browser tests (agent-browser CLI), React component tests |
+| `e2e-testing` | `.claude/agents/e2e-testing.md` | Integration/E2E tests | Multi-layer tests: API → backend → DB → external services |
+| `backend-testing` | `.claude/agents/backend-testing.md` | `tests/test_*.py` | pytest unit tests for all src/neura/ modules (1200+ tests) |
+| `infrastructure` | `.claude/agents/infrastructure.md` | CI/CD, Docker, ops | GitHub Actions, uv, Alembic execution, Redis/MySQL config |
+
+All agents use `permissionMode: bypassPermissions` (sandboxed environment) and preload the `neura-dev-workflow` skill. Each embeds full codebase patterns as its system prompt — they know the project conventions, commit workflow, quality gates, and Linear integration.
 
 ### Subagent Delegation Table
 
-When orchestrating work, delegate to the correct agent:
-
 | Task | Delegate To | Why |
 |------|-------------|-----|
-| Implement a feature / fix a bug | `feature-implementer` | Needs all tools + MCP for full lifecycle |
-| Update Linear ticket status/comments | `linear-manager` | Scoped to Linear MCP + git context |
-| Monitor Greptile PR review | `greptile-monitor` | Scoped to Greptile MCP + file editing for fixes |
+| React/Next.js components, pages, styling | `frontend` | Knows component patterns, SWR, Tailwind, routing |
+| FastAPI routes, Pydantic models, agents, flows | `backend` | Knows async patterns, middleware, MCP, error hierarchy |
+| Schema changes, migrations, repositories, Redis | `database` | Knows MySQL patterns, Alembic, repository pattern, key namespacing |
+| Browser test definitions, frontend test infra | `frontend-testing` | Knows agent-browser CLI, TestClient, browser test API |
+| Full-stack integration tests, webhook pipelines | `e2e-testing` | Knows respx, multi-layer assertions, E2E patterns |
+| Unit tests for src/neura/ modules | `backend-testing` | Knows 1200+ test codebase, fixtures, mocking patterns |
+| CI/CD, Docker, deployment, env config | `infrastructure` | Knows uv, GitHub Actions, Alembic ops, Redis/MySQL config |
+| Linear ticket management | `linear-manager` | Scoped to Linear MCP + git context |
+| Greptile review monitoring | `greptile-monitor` | Scoped to Greptile MCP + file editing for fixes |
 | Internal code review before PR | `pre-pr-reviewer` | Read-only analysis with full context |
-| Log a bug fix | Parent agent via `/log-bug` | Needs current session context (recent diff, reviewer comments) |
+| Log a bug fix | Parent agent via `/log-bug` | Needs current session context |
 
 **MCP access rule**: If a subagent specifies a `tools:` list without MCP entries, it CANNOT access MCP servers. The parent silently falls back to running those calls itself. To grant MCP access, either omit `tools:` entirely (inherits all), use wildcards (`mcp__linear__*`), or list tools explicitly.
 

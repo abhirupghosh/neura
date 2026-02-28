@@ -22,10 +22,17 @@ CLAUDE.md                                  → Project memory: workflow rules, c
 .claude/commands/check-pr-loop.md          → /check-pr-loop: Greptile monitor (4 cycles × 15 min)
 .claude/commands/update-linear.md          → /update-linear <ID> <status> <notes>: ticket status + comment
 .claude/commands/log-bug.md                → /log-bug [summary]: log bug fix to Linear + local journal
-.claude/agents/feature-implementer.md      → Full-access agent (tools omitted → inherits ALL including MCP)
-.claude/agents/linear-manager.md           → Linear-only agent (explicit MCP tool list)
-.claude/agents/greptile-monitor.md         → Greptile review agent (explicit MCP wildcard + file editing)
-.claude/agents/pre-pr-reviewer.md          → Internal code reviewer (read-only + both MCPs)
+.claude/agents/feature-implementer.md      → Workflow: full-access agent (tools omitted → inherits ALL)
+.claude/agents/linear-manager.md           → Workflow: Linear-only agent (explicit MCP tool list)
+.claude/agents/greptile-monitor.md         → Workflow: Greptile review agent (MCP wildcard + editing)
+.claude/agents/pre-pr-reviewer.md          → Workflow: internal code reviewer (read-only + both MCPs)
+.claude/agents/frontend.md                 → Team: Next.js 16, React 19, Tailwind 4, shadcn, SWR, SSE
+.claude/agents/backend.md                  → Team: FastAPI, Pydantic, async agents, flows, webhooks, MCP
+.claude/agents/database.md                 → Team: MySQL, Alembic, repository pattern, Redis
+.claude/agents/frontend-testing.md         → Team: browser tests (agent-browser), React component tests
+.claude/agents/e2e-testing.md              → Team: multi-layer integration and E2E tests
+.claude/agents/backend-testing.md          → Team: pytest unit tests for src/neura/ (1200+ tests)
+.claude/agents/infrastructure.md           → Team: CI/CD, Docker, uv, Alembic ops, env config
 .claude/skills/workflow/SKILL.md           → Reusable skill: golden rules, phase commit pattern, PR template
 .claude/skills/workflow/CONFIG-SUMMARY.md  → This file: full system reference for self-maintenance
 ```
@@ -96,13 +103,27 @@ Every `fix` commit must be logged via `/log-bug`:
 
 ## Subagent Delegation Table
 
+### Workflow Agents
 | Task | Delegate To | Why |
 |------|-------------|-----|
-| Full feature implementation | `feature-implementer` | Needs all tools + MCP to implement, test, commit, manage tickets |
-| Linear ticket operations | `linear-manager` | Scoped to Linear MCP + git for ticket management |
-| Greptile review monitoring | `greptile-monitor` | Scoped to Greptile MCP + file editing for review fixes |
-| Pre-PR code review | `pre-pr-reviewer` | Read-only analysis + both MCPs for context |
-| Bug fix logging | Parent agent via `/log-bug` | Needs session context (recent diff, reviewer comments) |
+| Full feature implementation | `feature-implementer` | Needs all tools + MCP for full lifecycle |
+| Linear ticket operations | `linear-manager` | Scoped to Linear MCP + git context |
+| Greptile review monitoring | `greptile-monitor` | Scoped to Greptile MCP + file editing |
+| Pre-PR code review | `pre-pr-reviewer` | Read-only analysis + both MCPs |
+| Bug fix logging | Parent via `/log-bug` | Needs session context |
+
+### Implementation Team Agents
+| Task | Delegate To | Owns |
+|------|-------------|------|
+| React/Next.js components, pages, styling | `frontend` | `frontend/` |
+| FastAPI routes, models, agents, flows | `backend` | `src/neura/` (app logic) |
+| Schema, migrations, repositories, Redis | `database` | `src/neura/db/`, `memory/`, `redis_keys.py` |
+| Browser tests, frontend test infra | `frontend-testing` | `tests/test_browser_*` |
+| Multi-layer integration / E2E tests | `e2e-testing` | Integration test files |
+| Unit tests for src/neura/ modules | `backend-testing` | `tests/test_*.py` |
+| CI/CD, Docker, deployment, env config | `infrastructure` | CI/CD, pyproject.toml |
+
+All team agents use `isolation: worktree` (each gets its own git worktree), `permissionMode: bypassPermissions`, and preload the `neura-dev-workflow` skill with domain-specific patterns embedded.
 
 ## How to Modify This Configuration
 
