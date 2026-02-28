@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from neura.server.api_auth import rate_limit_dependency
 
@@ -42,6 +42,17 @@ class BrowserTestCreateRequest(BaseModel):
     timeout_seconds: int = 120
     viewport_width: int = 1280
     viewport_height: int = 720
+
+    @field_validator("target_url")
+    @classmethod
+    def _validate_url(cls, v: str) -> str:
+        parsed = urlparse(v)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("target_url must start with http:// or https://")
+        if not parsed.hostname:
+            raise ValueError("target_url must include a valid hostname")
+        return v
+
     tags: list[str] = Field(default_factory=list)
 
 

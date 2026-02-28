@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -112,9 +113,15 @@ class BrowserTestProvider(CodingAgentProvider):
         instructions = config.get("instructions", "")
         assertions = config.get("assertions", [])
         credentials = config.get("credentials")
-        timeout = config.get("timeout_seconds", 120)
+        total_timeout = config.get("timeout_seconds", 120)
         viewport_w = config.get("viewport_width", 1280)
         viewport_h = config.get("viewport_height", 720)
+
+        # Use a shared deadline so total execution never exceeds timeout_seconds.
+        deadline = time.monotonic() + total_timeout
+
+        def _remaining() -> float:
+            return max(deadline - time.monotonic(), 1.0)
 
         video_path = str(run_dir / "recording.webm")
         screenshots: list[str] = []
@@ -139,7 +146,7 @@ class BrowserTestProvider(CodingAgentProvider):
                 "open",
                 target_url,
                 f"--viewport={viewport_w}x{viewport_h}",
-                timeout=timeout,
+                timeout=_remaining(),
             )
 
             # 2. Start recording
@@ -147,7 +154,7 @@ class BrowserTestProvider(CodingAgentProvider):
 
             # 3. Authenticate if credentials provided
             if credentials:
-                await self._authenticate(session_name, credentials, timeout)
+                await self._authenticate(session_name, credentials, _remaining())
                 report["steps"].append({"action": "authenticate", "status": "done"})
 
             # 4. Execute instructions
@@ -157,7 +164,7 @@ class BrowserTestProvider(CodingAgentProvider):
                 instruction = instruction.strip()
                 if not instruction:
                     continue
-                await self._run_cmd(session_name, "execute", instruction, timeout=timeout)
+                await self._run_cmd(session_name, "execute", instruction, timeout=_remaining())
 
                 # Per-step screenshot
                 screenshot_path = str(run_dir / f"step_{i:03d}.png")
@@ -168,7 +175,9 @@ class BrowserTestProvider(CodingAgentProvider):
                 )
 
             # 5. Evaluate assertions
-            assertion_results = await self._evaluate_assertions(session_name, assertions, timeout)
+            assertion_results = await self._evaluate_assertions(
+                session_name, assertions, _remaining()
+            )
             report["assertions"] = assertion_results
 
             # 6. Final screenshot
