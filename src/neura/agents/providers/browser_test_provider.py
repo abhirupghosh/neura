@@ -158,14 +158,20 @@ class BrowserTestProvider(CodingAgentProvider):
                 await self._authenticate(session_name, credentials, _remaining)
                 report["steps"].append({"action": "authenticate", "status": "done"})
 
-            # 4. Execute instructions
+            # 4. Execute instructions (each line is an agent-browser command, e.g.
+            #    "click @e1", "fill @e2 hello", "wait 2000", "snapshot")
             for i, instruction in enumerate(
                 instructions.split("\n") if isinstance(instructions, str) else [instructions]
             ):
                 instruction = instruction.strip()
                 if not instruction:
                     continue
-                await self._run_cmd(session_name, "execute", instruction, timeout=_remaining())
+                parts = instruction.split(None, 1)
+                cmd_name = parts[0]
+                cmd_args = tuple(parts[1:]) if len(parts) > 1 else ()
+                await self._run_cmd(
+                    session_name, cmd_name, *cmd_args, timeout=_remaining()
+                )
 
                 # Per-step screenshot
                 screenshot_path = str(run_dir / f"step_{i:03d}.png")
@@ -267,7 +273,7 @@ class BrowserTestProvider(CodingAgentProvider):
 
         # Get page text content for assertion checking
         page_text = await self._run_cmd(session_name, "snapshot", timeout=remaining())
-        page_url = await self._run_cmd(session_name, "url", timeout=remaining())
+        page_url = await self._run_cmd(session_name, "get", "url", timeout=remaining())
 
         results: list[dict[str, Any]] = []
         for assertion in assertions:
@@ -278,21 +284,30 @@ class BrowserTestProvider(CodingAgentProvider):
 
     @staticmethod
     def _check_assertion(assertion: str, page_text: str, page_url: str) -> bool:
-        """Evaluate a single assertion string against page content."""
+        """Evaluate a single assertion string against page content.
+
+        Supported formats (colon or space as separator):
+        - ``contains:text`` / ``contains text``
+        - ``not contains:text`` / ``not contains text``
+        - ``url contains:text`` / ``url contains text``
+        """
         assertion = assertion.strip()
         assertion_lower = assertion.lower()
 
-        if assertion_lower.startswith("not contains "):
-            expected = assertion[len("not contains ") :].strip().strip('"').strip("'")
-            return expected not in page_text
+        for prefix in ("not contains:", "not contains "):
+            if assertion_lower.startswith(prefix):
+                expected = assertion[len(prefix) :].strip().strip('"').strip("'")
+                return expected not in page_text
 
-        if assertion_lower.startswith("contains "):
-            expected = assertion[len("contains ") :].strip().strip('"').strip("'")
-            return expected in page_text
+        for prefix in ("contains:", "contains "):
+            if assertion_lower.startswith(prefix):
+                expected = assertion[len(prefix) :].strip().strip('"').strip("'")
+                return expected in page_text
 
-        if assertion_lower.startswith("url contains "):
-            expected = assertion[len("url contains ") :].strip().strip('"').strip("'")
-            return expected in page_url
+        for prefix in ("url contains:", "url contains "):
+            if assertion_lower.startswith(prefix):
+                expected = assertion[len(prefix) :].strip().strip('"').strip("'")
+                return expected in page_url
 
         # Default: treat as substring check
         return assertion in page_text

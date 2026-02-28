@@ -164,6 +164,29 @@ def _parse_json_list(raw: str | None) -> list[str]:
         return []
 
 
+def _sync_run_result_from_redis(run_id: str, run: dict[str, Any]) -> None:
+    """Check Redis for a completed ArQ job result and update the in-memory run."""
+    try:
+        import pickle
+
+        import redis as redis_lib
+
+        from neura.config import get_settings
+
+        settings = get_settings()
+        r = redis_lib.Redis.from_url(str(settings.REDIS_URL))
+        raw = r.get(f"arq:result:{run_id}")
+        if not raw:
+            return
+        data = pickle.loads(raw)
+        result = data.get("r") if isinstance(data, dict) else None
+        if not result or not isinstance(result, dict):
+            return
+        _complete_run(run_id, result)
+    except Exception:
+        logger.debug("browser_test.redis_sync_failed", run_id=run_id, exc_info=True)
+
+
 def _validate_artifact_path(file_path: str) -> None:
     """Ensure the file path is within the expected artifacts directory."""
     from neura.config import get_settings
@@ -354,6 +377,11 @@ async def get_browser_test_run(run_id: str, request: Request) -> BrowserTestRunR
 
     if not run:
         raise HTTPException(status_code=404, detail="Browser test run not found")
+
+    # When using in-memory storage, sync completed results from Redis (ArQ)
+    if run.get("status") in ("pending", "running") and not (ctx and ctx.browser_test_run_repo):
+        _sync_run_result_from_redis(run_id, run)
+
     return _run_to_response(run)
 
 
