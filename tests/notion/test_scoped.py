@@ -112,9 +112,7 @@ class TestNotionScopedTools:
     ) -> None:
         tools = NotionScopedTools(project_context, mock_executor)
         tools.register_page("decisions", "dec-page")
-        result = await tools.project_add_decision(
-            "ADR-1", "Use X", "Because Y"
-        )
+        result = await tools.project_add_decision("ADR-1", "Use X", "Because Y")
         assert result.error is None
         call_args = mock_executor.execute.call_args
         assert call_args[0][1]["block_id"] == "dec-page"
@@ -124,9 +122,7 @@ class TestNotionScopedTools:
         self, project_context: ProjectContext, mock_executor: AsyncMock
     ) -> None:
         tools = NotionScopedTools(project_context, mock_executor)
-        result = await tools.project_add_decision(
-            "ADR-1", "Use X", "Because Y"
-        )
+        result = await tools.project_add_decision("ADR-1", "Use X", "Because Y")
         assert result.error is not None
         assert "not registered" in result.error
 
@@ -154,9 +150,7 @@ class TestNotionScopedTools:
         self, project_context: ProjectContext, mock_executor: AsyncMock
     ) -> None:
         registry = {"scratchpad": "sp-1", "decisions": "dec-1"}
-        tools = NotionScopedTools(
-            project_context, mock_executor, page_registry=registry
-        )
+        tools = NotionScopedTools(project_context, mock_executor, page_registry=registry)
         assert tools._pages["scratchpad"] == "sp-1"
         assert tools._pages["decisions"] == "dec-1"
 
@@ -165,43 +159,31 @@ class TestRunJournal:
     @pytest.mark.asyncio
     async def test_run_create(self, mock_executor: AsyncMock) -> None:
         journal = RunJournal(mock_executor, "journal-idx")
-        result = await journal.run_create(
-            "run-1", ["issue-1"], "neura/branch"
-        )
+        result = await journal.run_create("run-1", ["issue-1"], "neura/branch")
         assert result.error is None
 
     @pytest.mark.asyncio
-    async def test_run_create_stores_page_id(
-        self, mock_executor: AsyncMock
-    ) -> None:
+    async def test_run_create_stores_page_id(self, mock_executor: AsyncMock) -> None:
         journal = RunJournal(mock_executor, "journal-idx")
-        await journal.run_create(
-            "run-1", ["issue-1"], "neura/branch"
-        )
+        await journal.run_create("run-1", ["issue-1"], "neura/branch")
         assert "run-1" in journal._run_pages
 
     @pytest.mark.asyncio
-    async def test_run_append_existing(
-        self, mock_executor: AsyncMock
-    ) -> None:
+    async def test_run_append_existing(self, mock_executor: AsyncMock) -> None:
         journal = RunJournal(mock_executor, "journal-idx")
         journal._run_pages["run-1"] = "page-1"
         result = await journal.run_append("run-1", "new content")
         assert result.error is None
 
     @pytest.mark.asyncio
-    async def test_run_append_missing_returns_error(
-        self, mock_executor: AsyncMock
-    ) -> None:
+    async def test_run_append_missing_returns_error(self, mock_executor: AsyncMock) -> None:
         journal = RunJournal(mock_executor, "journal-idx")
         result = await journal.run_append("unknown-run", "content")
         assert result.error is not None
         assert "not found" in result.error
 
     @pytest.mark.asyncio
-    async def test_run_create_with_metadata(
-        self, mock_executor: AsyncMock
-    ) -> None:
+    async def test_run_create_with_metadata(self, mock_executor: AsyncMock) -> None:
         journal = RunJournal(mock_executor, "journal-idx")
         result = await journal.run_create(
             "run-2",
@@ -221,9 +203,7 @@ class TestProjectScratchpad:
         assert result.error is None
 
     @pytest.mark.asyncio
-    async def test_append_with_tags(
-        self, mock_executor: AsyncMock
-    ) -> None:
+    async def test_append_with_tags(self, mock_executor: AsyncMock) -> None:
         sp = ProjectScratchpad(mock_executor, "sp-page")
         result = await sp.append("note", tags=["bug", "urgent"])
         assert result.error is None
@@ -233,9 +213,7 @@ class TestProjectScratchpad:
         assert "[bug, urgent]" in text
 
     @pytest.mark.asyncio
-    async def test_append_with_severity(
-        self, mock_executor: AsyncMock
-    ) -> None:
+    async def test_append_with_severity(self, mock_executor: AsyncMock) -> None:
         sp = ProjectScratchpad(mock_executor, "sp-page")
         result = await sp.append("note", severity="critical")
         assert result.error is None
@@ -246,18 +224,14 @@ class TestProjectScratchpad:
 
     @pytest.mark.asyncio
     async def test_read(self, mock_executor: AsyncMock) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(output="scratchpad content")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(output="scratchpad content"))
         sp = ProjectScratchpad(mock_executor, "sp-page")
         content = await sp.read()
         assert content == "scratchpad content"
 
     @pytest.mark.asyncio
     async def test_read_empty(self, mock_executor: AsyncMock) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(output="")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(output=""))
         sp = ProjectScratchpad(mock_executor, "sp-page")
         content = await sp.read()
         assert content == ""
@@ -265,9 +239,7 @@ class TestProjectScratchpad:
 
 class TestRepoBinding:
     def test_frozen_dataclass(self) -> None:
-        binding = RepoBinding(
-            name="neura", path="/repos/neura", branch="main"
-        )
+        binding = RepoBinding(name="neura", path="/repos/neura", branch="main")
         assert binding.name == "neura"
         assert binding.path == "/repos/neura"
         assert binding.branch == "main"
@@ -282,11 +254,7 @@ class TestProjectContext:
             notion_root_page_id="root-page",
             linear_project_id="lin-1",
             allowed_notion_page_ids=frozenset({"page-1", "page-2"}),
-            repo_bindings=(
-                RepoBinding(
-                    name="neura", path="/repos/neura", branch="main"
-                ),
-            ),
+            repo_bindings=(RepoBinding(name="neura", path="/repos/neura", branch="main"),),
         )
         assert ctx.project_id == "proj-1"
         assert len(ctx.allowed_notion_page_ids) == 2

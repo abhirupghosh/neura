@@ -45,9 +45,7 @@ class NotionScopedTools:
         """Append to the project scratchpad page."""
         page_id = self._pages.get("scratchpad")
         if not page_id:
-            return ToolResult(
-                error="Scratchpad page not registered in project context"
-            )
+            return ToolResult(error="Scratchpad page not registered in project context")
 
         content = text
         if tags:
@@ -70,20 +68,14 @@ class NotionScopedTools:
             # Try to find or create under issue scratchpads index
             index_id = self._pages.get("issue_scratchpads")
             if not index_id:
-                return ToolResult(
-                    error="Issue scratchpads index not registered"
-                )
+                return ToolResult(error="Issue scratchpads index not registered")
 
             # Create a new page for this issue
             result = await self._executor.execute(
                 "create_page",
                 {
                     "parent": {"page_id": index_id},
-                    "properties": {
-                        "title": [
-                            {"text": {"content": f"Issue {issue_id}"}}
-                        ]
-                    },
+                    "properties": {"title": [{"text": {"content": f"Issue {issue_id}"}}]},
                 },
             )
             if result.error:
@@ -108,13 +100,9 @@ class NotionScopedTools:
         """Add a decision/ADR entry to the decisions page."""
         page_id = self._pages.get("decisions")
         if not page_id:
-            return ToolResult(
-                error="Decisions page not registered in project context"
-            )
+            return ToolResult(error="Decisions page not registered in project context")
 
-        content = (
-            f"## {title}\n\n{body}\n\n**Rationale:** {rationale}"
-        )
+        content = f"## {title}\n\n{body}\n\n**Rationale:** {rationale}"
         return await self._executor.execute(
             "append_block_children",
             {
@@ -141,6 +129,4 @@ class NotionScopedTools:
                 if result.output:
                     results.append(f"=== {layer} ===\n{result.output}")
 
-        return ToolResult(
-            output="\n\n".join(results) if results else "No memory found"
-        )
+        return ToolResult(output="\n\n".join(results) if results else "No memory found")

@@ -47,27 +47,21 @@ class RunJournal:
             "create_page",
             {
                 "parent": {"page_id": self._index_page_id},
-                "properties": {
-                    "title": [{"text": {"content": title}}]
-                },
+                "properties": {"title": [{"text": {"content": title}}]},
             },
         )
 
         if not result.error:
             # Store page mapping
             self._run_pages[run_id] = result.output
-            log.info(
-                "run_journal_created", run_id=run_id, branch=branch
-            )
+            log.info("run_journal_created", run_id=run_id, branch=branch)
 
             # Append body content
             await self._executor.execute(
                 "append_block_children",
                 {
                     "block_id": self._index_page_id,
-                    "children": [
-                        {"paragraph": {"text": "\n".join(body_parts)}}
-                    ],
+                    "children": [{"paragraph": {"text": "\n".join(body_parts)}}],
                 },
             )
 
@@ -77,9 +71,7 @@ class RunJournal:
         """Append to an existing run journal page."""
         page_id = self._run_pages.get(run_id)
         if not page_id:
-            return ToolResult(
-                error=f"Run journal page not found for run '{run_id}'"
-            )
+            return ToolResult(error=f"Run journal page not found for run '{run_id}'")
 
         return await self._executor.execute(
             "append_block_children",
