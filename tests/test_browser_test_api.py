@@ -828,3 +828,153 @@ class TestEndToEnd:
             assert get_resp.json()["status"] == "passed"
             assert get_resp.json()["trigger"] == "webhook"
             assert get_resp.json()["trigger_source"] == "vercel"
+
+
+class TestValidationEdgeCases:
+    """Tests for input validation and security checks."""
+
+    @pytest.fixture
+    def client(self) -> TestClient:
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.include_router(browser_test_router)
+        return TestClient(app)
+
+    def test_invalid_url_scheme_rejected(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "ftp://bad.com", "instructions": "go"},
+        )
+        assert resp.status_code == 422
+
+    def test_url_without_hostname_rejected(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "http://", "instructions": "go"},
+        )
+        assert resp.status_code == 422
+
+    def test_timeout_zero_rejected(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "timeout_seconds": 0,
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_timeout_negative_rejected(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "timeout_seconds": -5,
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_timeout_exceeds_max_rejected(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "timeout_seconds": 601,
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_timeout_max_accepted(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "timeout_seconds": 600,
+            },
+        )
+        assert resp.status_code == 201
+
+    def test_invalid_credential_id_on_create(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "credential_id": "nonexistent",
+            },
+        )
+        assert resp.status_code == 400
+        assert "credential_id" in resp.json()["detail"]
+
+    def test_invalid_credential_id_on_update(self, client: TestClient) -> None:
+        create = client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        test_id = create.json()["id"]
+        resp = client.put(
+            f"/api/browser-tests/{test_id}",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "credential_id": "nonexistent",
+            },
+        )
+        assert resp.status_code == 400
+
+    def test_webhook_exact_domain_no_substring_match(self, client: TestClient) -> None:
+        """Webhook domain matching should NOT match substrings."""
+        client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://myexample.com/dashboard",
+                "instructions": "go",
+            },
+        )
+        resp = client.post(
+            "/api/browser-tests/webhook/trigger",
+            json={"domain": "example.com"},
+        )
+        assert resp.json()["matched_tests"] == 0
+
+    def test_path_traversal_blocked_for_video(self, client: TestClient) -> None:
+        """Video endpoint should reject paths outside artifacts directory."""
+        # Create a test and run with a crafted video_path
+        create = client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        test_id = create.json()["id"]
+        run_resp = client.post(f"/api/browser-tests/{test_id}/run")
+        run_id = run_resp.json()["id"]
+
+        # Inject a malicious path into the run record
+        _runs[run_id]["video_path"] = "/etc/passwd"
+        resp = client.get(f"/api/browser-tests/runs/{run_id}/video")
+        assert resp.status_code == 403
+
+    def test_path_traversal_blocked_for_screenshot(self, client: TestClient) -> None:
+        """Screenshot endpoint should reject paths outside artifacts directory."""
+        create = client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        test_id = create.json()["id"]
+        run_resp = client.post(f"/api/browser-tests/{test_id}/run")
+        run_id = run_resp.json()["id"]
+
+        _runs[run_id]["screenshots_json"] = json.dumps(["/etc/shadow"])
+        resp = client.get(f"/api/browser-tests/runs/{run_id}/screenshots/0")
+        assert resp.status_code == 403
