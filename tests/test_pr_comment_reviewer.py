@@ -328,7 +328,12 @@ class TestExecuteErrorHandling:
 
         with patch("neura.flows.pr_comment_reviewer.WorktreeManager") as mock_wt_cls:
             mock_wt = AsyncMock()
-            mock_wt.create_worktree = AsyncMock(return_value=mock_wt_path)
+            mock_wt.create_worktree = AsyncMock(return_value={
+                "worktree_path": mock_wt_path,
+                "branch": "fix/pr-42",
+                "base_commit": "abc123",
+                "base_branch": "main",
+            })
             mock_wt.remove_worktree = AsyncMock()
             mock_wt_cls.return_value = mock_wt
 
