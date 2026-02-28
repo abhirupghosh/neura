@@ -150,7 +150,7 @@ class BrowserTestProvider(CodingAgentProvider):
             )
 
             # 2. Start recording
-            await self._run_cmd(session_name, "record", "start", video_path)
+            await self._run_cmd(session_name, "record", "start", video_path, timeout=_remaining())
 
             # 3. Authenticate if credentials provided
             if credentials:
@@ -168,7 +168,9 @@ class BrowserTestProvider(CodingAgentProvider):
 
                 # Per-step screenshot
                 screenshot_path = str(run_dir / f"step_{i:03d}.png")
-                await self._run_cmd(session_name, "screenshot", screenshot_path)
+                await self._run_cmd(
+                    session_name, "screenshot", screenshot_path, timeout=_remaining()
+                )
                 screenshots.append(screenshot_path)
                 report["steps"].append(
                     {"index": i, "instruction": instruction, "status": "executed"}
@@ -182,11 +184,11 @@ class BrowserTestProvider(CodingAgentProvider):
 
             # 6. Final screenshot
             final_path = str(run_dir / "final.png")
-            await self._run_cmd(session_name, "screenshot", final_path)
+            await self._run_cmd(session_name, "screenshot", final_path, timeout=_remaining())
             screenshots.append(final_path)
 
             # 7. Stop recording
-            await self._run_cmd(session_name, "record", "stop")
+            await self._run_cmd(session_name, "record", "stop", timeout=_remaining())
 
             all_passed = all(a["passed"] for a in assertion_results)
             report["completed_at"] = datetime.now(UTC).isoformat()
