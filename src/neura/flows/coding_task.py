@@ -166,7 +166,8 @@ class CodingTaskFlow(FlowDefinition):
 
                 worktrees_path = context.get("worktrees_path", bare_path.parent / "worktrees")
                 worktree_mgr = WorktreeManager(bare_path, worktrees_path)
-                worktree_path = await worktree_mgr.create_worktree(branch_name)
+                wt_result = await worktree_mgr.create_worktree(branch_name)
+                worktree_path = wt_result["worktree_path"]
                 logger.info("coding_task.worktree_created", path=str(worktree_path))
 
             # Step 2: Build prompt and spawn agent
