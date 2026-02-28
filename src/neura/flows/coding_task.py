@@ -4,18 +4,27 @@ Pipeline: receive trigger (Slack mention or Linear webhook) -> determine task
 from event -> lookup repo config -> select provider -> start coding session
 -> push -> create PR -> post Slack update.
 
-NEURA-287
+NEURA-287, NEURA-343
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import structlog
 
 from neura.flows.base import FlowDefinition, FlowResult, NormalizedEvent
+from neura.memory.loader import load_memory
+from neura.memory.writeback import update_issue_scratchpad, write_run_journal
+from neura.projects.context import ProjectContext, load_project_context
+from neura.tools.gate import GatedToolExecutor, ProjectToolGate
+
+# Type alias for the project context loader callable
+ProjectContextLoader = Callable[..., Coroutine[Any, Any, ProjectContext]]
 
 logger = structlog.get_logger(__name__)
 
@@ -76,12 +85,16 @@ class CodingTaskFlow(FlowDefinition):
         lifecycle_manager: Any | None = None,
         repo_manager: Any | None = None,
         agent_name: str = DEFAULT_CODING_AGENT,
+        project_context_loader: ProjectContextLoader | None = None,
+        tool_executor: Any | None = None,
     ) -> None:
         self._github = github_client
         self._slack = slack_client
         self._lifecycle = lifecycle_manager
         self._repo = repo_manager
         self._agent_name = agent_name
+        self._project_context_loader = project_context_loader or load_project_context
+        self._tool_executor = tool_executor
 
     @property
     def name(self) -> str:
@@ -170,8 +183,61 @@ class CodingTaskFlow(FlowDefinition):
                 worktree_path = wt_result["worktree_path"]
                 logger.info("coding_task.worktree_created", path=str(worktree_path))
 
-            # Step 2: Build prompt and spawn agent
+            # Step 2: Project scoping (opt-in via project_id)
+            project_id = context.get("project_id") or event.payload.get("project_id")
+            project_context = None
+            memory = None
+            active_tool_executor = self._tool_executor
+
+            if project_id:
+                # 2a: Load project context
+                try:
+                    workspace_path = str(worktree_path) if worktree_path else None
+                    project_context = await self._project_context_loader(
+                        project_id,
+                        context.get("db_pool"),
+                        workspace_path,
+                    )
+                    logger.info(
+                        "coding_task.project_context_loaded",
+                        project_id=project_id,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "coding_task.project_context_failed",
+                        project_id=project_id,
+                        error=str(exc),
+                    )
+
+                # 2b: Load cascading memory
+                if project_context:
+                    issue_id = event.issue_id or event.payload.get("issue_id", "")
+                    try:
+                        memory = await load_memory(
+                            issue_id=issue_id,
+                            project_context=project_context,
+                            tool_executor=active_tool_executor,
+                            page_registry=context.get("page_registry"),
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "coding_task.memory_load_failed",
+                            error=str(exc),
+                        )
+
+                # 2c: Wrap tool executor with gate
+                if project_context and active_tool_executor:
+                    gate = ProjectToolGate(project_context)
+                    active_tool_executor = GatedToolExecutor(active_tool_executor, gate)
+                    logger.info("coding_task.tool_gate_applied", project_id=project_id)
+
+            # Step 3: Build prompt and spawn agent
             prompt = _build_coding_prompt(task_description, repo_full)
+
+            # Inject memory context into the prompt if available
+            if memory and not memory.is_empty:
+                memory_context = memory.to_prompt_context()
+                prompt = f"{prompt}\n\n## Project Context\n{memory_context}"
 
             agent_result = None
             if lifecycle:
@@ -187,6 +253,26 @@ class CodingTaskFlow(FlowDefinition):
                         success=agent_result.success if agent_result else False,
                         duration=agent_result.duration_seconds if agent_result else 0,
                     )
+
+            # Step 3a: Fire-and-forget write-back after agent completion
+            if project_id and project_context:
+                issue_id = event.issue_id or event.payload.get("issue_id", "")
+                run_context = {
+                    "project_id": project_id,
+                    "task_id": task_id,
+                    "branch": branch_name,
+                    "repo": repo_full,
+                    "success": agent_result.success if agent_result else True,
+                }
+                asyncio.create_task(
+                    _safe_writeback(
+                        run_context=run_context,
+                        issue_id=issue_id,
+                        tool_executor=active_tool_executor,
+                        project_context=project_context,
+                        agent_output=agent_result.output if agent_result else "",
+                    )
+                )
 
             if agent_result and not agent_result.success:
                 error_msg = agent_result.error or "Agent failed to complete the coding task"
@@ -204,7 +290,7 @@ class CodingTaskFlow(FlowDefinition):
                     error=error_msg,
                 )
 
-            # Step 3: Create pull request
+            # Step 4: Create pull request
             default_base = context.get("default_branch", "main")
             pr_body = (
                 f"## Automated PR\n\n"
@@ -231,7 +317,7 @@ class CodingTaskFlow(FlowDefinition):
                 pr_url=pr_url,
             )
 
-            # Step 4: Post completion to Slack
+            # Step 5: Post completion to Slack
             if slack and slack_channel:
                 await _safe_slack_post(
                     slack,
@@ -286,3 +372,31 @@ async def _safe_slack_post(slack: Any, channel: str, text: str, thread_ts: str |
         await slack.post_message(channel=channel, text=text, thread_ts=thread_ts)
     except Exception as exc:
         logger.warning("coding_task.slack_post_failed", error=str(exc))
+
+
+async def _safe_writeback(
+    run_context: dict[str, Any],
+    issue_id: str,
+    tool_executor: Any | None,
+    project_context: ProjectContext,
+    agent_output: str,
+) -> None:
+    """Fire-and-forget write-back -- never raises."""
+    try:
+        await write_run_journal(
+            run_context=run_context,
+            tool_executor=tool_executor,
+            journal_page_id=project_context.notion_root_page_id,
+        )
+    except Exception as exc:
+        logger.warning("coding_task.writeback_journal_failed", error=str(exc))
+
+    try:
+        await update_issue_scratchpad(
+            issue_id=issue_id,
+            notes=agent_output,
+            tool_executor=tool_executor,
+            scratchpad_page_id=project_context.notion_root_page_id,
+        )
+    except Exception as exc:
+        logger.warning("coding_task.writeback_scratchpad_failed", error=str(exc))
