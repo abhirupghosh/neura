@@ -151,13 +151,39 @@ class WorktreeManager:
         return await self.create_worktree(branch_name)
 
     async def remove_worktree(self, wt_path: Path) -> None:
-        """Remove a worktree by its path."""
+        """Remove a worktree by its path.
+
+        Tolerates already-removed directories and git bookkeeping
+        errors so callers never need to guard against missing paths.
+        """
         wt_path = wt_path.resolve()
-        await self._run_git(
-            "-C", str(self._bare_path), "worktree", "remove", "--force", str(wt_path)
-        )
-        if wt_path.exists():
-            shutil.rmtree(wt_path)
+        key = str(wt_path)
+        lock = self._get_lock(key)
+
+        with lock:
+            try:
+                await self._run_git(
+                    "-C",
+                    str(self._bare_path),
+                    "worktree",
+                    "remove",
+                    "--force",
+                    str(wt_path),
+                )
+            except RuntimeError:
+                logger.warning(
+                    "git worktree remove failed for %s — "
+                    "falling back to rmtree",
+                    wt_path,
+                )
+
+            if wt_path.exists():
+                shutil.rmtree(wt_path)
+
+        # Clean up the per-key lock entry.
+        with self._lock_guard:
+            self._locks.pop(key, None)
+
         logger.info("Removed worktree at %s", wt_path)
 
     async def list_worktrees(self) -> list[WorktreeInfo]:
