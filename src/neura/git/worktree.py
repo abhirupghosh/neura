@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,15 @@ class WorktreeManager:
     def __init__(self, bare_path: Path, worktrees_path: Path) -> None:
         self._bare_path = bare_path
         self._worktrees_path = worktrees_path
+        self._locks: dict[str, threading.Lock] = {}
+        self._lock_guard = threading.Lock()
+
+    def _get_lock(self, key: str) -> threading.Lock:
+        """Return a per-worktree lock, creating one if needed."""
+        with self._lock_guard:
+            if key not in self._locks:
+                self._locks[key] = threading.Lock()
+            return self._locks[key]
 
     # ------------------------------------------------------------------
     # Original (single-repo) API
