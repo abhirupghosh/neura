@@ -186,6 +186,60 @@ class AgentOrchestrator:
 
         return session_id
 
+    async def resume_session(self, session_id: str, prompt: str) -> str:
+        """Resume a stopped/completed session with a new prompt.
+
+        Claude: requires agent_session_id, passes via --resume UUID
+        Codex: tries stored agent_session_id, fallback to filesystem scan,
+               starts fresh if neither found
+        """
+        meta = self.sessions.get(session_id)
+        if not meta:
+            raise ValueError(f"Session {session_id} not found")
+
+        if meta.tool == "claude":
+            if not meta.agent_session_id:
+                raise ValueError("Cannot resume Claude session without agent_session_id")
+            config = ClaudeSpawnConfig(
+                prompt=prompt,
+                cwd=meta.worktree_path,
+                resume_session_id=meta.agent_session_id,
+            )
+            args = build_claude_args(config)
+            env = None
+
+        elif meta.tool == "codex":
+            from neura.agents.cli.codex_cli import find_codex_session_id
+
+            resume_id = meta.agent_session_id or find_codex_session_id(meta.worktree_path)
+            config = CodexSpawnConfig(
+                prompt=prompt,
+                cwd=meta.worktree_path,
+                resume_session_id=resume_id,
+            )
+            args = build_codex_args(config)
+            env = build_codex_env(config)
+        else:
+            raise ValueError(f"Unknown tool: {meta.tool}")
+
+        # Re-spawn process in existing worktree
+        self._pm.spawn(
+            session_id=session_id,
+            args=args,
+            cwd=meta.worktree_path,
+            env=env,
+            tool=meta.tool,
+        )
+
+        meta.status = SessionStatus.INITIALIZING
+
+        # Increment resume count in DB
+        if self._repo:
+            await self._repo.increment_resume_count(session_id)
+
+        logger.info("orchestrator.session_resumed", session_id=session_id)
+        return session_id
+
     async def stop_session(self, session_id: str) -> None:
         """Kill the process but preserve the worktree for debugging."""
         meta = self.sessions.get(session_id)
