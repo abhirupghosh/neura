@@ -83,7 +83,15 @@ async def write_run_journal(
                 "append_block_children",
                 {
                     "block_id": journal_page_id,
-                    "children": [{"paragraph": {"text": body}}],
+                    "children": [
+                        {
+                            "object": "block",
+                            "type": "paragraph",
+                            "paragraph": {
+                                "rich_text": [{"type": "text", "text": {"content": body}}],
+                            },
+                        },
+                    ],
                 },
             )
 
@@ -139,7 +147,18 @@ async def update_issue_scratchpad(
                 {
                     "block_id": scratchpad_page_id,
                     "children": [
-                        {"paragraph": {"text": f"[{issue_id}] {notes}"}},
+                        {
+                            "object": "block",
+                            "type": "paragraph",
+                            "paragraph": {
+                                "rich_text": [
+                                    {
+                                        "type": "text",
+                                        "text": {"content": f"[{issue_id}] {notes}"},
+                                    },
+                                ],
+                            },
+                        },
                     ],
                 },
             )

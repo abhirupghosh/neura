@@ -95,7 +95,7 @@ class TestWriteRunJournal:
         # Verify the append call includes joined commands
         append_call = mock_executor.execute.call_args_list[1]
         children = append_call[0][1]["children"]
-        body_text: str = children[0]["paragraph"]["text"]
+        body_text: str = children[0]["paragraph"]["rich_text"][0]["text"]["content"]
         assert "git status\nuv run pytest" in body_text
 
     @pytest.mark.asyncio
@@ -190,5 +190,5 @@ class TestUpdateIssueScratchpad:
         )
         call_args = mock_executor.execute.call_args
         children = call_args[0][1]["children"]
-        text: str = children[0]["paragraph"]["text"]
+        text: str = children[0]["paragraph"]["rich_text"][0]["text"]["content"]
         assert text == "[NEURA-200] Root cause found"

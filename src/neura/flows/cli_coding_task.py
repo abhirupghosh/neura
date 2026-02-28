@@ -75,15 +75,23 @@ class CLICodingTaskFlow(FlowDefinition):
                 renderer = CLIOutputRenderer(slack_client, channel, thread_ts)
                 loop = asyncio.get_running_loop()
 
+                def _log_future_error(fut: Any) -> None:
+                    try:
+                        fut.result()
+                    except Exception:
+                        logger.warning("cli_coding_task.callback_error", exc_info=True)
+
                 def output_cb(event: Any) -> None:
-                    asyncio.run_coroutine_threadsafe(
+                    fut = asyncio.run_coroutine_threadsafe(
                         renderer.on_json_event(event), loop
                     )
+                    fut.add_done_callback(_log_future_error)
 
                 def status_cb(sid: str, status: Any) -> None:
-                    asyncio.run_coroutine_threadsafe(
+                    fut = asyncio.run_coroutine_threadsafe(
                         renderer.on_status_change(sid, status), loop
                     )
+                    fut.add_done_callback(_log_future_error)
 
             # 3. Create session (worktree + spawn)
             session_id = await self._orch.create_session(

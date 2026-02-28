@@ -16,6 +16,7 @@ import asyncio
 import re
 import time
 from collections.abc import Callable, Coroutine
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -31,6 +32,9 @@ from neura.tools.gate import GatedToolExecutor, ProjectToolGate
 ProjectContextLoader = Callable[..., Coroutine[Any, Any, ProjectContext]]
 
 logger = structlog.get_logger(__name__)
+
+# Background tasks set — prevent garbage collection of fire-and-forget tasks
+_background_tasks: set[asyncio.Task[None]] = set()
 
 # Agent definition name used for review-response tasks
 DEFAULT_REVIEW_AGENT = "coder"
@@ -124,8 +128,9 @@ class ReviewResponseFlow(FlowDefinition):
         self._agent_name = agent_name
         self._project_context_loader = project_context_loader or load_project_context
         self._tool_executor = tool_executor
-        # Track review rounds per PR key
+        # Track review rounds per PR key (guarded by _rounds_lock)
         self._review_rounds: dict[str, int] = {}
+        self._rounds_lock = asyncio.Lock()
 
     @property
     def name(self) -> str:
@@ -197,7 +202,8 @@ class ReviewResponseFlow(FlowDefinition):
         # Handle approval: just acknowledge
         if intent == "approve":
             logger.info("review_response.approved", pr_key=pr_key)
-            self._review_rounds.pop(pr_key, None)
+            async with self._rounds_lock:
+                self._review_rounds.pop(pr_key, None)
 
             slack_channel = context.get("slack_channel", "")
             if slack and slack_channel:
@@ -243,8 +249,9 @@ class ReviewResponseFlow(FlowDefinition):
             )
 
         # intent == "fix": drive a fix iteration
-        review_round = self._review_rounds.get(pr_key, 0) + 1
-        self._review_rounds[pr_key] = review_round
+        async with self._rounds_lock:
+            review_round = self._review_rounds.get(pr_key, 0) + 1
+            self._review_rounds[pr_key] = review_round
 
         worktree_path = None
         worktree_mgr = None
@@ -272,11 +279,16 @@ class ReviewResponseFlow(FlowDefinition):
             if project_id:
                 # 2a: Load project context
                 try:
-                    workspace_path = str(worktree_path) if worktree_path else None
+                    workspace = worktree_path or context.get("workspace_path")
+                    workspace_p = (
+                        Path(workspace)
+                        if workspace and not isinstance(workspace, Path)
+                        else workspace
+                    )
                     project_context = await self._project_context_loader(
                         project_id,
                         context.get("db_pool"),
-                        workspace_path,
+                        workspace_p,
                     )
                     logger.info(
                         "review_response.project_context_loaded",
@@ -353,7 +365,7 @@ class ReviewResponseFlow(FlowDefinition):
                     "repo": repo_full,
                     "success": agent_result.success if agent_result else True,
                 }
-                asyncio.create_task(
+                task = asyncio.create_task(
                     _safe_writeback(
                         run_context=run_context_data,
                         issue_id=issue_id,
@@ -362,6 +374,8 @@ class ReviewResponseFlow(FlowDefinition):
                         agent_output=agent_result.output if agent_result else "",
                     )
                 )
+                _background_tasks.add(task)
+                task.add_done_callback(_background_tasks.discard)
 
             # Step 4: Reply to the review comment on GitHub
             if agent_result and agent_result.success:

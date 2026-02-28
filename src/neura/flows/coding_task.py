@@ -13,6 +13,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Callable, Coroutine
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -27,6 +28,9 @@ from neura.tools.gate import GatedToolExecutor, ProjectToolGate
 ProjectContextLoader = Callable[..., Coroutine[Any, Any, ProjectContext]]
 
 logger = structlog.get_logger(__name__)
+
+# Background tasks set — prevent garbage collection of fire-and-forget tasks
+_background_tasks: set[asyncio.Task[None]] = set()
 
 # Agent definition name used for coding tasks
 DEFAULT_CODING_AGENT = "coder"
@@ -192,11 +196,16 @@ class CodingTaskFlow(FlowDefinition):
             if project_id:
                 # 2a: Load project context
                 try:
-                    workspace_path = str(worktree_path) if worktree_path else None
+                    workspace = worktree_path or context.get("workspace_path")
+                    workspace_p = (
+                        Path(workspace)
+                        if workspace and not isinstance(workspace, Path)
+                        else workspace
+                    )
                     project_context = await self._project_context_loader(
                         project_id,
                         context.get("db_pool"),
-                        workspace_path,
+                        workspace_p,
                     )
                     logger.info(
                         "coding_task.project_context_loaded",
@@ -264,7 +273,7 @@ class CodingTaskFlow(FlowDefinition):
                     "repo": repo_full,
                     "success": agent_result.success if agent_result else True,
                 }
-                asyncio.create_task(
+                task = asyncio.create_task(
                     _safe_writeback(
                         run_context=run_context,
                         issue_id=issue_id,
@@ -273,6 +282,8 @@ class CodingTaskFlow(FlowDefinition):
                         agent_output=agent_result.output if agent_result else "",
                     )
                 )
+                _background_tasks.add(task)
+                task.add_done_callback(_background_tasks.discard)
 
             if agent_result and not agent_result.success:
                 error_msg = agent_result.error or "Agent failed to complete the coding task"
