@@ -19,7 +19,12 @@ build/
 *.swo
 
 # Project
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/commands/
+!.claude/hooks/
+!.claude/agents/
+!.claude/skills/
 *.log
 
 # OS
