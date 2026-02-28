@@ -7,6 +7,7 @@ import contextlib
 import json
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -154,7 +155,7 @@ class BrowserTestProvider(CodingAgentProvider):
 
             # 3. Authenticate if credentials provided
             if credentials:
-                await self._authenticate(session_name, credentials, _remaining())
+                await self._authenticate(session_name, credentials, _remaining)
                 report["steps"].append({"action": "authenticate", "status": "done"})
 
             # 4. Execute instructions
@@ -178,7 +179,7 @@ class BrowserTestProvider(CodingAgentProvider):
 
             # 5. Evaluate assertions
             assertion_results = await self._evaluate_assertions(
-                session_name, assertions, _remaining()
+                session_name, assertions, _remaining
             )
             report["assertions"] = assertion_results
 
@@ -224,7 +225,7 @@ class BrowserTestProvider(CodingAgentProvider):
         self,
         session_name: str,
         credentials: dict[str, str],
-        timeout: float,
+        remaining: Callable[[], float],
     ) -> None:
         """Fill login form and submit."""
         username = credentials.get("username", "")
@@ -235,7 +236,7 @@ class BrowserTestProvider(CodingAgentProvider):
                 "fill",
                 "[name=username],[name=email],[type=email]",
                 username,
-                timeout=timeout,
+                timeout=remaining(),
             )
         if password:
             await self._run_cmd(
@@ -243,30 +244,30 @@ class BrowserTestProvider(CodingAgentProvider):
                 "fill",
                 "[name=password],[type=password]",
                 password,
-                timeout=timeout,
+                timeout=remaining(),
             )
         await self._run_cmd(
             session_name,
             "click",
             "[type=submit],button:has-text('Log in'),button:has-text('Sign in')",
-            timeout=timeout,
+            timeout=remaining(),
         )
         # Wait for navigation
-        await self._run_cmd(session_name, "wait", "2000", timeout=timeout)
+        await self._run_cmd(session_name, "wait", "2000", timeout=remaining())
 
     async def _evaluate_assertions(
         self,
         session_name: str,
         assertions: list[str],
-        timeout: float,
+        remaining: Callable[[], float],
     ) -> list[dict[str, Any]]:
         """Evaluate assertions against current page content."""
         if not assertions:
             return []
 
         # Get page text content for assertion checking
-        page_text = await self._run_cmd(session_name, "snapshot", timeout=timeout)
-        page_url = await self._run_cmd(session_name, "url", timeout=timeout)
+        page_text = await self._run_cmd(session_name, "snapshot", timeout=remaining())
+        page_url = await self._run_cmd(session_name, "url", timeout=remaining())
 
         results: list[dict[str, Any]] = []
         for assertion in assertions:
