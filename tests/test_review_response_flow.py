@@ -157,7 +157,7 @@ class TestExecute:
 
         assert result.success is True
         github_mock.reply_to_review_comment.assert_awaited_once()
-        assert flow.get_review_round("test-org/test-repo#42") == 1
+        assert await flow.get_review_round("test-org/test-repo#42") == 1
 
     async def test_approve_intent_acknowledged(
         self, github_mock: AsyncMock, slack_mock: AsyncMock
@@ -191,12 +191,12 @@ class TestExecute:
         # Round 1
         event1 = _make_review_event(comment_body="Please fix this")
         await flow.execute(event1, {})
-        assert flow.get_review_round("test-org/test-repo#42") == 1
+        assert await flow.get_review_round("test-org/test-repo#42") == 1
 
         # Round 2
         event2 = _make_review_event(comment_body="Can you also fix that")
         await flow.execute(event2, {})
-        assert flow.get_review_round("test-org/test-repo#42") == 2
+        assert await flow.get_review_round("test-org/test-repo#42") == 2
 
     async def test_returns_error_when_no_github(self) -> None:
         flow = ReviewResponseFlow()

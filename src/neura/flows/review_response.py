@@ -463,9 +463,10 @@ class ReviewResponseFlow(FlowDefinition):
                         error=str(cleanup_err),
                     )
 
-    def get_review_round(self, pr_key: str) -> int:
+    async def get_review_round(self, pr_key: str) -> int:
         """Return the current review round for a given PR key."""
-        return self._review_rounds.get(pr_key, 0)
+        async with self._rounds_lock:
+            return self._review_rounds.get(pr_key, 0)
 
     # -----------------------------------------------------------------
     # Payload extraction helpers

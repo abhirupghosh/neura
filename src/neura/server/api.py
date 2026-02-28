@@ -965,12 +965,13 @@ async def stream_cli_session(
         raise HTTPException(404, f"Session {session_id} not found")
 
     queue: asyncio.Queue[str] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
 
     def on_event(event: Any) -> None:
         import json as _json
 
         data_str = _json.dumps(event.data) if isinstance(event.data, dict) else str(event.data)
-        queue.put_nowait(f"event: {event.type}\ndata: {data_str}\n\n")
+        loop.call_soon_threadsafe(queue.put_nowait, f"event: {event.type}\ndata: {data_str}\n\n")
 
     # Register the callback on the managed process
     managed = orch._pm.get(session_id)

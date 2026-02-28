@@ -91,6 +91,20 @@ class TestNotionScope:
         result = gate.check("create_page", {"page_id": "foreign-page"})
         assert result.allowed is False
 
+    def test_create_page_nested_parent_allowed(self, gate: ProjectToolGate) -> None:
+        result = gate.check(
+            "create_page",
+            {"parent": {"page_id": "notion-root-abc"}, "properties": {}},
+        )
+        assert result.allowed is True
+
+    def test_create_page_nested_parent_denied(self, gate: ProjectToolGate) -> None:
+        result = gate.check(
+            "create_page",
+            {"parent": {"page_id": "foreign-page"}, "properties": {}},
+        )
+        assert result.allowed is False
+
     def test_append_block_children_root(self, gate: ProjectToolGate) -> None:
         result = gate.check("append_block_children", {"block_id": "notion-root-abc"})
         assert result.allowed is True

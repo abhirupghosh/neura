@@ -118,7 +118,12 @@ class ProjectToolGate:
 
     def _check_notion_scope(self, tool_name: str, tool_args: dict[str, Any]) -> GateResult:
         """Check Notion tool arguments against project scope."""
-        page_id = tool_args.get("page_id") or tool_args.get("block_id") or ""
+        page_id = (
+            tool_args.get("page_id")
+            or tool_args.get("block_id")
+            or tool_args.get("parent", {}).get("page_id", "")
+            or ""
+        )
 
         if not page_id:
             # Search and other tools without page_id are allowed
