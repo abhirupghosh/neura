@@ -6,6 +6,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 
 from neura.events.normalized import NormalizedEvent
 from neura.flows.project_construct import ProjectConstructFlow
@@ -209,10 +210,10 @@ class TestProjectConstructFlowExecution:
 
         workspace_dirs = os.listdir(str(tmp_path))
         project_dir = tmp_path / workspace_dirs[0]  # type: ignore[operator]
-        manifest_path = project_dir / ".neura" / "manifest.json"
+        manifest_path = project_dir / ".neura" / "project.yaml"
         assert manifest_path.exists()
 
-        manifest = json.loads(manifest_path.read_text())
+        manifest = yaml.safe_load(manifest_path.read_text())
         assert manifest["linear_project_id"] == "lin-123"
         assert manifest["notion_root_page_id"] == "notion-456"
 
@@ -332,8 +333,8 @@ class TestProjectConstructFlowExecution:
 
         workspace_dirs = os.listdir(str(tmp_path))
         project_dir = tmp_path / workspace_dirs[0]  # type: ignore[operator]
-        manifest_path = project_dir / ".neura" / "manifest.json"
-        manifest = json.loads(manifest_path.read_text())
+        manifest_path = project_dir / ".neura" / "project.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text())
 
         assert len(manifest["repos"]) == 1
         assert manifest["repos"][0]["name"] == "my-repo"

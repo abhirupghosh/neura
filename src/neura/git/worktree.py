@@ -6,7 +6,6 @@ import asyncio
 import logging
 import re
 import shutil
-import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,14 +32,14 @@ class WorktreeManager:
     def __init__(self, bare_path: Path, worktrees_path: Path) -> None:
         self._bare_path = bare_path
         self._worktrees_path = worktrees_path
-        self._locks: dict[str, threading.Lock] = {}
-        self._lock_guard = threading.Lock()
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._lock_guard = asyncio.Lock()
 
-    def _get_lock(self, key: str) -> threading.Lock:
+    async def _get_lock(self, key: str) -> asyncio.Lock:
         """Return a per-worktree lock, creating one if needed."""
-        with self._lock_guard:
+        async with self._lock_guard:
             if key not in self._locks:
-                self._locks[key] = threading.Lock()
+                self._locks[key] = asyncio.Lock()
             return self._locks[key]
 
     @staticmethod
@@ -73,9 +72,9 @@ class WorktreeManager:
             ``base_branch`` (str).
         """
         branch_name = self.sanitize_branch_name(branch_name)
-        lock = self._get_lock(branch_name)
+        lock = await self._get_lock(branch_name)
 
-        with lock:
+        async with lock:
             await self._ensure_repo_has_commits(self._bare_path)
 
             # Capture base state before creating the worktree.
@@ -147,9 +146,9 @@ class WorktreeManager:
         """
         wt_path = wt_path.resolve()
         key = str(wt_path)
-        lock = self._get_lock(key)
+        lock = await self._get_lock(key)
 
-        with lock:
+        async with lock:
             try:
                 await self._run_git(
                     "-C",
@@ -169,7 +168,7 @@ class WorktreeManager:
                 shutil.rmtree(wt_path)
 
         # Clean up the per-key lock entry.
-        with self._lock_guard:
+        async with self._lock_guard:
             self._locks.pop(key, None)
 
         logger.info("Removed worktree at %s", wt_path)

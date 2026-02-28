@@ -18,6 +18,7 @@ from typing import Any
 import structlog
 
 from neura.flows.base import FlowDefinition, FlowResult, NormalizedEvent
+from neura.projects.manifest import ProjectManifest, RepoBinding, write_manifest
 
 log = structlog.get_logger(__name__)
 
@@ -246,29 +247,22 @@ class ProjectConstructFlow(FlowDefinition):
         payload: dict[str, Any],
     ) -> None:
         """Write project manifest to the workspace .neura directory."""
-        repos: list[dict[str, str]] = []
+        repos: list[RepoBinding] = []
         if payload.get("repo_name"):
-            repos.append({
-                "name": payload["repo_name"],
-                "path": f"repos/{payload['repo_name']}",
-                "branch": (
-                    f"neura/project/"
-                    f"{payload.get('project_slug', '')}"
-                ),
-            })
+            repos.append(RepoBinding(
+                name=payload["repo_name"],
+                path=f"repos/{payload['repo_name']}",
+                branch=f"neura/project/{payload.get('project_slug', '')}",
+            ))
 
-        manifest = {
-            "project_id": project_id,
-            "linear_project_id": linear_project_id,
-            "notion_root_page_id": notion_root_page_id,
-            "repos": repos,
-        }
-
-        manifest_path = Path(workspace_path) / ".neura" / "manifest.json"
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(
-            json.dumps(manifest, indent=2), encoding="utf-8"
+        manifest = ProjectManifest(
+            project_id=project_id,
+            linear_project_id=linear_project_id,
+            notion_root_page_id=notion_root_page_id,
+            repos=repos,
         )
+
+        manifest_path = write_manifest(Path(workspace_path), manifest)
         log.info(
             "project_construct.manifest_written",
             path=str(manifest_path),

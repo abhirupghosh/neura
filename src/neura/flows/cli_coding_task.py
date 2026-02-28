@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 from typing import Any
@@ -72,8 +73,17 @@ class CLICodingTaskFlow(FlowDefinition):
                 from neura.slack.cli_renderer import CLIOutputRenderer
 
                 renderer = CLIOutputRenderer(slack_client, channel, thread_ts)
-                output_cb = renderer.on_json_event
-                status_cb = renderer.on_status_change
+                loop = asyncio.get_running_loop()
+
+                def output_cb(event: Any) -> None:
+                    asyncio.run_coroutine_threadsafe(
+                        renderer.on_json_event(event), loop
+                    )
+
+                def status_cb(sid: str, status: Any) -> None:
+                    asyncio.run_coroutine_threadsafe(
+                        renderer.on_status_change(sid, status), loop
+                    )
 
             # 3. Create session (worktree + spawn)
             session_id = await self._orch.create_session(
