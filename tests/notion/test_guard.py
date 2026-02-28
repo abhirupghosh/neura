@@ -23,16 +23,12 @@ def project_context() -> ProjectContext:
 
 class TestNotionScopeGuard:
     @pytest.mark.asyncio
-    async def test_root_page_in_scope(
-        self, project_context: ProjectContext
-    ) -> None:
+    async def test_root_page_in_scope(self, project_context: ProjectContext) -> None:
         guard = NotionScopeGuard(project_context)
         assert await guard.is_in_scope("root-page") is True
 
     @pytest.mark.asyncio
-    async def test_allowlisted_page_in_scope(
-        self, project_context: ProjectContext
-    ) -> None:
+    async def test_allowlisted_page_in_scope(self, project_context: ProjectContext) -> None:
         guard = NotionScopeGuard(project_context)
         assert await guard.is_in_scope("allowed-page-1") is True
 
@@ -44,20 +40,14 @@ class TestNotionScopeGuard:
         assert await guard.is_in_scope("random-page-xyz") is False
 
     @pytest.mark.asyncio
-    async def test_direct_child_of_root_in_scope(
-        self, project_context: ProjectContext
-    ) -> None:
+    async def test_direct_child_of_root_in_scope(self, project_context: ProjectContext) -> None:
         client = AsyncMock()
-        client.call_tool = AsyncMock(
-            return_value={"parent": {"page_id": "root-page"}}
-        )
+        client.call_tool = AsyncMock(return_value={"parent": {"page_id": "root-page"}})
         guard = NotionScopeGuard(project_context, notion_client=client)
         assert await guard.is_in_scope("child-page") is True
 
     @pytest.mark.asyncio
-    async def test_deep_descendant_in_scope(
-        self, project_context: ProjectContext
-    ) -> None:
+    async def test_deep_descendant_in_scope(self, project_context: ProjectContext) -> None:
         """Grandchild -> child -> root should be in scope."""
 
         async def mock_call_tool(
@@ -78,13 +68,9 @@ class TestNotionScopeGuard:
         assert await guard.is_in_scope("grandchild") is True
 
     @pytest.mark.asyncio
-    async def test_cache_prevents_duplicate_calls(
-        self, project_context: ProjectContext
-    ) -> None:
+    async def test_cache_prevents_duplicate_calls(self, project_context: ProjectContext) -> None:
         client = AsyncMock()
-        client.call_tool = AsyncMock(
-            return_value={"parent": {"page_id": "root-page"}}
-        )
+        client.call_tool = AsyncMock(return_value={"parent": {"page_id": "root-page"}})
         guard = NotionScopeGuard(project_context, notion_client=client)
 
         # Call twice for same page
@@ -95,18 +81,14 @@ class TestNotionScopeGuard:
         assert client.call_tool.call_count == 1
 
     @pytest.mark.asyncio
-    async def test_api_error_returns_false(
-        self, project_context: ProjectContext
-    ) -> None:
+    async def test_api_error_returns_false(self, project_context: ProjectContext) -> None:
         client = AsyncMock()
         client.call_tool = AsyncMock(side_effect=Exception("API error"))
         guard = NotionScopeGuard(project_context, notion_client=client)
         assert await guard.is_in_scope("some-page") is False
 
     @pytest.mark.asyncio
-    async def test_unrelated_page_out_of_scope(
-        self, project_context: ProjectContext
-    ) -> None:
+    async def test_unrelated_page_out_of_scope(self, project_context: ProjectContext) -> None:
         """Page whose ancestry doesn't lead to root."""
         client = AsyncMock()
         client.call_tool = AsyncMock(
@@ -123,11 +105,7 @@ class TestNotionScopeGuard:
         import json
 
         client = AsyncMock()
-        client.call_tool = AsyncMock(
-            return_value=json.dumps(
-                {"parent": {"page_id": "root-page"}}
-            )
-        )
+        client.call_tool = AsyncMock(return_value=json.dumps({"parent": {"page_id": "root-page"}}))
         guard = NotionScopeGuard(project_context, notion_client=client)
         assert await guard.is_in_scope("string-response-page") is True
 

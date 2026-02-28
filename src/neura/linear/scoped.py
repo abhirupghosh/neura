@@ -36,9 +36,7 @@ class LinearScopedTools:
         self._ctx = project_context
         self._executor = tool_executor
 
-    async def project_create_issues(
-        self, issues: list[dict[str, Any]]
-    ) -> list[ToolResult]:
+    async def project_create_issues(self, issues: list[dict[str, Any]]) -> list[ToolResult]:
         """Create issues scoped to the project.
 
         Always injects the project's linear_project_id.
@@ -61,18 +59,14 @@ class LinearScopedTools:
         filters["project"] = self._ctx.linear_project_id
         return await self._executor.execute("list_issues", filters)
 
-    async def issue_update(
-        self, issue_id: str, **fields: Any
-    ) -> ToolResult:
+    async def issue_update(self, issue_id: str, **fields: Any) -> ToolResult:
         """Update an issue, verifying it belongs to the project first.
 
         Returns a ToolResult with an error if the issue belongs to another
         project (cross-project update denied).
         """
         # Verify ownership
-        get_result = await self._executor.execute(
-            "get_issue", {"id": issue_id}
-        )
+        get_result = await self._executor.execute("get_issue", {"id": issue_id})
         if get_result.error:
             return get_result
 
@@ -94,17 +88,13 @@ class LinearScopedTools:
         fields["id"] = issue_id
         return await self._executor.execute("save_issue", fields)
 
-    async def issue_add_run_link(
-        self, issue_id: str, run_id: str, url: str
-    ) -> ToolResult:
+    async def issue_add_run_link(self, issue_id: str, run_id: str, url: str) -> ToolResult:
         """Add a run link to an issue as a comment.
 
         Only works for issues in the project scope.
         """
         # Verify ownership
-        get_result = await self._executor.execute(
-            "get_issue", {"id": issue_id}
-        )
+        get_result = await self._executor.execute("get_issue", {"id": issue_id})
         if get_result.error:
             return get_result
 
@@ -123,9 +113,7 @@ class LinearScopedTools:
             {"issueId": issue_id, "body": comment_body},
         )
 
-    async def project_create_or_attach(
-        self, name: str, team_id: str
-    ) -> ToolResult:
+    async def project_create_or_attach(self, name: str, team_id: str) -> ToolResult:
         """Create or find existing Linear project."""
         # Try to get existing project first
         get_result = await self._executor.execute(
@@ -150,15 +138,10 @@ class LinearScopedTools:
         Parses the tool output string to find projectId.
         """
         try:
-            data = (
-                json.loads(issue_output)
-                if isinstance(issue_output, str)
-                else issue_output
-            )
+            data = json.loads(issue_output) if isinstance(issue_output, str) else issue_output
 
             issue_project = (
-                data.get("projectId")
-                or data.get("project", {}).get("id", "")
+                data.get("projectId") or data.get("project", {}).get("id", "")
                 if isinstance(data, dict)
                 else ""
             )

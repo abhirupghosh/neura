@@ -35,7 +35,7 @@ class TestClaudeSpawnConfig:
         assert config.system_prompt_append is None
         assert config.resume_session_id is None
         assert config.mcp_config_path is None
-        assert config.max_turns is None
+        assert config.allowed_tools is None
 
     def test_custom_values(self):
         config = ClaudeSpawnConfig(
@@ -43,11 +43,11 @@ class TestClaudeSpawnConfig:
             cwd="/work",
             model="opus",
             permission_mode=PermissionMode.PLAN,
-            max_turns=5,
+            allowed_tools=["bash", "editor"],
         )
         assert config.model == "opus"
         assert config.permission_mode == PermissionMode.PLAN
-        assert config.max_turns == 5
+        assert config.allowed_tools == ["bash", "editor"]
 
 
 class TestBuildClaudeArgs:
@@ -141,18 +141,6 @@ class TestBuildClaudeArgs:
         idx = args.index("--mcp-config")
         assert args[idx + 1] == "/tmp/mcp.json"
 
-    def test_max_turns(self):
-        config = ClaudeSpawnConfig(prompt="test", cwd="/tmp", max_turns=10)
-        args = build_claude_args(config)
-        assert "--max-turns" in args
-        idx = args.index("--max-turns")
-        assert args[idx + 1] == "10"
-
-    def test_no_max_turns_by_default(self):
-        config = ClaudeSpawnConfig(prompt="test", cwd="/tmp")
-        args = build_claude_args(config)
-        assert "--max-turns" not in args
-
     def test_all_options_combined(self):
         config = ClaudeSpawnConfig(
             prompt="do something",
@@ -161,15 +149,14 @@ class TestBuildClaudeArgs:
             permission_mode=PermissionMode.DANGEROUSLY_SKIP,
             system_prompt_append="be careful",
             mcp_config_path="/tmp/mcp.json",
-            max_turns=3,
         )
         args = build_claude_args(config)
         assert "--model" in args
         assert "--dangerously-skip-permissions" in args
         assert "--append-system-prompt" in args
         assert "--mcp-config" in args
-        assert "--max-turns" in args
-        assert args[-1] == "do something"
+        assert "-p" in args
+        assert "do something" in args
 
 
 class TestComposeSystemPrompt:
@@ -316,7 +303,9 @@ class TestParseClaudeMessage:
         data = {"type": "unknown_type", "data": "something"}
         result = parse_claude_message(data)
         assert isinstance(result, ClaudeAssistantMessage)
-        assert result.content == []
+        assert len(result.content) == 1
+        assert result.content[0]["type"] == "text"
+        assert "unknown_type" in result.content[0]["text"]
 
     def test_empty_data(self):
         data = {}

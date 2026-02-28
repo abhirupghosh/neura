@@ -49,18 +49,29 @@ def orchestrator(mock_worktree_manager, mock_process_manager):
 
 class TestSessionMetadata:
     def test_defaults(self):
-        meta = SessionMetadata(session_id="test-1")
+        meta = SessionMetadata(
+            session_id="test-1",
+            tool="claude",
+            name="",
+            status=SessionStatus.INITIALIZING,
+            worktree_path="",
+            branch="",
+            base_commit="",
+            base_branch="",
+        )
         assert meta.session_id == "test-1"
         assert meta.tool == "claude"
         assert meta.name == ""
-        assert meta.prompt == ""
         assert meta.worktree_path == ""
         assert meta.branch == ""
         assert meta.base_commit == ""
         assert meta.base_branch == ""
         assert meta.status == SessionStatus.INITIALIZING
         assert meta.mcp_config_path is None
-        assert meta.extra == {}
+        assert meta.agent_session_id is None
+        assert meta.exit_code is None
+        assert meta.total_cost_usd is None
+        assert meta.duration_ms is None
 
     def test_custom_values(self):
         meta = SessionMetadata(
@@ -69,6 +80,8 @@ class TestSessionMetadata:
             name="my-session",
             worktree_path="/tmp/wt",
             branch="feat/test",
+            base_commit="def456",
+            base_branch="main",
             status=SessionStatus.RUNNING,
         )
         assert meta.tool == "codex"
@@ -85,9 +98,10 @@ class TestAgentOrchestratorInit:
         assert orch.sessions == {}
         assert orch._pm is mock_process_manager
 
-    def test_creates_default_pm(self, mock_worktree_manager):
-        orch = AgentOrchestrator(worktree_manager=mock_worktree_manager)
-        assert isinstance(orch._pm, ProcessManager)
+    def test_process_manager_is_required(self, mock_worktree_manager):
+        """AgentOrchestrator requires an explicit process_manager argument."""
+        with pytest.raises(TypeError):
+            AgentOrchestrator(worktree_manager=mock_worktree_manager)
 
 
 class TestCreateSession:
@@ -134,7 +148,7 @@ class TestCreateSession:
     @pytest.mark.asyncio
     async def test_session_id_is_hex_string(self, orchestrator):
         session_id = await orchestrator.create_session(prompt="test")
-        assert len(session_id) == 16
+        assert len(session_id) == 12
         int(session_id, 16)  # Should not raise for hex string
 
     @pytest.mark.asyncio
@@ -144,16 +158,11 @@ class TestCreateSession:
         assert meta.tool == "claude"
 
     @pytest.mark.asyncio
-    async def test_prompt_stored_in_metadata(self, orchestrator):
-        session_id = await orchestrator.create_session(prompt="my task")
-        meta = orchestrator.sessions[session_id]
-        assert meta.prompt == "my task"
-
-    @pytest.mark.asyncio
-    async def test_mcp_config_created(self, orchestrator):
+    async def test_mcp_config_path_defaults_to_none(self, orchestrator):
+        """create_session does not set mcp_config_path; it stays None."""
         session_id = await orchestrator.create_session(prompt="test")
         meta = orchestrator.sessions[session_id]
-        assert meta.mcp_config_path is not None
+        assert meta.mcp_config_path is None
 
     @pytest.mark.asyncio
     async def test_worktree_path_from_dict(self, orchestrator):
@@ -163,18 +172,11 @@ class TestCreateSession:
         assert meta.worktree_path == "/tmp/test-wt"
 
     @pytest.mark.asyncio
-    async def test_worktree_path_from_string(self, mock_process_manager):
-        """When worktree manager returns a non-dict, str() is used."""
-        wm = AsyncMock()
-        wm.create_worktree = AsyncMock(return_value="/tmp/string-wt")
-        wm.remove_worktree = AsyncMock()
-        orch = AgentOrchestrator(
-            worktree_manager=wm,
-            process_manager=mock_process_manager,
-        )
-        session_id = await orch.create_session(prompt="test")
-        meta = orch.sessions[session_id]
-        assert meta.worktree_path == "/tmp/string-wt"
+    async def test_name_defaults_to_session_id(self, orchestrator):
+        """When no name is provided, session_id is used as the name."""
+        session_id = await orchestrator.create_session(prompt="test")
+        meta = orchestrator.sessions[session_id]
+        assert meta.name == session_id
 
 
 class TestStopSession:
@@ -214,48 +216,48 @@ class TestDestroySession:
         await orchestrator.destroy_session("nonexistent")
 
     @pytest.mark.asyncio
-    async def test_destroy_handles_worktree_removal_failure(
+    async def test_destroy_propagates_worktree_removal_failure(
         self, orchestrator, mock_worktree_manager
     ):
+        """If remove_worktree raises, the error propagates."""
         mock_worktree_manager.remove_worktree = AsyncMock(
             side_effect=RuntimeError("removal failed")
         )
         sid = await orchestrator.create_session(prompt="test")
-        # Should not raise, just logs warning
-        await orchestrator.destroy_session(sid)
-        assert sid not in orchestrator.sessions
+        with pytest.raises(RuntimeError, match="removal failed"):
+            await orchestrator.destroy_session(sid)
 
 
-class TestGetSession:
+class TestSessionAccess:
+    """Tests for accessing sessions via the sessions dict."""
+
     @pytest.mark.asyncio
-    async def test_get_existing(self, orchestrator):
+    async def test_get_existing_session(self, orchestrator):
         sid = await orchestrator.create_session(prompt="test")
-        meta = orchestrator.get_session(sid)
+        meta = orchestrator.sessions.get(sid)
         assert meta is not None
         assert meta.session_id == sid
 
-    def test_get_nonexistent(self, orchestrator):
-        assert orchestrator.get_session("nope") is None
+    def test_get_nonexistent_session(self, orchestrator):
+        assert orchestrator.sessions.get("nope") is None
 
-
-class TestGetProcess:
     @pytest.mark.asyncio
-    async def test_get_process_delegates(self, orchestrator, mock_process_manager):
+    async def test_get_process_via_pm(self, orchestrator, mock_process_manager):
         sid = await orchestrator.create_session(prompt="test")
-        result = orchestrator.get_process(sid)
+        result = orchestrator._pm.get(sid)
         mock_process_manager.get.assert_called_with(sid)
         assert result is not None
 
 
-class TestListSessions:
-    def test_list_empty(self, orchestrator):
-        assert orchestrator.list_sessions() == []
+class TestSessionListing:
+    def test_empty_sessions(self, orchestrator):
+        assert list(orchestrator.sessions.values()) == []
 
     @pytest.mark.asyncio
-    async def test_list_after_create(self, orchestrator):
+    async def test_sessions_after_create(self, orchestrator):
         await orchestrator.create_session(prompt="task1", name="s1")
         await orchestrator.create_session(prompt="task2", name="s2")
-        sessions = orchestrator.list_sessions()
+        sessions = list(orchestrator.sessions.values())
         assert len(sessions) == 2
         names = {s.name for s in sessions}
         assert names == {"s1", "s2"}

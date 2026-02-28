@@ -45,6 +45,4 @@ class TestFrontendScript:
     def test_script_installs_dependencies(self):
         script = SCRIPTS_DIR / "test-frontend.sh"
         content = script.read_text()
-        assert "npm ci" in content or "npm install" in content, (
-            "Script should install dependencies"
-        )
+        assert "npm ci" in content or "npm install" in content, "Script should install dependencies"

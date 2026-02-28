@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from unittest.mock import MagicMock
 
@@ -82,16 +83,16 @@ class TestOutputEvent:
 class TestManagedProcess:
     def test_defaults(self):
         mock_proc = MagicMock()
-        mp = ManagedProcess(session_id="abc", process=mock_proc)
+        mp = ManagedProcess(session_id="abc", process=mock_proc, tool="claude", cwd="/tmp")
         assert mp.session_id == "abc"
         assert mp.status == SessionStatus.INITIALIZING
         assert mp.tool == "claude"
-        assert mp.events == []
-        assert mp.cli_session_id is None
+        assert mp.cwd == "/tmp"
+        assert mp.agent_session_id is None
 
     def test_custom_tool(self):
         mock_proc = MagicMock()
-        mp = ManagedProcess(session_id="abc", process=mock_proc, tool="codex")
+        mp = ManagedProcess(session_id="abc", process=mock_proc, tool="codex", cwd="/tmp")
         assert mp.tool == "codex"
 
 
@@ -115,7 +116,7 @@ class TestProcessManagerSpawn:
             cwd="/tmp/test",
         )
         assert managed.session_id == "test-123"
-        assert managed.status == SessionStatus.INITIALIZING
+        assert managed.status == SessionStatus.RUNNING
         assert managed.tool == "claude"
 
     def test_spawn_stores_in_processes_dict(self, process_manager, mocker):
@@ -181,7 +182,7 @@ class TestProcessManagerSpawn:
         call_args, call_kwargs = mock_popen.call_args
         assert call_args[0] == ["claude", "--verbose", "-p", "test"]
         assert call_kwargs["cwd"] == "/my/dir"
-        assert call_kwargs["start_new_session"] is True
+        assert call_kwargs["preexec_fn"] is os.setsid
 
 
 class TestProcessManagerKill:
@@ -228,6 +229,9 @@ class TestProcessManagerKill:
         mock_process.poll = MagicMock(return_value=0)
         mock_popen.return_value = mock_process
         mocker.patch("threading.Thread")
+        mocker.patch("os.getpgid", return_value=999)
+        mocker.patch("os.killpg")
+        mocker.patch("neura.agents.cli.process_manager.subprocess.run")
 
         process_manager.spawn(
             session_id="exited-test",
@@ -291,11 +295,12 @@ class TestProcessManagerSendInput:
         process_manager.send_input("broken-pipe", "test")
 
 
-class TestProcessManagerListSessions:
-    def test_list_empty(self, process_manager):
-        assert process_manager.list_sessions() == []
+class TestProcessManagerProcessesDict:
+    def test_empty_processes(self, process_manager):
+        assert len(process_manager._processes) == 0
+        assert process_manager.get("nonexistent") is None
 
-    def test_list_after_spawn(self, process_manager, mocker):
+    def test_processes_after_spawn(self, process_manager, mocker):
         mock_popen = mocker.patch("neura.agents.cli.process_manager.subprocess.Popen")
         mock_process = MagicMock()
         mock_process.pid = 1
@@ -318,84 +323,115 @@ class TestProcessManagerListSessions:
             cwd="/tmp",
             tool="codex",
         )
-        sessions = process_manager.list_sessions()
-        assert len(sessions) == 2
-        ids = {s.session_id for s in sessions}
+        assert len(process_manager._processes) == 2
+        ids = set(process_manager._processes.keys())
         assert ids == {"list-1", "list-2"}
+        assert process_manager.get("list-1") is not None
+        assert process_manager.get("list-2") is not None
 
 
 class TestProcessManagerReadStdout:
     def test_read_stdout_json_event(self, process_manager):
-        """Verify _read_stdout parses JSON lines into OutputEvents."""
+        """Verify _read_stdout parses JSON lines and calls output_callback."""
         import io
 
+        events: list[OutputEvent] = []
         mock_proc = MagicMock()
         json_line = b'{"type": "system", "subtype": "init", "session_id": "s1"}\n'
         mock_proc.stdout = io.BytesIO(json_line)
-        mock_proc.wait = MagicMock(return_value=0)
 
-        managed = ManagedProcess(session_id="stdout-test", process=mock_proc)
+        managed = ManagedProcess(
+            session_id="stdout-test",
+            process=mock_proc,
+            tool="claude",
+            cwd="/tmp",
+            output_callback=events.append,
+        )
         process_manager._read_stdout(managed)
 
-        assert len(managed.events) == 1
-        assert managed.events[0].type == "json"
-        assert managed.events[0].data["type"] == "system"
-        assert managed.status == SessionStatus.COMPLETED
-        assert managed.cli_session_id == "s1"
+        assert len(events) == 1
+        assert events[0].type == "json"
+        assert events[0].data["type"] == "system"
+        assert events[0].session_id == "stdout-test"
 
     def test_read_stdout_text_event(self, process_manager):
-        """Verify _read_stdout handles non-JSON lines."""
+        """Verify _read_stdout handles non-JSON lines as stdout events."""
         import io
 
+        events: list[OutputEvent] = []
         mock_proc = MagicMock()
         mock_proc.stdout = io.BytesIO(b"plain text output\n")
-        mock_proc.wait = MagicMock(return_value=0)
 
-        managed = ManagedProcess(session_id="text-test", process=mock_proc)
+        managed = ManagedProcess(
+            session_id="text-test",
+            process=mock_proc,
+            tool="claude",
+            cwd="/tmp",
+            output_callback=events.append,
+        )
         process_manager._read_stdout(managed)
 
-        assert len(managed.events) == 1
-        assert managed.events[0].type == "text"
-        assert managed.events[0].data == "plain text output"
+        assert len(events) == 1
+        assert events[0].type == "stdout"
+        assert events[0].data == "plain text output"
 
-    def test_read_stdout_result_error(self, process_manager):
-        """Verify _read_stdout marks ERROR on is_error result."""
+    def test_read_stdout_json_no_callback(self, process_manager):
+        """Verify _read_stdout works without output_callback (no crash)."""
         import io
 
+        mock_proc = MagicMock()
         json_line = b'{"type": "result", "is_error": true}\n'
-        mock_proc = MagicMock()
         mock_proc.stdout = io.BytesIO(json_line)
-        mock_proc.wait = MagicMock(return_value=1)
 
-        managed = ManagedProcess(session_id="err-test", process=mock_proc)
+        managed = ManagedProcess(
+            session_id="err-test",
+            process=mock_proc,
+            tool="claude",
+            cwd="/tmp",
+        )
+        # Should not raise even with no callback
         process_manager._read_stdout(managed)
 
-        assert managed.status == SessionStatus.ERROR
-
-    def test_read_stdout_result_success(self, process_manager):
-        """Verify _read_stdout marks COMPLETED on success result."""
+    def test_read_stdout_multiple_lines(self, process_manager):
+        """Verify _read_stdout processes multiple lines."""
         import io
 
-        json_line = b'{"type": "result", "is_error": false}\n'
+        events: list[OutputEvent] = []
         mock_proc = MagicMock()
-        mock_proc.stdout = io.BytesIO(json_line)
-        mock_proc.wait = MagicMock(return_value=0)
+        lines = b'{"type": "init"}\nplain text\n{"type": "result"}\n'
+        mock_proc.stdout = io.BytesIO(lines)
 
-        managed = ManagedProcess(session_id="ok-test", process=mock_proc)
+        managed = ManagedProcess(
+            session_id="multi-test",
+            process=mock_proc,
+            tool="claude",
+            cwd="/tmp",
+            output_callback=events.append,
+        )
         process_manager._read_stdout(managed)
 
-        assert managed.status == SessionStatus.COMPLETED
+        assert len(events) == 3
+        assert events[0].type == "json"
+        assert events[1].type == "stdout"
+        assert events[2].type == "json"
 
     def test_read_stderr(self, process_manager):
-        """Verify _read_stderr creates error events."""
+        """Verify _read_stderr creates stderr events via output_callback."""
         import io
 
+        events: list[OutputEvent] = []
         mock_proc = MagicMock()
         mock_proc.stderr = io.BytesIO(b"warning: something\n")
 
-        managed = ManagedProcess(session_id="stderr-test", process=mock_proc)
+        managed = ManagedProcess(
+            session_id="stderr-test",
+            process=mock_proc,
+            tool="claude",
+            cwd="/tmp",
+            output_callback=events.append,
+        )
         process_manager._read_stderr(managed)
 
-        assert len(managed.events) == 1
-        assert managed.events[0].type == "error"
-        assert managed.events[0].data == "warning: something"
+        assert len(events) == 1
+        assert events[0].type == "stderr"
+        assert events[0].data == "warning: something"

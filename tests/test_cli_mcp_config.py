@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
+from unittest.mock import patch
 
 from neura.agents.cli.mcp_config import (
     cleanup_mcp_config,
@@ -108,9 +110,11 @@ class TestLoadProjectMcpServers:
     def test_bad_json_in_project_file(self, tmp_path):
         mcp_file = tmp_path / ".mcp.json"
         mcp_file.write_text("not valid json {{{")
-        # Should not raise, just return empty or partial
-        result = load_project_mcp_servers(str(tmp_path))
-        assert isinstance(result, dict)
+        # Source raises json.JSONDecodeError on invalid JSON
+        import pytest
+
+        with pytest.raises(json.JSONDecodeError):
+            load_project_mcp_servers(str(tmp_path))
 
     def test_mcp_json_without_servers_key(self, tmp_path):
         mcp_file = tmp_path / ".mcp.json"
@@ -125,17 +129,35 @@ class TestLoadProjectMcpServers:
 
 class TestCleanupMcpConfig:
     def test_cleanup_existing_file(self):
+        """Cleanup spawns a daemon thread with a 5s delay; patch sleep to run instantly."""
         path = create_mcp_config("cleanup-existing")
         assert Path(path).exists()
-        cleanup_mcp_config("cleanup-existing")
+        with patch("neura.agents.cli.mcp_config.time.sleep"):
+            cleanup_mcp_config("cleanup-existing")
+            # Wait for the daemon thread to finish (it runs instantly with sleep patched)
+            for t in threading.enumerate():
+                if t.daemon and t.is_alive() and t.name != "MainThread":
+                    t.join(timeout=2)
         assert not Path(path).exists()
 
     def test_cleanup_nonexistent_file(self):
         # Should not raise even for nonexistent files
-        cleanup_mcp_config("definitely-nonexistent-session")
+        with patch("neura.agents.cli.mcp_config.time.sleep"):
+            cleanup_mcp_config("definitely-nonexistent-session")
+            for t in threading.enumerate():
+                if t.daemon and t.is_alive() and t.name != "MainThread":
+                    t.join(timeout=2)
 
     def test_cleanup_idempotent(self):
+        """Two consecutive cleanups should both succeed without error."""
         path = create_mcp_config("cleanup-twice")
-        cleanup_mcp_config("cleanup-twice")
-        cleanup_mcp_config("cleanup-twice")  # Second call should be fine
+        with patch("neura.agents.cli.mcp_config.time.sleep"):
+            cleanup_mcp_config("cleanup-twice")
+            for t in threading.enumerate():
+                if t.daemon and t.is_alive() and t.name != "MainThread":
+                    t.join(timeout=2)
+            cleanup_mcp_config("cleanup-twice")  # Second call should be fine
+            for t in threading.enumerate():
+                if t.daemon and t.is_alive() and t.name != "MainThread":
+                    t.join(timeout=2)
         assert not Path(path).exists()

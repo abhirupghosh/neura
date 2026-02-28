@@ -42,6 +42,4 @@ class TestNotionMcpConfig:
             shared_keys = ("name", "description", "transport", "env", "categories")
             for key in shared_keys:
                 assert key in linear, f"linear config missing '{key}'"
-                assert key in notion, (
-                    f"notion config missing '{key}' (present in linear)"
-                )
+                assert key in notion, f"notion config missing '{key}' (present in linear)"

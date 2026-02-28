@@ -42,8 +42,7 @@ async def _run_git(*args: str, cwd: str | None = None) -> str:
 
     if proc.returncode != 0:
         raise PushError(
-            f"git {' '.join(args)} failed (rc={proc.returncode}): "
-            f"{stderr.decode().strip()}"
+            f"git {' '.join(args)} failed (rc={proc.returncode}): {stderr.decode().strip()}"
         )
     return stdout.decode().strip()
 
@@ -55,10 +54,7 @@ def _validate_branch_name(branch: str) -> None:
     """
     # Extract the final component for comparison
     branch_base = branch.rsplit("/", 1)[-1] if "/" in branch else branch
-    if (
-        branch_base.lower() in PROTECTED_BRANCHES
-        or branch.lower() in PROTECTED_BRANCHES
-    ):
+    if branch_base.lower() in PROTECTED_BRANCHES or branch.lower() in PROTECTED_BRANCHES:
         raise BranchProtectionError(
             f"Cannot push to protected branch '{branch}'. "
             f"Protected branches: {', '.join(sorted(PROTECTED_BRANCHES))}"
@@ -145,6 +141,4 @@ async def push_branch(
                 )
                 await asyncio.sleep(wait)
 
-    raise last_error or PushError(
-        f"Push to '{branch}' failed after {retries} attempts"
-    )
+    raise last_error or PushError(f"Push to '{branch}' failed after {retries} attempts")

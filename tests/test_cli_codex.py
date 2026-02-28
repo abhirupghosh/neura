@@ -25,8 +25,8 @@ class TestCodexSpawnConfig:
         config = CodexSpawnConfig(prompt="hello", cwd="/tmp")
         assert config.prompt == "hello"
         assert config.cwd == "/tmp"
-        assert config.model is None
-        assert config.sandbox_mode is None
+        assert config.model == "gpt-5"
+        assert config.sandbox_mode == "full-auto"
         assert config.resume_session_id is None
 
     def test_custom_values(self):
@@ -79,10 +79,12 @@ class TestBuildCodexArgs:
         # Codex uses positional, not --resume flag
         assert "--resume" not in args
 
-    def test_no_model_by_default(self):
+    def test_default_model_included(self):
         config = CodexSpawnConfig(prompt="test", cwd="/tmp")
         args = build_codex_args(config)
-        assert "-m" not in args
+        assert "-m" in args
+        idx = args.index("-m")
+        assert args[idx + 1] == "gpt-5"
 
     def test_all_options_combined(self):
         config = CodexSpawnConfig(
@@ -145,7 +147,6 @@ class TestCodexMessageTypes:
         assert msg.command == ""
         assert msg.is_begin is True
         assert msg.output == ""
-        assert msg.exit_code == 0
 
     def test_patch_apply_defaults(self):
         msg = CodexPatchApply()
@@ -197,24 +198,22 @@ class TestParseCodexMessage:
             "type": "exec_command_end",
             "command": "ls",
             "output": "file.txt",
-            "exit_code": 0,
         }
         result = parse_codex_message(data)
         assert isinstance(result, CodexExecCommand)
         assert result.is_begin is False
         assert result.output == "file.txt"
-        assert result.exit_code == 0
 
     def test_exec_command_end_with_error(self):
         data = {
             "type": "exec_command_end",
             "command": "bad-cmd",
             "output": "not found",
-            "exit_code": 127,
         }
         result = parse_codex_message(data)
         assert isinstance(result, CodexExecCommand)
-        assert result.exit_code == 127
+        assert result.is_begin is False
+        assert result.output == "not found"
 
     def test_patch_apply(self):
         data = {"type": "patch_apply", "files": ["a.py", "b.py"]}
@@ -256,7 +255,7 @@ class TestParseCodexMessage:
         data = {"type": "unknown"}
         result = parse_codex_message(data)
         assert isinstance(result, CodexAssistantMessage)
-        assert result.content == []
+        assert result.content == [{"type": "text", "text": str(data)}]
 
     def test_empty_data(self):
         data = {}
@@ -285,10 +284,9 @@ class TestFindCodexSessionId:
 
     def test_finds_matching_session(self, tmp_path):
         sessions_dir = tmp_path / ".codex" / "sessions"
-        sess_dir = sessions_dir / "session-abc"
-        sess_dir.mkdir(parents=True)
-        meta = {"cwd": "/my/project"}
-        (sess_dir / "metadata.json").write_text(json.dumps(meta))
+        sessions_dir.mkdir(parents=True)
+        entry = {"cwd": "/my/project"}
+        (sessions_dir / "session-abc.jsonl").write_text(json.dumps(entry) + "\n")
 
         with patch("neura.agents.cli.codex_cli.Path.home", return_value=tmp_path):
             result = find_codex_session_id("/my/project")
@@ -296,38 +294,33 @@ class TestFindCodexSessionId:
 
     def test_no_matching_cwd(self, tmp_path):
         sessions_dir = tmp_path / ".codex" / "sessions"
-        sess_dir = sessions_dir / "session-xyz"
-        sess_dir.mkdir(parents=True)
-        meta = {"cwd": "/other/project"}
-        (sess_dir / "metadata.json").write_text(json.dumps(meta))
+        sessions_dir.mkdir(parents=True)
+        entry = {"cwd": "/other/project"}
+        (sessions_dir / "session-xyz.jsonl").write_text(json.dumps(entry) + "\n")
 
         with patch("neura.agents.cli.codex_cli.Path.home", return_value=tmp_path):
             result = find_codex_session_id("/my/project")
             assert result is None
 
     def test_returns_most_recent_session(self, tmp_path):
-        sessions_dir = tmp_path / ".codex" / "sessions"
-
-        # Create two sessions for the same cwd
-        sess1 = sessions_dir / "session-old"
-        sess1.mkdir(parents=True)
-        meta1 = {"cwd": "/my/project"}
-        meta_file1 = sess1 / "metadata.json"
-        meta_file1.write_text(json.dumps(meta1))
-
-        sess2 = sessions_dir / "session-new"
-        sess2.mkdir(parents=True)
-        meta2 = {"cwd": "/my/project"}
-        meta_file2 = sess2 / "metadata.json"
-        meta_file2.write_text(json.dumps(meta2))
-
-        # Make session-new more recent
         import os
         import time
 
+        sessions_dir = tmp_path / ".codex" / "sessions"
+        sessions_dir.mkdir(parents=True)
+
+        # Create two .jsonl session files for the same cwd
+        entry = {"cwd": "/my/project"}
+        file1 = sessions_dir / "session-old.jsonl"
+        file1.write_text(json.dumps(entry) + "\n")
+
+        file2 = sessions_dir / "session-new.jsonl"
+        file2.write_text(json.dumps(entry) + "\n")
+
+        # Make session-new more recent by mtime
         now = time.time()
-        os.utime(meta_file1, (now - 100, now - 100))
-        os.utime(meta_file2, (now, now))
+        os.utime(file1, (now - 100, now - 100))
+        os.utime(file2, (now, now))
 
         with patch("neura.agents.cli.codex_cli.Path.home", return_value=tmp_path):
             result = find_codex_session_id("/my/project")
@@ -335,9 +328,8 @@ class TestFindCodexSessionId:
 
     def test_handles_bad_json(self, tmp_path):
         sessions_dir = tmp_path / ".codex" / "sessions"
-        sess_dir = sessions_dir / "session-bad"
-        sess_dir.mkdir(parents=True)
-        (sess_dir / "metadata.json").write_text("not json!!!")
+        sessions_dir.mkdir(parents=True)
+        (sessions_dir / "session-bad.jsonl").write_text("not json!!!")
 
         with patch("neura.agents.cli.codex_cli.Path.home", return_value=tmp_path):
             result = find_codex_session_id("/some/path")

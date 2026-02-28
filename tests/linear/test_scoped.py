@@ -29,9 +29,7 @@ def mock_executor() -> AsyncMock:
 
 
 @pytest.fixture
-def scoped_tools(
-    project_context: ProjectContext, mock_executor: AsyncMock
-) -> LinearScopedTools:
+def scoped_tools(project_context: ProjectContext, mock_executor: AsyncMock) -> LinearScopedTools:
     return LinearScopedTools(project_context, mock_executor)
 
 
@@ -40,9 +38,7 @@ class TestProjectCreateIssues:
     async def test_always_injects_project_id(
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(output="created")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(output="created"))
 
         issues = [{"title": "Test issue", "team": "team-1"}]
         results = await scoped_tools.project_create_issues(issues)
@@ -56,9 +52,7 @@ class TestProjectCreateIssues:
     async def test_creates_multiple_issues(
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(output="created")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(output="created"))
 
         issues = [
             {"title": "Issue 1", "team": "team-1"},
@@ -74,9 +68,7 @@ class TestProjectCreateIssues:
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
         """Even if the caller tries to set a different project, we override."""
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(output="created")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(output="created"))
 
         issues = [{"title": "Sneaky", "project": "other-proj"}]
         await scoped_tools.project_create_issues(issues)
@@ -90,9 +82,7 @@ class TestProjectListIssues:
     async def test_scopes_query_to_project(
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(output="[]")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(output="[]"))
 
         await scoped_tools.project_list_issues(status="In Progress")
 
@@ -104,9 +94,7 @@ class TestProjectListIssues:
     async def test_injects_project_without_other_filters(
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(output="[]")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(output="[]"))
 
         await scoped_tools.project_list_issues()
 
@@ -122,9 +110,7 @@ class TestIssueUpdate:
         # get_issue returns an issue from a DIFFERENT project
         mock_executor.execute = AsyncMock(
             return_value=ToolResult(
-                output=json.dumps(
-                    {"id": "issue-1", "projectId": "lin-proj-OTHER"}
-                )
+                output=json.dumps({"id": "issue-1", "projectId": "lin-proj-OTHER"})
             )
         )
 
@@ -138,11 +124,7 @@ class TestIssueUpdate:
     ) -> None:
         mock_executor.execute = AsyncMock(
             side_effect=[
-                ToolResult(
-                    output=json.dumps(
-                        {"id": "issue-1", "projectId": "lin-proj-123"}
-                    )
-                ),
+                ToolResult(output=json.dumps({"id": "issue-1", "projectId": "lin-proj-123"})),
                 ToolResult(output="updated"),
             ]
         )
@@ -155,9 +137,7 @@ class TestIssueUpdate:
     async def test_propagates_get_issue_error(
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(error="Issue not found")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(error="Issue not found"))
 
         result = await scoped_tools.issue_update("issue-1", state="Done")
         assert result.error == "Issue not found"
@@ -168,11 +148,7 @@ class TestIssueUpdate:
     ) -> None:
         mock_executor.execute = AsyncMock(
             side_effect=[
-                ToolResult(
-                    output=json.dumps(
-                        {"id": "issue-1", "projectId": "lin-proj-123"}
-                    )
-                ),
+                ToolResult(output=json.dumps({"id": "issue-1", "projectId": "lin-proj-123"})),
                 ToolResult(output="updated"),
             ]
         )
@@ -193,15 +169,11 @@ class TestIssueAddRunLink:
     ) -> None:
         mock_executor.execute = AsyncMock(
             return_value=ToolResult(
-                output=json.dumps(
-                    {"id": "issue-1", "projectId": "lin-proj-OTHER"}
-                )
+                output=json.dumps({"id": "issue-1", "projectId": "lin-proj-OTHER"})
             )
         )
 
-        result = await scoped_tools.issue_add_run_link(
-            "issue-1", "run-1", "http://example.com"
-        )
+        result = await scoped_tools.issue_add_run_link("issue-1", "run-1", "http://example.com")
         assert result.error is not None
         assert "Cannot add run link" in result.error
 
@@ -211,11 +183,7 @@ class TestIssueAddRunLink:
     ) -> None:
         mock_executor.execute = AsyncMock(
             side_effect=[
-                ToolResult(
-                    output=json.dumps(
-                        {"id": "issue-1", "projectId": "lin-proj-123"}
-                    )
-                ),
+                ToolResult(output=json.dumps({"id": "issue-1", "projectId": "lin-proj-123"})),
                 ToolResult(output="comment created"),
             ]
         )
@@ -236,13 +204,9 @@ class TestIssueAddRunLink:
     async def test_propagates_get_issue_error(
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
-        mock_executor.execute = AsyncMock(
-            return_value=ToolResult(error="Issue not found")
-        )
+        mock_executor.execute = AsyncMock(return_value=ToolResult(error="Issue not found"))
 
-        result = await scoped_tools.issue_add_run_link(
-            "issue-1", "run-1", "http://example.com"
-        )
+        result = await scoped_tools.issue_add_run_link("issue-1", "run-1", "http://example.com")
         assert result.error == "Issue not found"
 
 
@@ -252,16 +216,10 @@ class TestProjectCreateOrAttach:
         self, scoped_tools: LinearScopedTools, mock_executor: AsyncMock
     ) -> None:
         mock_executor.execute = AsyncMock(
-            return_value=ToolResult(
-                output=json.dumps(
-                    {"id": "lin-proj-123", "name": "Test"}
-                )
-            )
+            return_value=ToolResult(output=json.dumps({"id": "lin-proj-123", "name": "Test"}))
         )
 
-        result = await scoped_tools.project_create_or_attach(
-            "Test", "team-1"
-        )
+        result = await scoped_tools.project_create_or_attach("Test", "team-1")
         assert result.output is not None
         assert result.error is None
         # Should only call get_project, not save_project
@@ -274,17 +232,11 @@ class TestProjectCreateOrAttach:
         mock_executor.execute = AsyncMock(
             side_effect=[
                 ToolResult(output="", error="Project not found"),
-                ToolResult(
-                    output=json.dumps(
-                        {"id": "new-proj", "name": "New Project"}
-                    )
-                ),
+                ToolResult(output=json.dumps({"id": "new-proj", "name": "New Project"})),
             ]
         )
 
-        result = await scoped_tools.project_create_or_attach(
-            "New Project", "team-1"
-        )
+        result = await scoped_tools.project_create_or_attach("New Project", "team-1")
         assert result.error is None
 
         # Verify save_project was called
@@ -295,38 +247,24 @@ class TestProjectCreateOrAttach:
 
 
 class TestVerifyIssueOwnership:
-    def test_matches_project_id(
-        self, scoped_tools: LinearScopedTools
-    ) -> None:
+    def test_matches_project_id(self, scoped_tools: LinearScopedTools) -> None:
         output = json.dumps({"projectId": "lin-proj-123"})
         assert scoped_tools._verify_issue_ownership(output) is True
 
-    def test_rejects_different_project_id(
-        self, scoped_tools: LinearScopedTools
-    ) -> None:
+    def test_rejects_different_project_id(self, scoped_tools: LinearScopedTools) -> None:
         output = json.dumps({"projectId": "lin-proj-OTHER"})
         assert scoped_tools._verify_issue_ownership(output) is False
 
-    def test_matches_nested_project_id(
-        self, scoped_tools: LinearScopedTools
-    ) -> None:
-        output = json.dumps(
-            {"project": {"id": "lin-proj-123"}}
-        )
+    def test_matches_nested_project_id(self, scoped_tools: LinearScopedTools) -> None:
+        output = json.dumps({"project": {"id": "lin-proj-123"}})
         assert scoped_tools._verify_issue_ownership(output) is True
 
-    def test_denies_on_invalid_json(
-        self, scoped_tools: LinearScopedTools
-    ) -> None:
+    def test_denies_on_invalid_json(self, scoped_tools: LinearScopedTools) -> None:
         assert scoped_tools._verify_issue_ownership("not json") is False
 
-    def test_denies_on_empty_output(
-        self, scoped_tools: LinearScopedTools
-    ) -> None:
+    def test_denies_on_empty_output(self, scoped_tools: LinearScopedTools) -> None:
         assert scoped_tools._verify_issue_ownership("") is False
 
-    def test_denies_on_missing_project_fields(
-        self, scoped_tools: LinearScopedTools
-    ) -> None:
+    def test_denies_on_missing_project_fields(self, scoped_tools: LinearScopedTools) -> None:
         output = json.dumps({"id": "issue-1", "title": "No project"})
         assert scoped_tools._verify_issue_ownership(output) is False

@@ -47,9 +47,7 @@ class NotionScopeGuard:
 
         # 2. Allowlist
         if page_id in self._ctx.allowed_notion_page_ids:
-            log.debug(
-                "notion_scope_check", page_id=page_id, result="allowlist_match"
-            )
+            log.debug("notion_scope_check", page_id=page_id, result="allowlist_match")
             return True
 
         # 3. Ancestry check (walk parent chain)
@@ -65,14 +63,10 @@ class NotionScopeGuard:
                 return False
 
         # No client available, can't check ancestry
-        log.debug(
-            "notion_scope_check", page_id=page_id, result="no_client_deny"
-        )
+        log.debug("notion_scope_check", page_id=page_id, result="no_client_deny")
         return False
 
-    async def _check_ancestry(
-        self, page_id: str, max_depth: int = 10
-    ) -> bool:
+    async def _check_ancestry(self, page_id: str, max_depth: int = 10) -> bool:
         """Walk parent chain to check if page descends from root.
 
         Uses cached parent lookups to avoid redundant API calls.

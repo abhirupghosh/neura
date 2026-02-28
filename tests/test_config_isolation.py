@@ -23,9 +23,7 @@ class TestConfigIsolation:
         assert s.PORT == 9000
 
     def test_worker_port_configurable(self):
-        s = Settings(
-            _env_file=None, GITHUB_WEBHOOK_SECRET="test", WORKER_PORT=9001
-        )
+        s = Settings(_env_file=None, GITHUB_WEBHOOK_SECRET="test", WORKER_PORT=9001)
         assert s.WORKER_PORT == 9001
 
     def test_worktree_id_default_empty(self):

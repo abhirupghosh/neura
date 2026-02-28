@@ -60,9 +60,7 @@ class TestPushBranch:
         """Mock asyncio.create_subprocess_exec."""
         mock_proc = AsyncMock()
         mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(
-            return_value=(b"Everything up-to-date\n", b"")
-        )
+        mock_proc.communicate = AsyncMock(return_value=(b"Everything up-to-date\n", b""))
         with patch(
             "neura.git.push.asyncio.create_subprocess_exec",
             return_value=mock_proc,
@@ -89,18 +87,14 @@ class TestPushBranch:
         assert "/tmp/worktree" in call_args
 
     @pytest.mark.asyncio
-    async def test_force_push_uses_force_with_lease(
-        self, mock_subprocess
-    ) -> None:
+    async def test_force_push_uses_force_with_lease(self, mock_subprocess) -> None:
         mock_exec, _ = mock_subprocess
         await push_branch("/tmp/worktree", "neura/my-branch", force=True)
         call_args = mock_exec.call_args[0]
         assert "--force-with-lease" in call_args
 
     @pytest.mark.asyncio
-    async def test_non_force_push_omits_force_flag(
-        self, mock_subprocess
-    ) -> None:
+    async def test_non_force_push_omits_force_flag(self, mock_subprocess) -> None:
         mock_exec, _ = mock_subprocess
         await push_branch("/tmp/worktree", "neura/my-branch", force=False)
         call_args = mock_exec.call_args[0]
@@ -123,14 +117,10 @@ class TestPushBranch:
             mock_proc = AsyncMock()
             if call_count < 3:
                 mock_proc.returncode = 128
-                mock_proc.communicate = AsyncMock(
-                    return_value=(b"", b"Connection timed out")
-                )
+                mock_proc.communicate = AsyncMock(return_value=(b"", b"Connection timed out"))
             else:
                 mock_proc.returncode = 0
-                mock_proc.communicate = AsyncMock(
-                    return_value=(b"Success", b"")
-                )
+                mock_proc.communicate = AsyncMock(return_value=(b"Success", b""))
             return mock_proc
 
         with patch(
@@ -156,9 +146,7 @@ class TestPushBranch:
             call_count += 1
             mock_proc = AsyncMock()
             mock_proc.returncode = 128
-            mock_proc.communicate = AsyncMock(
-                return_value=(b"", b"Authentication failed")
-            )
+            mock_proc.communicate = AsyncMock(return_value=(b"", b"Authentication failed"))
             return mock_proc
 
         with (
@@ -186,9 +174,7 @@ class TestPushBranch:
             call_count += 1
             mock_proc = AsyncMock()
             mock_proc.returncode = 1
-            mock_proc.communicate = AsyncMock(
-                return_value=(b"", b"rejected (non-fast-forward)")
-            )
+            mock_proc.communicate = AsyncMock(return_value=(b"", b"rejected (non-fast-forward)"))
             return mock_proc
 
         with (
@@ -213,9 +199,7 @@ class TestPushBranch:
         async def mock_exec(*args, **kwargs):
             mock_proc = AsyncMock()
             mock_proc.returncode = 128
-            mock_proc.communicate = AsyncMock(
-                return_value=(b"", b"Connection reset by peer")
-            )
+            mock_proc.communicate = AsyncMock(return_value=(b"", b"Connection reset by peer"))
             return mock_proc
 
         with (
@@ -239,9 +223,7 @@ class TestPushBranch:
         async def mock_exec(*args, **kwargs):
             mock_proc = AsyncMock()
             mock_proc.returncode = 128
-            mock_proc.communicate = AsyncMock(
-                return_value=(b"", b"Permission denied (publickey)")
-            )
+            mock_proc.communicate = AsyncMock(return_value=(b"", b"Permission denied (publickey)"))
             return mock_proc
 
         with (
