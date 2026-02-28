@@ -28,6 +28,10 @@ from neura.agents.cli.codex_cli import (
     find_codex_session_id,
     parse_codex_message,
 )
+from neura.agents.cli.orchestrator import (
+    AgentOrchestrator,
+    SessionMetadata,
+)
 from neura.agents.cli.mcp_config import (
     cleanup_mcp_config,
     create_mcp_config,
@@ -41,6 +45,7 @@ from neura.agents.cli.process_manager import (
 )
 
 __all__ = [
+    "AgentOrchestrator",
     "ClaudeAssistantMessage",
     "ClaudeInitMessage",
     "ClaudeMessage",
@@ -59,6 +64,7 @@ __all__ = [
     "OutputEvent",
     "PermissionMode",
     "ProcessManager",
+    "SessionMetadata",
     "SessionStatus",
     "build_claude_args",
     "build_codex_args",
