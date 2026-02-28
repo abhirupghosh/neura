@@ -64,9 +64,7 @@ class WorktreeManager:
     # Original (single-repo) API
     # ------------------------------------------------------------------
 
-    async def create_worktree(
-        self, branch_name: str
-    ) -> dict[str, Any]:
+    async def create_worktree(self, branch_name: str) -> dict[str, Any]:
         """Create a new worktree checked out at *branch_name*.
 
         Returns:
@@ -82,9 +80,7 @@ class WorktreeManager:
 
             # Capture base state before creating the worktree.
             base_commit = (
-                await self._run_git(
-                    "-C", str(self._bare_path), "rev-parse", "HEAD"
-                )
+                await self._run_git("-C", str(self._bare_path), "rev-parse", "HEAD")
             ).strip()
             try:
                 base_branch = (
@@ -123,9 +119,7 @@ class WorktreeManager:
                     str(wt_path),
                 )
 
-        logger.info(
-            "Created worktree at %s for branch %s", wt_path, branch_name
-        )
+        logger.info("Created worktree at %s for branch %s", wt_path, branch_name)
         return {
             "worktree_path": wt_path,
             "branch": branch_name,
@@ -133,9 +127,7 @@ class WorktreeManager:
             "base_branch": base_branch,
         }
 
-    async def create_for_task(
-        self, task: CodingTask
-    ) -> dict[str, Any]:
+    async def create_for_task(self, task: CodingTask) -> dict[str, Any]:
         """Create a worktree for a coding task.
 
         Creates branch: feat/{issue_id}-{slug}
@@ -144,10 +136,7 @@ class WorktreeManager:
             Same dict as :meth:`create_worktree`.
         """
         slug = task.title.lower().replace(" ", "-")[:30]
-        branch_name = (
-            task.branch_name
-            or f"feat/{task.issue_id or task.task_id}-{slug}"
-        )
+        branch_name = task.branch_name or f"feat/{task.issue_id or task.task_id}-{slug}"
         return await self.create_worktree(branch_name)
 
     async def remove_worktree(self, wt_path: Path) -> None:
@@ -172,8 +161,7 @@ class WorktreeManager:
                 )
             except RuntimeError:
                 logger.warning(
-                    "git worktree remove failed for %s — "
-                    "falling back to rmtree",
+                    "git worktree remove failed for %s — falling back to rmtree",
                     wt_path,
                 )
 
@@ -268,13 +256,10 @@ class WorktreeManager:
     async def _ensure_repo_has_commits(bare_path: Path) -> None:
         """Create an initial empty commit if the repo has no commits yet."""
         try:
-            await WorktreeManager._run_git(
-                "-C", str(bare_path), "rev-parse", "HEAD"
-            )
+            await WorktreeManager._run_git("-C", str(bare_path), "rev-parse", "HEAD")
         except RuntimeError:
             logger.info(
-                "Empty repository detected — creating initial commit "
-                "in %s",
+                "Empty repository detected — creating initial commit in %s",
                 bare_path,
             )
             await WorktreeManager._run_git(
