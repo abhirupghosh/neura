@@ -202,6 +202,51 @@ class MCPServerListResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# CLI session models (NEURA-359)
+# ---------------------------------------------------------------------------
+
+
+class CLISessionCreateRequest(BaseModel):
+    """Request body for creating a new CLI agent session."""
+
+    prompt: str
+    tool: str = "claude"
+    name: str = ""
+    base_branch: str = "main"
+
+
+class CLISessionResumeRequest(BaseModel):
+    """Request body for resuming a CLI agent session."""
+
+    prompt: str
+
+
+class CLISessionResponse(BaseModel):
+    """A single CLI agent session."""
+
+    session_id: str
+    tool: str
+    name: str
+    status: str
+    branch: str
+    base_branch: str
+    base_commit: str
+    worktree_path: str
+    agent_session_id: str | None = None
+    exit_code: int | None = None
+    total_cost_usd: float | None = None
+    duration_ms: int | None = None
+    created_at: float
+
+
+class CLISessionListResponse(BaseModel):
+    """List of CLI agent sessions."""
+
+    sessions: list[CLISessionResponse]
+    count: int
+
+
+# ---------------------------------------------------------------------------
 # In-memory stores (will be replaced by Redis / DB in production)
 # TODO(SAI): Replace with DB/Redis-backed implementations before
 # production deployment to support multi-instance scaling.
