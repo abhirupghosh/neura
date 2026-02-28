@@ -164,6 +164,18 @@ def _parse_json_list(raw: str | None) -> list[str]:
         return []
 
 
+def _validate_artifact_path(file_path: str) -> None:
+    """Ensure the file path is within the expected artifacts directory."""
+    from neura.config import get_settings
+
+    artifacts_dir = get_settings().BROWSER_TEST_ARTIFACTS_DIR.resolve()
+    resolved = Path(file_path).resolve()
+    if not str(resolved).startswith(str(artifacts_dir)):
+        raise HTTPException(
+            status_code=403, detail="Access denied: path outside artifacts directory"
+        )
+
+
 def _get_app_ctx(request: Request) -> Any | None:
     """Return the AppContext from ``request.app.state.ctx``, or ``None``."""
     state = getattr(request.app, "state", None)
@@ -381,6 +393,7 @@ async def get_browser_test_video(run_id: str, request: Request) -> FileResponse:
     video_path = run.get("video_path", "")
     if not video_path or not Path(video_path).is_file():
         raise HTTPException(status_code=404, detail="Video not found")
+    _validate_artifact_path(video_path)
     return FileResponse(video_path, media_type="video/webm")
 
 
@@ -401,6 +414,7 @@ async def get_browser_test_screenshot(run_id: str, idx: int, request: Request) -
     path = screenshots[idx]
     if not Path(path).is_file():
         raise HTTPException(status_code=404, detail="Screenshot file not found")
+    _validate_artifact_path(path)
     return FileResponse(path, media_type="image/png")
 
 

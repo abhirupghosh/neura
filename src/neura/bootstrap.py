@@ -161,7 +161,16 @@ def create_app_context(settings: Settings) -> AppContext:
 
     queue_manager = QueueManager()
 
-    # 9. Browser test DB repositories (when MySQL is configured)
+    # 9. Validate browser test encryption key at startup
+    if settings.BROWSER_TEST_ENCRYPTION_KEY:
+        from neura.browser.crypto import validate_encryption_key
+
+        if not validate_encryption_key(settings.BROWSER_TEST_ENCRYPTION_KEY):
+            logger.error("bootstrap.invalid_browser_test_encryption_key")
+        else:
+            logger.info("bootstrap.browser_test_encryption_key_valid")
+
+    # 10. Browser test DB repositories (when MySQL is configured)
     browser_test_repo = None
     browser_test_run_repo = None
     browser_test_credential_repo = None

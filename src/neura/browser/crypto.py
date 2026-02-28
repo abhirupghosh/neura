@@ -15,6 +15,17 @@ def _get_fernet() -> Fernet:
     return Fernet(key.encode())
 
 
+def validate_encryption_key(key: str | None) -> bool:
+    """Validate that the encryption key is a valid Fernet key. Returns True if valid."""
+    if not key:
+        return False
+    try:
+        Fernet(key.encode())
+    except (ValueError, Exception):
+        return False
+    return True
+
+
 def encrypt(plaintext: str) -> str:
     """Encrypt a plaintext string and return the Fernet ciphertext."""
     return _get_fernet().encrypt(plaintext.encode()).decode()

@@ -39,7 +39,12 @@ def upgrade() -> None:
         sa.Column("target_url", sa.String(1000), nullable=False),
         sa.Column("instructions", sa.Text, nullable=False),
         sa.Column("assertions_json", sa.Text, nullable=True),
-        sa.Column("credential_id", sa.String(36), nullable=True),
+        sa.Column(
+            "credential_id",
+            sa.String(36),
+            sa.ForeignKey("browser_test_credentials.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
         sa.Column("timeout_seconds", sa.Integer, server_default=sa.text("120")),
         sa.Column("viewport_width", sa.Integer, server_default=sa.text("1280")),
         sa.Column("viewport_height", sa.Integer, server_default=sa.text("720")),
@@ -53,7 +58,13 @@ def upgrade() -> None:
     op.create_table(
         "browser_test_runs",
         sa.Column("id", sa.String(36), primary_key=True),
-        sa.Column("test_id", sa.String(36), nullable=False, index=True),
+        sa.Column(
+            "test_id",
+            sa.String(36),
+            sa.ForeignKey("browser_tests.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        ),
         sa.Column("status", sa.String(20), server_default="pending"),
         sa.Column("trigger", sa.String(20), server_default="manual"),
         sa.Column("trigger_source", sa.String(500), nullable=True),
