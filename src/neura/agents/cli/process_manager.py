@@ -278,6 +278,11 @@ class ProcessManager:
                 continue
             try:
                 data = json.loads(text)
+                # Drive fine-grained status transitions from JSON events.
+                if managed.tool == "claude":
+                    self._handle_claude_status(managed, data)
+                elif managed.tool == "codex":
+                    self._handle_codex_status(managed, data)
                 event = OutputEvent(
                     session_id=managed.session_id,
                     type="json",

@@ -9,7 +9,8 @@ per-token rate limiting via :func:`rate_limit_dependency`.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import contextlib
+from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -973,17 +974,24 @@ async def stream_cli_session(
         data_str = _json.dumps(event.data) if isinstance(event.data, dict) else str(event.data)
         loop.call_soon_threadsafe(queue.put_nowait, f"event: {event.type}\ndata: {data_str}\n\n")
 
-    # Register the callback on the managed process
+    # Register the callback on the managed process.
+    # Use a list of listeners so multiple concurrent SSE clients are safe.
     managed = orch._pm.get(session_id)
-    original_cb = managed.output_callback if managed else None
     if managed:
+        if not hasattr(managed, "_sse_listeners"):
+            # First SSE client — wrap original callback + listener list.
+            managed._sse_listeners: list[Callable] = []  # type: ignore[annotation-unchecked]
+            _original_cb = managed.output_callback
 
-        def wrapped_cb(evt: Any) -> None:
-            on_event(evt)
-            if original_cb:
-                original_cb(evt)
+            def _fan_out(evt: Any) -> None:
+                if _original_cb:
+                    _original_cb(evt)
+                for listener in list(managed._sse_listeners):  # type: ignore[union-attr]
+                    listener(evt)
 
-        managed.output_callback = wrapped_cb
+            managed.output_callback = _fan_out
+
+        managed._sse_listeners.append(on_event)  # type: ignore[union-attr]
 
     terminal_statuses = {"completed", "error", "stopped"}
 
@@ -1007,9 +1015,10 @@ async def stream_cli_session(
                         yield queue.get_nowait()
                     break
         finally:
-            # Restore original callback
-            if managed:
-                managed.output_callback = original_cb
+            # Remove this listener from the fan-out list
+            if managed and hasattr(managed, "_sse_listeners"):
+                with contextlib.suppress(ValueError):
+                    managed._sse_listeners.remove(on_event)
 
     return StreamingResponse(
         event_generator(),

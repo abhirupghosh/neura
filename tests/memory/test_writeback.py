@@ -13,7 +13,8 @@ from neura.tools.executor import ToolResult
 @pytest.fixture
 def mock_executor() -> AsyncMock:
     executor = AsyncMock()
-    executor.execute = AsyncMock(return_value=ToolResult(output="ok"))
+    # Simulate create_page returning a JSON object with page ID
+    executor.execute = AsyncMock(return_value=ToolResult(output='{"id": "new-page-123"}'))
     return executor
 
 
@@ -34,6 +35,8 @@ class TestWriteRunJournal:
         assert first_call[0][0] == "create_page"
         second_call = mock_executor.execute.call_args_list[1]
         assert second_call[0][0] == "append_block_children"
+        # Verify content is appended to the NEW page, not the journal index
+        assert second_call[0][1]["block_id"] == "new-page-123"
 
     @pytest.mark.asyncio
     async def test_retry_on_failure(self, mock_executor: AsyncMock) -> None:
@@ -48,7 +51,7 @@ class TestWriteRunJournal:
             call_count += 1
             if call_count < 3:
                 return ToolResult(error="API error")
-            return ToolResult(output="ok")
+            return ToolResult(output='{"id": "new-page-456"}')
 
         mock_executor.execute = AsyncMock(side_effect=side_effect)
 
@@ -112,7 +115,7 @@ class TestWriteRunJournal:
             call_count += 1
             if call_count < 2:
                 raise ConnectionError("network down")
-            return ToolResult(output="ok")
+            return ToolResult(output='{"id": "new-page-789"}')
 
         executor = AsyncMock()
         executor.execute = AsyncMock(side_effect=side_effect)

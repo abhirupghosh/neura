@@ -9,6 +9,7 @@ best-effort background work.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import structlog
@@ -79,10 +80,15 @@ async def write_run_journal(
             if result.error:
                 raise RuntimeError(f"create_page failed: {result.error}")
 
+            # Extract the new page ID from create_page result
+            new_page_id = _extract_page_id(result.output)
+            if not new_page_id:
+                raise RuntimeError("create_page did not return a page ID")
+
             await tool_executor.execute(
                 "append_block_children",
                 {
-                    "block_id": journal_page_id,
+                    "block_id": new_page_id,
                     "children": [
                         {
                             "object": "block",
@@ -187,3 +193,17 @@ async def update_issue_scratchpad(
                     error=str(exc),
                 )
                 # Fire-and-forget: never raise
+
+
+def _extract_page_id(output: Any) -> str | None:
+    """Extract page ID from create_page result output."""
+    try:
+        data = json.loads(output) if isinstance(output, str) else output
+        if isinstance(data, dict):
+            return data.get("id") or data.get("page_id")
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        pass
+    # If output is just a string ID (e.g. "abc-def-123")
+    if isinstance(output, str) and len(output) < 100 and "-" in output:
+        return output
+    return None
