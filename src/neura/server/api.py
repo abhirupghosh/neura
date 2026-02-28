@@ -809,3 +809,215 @@ async def list_mcp_servers() -> MCPServerListResponse:
     """
     servers = list(_mcp_servers.values())
     return MCPServerListResponse(servers=servers, count=len(servers))
+
+
+# ---------------------------------------------------------------------------
+# CLI session endpoints (NEURA-359)
+# ---------------------------------------------------------------------------
+
+cli_router = APIRouter(
+    prefix="/api/v1/cli-sessions",
+    tags=["cli-sessions"],
+)
+
+
+def _meta_to_response(meta) -> CLISessionResponse:  # type: ignore[no-untyped-def]
+    """Convert SessionMetadata to response model."""
+    return CLISessionResponse(
+        session_id=meta.session_id,
+        tool=meta.tool,
+        name=meta.name,
+        status=(meta.status.value if hasattr(meta.status, "value") else str(meta.status)),
+        branch=meta.branch,
+        base_branch=meta.base_branch,
+        base_commit=meta.base_commit,
+        worktree_path=meta.worktree_path,
+        agent_session_id=meta.agent_session_id,
+        exit_code=meta.exit_code,
+        total_cost_usd=meta.total_cost_usd,
+        duration_ms=meta.duration_ms,
+        created_at=meta.created_at,
+    )
+
+
+def _get_orchestrator(request: Request):  # type: ignore[no-untyped-def]
+    """Extract the AgentOrchestrator from app state or raise 503."""
+    ctx = getattr(request.app.state, "ctx", None)
+    orch = getattr(ctx, "orchestrator", None) if ctx else None
+    if not orch:
+        raise HTTPException(503, "Orchestrator not available")
+    return orch
+
+
+@cli_router.post(
+    "/",
+    response_model=CLISessionResponse,
+    status_code=201,
+)
+async def create_cli_session(
+    body: CLISessionCreateRequest,
+    request: Request,
+) -> CLISessionResponse:
+    """Create a new CLI agent session."""
+    orch = _get_orchestrator(request)
+
+    session_id = await orch.create_session(
+        prompt=body.prompt,
+        tool=body.tool,
+        name=body.name,
+        base_branch=body.base_branch,
+    )
+    meta = orch.sessions[session_id]
+    return _meta_to_response(meta)
+
+
+@cli_router.get("/", response_model=CLISessionListResponse)
+async def list_cli_sessions(
+    request: Request,
+    tool: str | None = None,
+    status: str | None = None,
+) -> CLISessionListResponse:
+    """List all CLI agent sessions, optionally filtered."""
+    orch = _get_orchestrator(request)
+
+    sessions = list(orch.sessions.values())
+    if tool:
+        sessions = [s for s in sessions if s.tool == tool]
+    if status:
+        sessions = [s for s in sessions if s.status.value == status]
+
+    return CLISessionListResponse(
+        sessions=[_meta_to_response(s) for s in sessions],
+        count=len(sessions),
+    )
+
+
+@cli_router.get(
+    "/{session_id}",
+    response_model=CLISessionResponse,
+)
+async def get_cli_session(
+    session_id: str,
+    request: Request,
+) -> CLISessionResponse:
+    """Get CLI session detail."""
+    orch = _get_orchestrator(request)
+
+    meta = orch.sessions.get(session_id)
+    if not meta:
+        raise HTTPException(404, f"Session {session_id} not found")
+    return _meta_to_response(meta)
+
+
+@cli_router.post(
+    "/{session_id}/resume",
+    response_model=CLISessionResponse,
+)
+async def resume_cli_session(
+    session_id: str,
+    body: CLISessionResumeRequest,
+    request: Request,
+) -> CLISessionResponse:
+    """Resume a stopped/completed session."""
+    orch = _get_orchestrator(request)
+
+    try:
+        await orch.resume_session(session_id, body.prompt)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    meta = orch.sessions[session_id]
+    return _meta_to_response(meta)
+
+
+@cli_router.post("/{session_id}/stop", status_code=204)
+async def stop_cli_session(
+    session_id: str,
+    request: Request,
+) -> None:
+    """Stop a running session."""
+    orch = _get_orchestrator(request)
+    await orch.stop_session(session_id)
+
+
+@cli_router.delete("/{session_id}", status_code=204)
+async def destroy_cli_session(
+    session_id: str,
+    request: Request,
+) -> None:
+    """Destroy a session (kill + remove worktree)."""
+    orch = _get_orchestrator(request)
+    await orch.destroy_session(session_id)
+
+
+@cli_router.get("/{session_id}/stream")
+async def stream_cli_session(
+    session_id: str,
+    request: Request,
+) -> StreamingResponse:
+    """Stream OutputEvents in real-time via SSE."""
+    import asyncio
+
+    orch = _get_orchestrator(request)
+
+    meta = orch.sessions.get(session_id)
+    if not meta:
+        raise HTTPException(404, f"Session {session_id} not found")
+
+    queue: asyncio.Queue[str] = asyncio.Queue()
+
+    def on_event(event: Any) -> None:
+        import json as _json
+
+        data_str = _json.dumps(event.data) if isinstance(event.data, dict) else str(event.data)
+        queue.put_nowait(f"event: {event.type}\ndata: {data_str}\n\n")
+
+    # Register the callback on the managed process
+    managed = orch._pm.get(session_id)
+    original_cb = managed.output_callback if managed else None
+    if managed:
+
+        def wrapped_cb(evt: Any) -> None:
+            on_event(evt)
+            if original_cb:
+                original_cb(evt)
+
+        managed.output_callback = wrapped_cb
+
+    terminal_statuses = {"completed", "error", "stopped"}
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        try:
+            while True:
+                try:
+                    data = await asyncio.wait_for(queue.get(), timeout=30)
+                    yield data
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                # Check if session is done
+                m = orch.sessions.get(session_id)
+                if (
+                    m
+                    and (m.status.value if hasattr(m.status, "value") else str(m.status))
+                    in terminal_statuses
+                ):
+                    # Drain remaining events
+                    while not queue.empty():
+                        yield queue.get_nowait()
+                    break
+        finally:
+            # Restore original callback
+            if managed:
+                managed.output_callback = original_cb
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+api_router.include_router(cli_router)
