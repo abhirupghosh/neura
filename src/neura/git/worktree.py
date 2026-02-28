@@ -188,6 +188,28 @@ class WorktreeManager:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
+    async def _ensure_repo_has_commits(bare_path: Path) -> None:
+        """Create an initial empty commit if the repo has no commits yet."""
+        try:
+            await WorktreeManager._run_git(
+                "-C", str(bare_path), "rev-parse", "HEAD"
+            )
+        except RuntimeError:
+            logger.info(
+                "Empty repository detected — creating initial commit "
+                "in %s",
+                bare_path,
+            )
+            await WorktreeManager._run_git(
+                "-C",
+                str(bare_path),
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Initial commit",
+            )
+
     async def _branch_exists(self, branch_name: str) -> bool:
         return await self._branch_exists_in(self._bare_path, branch_name)
 
