@@ -170,7 +170,7 @@ def _validate_artifact_path(file_path: str) -> None:
 
     artifacts_dir = get_settings().BROWSER_TEST_ARTIFACTS_DIR.resolve()
     resolved = Path(file_path).resolve()
-    if not str(resolved).startswith(str(artifacts_dir)):
+    if not resolved.is_relative_to(artifacts_dir):
         raise HTTPException(
             status_code=403, detail="Access denied: path outside artifacts directory"
         )
@@ -395,9 +395,11 @@ async def get_browser_test_video(run_id: str, request: Request) -> FileResponse:
     if not run:
         raise HTTPException(status_code=404, detail="Browser test run not found")
     video_path = run.get("video_path", "")
-    if not video_path or not Path(video_path).is_file():
+    if not video_path:
         raise HTTPException(status_code=404, detail="Video not found")
     _validate_artifact_path(video_path)
+    if not Path(video_path).is_file():
+        raise HTTPException(status_code=404, detail="Video not found")
     return FileResponse(video_path, media_type="video/webm")
 
 
@@ -416,9 +418,9 @@ async def get_browser_test_screenshot(run_id: str, idx: int, request: Request) -
     if idx < 0 or idx >= len(screenshots):
         raise HTTPException(status_code=404, detail="Screenshot not found")
     path = screenshots[idx]
+    _validate_artifact_path(path)
     if not Path(path).is_file():
         raise HTTPException(status_code=404, detail="Screenshot file not found")
-    _validate_artifact_path(path)
     return FileResponse(path, media_type="image/png")
 
 

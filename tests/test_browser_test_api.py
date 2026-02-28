@@ -978,3 +978,18 @@ class TestValidationEdgeCases:
         _runs[run_id]["screenshots_json"] = json.dumps(["/etc/shadow"])
         resp = client.get(f"/api/browser-tests/runs/{run_id}/screenshots/0")
         assert resp.status_code == 403
+
+    def test_sibling_directory_attack_blocked(self, client: TestClient) -> None:
+        """Path traversal via sibling directory name should be blocked."""
+        create = client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        test_id = create.json()["id"]
+        run_resp = client.post(f"/api/browser-tests/{test_id}/run")
+        run_id = run_resp.json()["id"]
+
+        # Sibling directory attack: browser-artifacts-evil shares prefix
+        _runs[run_id]["video_path"] = "/tmp/neura-work/browser-artifacts-evil/secret"
+        resp = client.get(f"/api/browser-tests/runs/{run_id}/video")
+        assert resp.status_code == 403
