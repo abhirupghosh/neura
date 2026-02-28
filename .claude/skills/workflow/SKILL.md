@@ -78,6 +78,16 @@ Every PR body must follow this structure:
 - **Changes**: Grouped list of what changed
 - **Testing**: What was tested, coverage numbers
 
+## Bug Journal (Linear + Local)
+
+Every bug fix MUST be documented on Linear and in `.claude/bugs/JOURNAL.md`. This is how agents learn over time.
+
+- **Before starting work**: Read `.claude/bugs/JOURNAL.md` for lessons related to the code you're touching
+- **After every `fix` commit**: Run `/log-bug` to log root cause, fix, lesson, and the reviewer comment that triggered it
+- **Reviewer attribution**: If a Greptile or human reviewer comment flagged the bug, always quote and attribute it in the log entry
+- **Linear integration**: Bug entries are added as comments on the active Linear ticket (or as standalone issues if no ticket exists)
+- **Pattern detection**: If 3+ entries share the same root cause pattern, add a `## Recurring Patterns` section to the local journal
+
 ## Available Commands
 
 - `/implement <LINEAR-ID>` — Full feature implementation workflow
@@ -85,3 +95,4 @@ Every PR body must follow this structure:
 - `/push-pr <LINEAR-IDs>` — Run tests, create PR, reference tickets
 - `/check-pr-loop [PR#]` — Monitor Greptile review (4 cycles x 15 min)
 - `/update-linear <LINEAR-ID> <status> <notes>` — Update ticket status
+- `/log-bug [summary]` — Log a bug fix to the journal for future agent learning

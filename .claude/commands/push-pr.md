@@ -44,12 +44,18 @@ Create a pull request for the current branch, referencing Linear tickets: $ARGUM
    - New tests added for: <list new test coverage>
    - Coverage: <percentage if available>
 
+   ## Bugs Fixed
+   <If any commits in this PR are `fix` type, list each with its journal entry and the reviewer comment that triggered it>
+   - BUG-NNN: <summary> — Lesson: <key takeaway>
+     - Triggered by: <reviewer name + comment, or "self-discovered">
+
    ## Checklist
    - [ ] Tests passing
    - [ ] Lint clean
    - [ ] Format clean
    - [ ] Linear tickets updated
    - [ ] Implementation notes added to tickets
+   - [ ] Bug fixes logged to Linear + local journal via `/log-bug`
    ```
 
 4. Create the PR:

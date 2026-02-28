@@ -25,6 +25,7 @@ build/
 !.claude/hooks/
 !.claude/agents/
 !.claude/skills/
+!.claude/bugs/
 *.log
 
 # OS
