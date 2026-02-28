@@ -212,6 +212,60 @@ class ProcessManager:
         """Return ManagedProcess or None."""
         return self._processes.get(session_id)
 
+    def _handle_claude_status(self, managed: ManagedProcess, msg: dict) -> None:
+        """Status transitions from Claude stream-json events."""
+        from neura.agents.cli.claude_cli import (
+            ClaudeAssistantMessage,
+            ClaudeInitMessage,
+            ClaudeResultMessage,
+            parse_claude_message,
+        )
+
+        parsed = parse_claude_message(msg)
+        old_status = managed.status
+
+        if isinstance(parsed, ClaudeInitMessage):
+            managed.agent_session_id = parsed.session_id
+            managed.status = SessionStatus.RUNNING
+
+        elif isinstance(parsed, ClaudeAssistantMessage):
+            if managed.status != SessionStatus.RUNNING:
+                managed.status = SessionStatus.RUNNING
+
+        elif msg.get("type") == "user":
+            # Prompt/input message = agent is waiting
+            managed.status = SessionStatus.WAITING
+
+        elif isinstance(parsed, ClaudeResultMessage):
+            managed.status = SessionStatus.ERROR if parsed.is_error else SessionStatus.COMPLETED
+
+        # Only fire callback on actual status change
+        if managed.status != old_status and managed.status_callback:
+            managed.status_callback(managed.session_id, managed.status)
+
+    def _handle_codex_status(self, managed: ManagedProcess, msg: dict) -> None:
+        """Status transitions from Codex JSON events."""
+        inner = msg.get("msg", msg)  # Unwrap msg-wrapper protocol
+        old_status = managed.status
+
+        # Capture session_id from multiple possible paths
+        for path in ("session_id", "sessionId"):
+            sid = inner.get(path) or inner.get("payload", {}).get(path)
+            if sid and isinstance(sid, str) and len(sid) > 8:
+                managed.agent_session_id = sid
+                break
+
+        msg_type = inner.get("type", "")
+        if msg_type == "task_started":
+            managed.status = SessionStatus.RUNNING
+        elif msg_type == "task_complete":
+            managed.status = SessionStatus.COMPLETED
+        elif msg_type in ("error", "stream_error"):
+            managed.status = SessionStatus.ERROR
+
+        if managed.status != old_status and managed.status_callback:
+            managed.status_callback(managed.session_id, managed.status)
+
     def _read_stdout(self, managed: ManagedProcess) -> None:
         """Line-buffered JSON parser running in a daemon thread."""
         assert managed.process.stdout is not None  # noqa: S101

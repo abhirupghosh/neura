@@ -28,6 +28,11 @@ from neura.agents.cli.codex_cli import (
     find_codex_session_id,
     parse_codex_message,
 )
+from neura.agents.cli.mcp_config import (
+    cleanup_mcp_config,
+    create_mcp_config,
+    load_project_mcp_servers,
+)
 from neura.agents.cli.process_manager import (
     ManagedProcess,
     OutputEvent,
@@ -58,8 +63,11 @@ __all__ = [
     "build_claude_args",
     "build_codex_args",
     "build_codex_env",
+    "cleanup_mcp_config",
     "compose_system_prompt",
+    "create_mcp_config",
     "find_codex_session_id",
+    "load_project_mcp_servers",
     "parse_claude_message",
     "parse_codex_message",
 ]
