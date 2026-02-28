@@ -166,9 +166,12 @@ def create_app_context(settings: Settings) -> AppContext:
         from neura.browser.crypto import validate_encryption_key
 
         if not validate_encryption_key(settings.BROWSER_TEST_ENCRYPTION_KEY):
-            logger.error("bootstrap.invalid_browser_test_encryption_key")
-        else:
-            logger.info("bootstrap.browser_test_encryption_key_valid")
+            raise ValueError(
+                "BROWSER_TEST_ENCRYPTION_KEY is configured but invalid. "
+                "Generate a valid Fernet key with: python -c "
+                "'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
+            )
+        logger.info("bootstrap.browser_test_encryption_key_valid")
 
     # 10. Browser test DB repositories (when MySQL is configured)
     browser_test_repo = None

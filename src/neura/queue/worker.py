@@ -116,7 +116,7 @@ class WorkerSettings:
     functions = [process_webhook_event, execute_browser_test]
     redis_settings = _LazyRedisSettings()
     max_jobs = 10
-    job_timeout = 300  # 5 minutes
+    job_timeout = 900  # 15 minutes — must exceed max allowed test timeout (600s)
     max_tries = MAX_RETRIES
     on_startup = _on_startup
     on_shutdown = _on_shutdown

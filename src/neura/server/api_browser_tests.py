@@ -39,7 +39,7 @@ class BrowserTestCreateRequest(BaseModel):
     description: str = ""
     assertions: list[str] = Field(default_factory=list)
     credential_id: str | None = None
-    timeout_seconds: int = 120
+    timeout_seconds: int = Field(default=120, ge=1, le=600)
     viewport_width: int = 1280
     viewport_height: int = 720
 
@@ -501,6 +501,16 @@ async def create_browser_test(
     body: BrowserTestCreateRequest, request: Request
 ) -> BrowserTestResponse:
     """Create a new browser test definition."""
+    # Validate credential_id exists if provided
+    if body.credential_id:
+        ctx_check = _get_app_ctx(request)
+        if ctx_check and ctx_check.browser_test_credential_repo:
+            cred = await ctx_check.browser_test_credential_repo.get(body.credential_id)
+        else:
+            cred = _credentials.get(body.credential_id)
+        if not cred:
+            raise HTTPException(status_code=400, detail="credential_id does not exist")
+
     test_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
     test_data = {
