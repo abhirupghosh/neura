@@ -61,6 +61,9 @@ class AppContext:
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
 
+    # Queue
+    queue_manager: Any | None = None
+
     # Browser Testing
     browser_test_repo: Any | None = None
     browser_test_run_repo: Any | None = None
@@ -153,6 +156,40 @@ def create_app_context(settings: Settings) -> AppContext:
     # 7. Event router
     event_router = EventRouter(registry=flow_registry)
 
+    # 8. Queue manager
+    from neura.queue.manager import QueueManager
+
+    queue_manager = QueueManager()
+
+    # 9. Browser test DB repositories (when MySQL is configured)
+    browser_test_repo = None
+    browser_test_run_repo = None
+    browser_test_credential_repo = None
+    db_pool = None
+
+    if settings.MYSQL_PASSWORD:
+        try:
+            from neura.db.connection import DatabasePool
+            from neura.db.repositories.browser_test_credentials import (
+                BrowserTestCredentialRepository,
+            )
+            from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
+            from neura.db.repositories.browser_tests import BrowserTestRepository
+
+            db_pool = DatabasePool(
+                host=settings.MYSQL_HOST,
+                port=settings.MYSQL_PORT,
+                user=settings.MYSQL_USER,
+                password=settings.MYSQL_PASSWORD,
+                db=settings.MYSQL_DATABASE,
+            )
+            browser_test_repo = BrowserTestRepository(db_pool)
+            browser_test_run_repo = BrowserTestRunRepository(db_pool)
+            browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
+            logger.info("bootstrap.browser_test_repos_created")
+        except Exception:
+            logger.warning("bootstrap.browser_test_repos_failed", exc_info=True)
+
     logger.info("bootstrap.complete")
     return AppContext(
         agent_registry=registry,
@@ -162,4 +199,9 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client=slack_client,
         pr_tracker=pr_tracker,
         github_client=github_client,
+        queue_manager=queue_manager,
+        db_pool=db_pool,
+        browser_test_repo=browser_test_repo,
+        browser_test_run_repo=browser_test_run_repo,
+        browser_test_credential_repo=browser_test_credential_repo,
     )

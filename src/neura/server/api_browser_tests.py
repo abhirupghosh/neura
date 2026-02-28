@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -130,12 +130,17 @@ class WebhookTriggerRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# In-memory stores (will be replaced by DB repositories in production)
+# In-memory stores (fallback when DB repositories are not configured)
 # ---------------------------------------------------------------------------
 
 _tests: dict[str, dict[str, Any]] = {}
 _runs: dict[str, dict[str, Any]] = {}
 _credentials: dict[str, dict[str, Any]] = {}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
 
 def _parse_json_list(raw: str | None) -> list[str]:
@@ -145,6 +150,14 @@ def _parse_json_list(raw: str | None) -> list[str]:
         return json.loads(raw)
     except (json.JSONDecodeError, TypeError):
         return []
+
+
+def _get_app_ctx(request: Request) -> Any | None:
+    """Return the AppContext from ``request.app.state.ctx``, or ``None``."""
+    state = getattr(request.app, "state", None)
+    if state is None:
+        return None
+    return getattr(state, "ctx", None)
 
 
 def _test_to_response(t: dict[str, Any]) -> BrowserTestResponse:
@@ -185,20 +198,57 @@ def _run_to_response(r: dict[str, Any]) -> BrowserTestRunResponse:
     )
 
 
+def _build_test_config(
+    test: dict[str, Any],
+    credential: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build an executor-ready config from a test definition.
+
+    If *credential* is provided it is attached directly; otherwise the
+    in-memory ``_credentials`` store is checked as a fallback.
+    """
+    config = dict(test)
+    if credential:
+        config["credential"] = credential
+    else:
+        cred_id = test.get("credential_id")
+        if cred_id and cred_id in _credentials:
+            config["credential"] = _credentials[cred_id]
+    return config
+
+
+def _complete_run(run_id: str, result: dict[str, Any]) -> None:
+    """Update an in-memory run record with executor results.
+
+    Called by the ArQ worker callback or directly in tests to close the
+    loop after :func:`execute_browser_test` returns.
+    """
+    run = _runs.get(run_id)
+    if not run:
+        return
+    run["status"] = result.get("status", "errored")
+    run["duration_ms"] = result.get("duration_ms")
+    run["video_path"] = result.get("video_path", "")
+    run["screenshots_json"] = json.dumps(result.get("screenshots", []))
+    run["report_json"] = json.dumps(result.get("report", {}))
+    run["error_message"] = result.get("error", "")
+    run["completed_at"] = datetime.now(UTC)
+
+
 # ---------------------------------------------------------------------------
 # Credential endpoints (must be before /{test_id} to avoid route shadowing)
 # ---------------------------------------------------------------------------
 
 
 @browser_test_router.post("/credentials", response_model=CredentialResponse, status_code=201)
-async def create_credential(body: CredentialCreateRequest) -> CredentialResponse:
+async def create_credential(body: CredentialCreateRequest, request: Request) -> CredentialResponse:
     """Create an encrypted credential entry."""
     from neura.browser.crypto import encrypt
 
     cred_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
-    cred = {
-        "id": cred_id,
+
+    cred_data = {
         "name": body.name,
         "domain": body.domain,
         "username_encrypted": encrypt(body.username),
@@ -210,16 +260,26 @@ async def create_credential(body: CredentialCreateRequest) -> CredentialResponse
         "created_at": now,
         "updated_at": now,
     }
-    _credentials[cred_id] = cred
+
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_credential_repo:
+        await ctx.browser_test_credential_repo.create(cred_id, **cred_data)
+    else:
+        _credentials[cred_id] = {"id": cred_id, **cred_data}
+
     logger.info("browser_test.credential_created", cred_id=cred_id, domain=body.domain)
-    return CredentialResponse(
-        id=cred_id, name=body.name, domain=body.domain, created_at=now
-    )
+    return CredentialResponse(id=cred_id, name=body.name, domain=body.domain, created_at=now)
 
 
 @browser_test_router.get("/credentials", response_model=CredentialListResponse)
-async def list_credentials() -> CredentialListResponse:
+async def list_credentials(request: Request) -> CredentialListResponse:
     """List credentials (name + domain only, no secrets)."""
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_credential_repo:
+        rows = await ctx.browser_test_credential_repo.list_all()
+    else:
+        rows = list(_credentials.values())
+
     creds = [
         CredentialResponse(
             id=c["id"],
@@ -228,17 +288,25 @@ async def list_credentials() -> CredentialListResponse:
             created_by=c.get("created_by", ""),
             created_at=c.get("created_at", datetime.now(UTC)),
         )
-        for c in _credentials.values()
+        for c in rows
     ]
     return CredentialListResponse(credentials=creds, count=len(creds))
 
 
 @browser_test_router.delete("/credentials/{cred_id}", status_code=204)
-async def delete_credential(cred_id: str) -> None:
+async def delete_credential(cred_id: str, request: Request) -> None:
     """Delete a credential entry."""
-    if cred_id not in _credentials:
-        raise HTTPException(status_code=404, detail="Credential not found")
-    del _credentials[cred_id]
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_credential_repo:
+        existing = await ctx.browser_test_credential_repo.get(cred_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Credential not found")
+        await ctx.browser_test_credential_repo.delete(cred_id)
+    else:
+        if cred_id not in _credentials:
+            raise HTTPException(status_code=404, detail="Credential not found")
+        del _credentials[cred_id]
+
     logger.info("browser_test.credential_deleted", cred_id=cred_id)
 
 
@@ -248,32 +316,54 @@ async def delete_credential(cred_id: str) -> None:
 
 
 @browser_test_router.get("/runs/{run_id}", response_model=BrowserTestRunResponse)
-async def get_browser_test_run(run_id: str) -> BrowserTestRunResponse:
+async def get_browser_test_run(run_id: str, request: Request) -> BrowserTestRunResponse:
     """Get a single test run."""
-    run = _runs.get(run_id)
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_run_repo:
+        run = await ctx.browser_test_run_repo.get(run_id)
+    else:
+        run = _runs.get(run_id)
+
     if not run:
         raise HTTPException(status_code=404, detail="Browser test run not found")
     return _run_to_response(run)
 
 
 @browser_test_router.post("/runs/{run_id}/cancel", status_code=200)
-async def cancel_browser_test_run(run_id: str) -> dict[str, str]:
+async def cancel_browser_test_run(run_id: str, request: Request) -> dict[str, str]:
     """Cancel a running test."""
-    run = _runs.get(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Browser test run not found")
-    if run["status"] not in ("pending", "running"):
-        raise HTTPException(status_code=400, detail="Run is not cancellable")
-    run["status"] = "cancelled"
-    run["completed_at"] = datetime.now(UTC)
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_run_repo:
+        run = await ctx.browser_test_run_repo.get(run_id)
+        if not run:
+            raise HTTPException(status_code=404, detail="Browser test run not found")
+        if run["status"] not in ("pending", "running"):
+            raise HTTPException(status_code=400, detail="Run is not cancellable")
+        await ctx.browser_test_run_repo.update_status(
+            run_id, "cancelled", completed_at=datetime.now(UTC)
+        )
+    else:
+        run = _runs.get(run_id)
+        if not run:
+            raise HTTPException(status_code=404, detail="Browser test run not found")
+        if run["status"] not in ("pending", "running"):
+            raise HTTPException(status_code=400, detail="Run is not cancellable")
+        run["status"] = "cancelled"
+        run["completed_at"] = datetime.now(UTC)
+
     logger.info("browser_test.run_cancelled", run_id=run_id)
     return {"status": "cancelled"}
 
 
 @browser_test_router.get("/runs/{run_id}/video")
-async def get_browser_test_video(run_id: str) -> FileResponse:
+async def get_browser_test_video(run_id: str, request: Request) -> FileResponse:
     """Serve the video recording for a test run."""
-    run = _runs.get(run_id)
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_run_repo:
+        run = await ctx.browser_test_run_repo.get(run_id)
+    else:
+        run = _runs.get(run_id)
+
     if not run:
         raise HTTPException(status_code=404, detail="Browser test run not found")
     video_path = run.get("video_path", "")
@@ -283,9 +373,14 @@ async def get_browser_test_video(run_id: str) -> FileResponse:
 
 
 @browser_test_router.get("/runs/{run_id}/screenshots/{idx}")
-async def get_browser_test_screenshot(run_id: str, idx: int) -> FileResponse:
+async def get_browser_test_screenshot(run_id: str, idx: int, request: Request) -> FileResponse:
     """Serve a screenshot from a test run by index."""
-    run = _runs.get(run_id)
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_run_repo:
+        run = await ctx.browser_test_run_repo.get(run_id)
+    else:
+        run = _runs.get(run_id)
+
     if not run:
         raise HTTPException(status_code=404, detail="Browser test run not found")
     screenshots = _parse_json_list(run.get("screenshots_json"))
@@ -303,18 +398,24 @@ async def get_browser_test_screenshot(run_id: str, idx: int) -> FileResponse:
 
 
 @browser_test_router.post("/webhook/trigger", status_code=200)
-async def webhook_trigger(body: WebhookTriggerRequest) -> dict[str, Any]:
+async def webhook_trigger(body: WebhookTriggerRequest, request: Request) -> dict[str, Any]:
     """Trigger browser tests matching a domain from a deployment webhook."""
-    matching = [
-        t for t in _tests.values()
-        if body.domain in t.get("target_url", "")
-    ]
+    ctx = _get_app_ctx(request)
+
+    # Find matching tests
+    if ctx and ctx.browser_test_repo:
+        all_tests = await ctx.browser_test_repo.list_all()
+    else:
+        all_tests = list(_tests.values())
+
+    matching = [t for t in all_tests if body.domain in t.get("target_url", "")]
     triggered: list[str] = []
     now = datetime.now(UTC)
+    queue_manager = getattr(ctx, "queue_manager", None) if ctx else None
+
     for test in matching:
         run_id = uuid.uuid4().hex[:12]
-        run = {
-            "id": run_id,
+        run_data = {
             "test_id": test["id"],
             "status": "pending",
             "trigger": "webhook",
@@ -329,8 +430,31 @@ async def webhook_trigger(body: WebhookTriggerRequest) -> dict[str, Any]:
             "completed_at": None,
             "created_at": now,
         }
-        _runs[run_id] = run
+
+        if ctx and ctx.browser_test_run_repo:
+            await ctx.browser_test_run_repo.create(run_id, **run_data)
+        else:
+            _runs[run_id] = {"id": run_id, **run_data}
+
         triggered.append(run_id)
+
+        # Resolve credential for dispatch
+        credential = None
+        cred_id = test.get("credential_id")
+        if cred_id:
+            if ctx and ctx.browser_test_credential_repo:
+                credential = await ctx.browser_test_credential_repo.get(cred_id)
+            elif cred_id in _credentials:
+                credential = _credentials[cred_id]
+
+        test_config = _build_test_config(test, credential)
+        if queue_manager:
+            await queue_manager.enqueue_job(
+                "execute_browser_test",
+                job_id=run_id,
+                run_id=run_id,
+                test_config=test_config,
+            )
 
     logger.info(
         "browser_test.webhook_triggered",
@@ -347,12 +471,13 @@ async def webhook_trigger(body: WebhookTriggerRequest) -> dict[str, Any]:
 
 
 @browser_test_router.post("", response_model=BrowserTestResponse, status_code=201)
-async def create_browser_test(body: BrowserTestCreateRequest) -> BrowserTestResponse:
+async def create_browser_test(
+    body: BrowserTestCreateRequest, request: Request
+) -> BrowserTestResponse:
     """Create a new browser test definition."""
     test_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
-    test = {
-        "id": test_id,
+    test_data = {
         "name": body.name,
         "description": body.description,
         "target_url": body.target_url,
@@ -367,26 +492,43 @@ async def create_browser_test(body: BrowserTestCreateRequest) -> BrowserTestResp
         "created_at": now,
         "updated_at": now,
     }
-    _tests[test_id] = test
+
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_repo:
+        await ctx.browser_test_repo.create(test_id, **test_data)
+    else:
+        _tests[test_id] = {"id": test_id, **test_data}
+
+    test = {"id": test_id, **test_data}
     logger.info("browser_test.created", test_id=test_id, name=body.name)
     return _test_to_response(test)
 
 
 @browser_test_router.get("", response_model=list[BrowserTestResponse])
 async def list_browser_tests(
+    request: Request,
     tag: str | None = Query(default=None),
 ) -> list[BrowserTestResponse]:
     """List all browser test definitions."""
-    tests = list(_tests.values())
-    if tag:
-        tests = [t for t in tests if tag in _parse_json_list(t.get("tags_json"))]
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_repo:
+        tests = await ctx.browser_test_repo.list_all(tag=tag)
+    else:
+        tests = list(_tests.values())
+        if tag:
+            tests = [t for t in tests if tag in _parse_json_list(t.get("tags_json"))]
     return [_test_to_response(t) for t in tests]
 
 
 @browser_test_router.get("/{test_id}", response_model=BrowserTestResponse)
-async def get_browser_test(test_id: str) -> BrowserTestResponse:
+async def get_browser_test(test_id: str, request: Request) -> BrowserTestResponse:
     """Get a single browser test definition."""
-    test = _tests.get(test_id)
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_repo:
+        test = await ctx.browser_test_repo.get(test_id)
+    else:
+        test = _tests.get(test_id)
+
     if not test:
         raise HTTPException(status_code=404, detail="Browser test not found")
     return _test_to_response(test)
@@ -394,14 +536,11 @@ async def get_browser_test(test_id: str) -> BrowserTestResponse:
 
 @browser_test_router.put("/{test_id}", response_model=BrowserTestResponse)
 async def update_browser_test(
-    test_id: str, body: BrowserTestCreateRequest
+    test_id: str, body: BrowserTestCreateRequest, request: Request
 ) -> BrowserTestResponse:
     """Update a browser test definition."""
-    test = _tests.get(test_id)
-    if not test:
-        raise HTTPException(status_code=404, detail="Browser test not found")
     now = datetime.now(UTC)
-    test.update({
+    update_data = {
         "name": body.name,
         "description": body.description,
         "target_url": body.target_url,
@@ -413,33 +552,64 @@ async def update_browser_test(
         "viewport_height": body.viewport_height,
         "tags_json": json.dumps(body.tags),
         "updated_at": now,
-    })
+    }
+
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_repo:
+        existing = await ctx.browser_test_repo.get(test_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Browser test not found")
+        await ctx.browser_test_repo.update(test_id, **update_data)
+        test = {**existing, **update_data}
+    else:
+        test = _tests.get(test_id)
+        if not test:
+            raise HTTPException(status_code=404, detail="Browser test not found")
+        test.update(update_data)
+
     logger.info("browser_test.updated", test_id=test_id)
     return _test_to_response(test)
 
 
 @browser_test_router.delete("/{test_id}", status_code=204)
-async def delete_browser_test(test_id: str) -> None:
+async def delete_browser_test(test_id: str, request: Request) -> None:
     """Delete a browser test definition."""
-    if test_id not in _tests:
-        raise HTTPException(status_code=404, detail="Browser test not found")
-    del _tests[test_id]
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_repo:
+        existing = await ctx.browser_test_repo.get(test_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Browser test not found")
+        await ctx.browser_test_repo.delete(test_id)
+    else:
+        if test_id not in _tests:
+            raise HTTPException(status_code=404, detail="Browser test not found")
+        del _tests[test_id]
+
     logger.info("browser_test.deleted", test_id=test_id)
 
 
-@browser_test_router.post(
-    "/{test_id}/run", response_model=BrowserTestRunResponse, status_code=201
-)
-async def trigger_browser_test_run(test_id: str) -> BrowserTestRunResponse:
-    """Trigger a new run for a browser test."""
-    test = _tests.get(test_id)
+@browser_test_router.post("/{test_id}/run", response_model=BrowserTestRunResponse, status_code=201)
+async def trigger_browser_test_run(test_id: str, request: Request) -> BrowserTestRunResponse:
+    """Trigger a new run for a browser test.
+
+    Creates a pending run record and enqueues an ArQ job to execute it.
+    If no ArQ pool is available the run is left in ``pending`` state
+    (useful for development and testing).
+    """
+    ctx = _get_app_ctx(request)
+
+    # Fetch the test definition
+    if ctx and ctx.browser_test_repo:
+        test = await ctx.browser_test_repo.get(test_id)
+    else:
+        test = _tests.get(test_id)
+
     if not test:
         raise HTTPException(status_code=404, detail="Browser test not found")
 
     run_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
-    run = {
-        "id": run_id,
+    run_data = {
         "test_id": test_id,
         "status": "pending",
         "trigger": "manual",
@@ -454,17 +624,49 @@ async def trigger_browser_test_run(test_id: str) -> BrowserTestRunResponse:
         "completed_at": None,
         "created_at": now,
     }
-    _runs[run_id] = run
+
+    if ctx and ctx.browser_test_run_repo:
+        await ctx.browser_test_run_repo.create(run_id, **run_data)
+    else:
+        _runs[run_id] = {"id": run_id, **run_data}
+
+    run = {"id": run_id, **run_data}
+
+    # Resolve credential for dispatch
+    credential = None
+    cred_id = test.get("credential_id")
+    if cred_id:
+        if ctx and ctx.browser_test_credential_repo:
+            credential = await ctx.browser_test_credential_repo.get(cred_id)
+        elif cred_id in _credentials:
+            credential = _credentials[cred_id]
+
+    test_config = _build_test_config(test, credential)
+
+    # Dispatch via ArQ if available
+    queue_manager = getattr(ctx, "queue_manager", None) if ctx else None
+    if queue_manager:
+        await queue_manager.enqueue_job(
+            "execute_browser_test",
+            job_id=run_id,
+            run_id=run_id,
+            test_config=test_config,
+        )
+
     logger.info("browser_test.run_triggered", test_id=test_id, run_id=run_id)
     return _run_to_response(run)
 
 
-@browser_test_router.get(
-    "/{test_id}/runs", response_model=BrowserTestRunListResponse
-)
-async def list_browser_test_runs(test_id: str) -> BrowserTestRunListResponse:
+@browser_test_router.get("/{test_id}/runs", response_model=BrowserTestRunListResponse)
+async def list_browser_test_runs(test_id: str, request: Request) -> BrowserTestRunListResponse:
     """List run history for a browser test."""
-    runs = [r for r in _runs.values() if r["test_id"] == test_id]
-    runs.sort(key=lambda r: r.get("created_at", datetime.min), reverse=True)
-    responses = [_run_to_response(r) for r in runs[:50]]
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_run_repo:
+        runs = await ctx.browser_test_run_repo.list_by_test(test_id)
+    else:
+        runs = [r for r in _runs.values() if r["test_id"] == test_id]
+        runs.sort(key=lambda r: r.get("created_at", datetime.min), reverse=True)
+        runs = runs[:50]
+
+    responses = [_run_to_response(r) for r in runs]
     return BrowserTestRunListResponse(runs=responses, count=len(responses))

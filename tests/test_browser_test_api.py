@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import json
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from neura.server.api_browser_tests import (
+    _build_test_config,
+    _complete_run,
     _credentials,
     _runs,
     _tests,
@@ -356,3 +359,451 @@ class TestWebhookTrigger:
         )
         assert resp.status_code == 200
         assert resp.json()["matched_tests"] == 0
+
+
+class TestArqDispatch:
+    """Tests verifying that trigger endpoints enqueue ArQ jobs when a queue is available."""
+
+    @pytest.fixture
+    def queue_client(self) -> TestClient:
+        """Client with a mocked QueueManager in app state."""
+        from dataclasses import dataclass
+
+        from fastapi import FastAPI
+
+        @dataclass
+        class FakeCtx:
+            queue_manager: AsyncMock
+            browser_test_repo: None = None
+            browser_test_run_repo: None = None
+            browser_test_credential_repo: None = None
+
+        app = FastAPI()
+        app.include_router(browser_test_router)
+        app.state.ctx = FakeCtx(queue_manager=AsyncMock())
+        app.state.ctx.queue_manager.enqueue_job = AsyncMock(return_value="job-1")
+        return TestClient(app)
+
+    def test_trigger_run_enqueues_job(self, queue_client: TestClient) -> None:
+        create = queue_client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        test_id = create.json()["id"]
+        resp = queue_client.post(f"/api/browser-tests/{test_id}/run")
+        assert resp.status_code == 201
+
+        qm = queue_client.app.state.ctx.queue_manager
+        qm.enqueue_job.assert_called_once()
+        call_kwargs = qm.enqueue_job.call_args
+        assert call_kwargs[0][0] == "execute_browser_test"
+        assert call_kwargs[1]["run_id"] == resp.json()["id"]
+        assert "test_config" in call_kwargs[1]
+
+    def test_trigger_run_includes_credentials_in_config(self, queue_client: TestClient) -> None:
+        from cryptography.fernet import Fernet
+
+        from neura.config import Settings
+
+        key = Fernet.generate_key().decode()
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY=key,
+        )
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            cred_resp = queue_client.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "Cred1",
+                    "domain": "a.com",
+                    "username": "u",
+                    "password": "p",
+                },
+            )
+        cred_id = cred_resp.json()["id"]
+
+        create = queue_client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "credential_id": cred_id,
+            },
+        )
+        test_id = create.json()["id"]
+        queue_client.post(f"/api/browser-tests/{test_id}/run")
+
+        qm = queue_client.app.state.ctx.queue_manager
+        test_config = qm.enqueue_job.call_args[1]["test_config"]
+        assert "credential" in test_config
+        assert "username_encrypted" in test_config["credential"]
+
+    def test_webhook_trigger_enqueues_jobs(self, queue_client: TestClient) -> None:
+        queue_client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://app.example.com/dash",
+                "instructions": "go",
+            },
+        )
+        resp = queue_client.post(
+            "/api/browser-tests/webhook/trigger",
+            json={"domain": "app.example.com", "source": "vercel"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["matched_tests"] == 1
+
+        qm = queue_client.app.state.ctx.queue_manager
+        qm.enqueue_job.assert_called_once()
+        assert qm.enqueue_job.call_args[0][0] == "execute_browser_test"
+
+
+class TestBuildTestConfig:
+    """Tests for _build_test_config helper."""
+
+    def test_no_credential(self) -> None:
+        test = {"id": "t1", "name": "T1", "target_url": "https://a.com"}
+        config = _build_test_config(test)
+        assert "credential" not in config
+
+    def test_with_credential(self) -> None:
+        _credentials["c1"] = {
+            "id": "c1",
+            "username_encrypted": "enc_u",
+            "password_encrypted": "enc_p",
+        }
+        test = {
+            "id": "t1",
+            "name": "T1",
+            "target_url": "https://a.com",
+            "credential_id": "c1",
+        }
+        config = _build_test_config(test)
+        assert config["credential"]["id"] == "c1"
+
+    def test_missing_credential(self) -> None:
+        test = {
+            "id": "t1",
+            "name": "T1",
+            "target_url": "https://a.com",
+            "credential_id": "nonexistent",
+        }
+        config = _build_test_config(test)
+        assert "credential" not in config
+
+
+class TestCompleteRun:
+    """Tests for _complete_run helper."""
+
+    def test_updates_run_record(self) -> None:
+        _runs["r1"] = {"id": "r1", "test_id": "t1", "status": "pending"}
+        result = {
+            "status": "passed",
+            "duration_ms": 1234,
+            "video_path": "/tmp/v.webm",
+            "screenshots": ["/tmp/s1.png"],
+            "report": {"result": "passed"},
+        }
+        _complete_run("r1", result)
+
+        assert _runs["r1"]["status"] == "passed"
+        assert _runs["r1"]["duration_ms"] == 1234
+        assert _runs["r1"]["video_path"] == "/tmp/v.webm"
+        assert json.loads(_runs["r1"]["screenshots_json"]) == ["/tmp/s1.png"]
+        assert json.loads(_runs["r1"]["report_json"])["result"] == "passed"
+        assert _runs["r1"]["completed_at"] is not None
+
+    def test_handles_errored_result(self) -> None:
+        _runs["r2"] = {"id": "r2", "test_id": "t1", "status": "pending"}
+        result = {"status": "errored", "error": "browser crashed"}
+        _complete_run("r2", result)
+
+        assert _runs["r2"]["status"] == "errored"
+        assert _runs["r2"]["error_message"] == "browser crashed"
+
+    def test_noop_for_missing_run(self) -> None:
+        # Should not raise
+        _complete_run("nonexistent", {"status": "passed"})
+
+
+class TestEndToEnd:
+    """End-to-end tests: create test → trigger run → execute → verify results."""
+
+    def test_full_flow_without_credentials(self, client: TestClient) -> None:
+        """Create test, trigger run, simulate execution, verify results via API."""
+        from neura.agents.providers.base import SessionHandle, SessionStatus
+
+        # 1. Create a test
+        create_resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "Dashboard Check",
+                "target_url": "https://app.example.com",
+                "instructions": "Navigate to dashboard\nCheck status widget",
+                "assertions": ['contains "Welcome"', 'url contains "/dashboard"'],
+                "tags": ["smoke"],
+            },
+        )
+        assert create_resp.status_code == 201
+        test_id = create_resp.json()["id"]
+
+        # 2. Trigger a run
+        run_resp = client.post(f"/api/browser-tests/{test_id}/run")
+        assert run_resp.status_code == 201
+        run_id = run_resp.json()["id"]
+        assert run_resp.json()["status"] == "pending"
+
+        # 3. Simulate executor (what the ArQ worker would do)
+        handle = SessionHandle(
+            session_id=run_id,
+            provider="browser-test",
+            status=SessionStatus.COMPLETED,
+            metadata={
+                "video_path": "/tmp/browser-artifacts/recording.webm",
+                "screenshots": ["/tmp/browser-artifacts/final.png"],
+                "report": {
+                    "result": "passed",
+                    "target_url": "https://app.example.com",
+                    "assertions": [
+                        {"assertion": 'contains "Welcome"', "passed": True},
+                        {"assertion": 'url contains "/dashboard"', "passed": True},
+                    ],
+                },
+            },
+        )
+        mock_provider = AsyncMock()
+        mock_provider.start_session = AsyncMock(return_value=handle)
+
+        from neura.browser.executor import execute_browser_test
+        from neura.config import Settings
+
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            AGENT_BROWSER_PATH="/usr/bin/agent-browser",
+        )
+
+        test_config = _build_test_config(_tests[test_id])
+
+        import asyncio
+
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch(
+                "neura.browser.executor.BrowserTestProvider",
+                return_value=mock_provider,
+            ),
+        ):
+            result = asyncio.run(execute_browser_test({}, run_id=run_id, test_config=test_config))
+
+        # 4. Apply results (what the worker callback does)
+        _complete_run(run_id, result)
+
+        # 5. Verify via API
+        get_resp = client.get(f"/api/browser-tests/runs/{run_id}")
+        assert get_resp.status_code == 200
+        data = get_resp.json()
+        assert data["status"] == "passed"
+        assert data["duration_ms"] is not None
+        assert data["video_path"] == "/tmp/browser-artifacts/recording.webm"
+        assert data["screenshots"] == ["/tmp/browser-artifacts/final.png"]
+        assert data["report"]["result"] == "passed"
+        assert len(data["report"]["assertions"]) == 2
+
+        # Verify in run history
+        history_resp = client.get(f"/api/browser-tests/{test_id}/runs")
+        assert history_resp.json()["count"] == 1
+        assert history_resp.json()["runs"][0]["status"] == "passed"
+
+    def test_full_flow_with_credentials(self, client: TestClient) -> None:
+        """Create credential, create test with credential, trigger, execute, verify."""
+        from cryptography.fernet import Fernet
+
+        from neura.agents.providers.base import SessionHandle, SessionStatus
+        from neura.browser.executor import execute_browser_test
+        from neura.config import Settings
+
+        key = Fernet.generate_key().decode()
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY=key,
+            AGENT_BROWSER_PATH="/usr/bin/agent-browser",
+        )
+
+        # 1. Create credential
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            cred_resp = client.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "App Login",
+                    "domain": "app.example.com",
+                    "username": "admin@example.com",
+                    "password": "s3cret!",
+                },
+            )
+        assert cred_resp.status_code == 201
+        cred_id = cred_resp.json()["id"]
+
+        # 2. Create test with credential
+        create_resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "Authenticated Flow",
+                "target_url": "https://app.example.com/admin",
+                "instructions": "Navigate to admin panel",
+                "assertions": ['contains "Admin Dashboard"'],
+                "credential_id": cred_id,
+            },
+        )
+        test_id = create_resp.json()["id"]
+
+        # 3. Trigger run
+        run_resp = client.post(f"/api/browser-tests/{test_id}/run")
+        run_id = run_resp.json()["id"]
+
+        # 4. Build config and verify credential is included
+        test_config = _build_test_config(_tests[test_id])
+        assert "credential" in test_config
+        assert "username_encrypted" in test_config["credential"]
+
+        # 5. Execute with mocked provider
+        handle = SessionHandle(
+            session_id=run_id,
+            provider="browser-test",
+            status=SessionStatus.COMPLETED,
+            metadata={
+                "video_path": "",
+                "screenshots": [],
+                "report": {"result": "passed"},
+            },
+        )
+        mock_provider = AsyncMock()
+        mock_provider.start_session = AsyncMock(return_value=handle)
+
+        import asyncio
+
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch("neura.browser.crypto.get_settings", return_value=settings),
+            patch(
+                "neura.browser.executor.BrowserTestProvider",
+                return_value=mock_provider,
+            ),
+        ):
+            result = asyncio.run(execute_browser_test({}, run_id=run_id, test_config=test_config))
+
+        assert result["status"] == "passed"
+
+        # Verify credentials were decrypted and passed to provider
+        call_args = mock_provider.start_session.call_args
+        task = call_args[0][0]
+        desc = json.loads(task.description)
+        assert desc["credentials"]["username"] == "admin@example.com"
+        assert desc["credentials"]["password"] == "s3cret!"
+
+        # 6. Complete and verify
+        _complete_run(run_id, result)
+        get_resp = client.get(f"/api/browser-tests/runs/{run_id}")
+        assert get_resp.json()["status"] == "passed"
+
+    def test_full_flow_with_execution_error(self, client: TestClient) -> None:
+        """Verify errored runs are properly stored and retrievable."""
+        from neura.browser.executor import execute_browser_test
+        from neura.config import Settings
+        from neura.errors import BrowserTestError
+
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            AGENT_BROWSER_PATH="/usr/bin/agent-browser",
+        )
+
+        # 1. Create test and trigger run
+        create_resp = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "Failing Test",
+                "target_url": "https://broken.example.com",
+                "instructions": "Try to load page",
+            },
+        )
+        test_id = create_resp.json()["id"]
+        run_resp = client.post(f"/api/browser-tests/{test_id}/run")
+        run_id = run_resp.json()["id"]
+
+        # 2. Execute — provider throws BrowserTestError
+        mock_provider = AsyncMock()
+        mock_provider.start_session = AsyncMock(side_effect=BrowserTestError("Page failed to load"))
+
+        import asyncio
+
+        test_config = _build_test_config(_tests[test_id])
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch(
+                "neura.browser.executor.BrowserTestProvider",
+                return_value=mock_provider,
+            ),
+        ):
+            result = asyncio.run(execute_browser_test({}, run_id=run_id, test_config=test_config))
+
+        assert result["status"] == "errored"
+
+        # 3. Complete and verify
+        _complete_run(run_id, result)
+        get_resp = client.get(f"/api/browser-tests/runs/{run_id}")
+        data = get_resp.json()
+        assert data["status"] == "errored"
+        assert "Page failed to load" in data["error_message"]
+        assert data["duration_ms"] is not None
+
+    def test_webhook_trigger_creates_dispatchable_runs(self, client: TestClient) -> None:
+        """Webhook creates runs that can be executed and completed."""
+        # 1. Create tests for a domain
+        client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://app.example.com/dashboard",
+                "instructions": "go",
+            },
+        )
+        client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T2",
+                "target_url": "https://app.example.com/settings",
+                "instructions": "go",
+            },
+        )
+
+        # 2. Trigger via webhook
+        resp = client.post(
+            "/api/browser-tests/webhook/trigger",
+            json={"domain": "app.example.com", "source": "vercel"},
+        )
+        assert resp.json()["matched_tests"] == 2
+        run_ids = resp.json()["triggered_runs"]
+        assert len(run_ids) == 2
+
+        # 3. Complete each run with results
+        for run_id in run_ids:
+            _complete_run(
+                run_id,
+                {
+                    "status": "passed",
+                    "duration_ms": 500,
+                    "report": {"result": "passed"},
+                },
+            )
+
+        # 4. Verify all runs are completed
+        for run_id in run_ids:
+            get_resp = client.get(f"/api/browser-tests/runs/{run_id}")
+            assert get_resp.json()["status"] == "passed"
+            assert get_resp.json()["trigger"] == "webhook"
+            assert get_resp.json()["trigger_source"] == "vercel"

@@ -44,6 +44,4 @@ class BrowserTestRepository(BaseRepository):
                 f"SELECT * FROM {self.TABLE} WHERE tags_json LIKE %s ORDER BY created_at DESC",
                 (f"%{tag}%",),
             )
-        return await self._execute(
-            f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC"
-        )
+        return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC")

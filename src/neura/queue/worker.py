@@ -73,6 +73,40 @@ class _LazyRedisSettings:
         return RedisSettings.from_dsn(get_settings().REDIS_URL)
 
 
+async def _on_startup(ctx: dict[str, Any]) -> None:
+    """Wire DB repos into worker context when MySQL is configured."""
+    settings = get_settings()
+    if settings.MYSQL_PASSWORD:
+        try:
+            from neura.db.connection import DatabasePool
+            from neura.db.repositories.browser_test_credentials import (
+                BrowserTestCredentialRepository,
+            )
+            from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
+
+            db_pool = DatabasePool(
+                host=settings.MYSQL_HOST,
+                port=settings.MYSQL_PORT,
+                user=settings.MYSQL_USER,
+                password=settings.MYSQL_PASSWORD,
+                db=settings.MYSQL_DATABASE,
+            )
+            await db_pool.connect()
+            ctx["db_pool"] = db_pool
+            ctx["browser_test_run_repo"] = BrowserTestRunRepository(db_pool)
+            ctx["browser_test_credential_repo"] = BrowserTestCredentialRepository(db_pool)
+            logger.info("Worker DB repos initialised")
+        except Exception:
+            logger.warning("Worker DB repos unavailable", exc_info=True)
+
+
+async def _on_shutdown(ctx: dict[str, Any]) -> None:
+    """Close DB pool on worker shutdown."""
+    db_pool = ctx.get("db_pool")
+    if db_pool:
+        await db_pool.disconnect()
+
+
 class WorkerSettings:
     """arq worker configuration.
 
@@ -84,3 +118,5 @@ class WorkerSettings:
     max_jobs = 10
     job_timeout = 300  # 5 minutes
     max_tries = MAX_RETRIES
+    on_startup = _on_startup
+    on_shutdown = _on_shutdown

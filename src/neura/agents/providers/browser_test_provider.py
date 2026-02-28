@@ -57,6 +57,7 @@ class BrowserTestProvider(CodingAgentProvider):
     ) -> str:
         """Execute an agent-browser CLI command and return stdout."""
         cmd = [self._browser_path, "--session", session_name, *args]
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -65,9 +66,10 @@ class BrowserTestProvider(CodingAgentProvider):
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except TimeoutError as exc:
-            raise BrowserTestError(
-                f"Command timed out after {timeout}s: {' '.join(cmd)}"
-            ) from exc
+            if proc is not None:
+                proc.kill()
+                await proc.wait()
+            raise BrowserTestError(f"Command timed out after {timeout}s: {' '.join(cmd)}") from exc
         except FileNotFoundError as exc:
             raise BrowserTestError(
                 f"agent-browser binary not found at {self._browser_path}"
@@ -166,9 +168,7 @@ class BrowserTestProvider(CodingAgentProvider):
                 )
 
             # 5. Evaluate assertions
-            assertion_results = await self._evaluate_assertions(
-                session_name, assertions, timeout
-            )
+            assertion_results = await self._evaluate_assertions(session_name, assertions, timeout)
             report["assertions"] = assertion_results
 
             # 6. Final screenshot
@@ -220,12 +220,18 @@ class BrowserTestProvider(CodingAgentProvider):
         password = credentials.get("password", "")
         if username:
             await self._run_cmd(
-                session_name, "fill", "[name=username],[name=email],[type=email]", username,
+                session_name,
+                "fill",
+                "[name=username],[name=email],[type=email]",
+                username,
                 timeout=timeout,
             )
         if password:
             await self._run_cmd(
-                session_name, "fill", "[name=password],[type=password]", password,
+                session_name,
+                "fill",
+                "[name=password],[type=password]",
+                password,
                 timeout=timeout,
             )
         await self._run_cmd(
@@ -261,18 +267,19 @@ class BrowserTestProvider(CodingAgentProvider):
     @staticmethod
     def _check_assertion(assertion: str, page_text: str, page_url: str) -> bool:
         """Evaluate a single assertion string against page content."""
-        assertion_lower = assertion.lower().strip()
+        assertion = assertion.strip()
+        assertion_lower = assertion.lower()
 
         if assertion_lower.startswith("not contains "):
-            expected = assertion[len("not contains "):].strip().strip('"').strip("'")
+            expected = assertion[len("not contains ") :].strip().strip('"').strip("'")
             return expected not in page_text
 
         if assertion_lower.startswith("contains "):
-            expected = assertion[len("contains "):].strip().strip('"').strip("'")
+            expected = assertion[len("contains ") :].strip().strip('"').strip("'")
             return expected in page_text
 
         if assertion_lower.startswith("url contains "):
-            expected = assertion[len("url contains "):].strip().strip('"').strip("'")
+            expected = assertion[len("url contains ") :].strip().strip('"').strip("'")
             return expected in page_url
 
         # Default: treat as substring check

@@ -27,9 +27,7 @@ def upgrade() -> None:
         sa.Column("extra_fields_encrypted", sa.Text, nullable=True),
         sa.Column("created_by", sa.String(100), nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
     )
 
     # browser_tests
@@ -48,9 +46,7 @@ def upgrade() -> None:
         sa.Column("tags_json", sa.Text, nullable=True),
         sa.Column("created_by", sa.String(100), nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
-        sa.Column(
-            "updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()
-        ),
+        sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),
     )
 
     # browser_test_runs

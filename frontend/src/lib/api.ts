@@ -215,10 +215,13 @@ export async function getBrowserTest(testId: string): Promise<BrowserTest> {
 }
 
 export async function deleteBrowserTest(testId: string): Promise<void> {
-  await fetch(`${API_BASE}${proxyPath(`/api/browser-tests/${testId}`)}`, {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/browser-tests/${testId}`)}`, {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
   });
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
 }
 
 export async function triggerBrowserTestRun(
@@ -271,10 +274,13 @@ export async function createCredential(data: {
 }
 
 export async function deleteCredential(credId: string): Promise<void> {
-  await fetch(
+  const res = await fetch(
     `${API_BASE}${proxyPath(`/api/browser-tests/credentials/${credId}`)}`,
     { method: "DELETE", headers: { "Content-Type": "application/json" } }
   );
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
 }
 
 // ---------- SSE ----------

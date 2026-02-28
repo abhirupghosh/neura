@@ -18,12 +18,14 @@ def _make_task(
     description: str | None = None,
 ) -> CodingTask:
     if description is None:
-        description = json.dumps({
-            "target_url": "https://example.com",
-            "instructions": "Click login button",
-            "assertions": ['contains "Welcome"'],
-            "timeout_seconds": 30,
-        })
+        description = json.dumps(
+            {
+                "target_url": "https://example.com",
+                "instructions": "Click login button",
+                "assertions": ['contains "Welcome"'],
+                "timeout_seconds": 30,
+            }
+        )
     return CodingTask(task_id=task_id, title=title, description=description)
 
 
@@ -94,9 +96,7 @@ class TestBrowserTestProviderStartSession:
         assert report["target_url"] == "https://example.com"
         assert report["result"] == "passed"
 
-    async def test_start_session_captures_screenshots(
-        self, provider: BrowserTestProvider
-    ) -> None:
+    async def test_start_session_captures_screenshots(self, provider: BrowserTestProvider) -> None:
         with patch.object(provider, "_run_cmd", _mock_run_cmd()):
             handle = await provider.start_session(_make_task(), "/tmp/work")
 
@@ -115,18 +115,18 @@ class TestBrowserTestProviderStartSession:
         assert report["result"] == "failed"
         assert report["assertions"][0]["passed"] is False
 
-    async def test_start_session_with_credentials(
-        self, provider: BrowserTestProvider
-    ) -> None:
+    async def test_start_session_with_credentials(self, provider: BrowserTestProvider) -> None:
         task = CodingTask(
             task_id="bt-2",
             title="Auth Test",
-            description=json.dumps({
-                "target_url": "https://example.com/login",
-                "instructions": "Check dashboard",
-                "assertions": [],
-                "credentials": {"username": "user@test.com", "password": "secret"},
-            }),
+            description=json.dumps(
+                {
+                    "target_url": "https://example.com/login",
+                    "instructions": "Check dashboard",
+                    "assertions": [],
+                    "credentials": {"username": "user@test.com", "password": "secret"},
+                }
+            ),
         )
         mock = _mock_run_cmd()
         with patch.object(provider, "_run_cmd", mock):
@@ -167,9 +167,7 @@ class TestBrowserTestProviderRunCmdErrors:
         ):
             await provider._run_cmd("test-session", "open", "https://example.com")
 
-    async def test_run_cmd_binary_not_found_raises(
-        self, provider: BrowserTestProvider
-    ) -> None:
+    async def test_run_cmd_binary_not_found_raises(self, provider: BrowserTestProvider) -> None:
         with (
             patch(
                 "neura.agents.providers.browser_test_provider.asyncio.create_subprocess_exec",
@@ -226,15 +224,11 @@ class TestBrowserTestProviderAssertions:
         )
 
     def test_default_substring_check(self) -> None:
-        assert BrowserTestProvider._check_assertion(
-            "Hello", "Hello World", "https://example.com"
-        )
+        assert BrowserTestProvider._check_assertion("Hello", "Hello World", "https://example.com")
 
 
 class TestBrowserTestProviderSendFollowup:
-    async def test_send_followup_executes_command(
-        self, provider: BrowserTestProvider
-    ) -> None:
+    async def test_send_followup_executes_command(self, provider: BrowserTestProvider) -> None:
         mock = _mock_run_cmd()
         with patch.object(provider, "_run_cmd", mock):
             handle = await provider.start_session(_make_task(), "/tmp/work")

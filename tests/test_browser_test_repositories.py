@@ -108,17 +108,13 @@ class TestBrowserTestRunRepository:
         await repo.update_status("run-1", "passed", duration_ms=1234)
         assert "duration_ms" in db.last_query
 
-    async def test_list_by_test(
-        self, repo: BrowserTestRunRepository, db: FakeDatabasePool
-    ) -> None:
+    async def test_list_by_test(self, repo: BrowserTestRunRepository, db: FakeDatabasePool) -> None:
         db.set_rows([{"id": "r1"}, {"id": "r2"}])
         result = await repo.list_by_test("test-1")
         assert len(result) == 2
         assert "test_id = %s" in db.last_query
 
-    async def test_list_recent(
-        self, repo: BrowserTestRunRepository, db: FakeDatabasePool
-    ) -> None:
+    async def test_list_recent(self, repo: BrowserTestRunRepository, db: FakeDatabasePool) -> None:
         db.set_rows([{"id": "r1"}])
         result = await repo.list_recent(limit=10)
         assert len(result) == 1
@@ -143,9 +139,7 @@ class TestBrowserTestCredentialRepository:
         assert result["id"] == "cred-1"
         assert "INSERT INTO browser_test_credentials" in db.last_query
 
-    async def test_get(
-        self, repo: BrowserTestCredentialRepository, db: FakeDatabasePool
-    ) -> None:
+    async def test_get(self, repo: BrowserTestCredentialRepository, db: FakeDatabasePool) -> None:
         db.set_rows([{"id": "cred-1", "name": "Test Cred"}])
         result = await repo.get("cred-1")
         assert result is not None

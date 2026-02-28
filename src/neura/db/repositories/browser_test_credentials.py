@@ -39,9 +39,7 @@ class BrowserTestCredentialRepository(BaseRepository):
         await self._execute(f"DELETE FROM {self.TABLE} WHERE id = %s", (cred_id,))
 
     async def list_all(self) -> list[dict]:
-        return await self._execute(
-            f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC"
-        )
+        return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC")
 
     async def list_by_domain(self, domain: str) -> list[dict]:
         return await self._execute(
