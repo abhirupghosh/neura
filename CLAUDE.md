@@ -114,15 +114,35 @@ All agents in this repo (including subagents spawned via the Task tool) operate 
 
 ### Agents
 
-| Agent | Location | Purpose |
-|-------|----------|---------|
-| `pre-pr-reviewer` | `.claude/agents/pre-pr-reviewer.md` | Reviews branch diff before PR for correctness, security, testing, code quality, architecture. Outputs score X/5. |
+| Agent | Location | MCP Access | Purpose |
+|-------|----------|------------|---------|
+| `feature-implementer` | `.claude/agents/feature-implementer.md` | All (inherits) | Full-access agent for end-to-end feature implementation: code, tests, commits, Linear updates, PR creation |
+| `linear-manager` | `.claude/agents/linear-manager.md` | Linear only | Scoped agent for ticket operations: status transitions, comments, implementation plans |
+| `greptile-monitor` | `.claude/agents/greptile-monitor.md` | Greptile only | Monitors PR reviews, addresses comments, pushes fixes, re-checks until score >= 4/5 |
+| `pre-pr-reviewer` | `.claude/agents/pre-pr-reviewer.md` | All (inherits) | Reviews branch diff before PR for correctness, security, testing, code quality, architecture. Outputs score X/5 |
+
+All subagents use `permissionMode: bypassPermissions` since all instances run in sandboxed environments.
+
+### Subagent Delegation Table
+
+When orchestrating work, delegate to the correct agent:
+
+| Task | Delegate To | Why |
+|------|-------------|-----|
+| Implement a feature / fix a bug | `feature-implementer` | Needs all tools + MCP for full lifecycle |
+| Update Linear ticket status/comments | `linear-manager` | Scoped to Linear MCP + git context |
+| Monitor Greptile PR review | `greptile-monitor` | Scoped to Greptile MCP + file editing for fixes |
+| Internal code review before PR | `pre-pr-reviewer` | Read-only analysis with full context |
+| Log a bug fix | Parent agent via `/log-bug` | Needs current session context (recent diff, reviewer comments) |
+
+**MCP access rule**: If a subagent specifies a `tools:` list without MCP entries, it CANNOT access MCP servers. The parent silently falls back to running those calls itself. To grant MCP access, either omit `tools:` entirely (inherits all), use wildcards (`mcp__linear__*`), or list tools explicitly.
 
 ### Skills
 
 | Skill | Location | Purpose |
 |-------|----------|---------|
 | `neura-dev-workflow` | `.claude/skills/workflow/SKILL.md` | Encodes golden rules: no direct main commits, one commit per phase, tests before PR, Linear always current, Greptile >= 4/5 |
+| `config-summary` | `.claude/skills/workflow/CONFIG-SUMMARY.md` | Full system reference: file map, MCP subagent patterns, how-to-modify recipes for self-maintenance |
 
 ### MCP Servers (`.mcp.json`)
 
