@@ -98,17 +98,21 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
 // ---- Sub-components for json event types ----
 
 function AssistantEvent({ data }: { data: Record<string, unknown> }) {
-  const content = ((data.message as Record<string, unknown>)?.content ?? data.content) as Array<Record<string, unknown>> | undefined;
+  // Claude stream-json nests content under data.message.content;
+  // fall back to data.content for backwards compatibility.
+  const msg = data.message as Record<string, unknown> | undefined;
+  const content = (msg?.content ?? data.content) as Array<Record<string, unknown>> | undefined;
   if (!content || !Array.isArray(content)) {
-    // Simple text message
-    if (typeof data.message === "string" && data.message) {
+    // Simple text message (string in data.message or data.message.content)
+    const textMsg = typeof data.message === "string" ? data.message : undefined;
+    if (textMsg) {
       return (
         <div className="px-3 py-2">
           <Streamdown
             className="prose prose-sm max-w-none dark:prose-invert [&_pre]:bg-muted [&_pre]:rounded [&_pre]:p-3 [&_code]:text-xs"
             plugins={{ code }}
           >
-            {data.message}
+            {textMsg}
           </Streamdown>
         </div>
       );
@@ -205,7 +209,10 @@ function ThinkingBlock({ text }: { text: string }) {
 }
 
 function UserEvent({ data }: { data: Record<string, unknown> }) {
-  const content = ((data.message as Record<string, unknown>)?.content ?? data.content) as Array<Record<string, unknown>> | undefined;
+  // Claude stream-json nests content under data.message.content;
+  // fall back to data.content for backwards compatibility.
+  const msg = data.message as Record<string, unknown> | undefined;
+  const content = (msg?.content ?? data.content) as Array<Record<string, unknown>> | undefined;
   if (!content || !Array.isArray(content)) return null;
 
   return (
