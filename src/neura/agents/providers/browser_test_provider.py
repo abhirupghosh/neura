@@ -24,45 +24,6 @@ from neura.errors import BrowserTestError
 
 logger = structlog.get_logger(__name__)
 
-# ---------------------------------------------------------------------------
-# Command alias map for user-written test instructions.
-#
-# Users write instructions in natural language (e.g. "Navigate to https://..."),
-# but agent-browser uses terse CLI command names (e.g. "open").  This map
-# translates common synonyms so instructions don't need to match the exact CLI
-# vocabulary.  Keys MUST be lowercase — incoming commands are lowercased before
-# lookup (see _normalize_command).
-# ---------------------------------------------------------------------------
-_COMMAND_ALIASES: dict[str, str] = {
-    "navigate": "open",
-    "goto": "open",
-    "go": "open",
-    "visit": "open",
-    "browse": "open",
-    "enter": "fill",
-    "input": "fill",
-    "tap": "click",
-    "submit": "press",
-    "pause": "wait",
-    "sleep": "wait",
-    "capture": "screenshot",
-    "snap": "screenshot",
-    "refresh": "reload",
-    "evaluate": "eval",
-    "run": "eval",
-}
-
-
-def _normalize_command(raw: str) -> str:
-    """Normalize a user-supplied command name to an agent-browser CLI command.
-
-    Two-step normalization:
-    1. Lowercase — agent-browser commands are all lowercase, so "Navigate" → "navigate".
-    2. Alias lookup — common synonyms mapped to canonical names, e.g. "navigate" → "open".
-    """
-    lowered = raw.lower()
-    return _COMMAND_ALIASES.get(lowered, lowered)
-
 
 class BrowserTestProvider(CodingAgentProvider):
     """Coding agent provider that executes browser tests via ``agent-browser`` CLI.
@@ -206,7 +167,7 @@ class BrowserTestProvider(CodingAgentProvider):
                 if not instruction:
                     continue
                 parts = instruction.split(None, 1)
-                cmd_name = _normalize_command(parts[0])
+                cmd_name = parts[0]
                 cmd_args = tuple(parts[1:]) if len(parts) > 1 else ()
                 await self._run_cmd(
                     session_name, cmd_name, *cmd_args, timeout=_remaining()

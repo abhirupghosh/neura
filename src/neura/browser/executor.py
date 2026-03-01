@@ -7,7 +7,6 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
 import structlog
 
 from neura.agents.providers.base import CodingTask
@@ -16,97 +15,6 @@ from neura.config import get_settings
 from neura.errors import BrowserTestError, CredentialDecryptionError
 
 logger = structlog.get_logger(__name__)
-
-
-def _build_translation_prompt(
-    target_url: str,
-    credentials: dict[str, str] | None = None,
-) -> str:
-    """Build the system prompt that teaches the LLM about agent-browser CLI commands."""
-    cred_note = ""
-    if credentials:
-        cred_note = (
-            "\nCredentials are handled automatically — do NOT include "
-            "fill commands for username/password login fields."
-        )
-
-    return f"""\
-You are a browser test automation translator. Convert natural-language
-instructions into agent-browser CLI commands (one per line).
-
-The browser is already open at: {target_url}{cred_note}
-
-Available commands:
-  open <url>              — navigate to URL
-  click <selector>        — click an element (CSS selector or text match)
-  fill <selector> <value> — type into an input field
-  press Enter             — press a keyboard key
-  wait <ms>               — wait for milliseconds
-  snapshot                — capture page accessibility tree
-  screenshot <path>       — save screenshot
-  scroll down/up          — scroll the page
-  back / forward          — browser navigation
-  reload                  — refresh page
-  hover <selector>        — hover over element
-  select <selector> <val> — select dropdown option
-
-Selector tips:
-  - Use text content: click "Sign In", click "Submit"
-  - Use CSS: fill input[name=email] user@test.com
-  - Use placeholder: fill [placeholder="Search"] query
-
-Rules:
-  - Output ONLY valid CLI commands, one per line
-  - No explanations, no comments, no markdown fencing
-  - Use wait 2000 between navigation actions
-  - For clicking links/buttons, use their visible text
-"""
-
-
-async def _translate_instructions(
-    instructions: str,
-    target_url: str,
-    credentials: dict[str, str] | None = None,
-) -> str:
-    """Translate natural-language browser test instructions into agent-browser CLI commands."""
-    settings = get_settings()
-    api_key = settings.OPENROUTER_API_KEY
-    model = settings.DEFAULT_AGENT_MODEL
-
-    if not api_key:
-        logger.warning("browser_test.no_api_key_for_translation")
-        return instructions
-
-    system_prompt = _build_translation_prompt(target_url, credentials)
-
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": instructions},
-                ],
-                "temperature": 0.0,
-            },
-            headers={"Authorization": f"Bearer {api_key}"},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-
-    translated = data["choices"][0]["message"]["content"].strip()
-    # Strip markdown fencing if the LLM wraps in ```
-    if translated.startswith("```"):
-        lines = translated.split("\n")
-        translated = "\n".join(line for line in lines if not line.startswith("```"))
-
-    logger.info(
-        "browser_test.instructions_translated",
-        original=instructions[:200],
-        translated=translated[:200],
-    )
-    return translated
 
 
 async def _resolve_credentials(
@@ -200,23 +108,11 @@ async def execute_browser_test(
         await _persist_result(ctx, run_id, result)
         return result
 
-    # Translate NL instructions → CLI commands
-    raw_instructions = test_config.get("instructions", "")
-    try:
-        translated_instructions = await _translate_instructions(
-            raw_instructions,
-            target_url=test_config.get("target_url", "about:blank"),
-            credentials=credentials,
-        )
-    except Exception:
-        logger.warning("browser_test.translation_failed", run_id=run_id)
-        translated_instructions = raw_instructions
-
     # Build the task config as JSON for the provider
     task_desc = json.dumps(
         {
             "target_url": test_config.get("target_url", "about:blank"),
-            "instructions": translated_instructions,
+            "instructions": test_config.get("instructions", ""),
             "assertions": json.loads(test_config.get("assertions_json", "[]") or "[]"),
             "credentials": credentials,
             "timeout_seconds": test_config.get("timeout_seconds", 120),

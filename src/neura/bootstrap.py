@@ -61,9 +61,6 @@ class AppContext:
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
 
-    # CLI Agent Orchestrator (NEURA-348+)
-    orchestrator: Any | None = None
-
     # Queue
     queue_manager: Any | None = None
 
@@ -159,36 +156,12 @@ def create_app_context(settings: Settings) -> AppContext:
     # 7. Event router
     event_router = EventRouter(registry=flow_registry)
 
-    # 8. CLI Agent Orchestrator (NEURA-348+)
-    orchestrator = None
-    if settings.BARE_CLONE_PATH.exists():
-        from neura.agents.cli.orchestrator import AgentOrchestrator
-        from neura.agents.cli.process_manager import ProcessManager
-        from neura.git.worktree import WorktreeManager
-
-        wt_manager = WorktreeManager(
-            bare_path=settings.BARE_CLONE_PATH,
-            worktrees_path=settings.WORKTREES_PATH,
-        )
-        pm = ProcessManager()
-        orchestrator = AgentOrchestrator(
-            worktree_manager=wt_manager,
-            process_manager=pm,
-        )
-        logger.info("bootstrap.orchestrator_ready")
-    else:
-        logger.warning(
-            "bootstrap.orchestrator_skipped",
-            reason="BARE_CLONE_PATH does not exist",
-            path=str(settings.BARE_CLONE_PATH),
-        )
-
-    # 9. Queue manager
+    # 8. Queue manager
     from neura.queue.manager import QueueManager
 
     queue_manager = QueueManager()
 
-    # 10. Validate browser test encryption key at startup
+    # 9. Validate browser test encryption key at startup
     if settings.BROWSER_TEST_ENCRYPTION_KEY:
         from neura.browser.crypto import validate_encryption_key
 
@@ -200,7 +173,7 @@ def create_app_context(settings: Settings) -> AppContext:
             )
         logger.info("bootstrap.browser_test_encryption_key_valid")
 
-    # 11. Browser test DB repositories (when MySQL is configured)
+    # 10. Browser test DB repositories (when MySQL is configured)
     browser_test_repo = None
     browser_test_run_repo = None
     browser_test_credential_repo = None
@@ -238,7 +211,6 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client=slack_client,
         pr_tracker=pr_tracker,
         github_client=github_client,
-        orchestrator=orchestrator,
         queue_manager=queue_manager,
         db_pool=db_pool,
         browser_test_repo=browser_test_repo,

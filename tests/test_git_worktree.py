@@ -46,25 +46,19 @@ def wt_base(tmp_path: Path) -> Path:
 class TestWorktreeManager:
     async def test_create_worktree_new_branch(self, bare_clone, wt_base):
         mgr = WorktreeManager(bare_clone, wt_base)
-        result = await mgr.create_worktree("feature-a")
-        wt_path = result["worktree_path"]
+        wt_path = await mgr.create_worktree("feature-a")
         assert wt_path.exists()
         assert (wt_path / "README.md").exists()
-        assert result["branch"] == "feature-a"
-        assert result["base_commit"]
-        assert result["base_branch"]
 
     async def test_create_worktree_existing_branch(self, bare_clone, wt_base):
         mgr = WorktreeManager(bare_clone, wt_base)
-        result = await mgr.create_worktree("main")
-        wt_path = result["worktree_path"]
+        wt_path = await mgr.create_worktree("main")
         assert wt_path.exists()
         assert (wt_path / "README.md").exists()
 
     async def test_remove_worktree(self, bare_clone, wt_base):
         mgr = WorktreeManager(bare_clone, wt_base)
-        result = await mgr.create_worktree("to-remove")
-        wt_path = result["worktree_path"]
+        wt_path = await mgr.create_worktree("to-remove")
         assert wt_path.exists()
         await mgr.remove_worktree(wt_path)
         assert not wt_path.exists()
@@ -79,8 +73,7 @@ class TestWorktreeManager:
 
     async def test_list_worktrees_returns_info(self, bare_clone, wt_base):
         mgr = WorktreeManager(bare_clone, wt_base)
-        result = await mgr.create_worktree("info-test")
-        wt_path = result["worktree_path"]
+        wt_path = await mgr.create_worktree("info-test")
         wts = await mgr.list_worktrees()
         match = [wt for wt in wts if wt.path == wt_path]
         assert len(match) == 1
@@ -89,8 +82,7 @@ class TestWorktreeManager:
 
     async def test_cleanup_stale(self, bare_clone, wt_base):
         mgr = WorktreeManager(bare_clone, wt_base)
-        result = await mgr.create_worktree("stale-test")
-        wt_path = result["worktree_path"]
+        wt_path = await mgr.create_worktree("stale-test")
         shutil.rmtree(wt_path)
         pruned = await mgr.cleanup_stale()
         assert pruned >= 1

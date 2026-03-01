@@ -31,8 +31,6 @@ module.exports = {
       autorestart: true,
       max_restarts: 10,
       restart_delay: 5000,
-      kill_timeout: 10000,
-      listen_timeout: 8000,
       watch: false,
       merge_logs: true,
       out_file: "./logs/neura-api-out.log",
@@ -41,12 +39,6 @@ module.exports = {
         NODE_ENV: "production",
         LOG_LEVEL: "INFO",
         CLAUDECODE: "",
-        // Ensure CLI binaries are in PATH
-        PATH: process.env.PATH + ":/home/ubuntu/.local/bin:/usr/local/bin",
-        // Forward API keys for spawned CLI processes
-        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-        OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-        CODEX_API_KEY: process.env.CODEX_API_KEY,
       },
     },
     {
@@ -58,8 +50,6 @@ module.exports = {
       autorestart: true,
       max_restarts: 10,
       restart_delay: 5000,
-      kill_timeout: 10000,
-      listen_timeout: 8000,
       watch: false,
       merge_logs: true,
       out_file: "./logs/neura-worker-out.log",
@@ -68,13 +58,8 @@ module.exports = {
         NODE_ENV: "production",
         LOG_LEVEL: "INFO",
         CLAUDECODE: "",
-        // Ensure CLI binaries are in PATH
-        PATH: process.env.HOME + "/bin:" + process.env.PATH + ":/home/ubuntu/.local/bin:/usr/local/bin",
+        PATH: process.env.HOME + "/bin:" + process.env.PATH,
         AGENT_BROWSER_PATH: process.env.HOME + "/bin/agent-browser",
-        // Forward API keys for spawned CLI processes
-        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-        OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-        CODEX_API_KEY: process.env.CODEX_API_KEY,
       },
     },
   ],
