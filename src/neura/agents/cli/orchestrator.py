@@ -133,14 +133,47 @@ class AgentOrchestrator:
         self.sessions[session_id] = meta
 
         # 4. Create wrapped callbacks that update metadata.
+        _output_cb, _status_cb = self._make_callbacks(
+            meta, output_callback, status_callback,
+        )
+
+        # 5. Spawn process.
+        self._pm.spawn(
+            session_id=session_id,
+            args=args,
+            cwd=worktree_path,
+            env=env,
+            tool=tool,
+            output_callback=_output_cb,
+            status_callback=_status_cb,
+        )
+
+        logger.info(
+            "orchestrator.session_created",
+            session_id=session_id,
+            tool=tool,
+            branch=wt_info["branch"],
+        )
+
+        return session_id
+
+    def _make_callbacks(
+        self,
+        meta: SessionMetadata,
+        output_callback: Callable[[OutputEvent], None] | None = None,
+        status_callback: Callable[[str, SessionStatus], None] | None = None,
+    ) -> tuple[
+        Callable[[OutputEvent], None],
+        Callable[[str, SessionStatus], None],
+    ]:
+        """Build wrapped output/status callbacks that update *meta* in-place."""
+
         def _output_cb(event: OutputEvent) -> None:
             if event.type == "json" and isinstance(event.data, dict):
                 msg_type = event.data.get("type", "")
                 # Claude init message carries session_id.
                 if msg_type == "system" and event.data.get("subtype") == "init":
-                    meta.agent_session_id = event.data.get(
-                        "session_id",
-                    )
+                    meta.agent_session_id = event.data.get("session_id")
                 # Codex task_started carries session_id.
                 elif msg_type == "task_started":
                     inner = event.data.get("msg", event.data)
@@ -166,27 +199,15 @@ class AgentOrchestrator:
             if status_callback:
                 status_callback(sid, status)
 
-        # 5. Spawn process.
-        self._pm.spawn(
-            session_id=session_id,
-            args=args,
-            cwd=worktree_path,
-            env=env,
-            tool=tool,
-            output_callback=_output_cb,
-            status_callback=_status_cb,
-        )
+        return _output_cb, _status_cb
 
-        logger.info(
-            "orchestrator.session_created",
-            session_id=session_id,
-            tool=tool,
-            branch=wt_info["branch"],
-        )
-
-        return session_id
-
-    async def resume_session(self, session_id: str, prompt: str) -> str:
+    async def resume_session(
+        self,
+        session_id: str,
+        prompt: str,
+        output_callback: Callable[[OutputEvent], None] | None = None,
+        status_callback: Callable[[str, SessionStatus], None] | None = None,
+    ) -> str:
         """Resume a stopped/completed session with a new prompt.
 
         Claude: requires agent_session_id, passes via --resume UUID
@@ -222,6 +243,11 @@ class AgentOrchestrator:
         else:
             raise ValueError(f"Unknown tool: {meta.tool}")
 
+        # Build wrapped callbacks that update metadata, same as create_session.
+        _output_cb, _status_cb = self._make_callbacks(
+            meta, output_callback, status_callback,
+        )
+
         # Re-spawn process in existing worktree
         self._pm.spawn(
             session_id=session_id,
@@ -229,6 +255,8 @@ class AgentOrchestrator:
             cwd=meta.worktree_path,
             env=env,
             tool=meta.tool,
+            output_callback=_output_cb,
+            status_callback=_status_cb,
         )
 
         meta.status = SessionStatus.INITIALIZING
