@@ -48,16 +48,18 @@ class WorktreeManager:
 
         Rules:
         - Lowercase, spaces replaced with hyphens.
-        - Strip characters outside ``[a-z0-9/-]``.
+        - Strip characters outside ``[a-z0-9/._-]``.
         - Collapse consecutive hyphens into one.
         - Max 100 characters.
         - Strip leading/trailing hyphens and slashes.
+        - Returns ``"branch"`` as fallback if result is empty.
         """
         name = raw.lower().replace(" ", "-")
-        name = re.sub(r"[^a-z0-9/-]", "", name)
+        name = re.sub(r"[^a-z0-9/._-]", "", name)
         name = re.sub(r"-{2,}", "-", name)
         name = name[:100]
-        return name.strip("-/")
+        name = name.strip("-/")
+        return name or "branch"
 
     # ------------------------------------------------------------------
     # Original (single-repo) API
@@ -253,7 +255,11 @@ class WorktreeManager:
 
     @staticmethod
     async def _ensure_repo_has_commits(bare_path: Path) -> None:
-        """Create an initial empty commit if the repo has no commits yet."""
+        """Create an initial empty commit if the repo has no commits yet.
+
+        Uses git plumbing commands so it works in bare repositories
+        (where ``git commit`` is unavailable).
+        """
         try:
             await WorktreeManager._run_git("-C", str(bare_path), "rev-parse", "HEAD")
         except RuntimeError:
@@ -261,13 +267,28 @@ class WorktreeManager:
                 "Empty repository detected — creating initial commit in %s",
                 bare_path,
             )
+            # Create an empty tree, then a commit pointing to it.
+            tree_hash = (
+                await WorktreeManager._run_git(
+                    "-C", str(bare_path), "mktree", input_data=""
+                )
+            ).strip()
+            commit_hash = (
+                await WorktreeManager._run_git(
+                    "-C",
+                    str(bare_path),
+                    "commit-tree",
+                    tree_hash,
+                    "-m",
+                    "Initial commit",
+                )
+            ).strip()
             await WorktreeManager._run_git(
                 "-C",
                 str(bare_path),
-                "commit",
-                "--allow-empty",
-                "-m",
-                "Initial commit",
+                "update-ref",
+                "HEAD",
+                commit_hash,
             )
 
     async def _branch_exists(self, branch_name: str) -> bool:
@@ -311,14 +332,16 @@ class WorktreeManager:
         return worktrees
 
     @staticmethod
-    async def _run_git(*args: str) -> str:
+    async def _run_git(*args: str, input_data: str | None = None) -> str:
         proc = await asyncio.create_subprocess_exec(
             "git",
             *args,
+            stdin=asyncio.subprocess.PIPE if input_data is not None else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await proc.communicate()
+        stdin_bytes = input_data.encode() if input_data is not None else None
+        stdout, stderr = await proc.communicate(input=stdin_bytes)
         if proc.returncode != 0:
             raise RuntimeError(
                 f"git {' '.join(args)} failed (rc={proc.returncode}): {stderr.decode()}"
