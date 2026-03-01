@@ -7,6 +7,7 @@ import structlog
 from fastapi import FastAPI
 
 from neura.server.api import api_router
+from neura.server.api_browser_tests import browser_test_router
 from neura.server.app import router as webhook_router
 from neura.server.middleware import HMACMiddleware, IPAllowlistMiddleware, RateLimitMiddleware
 
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
 
     application.include_router(webhook_router)
     application.include_router(api_router)
+    application.include_router(browser_test_router)
 
     # Bootstrap all services
     ctx = create_app_context(settings)
@@ -106,6 +108,16 @@ def create_app() -> FastAPI:
             logger.info("slack.enabled", mode="http")
     else:
         logger.info("slack.disabled", reason="SLACK_BOT_TOKEN or SLACK_SIGNING_SECRET not set")
+
+    @application.on_event("startup")
+    async def _connect_db_pool() -> None:
+        if ctx.db_pool:
+            await ctx.db_pool.connect()
+
+    @application.on_event("shutdown")
+    async def _disconnect_db_pool() -> None:
+        if ctx.db_pool:
+            await ctx.db_pool.disconnect()
 
     @application.on_event("shutdown")
     async def _shutdown_openrouter_proxy() -> None:

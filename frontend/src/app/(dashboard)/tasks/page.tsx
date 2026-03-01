@@ -6,8 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { listTasks } from "@/lib/api";
 import type { TaskResponse } from "@/lib/types";
+import { BrowserTestsPanel } from "@/components/browser-test/browser-tests-panel";
 
 const COLUMNS: { status: string; label: string; color: string }[] = [
   { status: "pending", label: "Pending", color: "bg-yellow-500/10 text-yellow-500" },
@@ -40,7 +42,7 @@ function TaskCard({ task }: { task: TaskResponse }) {
   );
 }
 
-export default function TasksPage() {
+function CodingTasksContent() {
   const { data: tasks } = useSWR<TaskResponse[]>("tasks", () => listTasks());
 
   const grouped = COLUMNS.map((col) => ({
@@ -49,14 +51,9 @@ export default function TasksPage() {
   }));
 
   return (
-    <div className="flex h-full flex-col">
+    <>
       <div className="flex items-center justify-between pb-4">
-        <div>
-          <h1 className="text-2xl font-bold">Tasks</h1>
-          <p className="text-sm text-muted-foreground">
-            Track work items assigned to Neura
-          </p>
-        </div>
+        <div />
         <Button size="sm" disabled>
           <Plus className="mr-2 h-4 w-4" />
           New Task
@@ -98,6 +95,32 @@ export default function TasksPage() {
           ))}
         </div>
       )}
+    </>
+  );
+}
+
+export default function TasksPage() {
+  return (
+    <div className="flex h-full flex-col">
+      <div className="pb-4">
+        <h1 className="text-2xl font-bold">Tasks</h1>
+        <p className="text-sm text-muted-foreground">
+          Track work items and browser tests
+        </p>
+      </div>
+
+      <Tabs defaultValue="tasks" className="flex-1 flex flex-col">
+        <TabsList>
+          <TabsTrigger value="tasks">Coding Tasks</TabsTrigger>
+          <TabsTrigger value="browser-tests">Browser Tests</TabsTrigger>
+        </TabsList>
+        <TabsContent value="tasks" className="flex-1 flex flex-col">
+          <CodingTasksContent />
+        </TabsContent>
+        <TabsContent value="browser-tests" className="flex-1">
+          <BrowserTestsPanel />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

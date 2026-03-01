@@ -58,6 +58,8 @@ module.exports = {
         NODE_ENV: "production",
         LOG_LEVEL: "INFO",
         CLAUDECODE: "",
+        PATH: process.env.HOME + "/bin:" + process.env.PATH,
+        AGENT_BROWSER_PATH: process.env.HOME + "/bin/agent-browser",
       },
     },
   ],

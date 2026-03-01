@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     BARE_CLONE_PATH: Path = Path("/tmp/neura-work/bare")
     WORKTREES_PATH: Path = Path("/tmp/neura-work/worktrees")
 
+    # Browser Testing
+    BROWSER_TEST_ENCRYPTION_KEY: str = ""  # Fernet key for credential encryption
+    BROWSER_TEST_ARTIFACTS_DIR: Path = Path("/tmp/neura-work/browser-artifacts")
+    AGENT_BROWSER_PATH: str = "agent-browser"  # CLI binary path
+
 
 @lru_cache
 def get_settings() -> Settings:
