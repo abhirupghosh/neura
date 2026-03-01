@@ -1,7 +1,8 @@
 """Slack event adapter.
 
 Parses raw Slack event payloads (from Bolt) into a NormalizedEvent
-for downstream flow processing.
+for downstream flow processing.  Also provides slash-command helpers
+for ``/neura`` commands (NEURA-364).
 """
 
 from __future__ import annotations
@@ -52,3 +53,99 @@ def parse_slack_event(event: dict[str, Any]) -> NormalizedEvent:
             "raw_text": text,
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Slash-command helpers (NEURA-364)
+# ---------------------------------------------------------------------------
+
+
+def parse_slash_command(payload: dict[str, Any]) -> tuple[str, list[str]]:
+    """Parse ``/neura <subcommand> [args...]`` from a slash command payload.
+
+    Args:
+        payload: The Slack slash-command payload dict.
+
+    Returns:
+        A tuple of ``(command, args)`` where *command* is the first word
+        after ``/neura`` and *args* contains the remaining text (if any)
+        as a single-element list.
+    """
+    text = payload.get("text", "").strip()
+    parts = text.split(maxsplit=1)
+    command = parts[0] if parts else ""
+    args = [parts[1]] if len(parts) > 1 else []
+    return command, args
+
+
+async def handle_neura_command(
+    payload: dict[str, Any],
+    orchestrator: Any,
+) -> dict[str, str]:
+    """Handle ``/neura`` slash commands.
+
+    Commands::
+
+        /neura stop [session-name]               Stop a running session
+        /neura resume [session-name] [prompt]     Resume a stopped session
+        /neura status                             List all active sessions
+
+    Args:
+        payload: The Slack slash-command payload dict.
+        orchestrator: The agent orchestrator that manages sessions.
+
+    Returns:
+        A dict suitable for a Slack ephemeral response (``{"text": ...}``).
+    """
+    command, args = parse_slash_command(payload)
+
+    if command == "stop":
+        return await _handle_stop(args, orchestrator)
+
+    if command == "resume":
+        return await _handle_resume(args, orchestrator)
+
+    if command == "status":
+        return _handle_status(orchestrator)
+
+    return {"text": "Unknown command. Available: stop, resume, status"}
+
+
+# -- individual sub-command handlers ----------------------------------------
+
+
+async def _handle_stop(args: list[str], orchestrator: Any) -> dict[str, str]:
+    if not args:
+        return {"text": "Usage: /neura stop <session-name>"}
+    session_name = args[0]
+    for sid, meta in orchestrator.sessions.items():
+        if meta.name == session_name or sid == session_name:
+            await orchestrator.stop_session(sid)
+            return {"text": f"Session `{sid}` stopped."}
+    return {"text": f"Session `{session_name}` not found."}
+
+
+async def _handle_resume(args: list[str], orchestrator: Any) -> dict[str, str]:
+    if not args:
+        return {"text": "Usage: /neura resume <session-name> <prompt>"}
+    parts = args[0].split(maxsplit=1)
+    session_name = parts[0]
+    prompt = parts[1] if len(parts) > 1 else "Continue"
+    for sid, meta in orchestrator.sessions.items():
+        if meta.name == session_name or sid == session_name:
+            try:
+                await orchestrator.resume_session(sid, prompt)
+                return {"text": f"Session `{sid}` resumed."}
+            except ValueError as e:
+                return {"text": f"Cannot resume: {e}"}
+    return {"text": f"Session `{session_name}` not found."}
+
+
+def _handle_status(orchestrator: Any) -> dict[str, str]:
+    if not orchestrator.sessions:
+        return {"text": "No active sessions."}
+    lines: list[str] = []
+    for sid, meta in orchestrator.sessions.items():
+        status = meta.status.value if hasattr(meta.status, "value") else str(meta.status)
+        lines.append(f"\u2022 `{sid}` ({meta.tool}) \u2014 {meta.name} \u2014 {status}")
+    return {"text": "\n".join(lines)}

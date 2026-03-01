@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   Brain,
   MessageSquare,
+  Terminal,
   Users,
   ListTodo,
   LogOut,
@@ -20,6 +21,7 @@ const NAV_ITEMS = [
   { href: "/workspaces", label: "Workspaces", icon: Users },
   { href: "/tasks", label: "Tasks", icon: ListTodo },
   { href: "/chat", label: "Chat", icon: MessageSquare },
+  { href: "/cli-sessions", label: "Sessions", icon: Terminal },
 ];
 
 export function Sidebar() {

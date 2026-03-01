@@ -5,10 +5,15 @@ from __future__ import annotations
 import json
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
 from neura.agents.providers.base import SessionHandle, SessionStatus
-from neura.browser.executor import execute_browser_test
+from neura.browser.executor import (
+    _build_translation_prompt,
+    _translate_instructions,
+    execute_browser_test,
+)
 from neura.errors import BrowserTestError
 
 
@@ -348,3 +353,139 @@ class TestExecutorResultPersistence:
             )
 
         assert result["status"] == "passed"
+
+
+class TestBuildTranslationPrompt:
+    """Tests for _build_translation_prompt()."""
+
+    def test_includes_target_url(self) -> None:
+        prompt = _build_translation_prompt("https://app.example.com")
+        assert "https://app.example.com" in prompt
+
+    def test_includes_command_reference(self) -> None:
+        prompt = _build_translation_prompt("https://example.com")
+        assert "open <url>" in prompt
+        assert "click <selector>" in prompt
+        assert "fill <selector> <value>" in prompt
+        assert "wait <ms>" in prompt
+
+    def test_no_credential_note_without_credentials(self) -> None:
+        prompt = _build_translation_prompt("https://example.com")
+        assert "Credentials are handled automatically" not in prompt
+
+    def test_includes_credential_note_with_credentials(self) -> None:
+        prompt = _build_translation_prompt(
+            "https://example.com",
+            credentials={"username": "user", "password": "pass"},
+        )
+        assert "Credentials are handled automatically" in prompt
+
+
+class TestTranslateInstructions:
+    """Tests for _translate_instructions()."""
+
+    async def test_translates_via_openrouter(self) -> None:
+        settings = _make_settings(OPENROUTER_API_KEY="test-key")
+        mock_request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        mock_response = httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": 'click "Login"\nfill input[name=email] user@test.com'}}
+                ]
+            },
+            request=mock_request,
+        )
+
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch("httpx.AsyncClient.post", return_value=mock_response),
+        ):
+            result = await _translate_instructions(
+                "Navigate to login and enter user@test.com",
+                target_url="https://example.com",
+            )
+
+        assert 'click "Login"' in result
+        assert "fill input[name=email] user@test.com" in result
+
+    async def test_fallback_when_no_api_key(self) -> None:
+        settings = _make_settings(OPENROUTER_API_KEY="")
+        original = "Navigate to the login page"
+
+        with patch("neura.browser.executor.get_settings", return_value=settings):
+            result = await _translate_instructions(
+                original, target_url="https://example.com"
+            )
+
+        assert result == original
+
+    async def test_fallback_on_http_error(self) -> None:
+        settings = _make_settings(OPENROUTER_API_KEY="test-key")
+
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch(
+                "httpx.AsyncClient.post",
+                side_effect=httpx.HTTPStatusError(
+                    "Server Error",
+                    request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+                    response=httpx.Response(500),
+                ),
+            ),
+            pytest.raises(httpx.HTTPStatusError),
+        ):
+            await _translate_instructions(
+                "Navigate to login", target_url="https://example.com"
+            )
+
+    async def test_strips_markdown_fencing(self) -> None:
+        settings = _make_settings(OPENROUTER_API_KEY="test-key")
+        fenced_response = "```\nclick \"Login\"\nfill input[name=email] user@test.com\n```"
+        mock_request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        mock_response = httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": fenced_response}}]},
+            request=mock_request,
+        )
+
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch("httpx.AsyncClient.post", return_value=mock_response),
+        ):
+            result = await _translate_instructions(
+                "Login with user@test.com", target_url="https://example.com"
+            )
+
+        assert "```" not in result
+        assert 'click "Login"' in result
+
+    async def test_translation_error_caught_in_execute(self) -> None:
+        """When translation raises, execute_browser_test falls back to raw instructions."""
+        settings = _make_settings(OPENROUTER_API_KEY="test-key")
+        handle = SessionHandle(
+            session_id="run-t",
+            provider="browser-test",
+            status=SessionStatus.COMPLETED,
+            metadata={"video_path": "", "screenshots": [], "report": {"result": "passed"}},
+        )
+        mock_provider = AsyncMock()
+        mock_provider.start_session = AsyncMock(return_value=handle)
+
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch("neura.browser.executor.BrowserTestProvider", return_value=mock_provider),
+            patch(
+                "neura.browser.executor._translate_instructions",
+                side_effect=RuntimeError("LLM down"),
+            ),
+        ):
+            result = await execute_browser_test(
+                {}, run_id="run-t", test_config=_make_test_config()
+            )
+
+        assert result["status"] == "passed"
+        # Verify original instructions were used as fallback
+        task = mock_provider.start_session.call_args[0][0]
+        desc = json.loads(task.description)
+        assert desc["instructions"] == "Click login"
