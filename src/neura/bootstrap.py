@@ -61,6 +61,9 @@ class AppContext:
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
 
+    # CLI Agent Orchestrator (NEURA-348+)
+    orchestrator: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
@@ -148,6 +151,30 @@ def create_app_context(settings: Settings) -> AppContext:
     # 7. Event router
     event_router = EventRouter(registry=flow_registry)
 
+    # 8. CLI Agent Orchestrator (NEURA-348+)
+    orchestrator = None
+    if settings.BARE_CLONE_PATH.exists():
+        from neura.agents.cli.orchestrator import AgentOrchestrator
+        from neura.agents.cli.process_manager import ProcessManager
+        from neura.git.worktree import WorktreeManager
+
+        wt_manager = WorktreeManager(
+            bare_path=settings.BARE_CLONE_PATH,
+            worktrees_path=settings.WORKTREES_PATH,
+        )
+        pm = ProcessManager()
+        orchestrator = AgentOrchestrator(
+            worktree_manager=wt_manager,
+            process_manager=pm,
+        )
+        logger.info("bootstrap.orchestrator_ready")
+    else:
+        logger.warning(
+            "bootstrap.orchestrator_skipped",
+            reason="BARE_CLONE_PATH does not exist",
+            path=str(settings.BARE_CLONE_PATH),
+        )
+
     logger.info("bootstrap.complete")
     return AppContext(
         agent_registry=registry,
@@ -157,4 +184,5 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client=slack_client,
         pr_tracker=pr_tracker,
         github_client=github_client,
+        orchestrator=orchestrator,
     )
