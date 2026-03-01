@@ -9,7 +9,6 @@ NEURA-340
 
 from __future__ import annotations
 
-import json
 import time
 import uuid
 from pathlib import Path
@@ -18,6 +17,7 @@ from typing import Any
 import structlog
 
 from neura.flows.base import FlowDefinition, FlowResult, NormalizedEvent
+from neura.notion.scaffold import scaffold_notion_project
 from neura.projects.manifest import ProjectManifest, RepoBinding, write_manifest
 
 log = structlog.get_logger(__name__)
@@ -217,20 +217,21 @@ class ProjectConstructFlow(FlowDefinition):
     ) -> dict[str, str]:
         """Scaffold Notion pages for the project.
 
-        Uses the tool executor to call Notion APIs if available.
-        Returns a mapping of page-type to page-id.
+        Uses scaffold_notion_project() to create the standard child pages
+        (Scratchpad, Decisions, Run Journal, Issue Scratchpads, Repo Notes).
+        Returns a mapping of page-name to page-id.
         """
         if not self._executor:
             log.info("project_construct.notion_scaffold_skipped")
             return {}
 
         try:
-            result = await self._executor.execute(
-                "notion_create_page",
-                {"parent_page_id": notion_root_page_id},
+            page_ids = await scaffold_notion_project(
+                notion_root_page_id=notion_root_page_id,
+                project_context=None,  # type: ignore[arg-type]
+                tool_executor=self._executor,
             )
-            if hasattr(result, "output") and result.output:
-                return json.loads(result.output)
+            return page_ids
         except Exception as exc:
             log.warning(
                 "project_construct.notion_scaffold_error",

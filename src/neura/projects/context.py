@@ -44,6 +44,14 @@ class ProjectContext:
     linear_project_id: str
     allowed_notion_page_ids: frozenset[str]
     repo_bindings: tuple[RepoBinding, ...]
+    page_registry: tuple[tuple[str, str], ...] = ()
+
+    def get_page_id(self, page_name: str) -> str | None:
+        """Look up a Notion page ID by name (e.g. 'Run Journal')."""
+        for name, pid in self.page_registry:
+            if name == page_name:
+                return pid
+        return None
 
 
 async def load_project_context(
