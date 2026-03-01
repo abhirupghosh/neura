@@ -98,7 +98,7 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
 // ---- Sub-components for json event types ----
 
 function AssistantEvent({ data }: { data: Record<string, unknown> }) {
-  const content = data.content as Array<Record<string, unknown>> | undefined;
+  const content = ((data.message as Record<string, unknown>)?.content ?? data.content) as Array<Record<string, unknown>> | undefined;
   if (!content || !Array.isArray(content)) {
     // Simple text message
     if (typeof data.message === "string" && data.message) {
