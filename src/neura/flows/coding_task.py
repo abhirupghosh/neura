@@ -393,29 +393,30 @@ async def _safe_writeback(
     agent_output: str,
 ) -> None:
     """Fire-and-forget write-back -- never raises."""
-    journal_page_id = (
+    journal_page = (
         project_context.get_page_id("Run Journal")
         or project_context.notion_root_page_id
     )
+    scratchpad_page = (
+        project_context.get_page_id("Issue Scratchpads")
+        or project_context.notion_root_page_id
+    )
+
     try:
         await write_run_journal(
             run_context=run_context,
             tool_executor=tool_executor,
-            journal_page_id=journal_page_id,
+            journal_page_id=journal_page,
         )
     except Exception as exc:
         logger.warning("coding_task.writeback_journal_failed", error=str(exc))
 
-    scratchpad_page_id = (
-        project_context.get_page_id("Issue Scratchpads")
-        or project_context.notion_root_page_id
-    )
     try:
         await update_issue_scratchpad(
             issue_id=issue_id,
             notes=agent_output,
             tool_executor=tool_executor,
-            scratchpad_page_id=scratchpad_page_id,
+            scratchpad_page_id=scratchpad_page,
         )
     except Exception as exc:
         logger.warning("coding_task.writeback_scratchpad_failed", error=str(exc))

@@ -46,11 +46,11 @@ class ProjectContext:
     repo_bindings: tuple[RepoBinding, ...]
     page_registry: tuple[tuple[str, str], ...] = ()
 
-    def get_page_id(self, page_name: str) -> str | None:
-        """Look up a Notion page ID by name (e.g. 'Run Journal')."""
-        for name, pid in self.page_registry:
-            if name == page_name:
-                return pid
+    def get_page_id(self, name: str) -> str | None:
+        """Look up a Notion page ID by name from the page registry."""
+        for page_name, page_id in self.page_registry:
+            if page_name == name:
+                return page_id
         return None
 
 
