@@ -41,6 +41,9 @@ import type {
   CLIOutputEvent,
   CLISessionTool,
   CLISessionStatus,
+  BrowserTest,
+  BrowserTestRun,
+  BrowserTestCredential,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -185,6 +188,104 @@ export async function getChatSessionMessages(
   sessionId: string
 ): Promise<ChatMessageItem[]> {
   return apiFetch<ChatMessageItem[]>(`/api/chat/${sessionId}/messages`);
+}
+
+// ---------- Browser Tests ----------
+
+export async function listBrowserTests(tag?: string): Promise<BrowserTest[]> {
+  const qs = tag ? `?tag=${tag}` : "";
+  return apiFetch<BrowserTest[]>(`/api/browser-tests${qs}`);
+}
+
+export async function createBrowserTest(data: {
+  name: string;
+  target_url: string;
+  instructions: string;
+  description?: string;
+  assertions?: string[];
+  credential_id?: string | null;
+  timeout_seconds?: number;
+  viewport_width?: number;
+  viewport_height?: number;
+  tags?: string[];
+}): Promise<BrowserTest> {
+  return apiFetch<BrowserTest>("/api/browser-tests", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function getBrowserTest(testId: string): Promise<BrowserTest> {
+  return apiFetch<BrowserTest>(`/api/browser-tests/${testId}`);
+}
+
+export async function deleteBrowserTest(testId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/browser-tests/${testId}`)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
+}
+
+export async function triggerBrowserTestRun(
+  testId: string
+): Promise<BrowserTestRun> {
+  return apiFetch<BrowserTestRun>(`/api/browser-tests/${testId}/run`, {
+    method: "POST",
+  });
+}
+
+export async function listBrowserTestRuns(
+  testId: string
+): Promise<BrowserTestRun[]> {
+  const res = await apiFetch<{ runs: BrowserTestRun[]; count: number }>(
+    `/api/browser-tests/${testId}/runs`
+  );
+  return res.runs;
+}
+
+export function getBrowserTestVideoUrl(runId: string): string {
+  return `${API_BASE}${proxyPath(`/api/browser-tests/runs/${runId}/video`)}`;
+}
+
+export function getBrowserTestScreenshotUrl(
+  runId: string,
+  index: number
+): string {
+  return `${API_BASE}${proxyPath(`/api/browser-tests/runs/${runId}/screenshots/${index}`)}`;
+}
+
+export async function listCredentials(): Promise<BrowserTestCredential[]> {
+  const res = await apiFetch<{
+    credentials: BrowserTestCredential[];
+    count: number;
+  }>("/api/browser-tests/credentials");
+  return res.credentials;
+}
+
+export async function createCredential(data: {
+  name: string;
+  domain: string;
+  username: string;
+  password: string;
+  extra_fields?: Record<string, string>;
+}): Promise<BrowserTestCredential> {
+  return apiFetch<BrowserTestCredential>("/api/browser-tests/credentials", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteCredential(credId: string): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}${proxyPath(`/api/browser-tests/credentials/${credId}`)}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
 }
 
 // ---------- SSE ----------

@@ -89,6 +89,63 @@ export interface AgentDelegateEvent {
   prompt: string;
 }
 
+// Browser testing
+export interface BrowserTest {
+  id: string;
+  name: string;
+  description: string;
+  target_url: string;
+  instructions: string;
+  assertions: string[];
+  credential_id: string | null;
+  timeout_seconds: number;
+  viewport_width: number;
+  viewport_height: number;
+  tags: string[];
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BrowserTestRun {
+  id: string;
+  test_id: string;
+  status: "pending" | "running" | "passed" | "failed" | "errored" | "cancelled";
+  trigger: "manual" | "webhook" | "api";
+  trigger_source: string;
+  video_path: string;
+  screenshots: string[];
+  report: BrowserTestReport;
+  error_message: string;
+  duration_ms: number | null;
+  session_id: string;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface BrowserTestReport {
+  target_url?: string;
+  started_at?: string;
+  completed_at?: string;
+  result?: "passed" | "failed";
+  steps?: { index: number; instruction: string; status: string }[];
+  assertions?: AssertionResult[];
+}
+
+export interface AssertionResult {
+  assertion: string;
+  passed: boolean;
+}
+
+export interface BrowserTestCredential {
+  id: string;
+  name: string;
+  domain: string;
+  created_by: string;
+  created_at: string;
+}
+
 // Chat playground message with intermediate outputs
 export interface PlaygroundMessage {
   id: string;

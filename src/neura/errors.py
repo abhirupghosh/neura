@@ -46,3 +46,11 @@ class ToolExecutionError(NeuraError):
 
 class SessionNotFoundError(NeuraError):
     """Referenced session does not exist."""
+
+
+class BrowserTestError(NeuraError):
+    """Error from browser testing operations."""
+
+
+class CredentialDecryptionError(NeuraError):
+    """Failed to decrypt stored credentials."""

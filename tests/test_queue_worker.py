@@ -37,7 +37,7 @@ class TestWorkerSettings:
         assert WorkerSettings.max_jobs == 10
 
     def test_job_timeout(self) -> None:
-        assert WorkerSettings.job_timeout == 300
+        assert WorkerSettings.job_timeout == 900
 
 
 # ------------------------------------------------------------------

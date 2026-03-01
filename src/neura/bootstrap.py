@@ -64,6 +64,14 @@ class AppContext:
     # CLI Agent Orchestrator (NEURA-348+)
     orchestrator: Any | None = None
 
+    # Queue
+    queue_manager: Any | None = None
+
+    # Browser Testing
+    browser_test_repo: Any | None = None
+    browser_test_run_repo: Any | None = None
+    browser_test_credential_repo: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
@@ -175,6 +183,52 @@ def create_app_context(settings: Settings) -> AppContext:
             path=str(settings.BARE_CLONE_PATH),
         )
 
+    # 9. Queue manager
+    from neura.queue.manager import QueueManager
+
+    queue_manager = QueueManager()
+
+    # 10. Validate browser test encryption key at startup
+    if settings.BROWSER_TEST_ENCRYPTION_KEY:
+        from neura.browser.crypto import validate_encryption_key
+
+        if not validate_encryption_key(settings.BROWSER_TEST_ENCRYPTION_KEY):
+            raise ValueError(
+                "BROWSER_TEST_ENCRYPTION_KEY is configured but invalid. "
+                "Generate a valid Fernet key with: python -c "
+                "'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
+            )
+        logger.info("bootstrap.browser_test_encryption_key_valid")
+
+    # 11. Browser test DB repositories (when MySQL is configured)
+    browser_test_repo = None
+    browser_test_run_repo = None
+    browser_test_credential_repo = None
+    db_pool = None
+
+    if settings.MYSQL_PASSWORD:
+        try:
+            from neura.db.connection import DatabasePool
+            from neura.db.repositories.browser_test_credentials import (
+                BrowserTestCredentialRepository,
+            )
+            from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
+            from neura.db.repositories.browser_tests import BrowserTestRepository
+
+            db_pool = DatabasePool(
+                host=settings.MYSQL_HOST,
+                port=settings.MYSQL_PORT,
+                user=settings.MYSQL_USER,
+                password=settings.MYSQL_PASSWORD,
+                db=settings.MYSQL_DATABASE,
+            )
+            browser_test_repo = BrowserTestRepository(db_pool)
+            browser_test_run_repo = BrowserTestRunRepository(db_pool)
+            browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
+            logger.info("bootstrap.browser_test_repos_created")
+        except Exception:
+            logger.warning("bootstrap.browser_test_repos_failed", exc_info=True)
+
     logger.info("bootstrap.complete")
     return AppContext(
         agent_registry=registry,
@@ -185,4 +239,9 @@ def create_app_context(settings: Settings) -> AppContext:
         pr_tracker=pr_tracker,
         github_client=github_client,
         orchestrator=orchestrator,
+        queue_manager=queue_manager,
+        db_pool=db_pool,
+        browser_test_repo=browser_test_repo,
+        browser_test_run_repo=browser_test_run_repo,
+        browser_test_credential_repo=browser_test_credential_repo,
     )

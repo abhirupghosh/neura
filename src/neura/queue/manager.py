@@ -65,6 +65,24 @@ class QueueManager:
         logger.info("Enqueued job %s (%s) for %s", job_id, job_name, repo_full)
         return job.job_id if job else job_id
 
+    async def enqueue_job(
+        self,
+        job_name: str,
+        *,
+        job_id: str | None = None,
+        **kwargs: object,
+    ) -> str:
+        """Enqueue an arbitrary job by name, returning the job id.
+
+        Unlike :meth:`enqueue`, this does not require a ``NormalizedEvent``
+        and can be used for any job type (e.g. browser test execution).
+        """
+        pool = await self._get_pool()
+        _job_id = job_id or str(uuid.uuid4())
+        job = await pool.enqueue_job(job_name, _job_id=_job_id, **kwargs)
+        logger.info("Enqueued job %s (%s)", _job_id, job_name)
+        return job.job_id if job else _job_id
+
     # ------------------------------------------------------------------
     # Deduplication
     # ------------------------------------------------------------------

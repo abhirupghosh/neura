@@ -89,6 +89,11 @@ class Settings(BaseSettings):
     WORKER_PORT: int = 8001
     WORKTREE_ID: str = ""  # Set by agent runtime, used in PM2 process names
 
+    # Browser Testing
+    BROWSER_TEST_ENCRYPTION_KEY: str = ""  # Fernet key for credential encryption
+    BROWSER_TEST_ARTIFACTS_DIR: Path = Path("/tmp/neura-work/browser-artifacts")
+    AGENT_BROWSER_PATH: str = "agent-browser"  # CLI binary path
+
 
 @lru_cache
 def get_settings() -> Settings:

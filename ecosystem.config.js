@@ -69,7 +69,8 @@ module.exports = {
         LOG_LEVEL: "INFO",
         CLAUDECODE: "",
         // Ensure CLI binaries are in PATH
-        PATH: process.env.PATH + ":/home/ubuntu/.local/bin:/usr/local/bin",
+        PATH: process.env.HOME + "/bin:" + process.env.PATH + ":/home/ubuntu/.local/bin:/usr/local/bin",
+        AGENT_BROWSER_PATH: process.env.HOME + "/bin/agent-browser",
         // Forward API keys for spawned CLI processes
         ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
         OPENAI_API_KEY: process.env.OPENAI_API_KEY,
