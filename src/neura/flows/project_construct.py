@@ -217,8 +217,7 @@ class ProjectConstructFlow(FlowDefinition):
     ) -> dict[str, str]:
         """Scaffold Notion pages for the project.
 
-        Uses scaffold_notion_project() to create the standard child pages
-        (Scratchpad, Decisions, Run Journal, Issue Scratchpads, Repo Notes).
+        Uses scaffold_notion_project to create the standard set of child pages.
         Returns a mapping of page-name to page-id.
         """
         if not self._executor:
@@ -226,12 +225,10 @@ class ProjectConstructFlow(FlowDefinition):
             return {}
 
         try:
-            page_ids = await scaffold_notion_project(
+            return await scaffold_notion_project(
                 notion_root_page_id=notion_root_page_id,
-                project_context=None,  # type: ignore[arg-type]
                 tool_executor=self._executor,
             )
-            return page_ids
         except Exception as exc:
             log.warning(
                 "project_construct.notion_scaffold_error",

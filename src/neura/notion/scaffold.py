@@ -11,7 +11,6 @@ from typing import Any
 
 import structlog
 
-from neura.projects.context import ProjectContext
 from neura.tools.executor import ToolExecutor
 
 log = structlog.get_logger(__name__)
@@ -28,7 +27,6 @@ SCAFFOLD_PAGES = (
 
 async def scaffold_notion_project(
     notion_root_page_id: str,
-    project_context: ProjectContext,
     tool_executor: ToolExecutor,
 ) -> dict[str, str]:
     """Create child pages under the Notion root for a project.
@@ -44,7 +42,6 @@ async def scaffold_notion_project(
 
     Args:
         notion_root_page_id: The Notion root page ID.
-        project_context: The project context.
         tool_executor: Tool executor for MCP calls.
 
     Returns:

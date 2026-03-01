@@ -11,19 +11,7 @@ from neura.notion.scaffold import (
     _parse_children,
     scaffold_notion_project,
 )
-from neura.projects.context import ProjectContext
 from neura.tools.executor import ToolResult
-
-
-@pytest.fixture
-def project_context() -> ProjectContext:
-    return ProjectContext(
-        project_id="proj-1",
-        notion_root_page_id="root-page",
-        linear_project_id="lin-1",
-        allowed_notion_page_ids=frozenset(),
-        repo_bindings=(),
-    )
 
 
 def _make_executor(side_effect):  # noqa: ANN001, ANN202
@@ -36,7 +24,7 @@ def _make_executor(side_effect):  # noqa: ANN001, ANN202
 class TestScaffoldNotionProject:
     @pytest.mark.asyncio
     async def test_creates_all_pages(
-        self, project_context: ProjectContext
+        self,
     ) -> None:
         call_idx = 0
 
@@ -60,7 +48,7 @@ class TestScaffoldNotionProject:
         executor = _make_executor(side_effect)
 
         result = await scaffold_notion_project(
-            "root-page", project_context, executor
+            "root-page", executor
         )
         assert len(result) == len(SCAFFOLD_PAGES)
         for page_name in SCAFFOLD_PAGES:
@@ -68,7 +56,7 @@ class TestScaffoldNotionProject:
 
     @pytest.mark.asyncio
     async def test_idempotent_skips_existing(
-        self, project_context: ProjectContext
+        self,
     ) -> None:
         """Re-run should not create duplicates."""
         existing_children = {
@@ -121,7 +109,7 @@ class TestScaffoldNotionProject:
         executor = _make_executor(side_effect)
 
         result = await scaffold_notion_project(
-            "root-page", project_context, executor
+            "root-page", executor
         )
         assert result["Scratchpad"] == "sp-1"
         assert result["Decisions (ADR)"] == "dec-1"
@@ -133,7 +121,7 @@ class TestScaffoldNotionProject:
 
     @pytest.mark.asyncio
     async def test_handles_create_failure(
-        self, project_context: ProjectContext
+        self,
     ) -> None:
         async def side_effect(
             tool_name: str,
@@ -151,14 +139,14 @@ class TestScaffoldNotionProject:
         executor = _make_executor(side_effect)
 
         result = await scaffold_notion_project(
-            "root-page", project_context, executor
+            "root-page", executor
         )
         # All pages failed to create
         assert len(result) == 0
 
     @pytest.mark.asyncio
     async def test_partial_existing_pages(
-        self, project_context: ProjectContext
+        self,
     ) -> None:
         """Only missing pages should be created."""
         existing_children = {
@@ -203,7 +191,7 @@ class TestScaffoldNotionProject:
         executor = _make_executor(side_effect)
 
         result = await scaffold_notion_project(
-            "root-page", project_context, executor
+            "root-page", executor
         )
         # Existing pages preserved
         assert result["Scratchpad"] == "sp-1"
@@ -217,7 +205,7 @@ class TestScaffoldNotionProject:
 
     @pytest.mark.asyncio
     async def test_uses_tool_executor(
-        self, project_context: ProjectContext
+        self,
     ) -> None:
         """Verify scaffold uses tool_executor (not raw API)."""
         call_idx = 0
@@ -240,7 +228,7 @@ class TestScaffoldNotionProject:
         executor = _make_executor(side_effect)
 
         await scaffold_notion_project(
-            "root-page", project_context, executor
+            "root-page", executor
         )
         # First call should be get_block_children to check existing
         first_call = executor.execute.call_args_list[0]
@@ -248,7 +236,7 @@ class TestScaffoldNotionProject:
 
     @pytest.mark.asyncio
     async def test_handles_get_children_error(
-        self, project_context: ProjectContext
+        self,
     ) -> None:
         """If listing children fails, all pages are created."""
         call_idx = 0
@@ -271,7 +259,7 @@ class TestScaffoldNotionProject:
         executor = _make_executor(side_effect)
 
         result = await scaffold_notion_project(
-            "root-page", project_context, executor
+            "root-page", executor
         )
         # All pages should be created since we couldn't check existing
         assert len(result) == len(SCAFFOLD_PAGES)
