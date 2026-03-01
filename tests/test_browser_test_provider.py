@@ -37,7 +37,7 @@ def _mock_run_cmd(return_values: dict[str, str] | None = None) -> AsyncMock:
         "execute": "",
         "screenshot": "",
         "snapshot": "Welcome to the dashboard",
-        "url": "https://example.com/dashboard",
+        "get": "https://example.com/dashboard",
         "close": "",
         "wait": "",
         "fill": "",
