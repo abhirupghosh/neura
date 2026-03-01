@@ -36,6 +36,11 @@ import type {
   ChatSession,
   ChatMessage,
   Workspace,
+  CLISessionResponse,
+  CLISessionListResponse,
+  CLIOutputEvent,
+  CLISessionTool,
+  CLISessionStatus,
   BrowserTest,
   BrowserTestRun,
   BrowserTestCredential,
@@ -320,6 +325,101 @@ export function connectSSE(
       } catch {
         onEvent(type, e.data);
       }
+    });
+  }
+
+  if (onError) {
+    es.onerror = onError;
+  }
+
+  return es;
+}
+
+// ---------- CLI Sessions ----------
+
+export async function listCLISessions(
+  tool?: CLISessionTool,
+  status?: CLISessionStatus
+): Promise<CLISessionResponse[]> {
+  const qs = new URLSearchParams();
+  if (tool) qs.set("tool", tool);
+  if (status) qs.set("status", status);
+  const query = qs.toString() ? `?${qs}` : "";
+  const res = await apiFetch<CLISessionListResponse>(
+    `/api/v1/cli-sessions/${query}`
+  );
+  return res.sessions;
+}
+
+export async function getCLISession(id: string): Promise<CLISessionResponse> {
+  return apiFetch<CLISessionResponse>(`/api/v1/cli-sessions/${id}`);
+}
+
+export async function createCLISession(data: {
+  prompt: string;
+  tool?: string;
+  name?: string;
+  base_branch?: string;
+}): Promise<CLISessionResponse> {
+  return apiFetch<CLISessionResponse>("/api/v1/cli-sessions/", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function resumeCLISession(
+  id: string,
+  data: { prompt: string }
+): Promise<CLISessionResponse> {
+  return apiFetch<CLISessionResponse>(`/api/v1/cli-sessions/${id}/resume`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function stopCLISession(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/proxy/v1/cli-sessions/${id}/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
+}
+
+export async function destroyCLISession(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/proxy/v1/cli-sessions/${id}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
+}
+
+export function connectCLISSE(
+  sessionId: string,
+  onEvent: (event: CLIOutputEvent) => void,
+  onError?: (err: Event) => void
+): EventSource {
+  const url = `${API_BASE}/api/proxy/v1/cli-sessions/${sessionId}/stream`;
+  const es = new EventSource(url);
+
+  for (const type of ["json", "stdout", "stderr", "exit"] as const) {
+    es.addEventListener(type, (e: MessageEvent) => {
+      let data: CLIOutputEvent["data"];
+      if (type === "json") {
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          data = e.data;
+        }
+      } else if (type === "exit") {
+        data = Number(e.data) || 0;
+      } else {
+        data = e.data;
+      }
+      onEvent({ type, data, timestamp: Date.now() / 1000 });
     });
   }
 
