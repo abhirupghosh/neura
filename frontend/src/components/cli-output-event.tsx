@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Streamdown } from "streamdown";
 import { code } from "@streamdown/code";
-import { ChevronDown, ChevronRight, FileCode, Terminal, CheckCircle, XCircle } from "lucide-react";
+import { ChevronDown, ChevronRight, FileCode, Terminal, CheckCircle, XCircle, Lightbulb } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CLIOutputEvent } from "@/lib/types";
 
@@ -48,6 +48,13 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
   const d = event.data as Record<string, unknown>;
   const dataType = d.type as string | undefined;
 
+  // Hide CLI-specific protocol events that are just noise
+  const HIDDEN_TYPES = new Set([
+    "rate_limit_event", "eos", "input_tokens", "output_tokens",
+    "hook_started", "hook_completed",
+  ]);
+  if (dataType && HIDDEN_TYPES.has(dataType)) return null;
+
   if (dataType === "assistant") {
     return <AssistantEvent data={d} />;
   }
@@ -61,6 +68,7 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
   }
 
   if (dataType === "system") {
+    if (d.subtype !== "init") return null;
     return (
       <div className="text-xs text-muted-foreground px-3 py-1 italic">
         Session initialized
@@ -123,6 +131,9 @@ function AssistantEvent({ data }: { data: Record<string, unknown> }) {
             </div>
           );
         }
+        if (block.type === "thinking") {
+          return <ThinkingBlock key={i} text={String(block.thinking || "")} />;
+        }
         if (block.type === "tool_use") {
           return <ToolUseBlock key={i} block={block} />;
         }
@@ -159,6 +170,34 @@ function ToolUseBlock({ block }: { block: Record<string, unknown> }) {
           <pre className="text-xs whitespace-pre-wrap font-mono bg-background rounded p-2 overflow-x-auto max-h-48 overflow-y-auto">
             {inputStr}
           </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ThinkingBlock({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+
+  if (!text) return null;
+
+  return (
+    <div className="rounded-md border bg-muted/50 text-sm mx-3">
+      <button
+        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/80 transition-colors"
+        onClick={() => setOpen(!open)}
+      >
+        {open ? (
+          <ChevronDown className="h-3 w-3 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0" />
+        )}
+        <Lightbulb className="h-3 w-3 shrink-0 text-yellow-500" />
+        <span className="text-xs font-medium text-muted-foreground">Thinking...</span>
+      </button>
+      {open && (
+        <div className="border-t px-3 py-2">
+          <p className="text-xs italic text-muted-foreground whitespace-pre-wrap">{text}</p>
         </div>
       )}
     </div>
@@ -249,7 +288,14 @@ function ResultEvent({ data }: { data: Record<string, unknown> }) {
         {durationMs != null && <span>Duration: {(durationMs / 1000).toFixed(1)}s</span>}
       </div>
       {result && (
-        <p className="mt-1 text-muted-foreground">{result}</p>
+        <div className="mt-2">
+          <Streamdown
+            className="prose prose-sm max-w-none dark:prose-invert [&_pre]:bg-muted [&_pre]:rounded [&_pre]:p-3 [&_code]:text-xs"
+            plugins={{ code }}
+          >
+            {result}
+          </Streamdown>
+        </div>
       )}
     </div>
   );
