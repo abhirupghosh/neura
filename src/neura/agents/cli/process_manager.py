@@ -81,13 +81,19 @@ class ProcessManager:
             cwd=cwd,
         )
 
+        # Build a clean environment: start from the caller-provided env or
+        # inherit os.environ, then strip CLAUDECODE so nested Claude Code
+        # sessions don't detect a parent and refuse to start.
+        spawn_env = dict(env if env is not None else os.environ)
+        spawn_env.pop("CLAUDECODE", None)
+
         proc = subprocess.Popen(
             args,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
             cwd=cwd,
-            env=env,
+            env=spawn_env,
             preexec_fn=os.setsid,
         )
 
