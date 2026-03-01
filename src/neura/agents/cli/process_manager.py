@@ -305,10 +305,11 @@ class ProcessManager:
     def _handle_exit(self, managed: ManagedProcess) -> None:
         """Wait for process exit, map exit code to status, emit exit event."""
         exit_code = managed.process.wait()
+        old_status = managed.status
 
-        if exit_code == 0:
+        if exit_code == 0 and managed.status != SessionStatus.STOPPED:
             managed.status = SessionStatus.COMPLETED
-        elif managed.status != SessionStatus.STOPPED:
+        elif exit_code != 0 and managed.status != SessionStatus.STOPPED:
             managed.status = SessionStatus.ERROR
 
         logger.info(
@@ -327,5 +328,5 @@ class ProcessManager:
             )
             managed.output_callback(event)
 
-        if managed.status_callback:
+        if managed.status != old_status and managed.status_callback:
             managed.status_callback(managed.session_id, managed.status)
