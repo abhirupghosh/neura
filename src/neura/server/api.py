@@ -817,7 +817,7 @@ async def list_mcp_servers() -> MCPServerListResponse:
 # ---------------------------------------------------------------------------
 
 cli_router = APIRouter(
-    prefix="/api/v1/cli-sessions",
+    prefix="/v1/cli-sessions",
     tags=["cli-sessions"],
 )
 
