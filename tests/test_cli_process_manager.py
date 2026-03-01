@@ -244,57 +244,6 @@ class TestProcessManagerKill:
         assert managed.status == SessionStatus.STOPPED
 
 
-class TestProcessManagerSendInput:
-    def test_send_input_writes_to_stdin(self, process_manager, mocker):
-        mock_popen = mocker.patch("neura.agents.cli.process_manager.subprocess.Popen")
-        mock_process = MagicMock()
-        mock_process.pid = 12345
-        mock_process.stdout = MagicMock()
-        mock_process.stderr = MagicMock()
-        mock_process.stdin = MagicMock()
-        mock_process.stdout.readline = MagicMock(return_value=b"")
-        mock_process.stderr.readline = MagicMock(return_value=b"")
-        mock_process.wait = MagicMock(return_value=0)
-        mock_popen.return_value = mock_process
-
-        mocker.patch("threading.Thread")
-
-        process_manager.spawn(
-            session_id="input-test",
-            args=["claude"],
-            cwd="/tmp",
-        )
-        process_manager.send_input("input-test", "hello world")
-        mock_process.stdin.write.assert_called()
-        mock_process.stdin.flush.assert_called()
-
-    def test_send_input_nonexistent_session(self, process_manager):
-        # Should not raise
-        process_manager.send_input("nonexistent", "hello")
-
-    def test_send_input_broken_pipe(self, process_manager, mocker):
-        mock_popen = mocker.patch("neura.agents.cli.process_manager.subprocess.Popen")
-        mock_process = MagicMock()
-        mock_process.pid = 1
-        mock_process.stdout = MagicMock()
-        mock_process.stderr = MagicMock()
-        mock_process.stdin = MagicMock()
-        mock_process.stdin.write = MagicMock(side_effect=BrokenPipeError)
-        mock_process.stdout.readline = MagicMock(return_value=b"")
-        mock_process.stderr.readline = MagicMock(return_value=b"")
-        mock_process.wait = MagicMock(return_value=0)
-        mock_popen.return_value = mock_process
-        mocker.patch("threading.Thread")
-
-        process_manager.spawn(
-            session_id="broken-pipe",
-            args=["claude"],
-            cwd="/tmp",
-        )
-        # Should not raise, just logs a warning
-        process_manager.send_input("broken-pipe", "test")
-
-
 class TestProcessManagerProcessesDict:
     def test_empty_processes(self, process_manager):
         assert len(process_manager._processes) == 0

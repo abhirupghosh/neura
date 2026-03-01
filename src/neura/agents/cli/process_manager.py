@@ -91,6 +91,9 @@ class ProcessManager:
             args,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            # stdin is intentionally closed: CLI agents run in non-interactive
+            # -p (print) mode and never read from stdin.  Using PIPE would cause
+            # the subprocess to hang waiting for input it will never receive.
             stdin=subprocess.DEVNULL,
             cwd=cwd,
             env=spawn_env,
@@ -186,33 +189,6 @@ class ProcessManager:
         managed.status = SessionStatus.STOPPED
         if managed.status_callback:
             managed.status_callback(managed.session_id, managed.status)
-
-    def send_input(self, session_id: str, text: str) -> None:
-        """Write to stdin for WAITING sessions."""
-        managed = self._processes.get(session_id)
-        if not managed:
-            logger.warning(
-                "process_manager.send_input.not_found",
-                session_id=session_id,
-            )
-            return
-
-        if managed.process.stdin is None:
-            logger.warning(
-                "process_manager.send_input.no_stdin",
-                session_id=session_id,
-            )
-            return
-
-        try:
-            managed.process.stdin.write(text.encode("utf-8"))
-            managed.process.stdin.flush()
-        except (BrokenPipeError, OSError) as exc:
-            logger.error(
-                "process_manager.send_input.error",
-                session_id=session_id,
-                error=str(exc),
-            )
 
     def get(self, session_id: str) -> ManagedProcess | None:
         """Return ManagedProcess or None."""
