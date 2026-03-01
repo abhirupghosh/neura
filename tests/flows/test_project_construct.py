@@ -252,8 +252,8 @@ class TestProjectConstructFlowExecution:
 
         assert result.success is True
         assert "notion_scaffold" in result.output
-        # scaffold_notion_project calls get_block_children + create_page per page
-        assert executor.execute.call_count >= 1
+        # scaffold_notion_project calls: 1 get_block_children + 5 create_page
+        assert executor.execute.call_count == 6
 
     @pytest.mark.asyncio
     async def test_worktree_created_when_repo_name(
