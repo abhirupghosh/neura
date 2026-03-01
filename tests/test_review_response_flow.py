@@ -321,6 +321,7 @@ class TestProjectScopingIntegration:
         mock_journal: AsyncMock,
         github_mock: AsyncMock,
         project_context: ProjectContext,
+        tool_executor_mock: AsyncMock,
     ) -> None:
         loader = AsyncMock(return_value=project_context)
         lifecycle = AsyncMock()
@@ -333,6 +334,7 @@ class TestProjectScopingIntegration:
             github_client=github_mock,
             lifecycle_manager=lifecycle,
             project_context_loader=loader,
+            tool_executor=tool_executor_mock,
         )
         event = _make_review_event(project_id="proj-1")
 

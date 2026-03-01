@@ -264,7 +264,7 @@ class CodingTaskFlow(FlowDefinition):
                     )
 
             # Step 3a: Fire-and-forget write-back after agent completion
-            if project_id and project_context:
+            if project_id and project_context and active_tool_executor:
                 issue_id = event.issue_id or event.payload.get("issue_id", "")
                 run_context = {
                     "project_id": project_id,
