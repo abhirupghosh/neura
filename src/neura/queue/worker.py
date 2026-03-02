@@ -108,11 +108,9 @@ async def _on_shutdown(ctx: dict[str, Any]) -> None:
         await db_pool.disconnect()
 
 
-class _LazyQueueName:
-    """Descriptor that defers queue name resolution until first access."""
-
-    def __get__(self, obj, objtype=None) -> str:
-        return _prefix("arq:queue")
+def _get_queue_name() -> str:
+    """Resolve the prefixed arq queue name at import time."""
+    return _prefix("arq:queue")
 
 
 class WorkerSettings:
@@ -122,7 +120,7 @@ class WorkerSettings:
     """
 
     functions = [process_webhook_event, execute_browser_test]
-    queue_name = _LazyQueueName()
+    queue_name = _get_queue_name()
     redis_settings = _LazyRedisSettings()
     max_jobs = 10
     job_timeout = 900  # 15 minutes — must exceed max allowed test timeout (600s)
