@@ -153,7 +153,7 @@ class TestLoginEndpoint:
         request.app.state.ctx = mock_ctx
 
         with patch(
-            "neura.server.auth_routes.UserRepository", return_value=mock_repo
+            "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
         ):
             result = await login(LoginRequest(email="agent@neura.local", password="secret"), request)
 
@@ -178,7 +178,7 @@ class TestLoginEndpoint:
 
         with (
             patch(
-                "neura.server.auth_routes.UserRepository", return_value=mock_repo
+                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
             ),
             pytest.raises(HTTPException) as exc_info,
         ):
@@ -202,7 +202,7 @@ class TestLoginEndpoint:
 
         with (
             patch(
-                "neura.server.auth_routes.UserRepository", return_value=mock_repo
+                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
             ),
             pytest.raises(HTTPException) as exc_info,
         ):
