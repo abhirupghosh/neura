@@ -35,6 +35,7 @@ async def login(body: LoginRequest, request: Request) -> LoginResponse:
     This endpoint does NOT require bearer-token auth (it IS the auth mechanism).
     Called by the NextAuth credentials provider in the frontend.
     """
+    from neura.db.models.user import User
     from neura.db.repositories.user_repo import UserRepository
 
     ctx = getattr(request.app.state, "ctx", None)
@@ -46,7 +47,13 @@ async def login(body: LoginRequest, request: Request) -> LoginResponse:
     user_repo = UserRepository(db=db_pool)
     user = await user_repo.get_by_email(body.email)
 
-    if not user or not user.verify_password(body.password):
+    if not user:
+        # Run dummy bcrypt to maintain constant time (prevent user enumeration)
+        User.hash_password(body.password)
+        logger.warning("auth.login_failed", email=body.email)
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    if not user.verify_password(body.password):
         logger.warning("auth.login_failed", email=body.email)
         raise HTTPException(status_code=401, detail="Invalid credentials")
 

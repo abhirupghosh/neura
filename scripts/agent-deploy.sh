@@ -140,27 +140,36 @@ cmd_deploy() {
         needs_deps_install=true
         needs_migration=true
     else
-        # Check for frontend changes
-        if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- frontend/ 2>/dev/null)" ]]; then
+        # Check if we can diff against HEAD~1 (may not exist on first commit)
+        if ! git -C "$worktree" rev-parse HEAD~1 >/dev/null 2>&1; then
+            # Can't diff reliably, rebuild everything
             needs_frontend_build=true
-        fi
-
-        # Check for backend changes
-        if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- src/ 2>/dev/null)" ]]; then
             needs_backend_restart=true
-        fi
-
-        # Check for dependency changes
-        if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- \
-            pyproject.toml uv.lock \
-            frontend/package.json frontend/package-lock.json 2>/dev/null)" ]]; then
             needs_deps_install=true
-        fi
-
-        # Check for migration changes
-        if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- \
-            src/neura/db/migrations/ 2>/dev/null)" ]]; then
             needs_migration=true
+        else
+            # Check for frontend changes
+            if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- frontend/ 2>/dev/null)" ]]; then
+                needs_frontend_build=true
+            fi
+
+            # Check for backend changes
+            if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- src/ 2>/dev/null)" ]]; then
+                needs_backend_restart=true
+            fi
+
+            # Check for dependency changes
+            if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- \
+                pyproject.toml uv.lock \
+                frontend/package.json frontend/package-lock.json 2>/dev/null)" ]]; then
+                needs_deps_install=true
+            fi
+
+            # Check for migration changes
+            if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- \
+                src/neura/db/migrations/ 2>/dev/null)" ]]; then
+                needs_migration=true
+            fi
         fi
     fi
 
@@ -191,13 +200,13 @@ cmd_deploy() {
     # 8. Restart affected services via PM2
     if $needs_frontend_build; then
         echo "Restarting frontend..."
-        pm2 restart "${slot}-frontend" 2>/dev/null || true
+        pm2 restart "agent-${slot}-frontend" 2>/dev/null || true
     fi
 
     if $needs_backend_restart; then
         echo "Restarting backend and worker..."
-        pm2 restart "${slot}-api" 2>/dev/null || true
-        pm2 restart "${slot}-worker" 2>/dev/null || true
+        pm2 restart "agent-${slot}-api" 2>/dev/null || true
+        pm2 restart "agent-${slot}-worker" 2>/dev/null || true
     fi
 
     # 9. Wait for backend health check
@@ -208,7 +217,7 @@ cmd_deploy() {
         retries=$((retries - 1))
         if [[ $retries -le 0 ]]; then
             echo "WARNING: Backend health check failed after deploy."
-            echo "  Check logs: pm2 logs ${slot}-api"
+            echo "  Check logs: pm2 logs agent-${slot}-api"
             exit 1
         fi
         sleep 1

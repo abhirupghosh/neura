@@ -13,7 +13,7 @@ from arq.connections import RedisSettings
 
 from neura.config import get_settings
 from neura.events.normalized import NormalizedEvent
-from neura.redis_keys import queue_dedup_key, queue_pr_lock_key
+from neura.redis_keys import _prefix, queue_dedup_key, queue_pr_lock_key
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,9 @@ class QueueManager:
 
     async def _get_pool(self) -> ArqRedis:
         if self._pool is None:
-            self._pool = await create_pool(_redis_settings())
+            self._pool = await create_pool(
+                _redis_settings(), default_queue_name=_prefix("arq:queue")
+            )
         return self._pool
 
     # ------------------------------------------------------------------

@@ -327,7 +327,7 @@ cmd_up() {
     # Create MySQL database
     local db_name="neura__${slot//-/_}"
     log_info "Creating database $db_name..."
-    mysql -u"${MYSQL_USER:-neura}" -p"${MYSQL_PASSWORD:-neura}" -e \
+    MYSQL_PWD="${MYSQL_PASSWORD:-neura}" mysql -u"${MYSQL_USER:-neura}" -e \
         "CREATE DATABASE IF NOT EXISTS \`$db_name\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" \
         2>/dev/null || log_info "MySQL not available — skipping database creation"
 
@@ -426,7 +426,7 @@ cmd_down() {
     if [[ "$drop_db" == "true" ]]; then
         local db_name="neura__${slot//-/_}"
         log_info "Dropping database $db_name..."
-        mysql -u"${MYSQL_USER:-neura}" -p"${MYSQL_PASSWORD:-neura}" -e \
+        MYSQL_PWD="${MYSQL_PASSWORD:-neura}" mysql -u"${MYSQL_USER:-neura}" -e \
             "DROP DATABASE IF EXISTS \`$db_name\`;" 2>/dev/null || true
     fi
 
