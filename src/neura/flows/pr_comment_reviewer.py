@@ -159,7 +159,8 @@ class PRCommentReviewerFlow(FlowDefinition):
                 worktree_mgr = WorktreeManager(bare_path, worktrees_path)
 
                 pr_branch = self._extract_pr_branch(event)
-                worktree_path = await worktree_mgr.create_worktree(pr_branch)
+                wt_result = await worktree_mgr.create_worktree(pr_branch)
+                worktree_path = wt_result["worktree_path"]
                 logger.info("pr_comment_review.worktree_created", path=str(worktree_path))
 
             # Step 5: Spawn agent

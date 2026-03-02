@@ -8,7 +8,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from neura.agents.providers.base import CodingTask, SessionHandle, SessionStatus
-from neura.agents.providers.browser_test_provider import BrowserTestProvider
+from neura.agents.providers.browser_test_provider import (
+    BrowserTestProvider,
+    _normalize_command,
+)
 from neura.errors import BrowserTestError
 
 
@@ -281,3 +284,72 @@ class TestBrowserTestProviderStop:
     async def test_stop_noop_for_unknown(self, provider: BrowserTestProvider) -> None:
         handle = SessionHandle(session_id="unknown", provider="browser-test")
         await provider.stop(handle)  # Should not raise
+
+
+class TestNormalizeCommand:
+    """Tests for _normalize_command — lowercasing + alias resolution."""
+
+    # -- Lowercasing: agent-browser commands are all lowercase ---------------
+    def test_lowercase_passthrough(self) -> None:
+        assert _normalize_command("open") == "open"
+
+    def test_uppercase_lowered(self) -> None:
+        assert _normalize_command("Click") == "click"
+
+    def test_mixed_case_lowered(self) -> None:
+        assert _normalize_command("ScreenShot") == "screenshot"
+
+    # -- Alias resolution: common synonyms → canonical CLI names -------------
+    def test_navigate_alias(self) -> None:
+        assert _normalize_command("Navigate") == "open"
+
+    def test_goto_alias(self) -> None:
+        assert _normalize_command("goto") == "open"
+
+    def test_visit_alias(self) -> None:
+        assert _normalize_command("Visit") == "open"
+
+    def test_enter_alias(self) -> None:
+        assert _normalize_command("enter") == "fill"
+
+    def test_tap_alias(self) -> None:
+        assert _normalize_command("Tap") == "click"
+
+    def test_pause_alias(self) -> None:
+        assert _normalize_command("pause") == "wait"
+
+    def test_capture_alias(self) -> None:
+        assert _normalize_command("Capture") == "screenshot"
+
+    def test_refresh_alias(self) -> None:
+        assert _normalize_command("refresh") == "reload"
+
+    # -- Unknown commands pass through unchanged (lowered) -------------------
+    def test_unknown_command_passthrough(self) -> None:
+        assert _normalize_command("foobar") == "foobar"
+
+
+class TestInstructionNormalization:
+    """Integration: instructions with aliased commands resolve correctly."""
+
+    async def test_navigate_instruction_calls_open(
+        self, provider: BrowserTestProvider
+    ) -> None:
+        """'Navigate https://...' in instructions should call 'open', not 'Navigate'."""
+        task = _make_task(description=json.dumps({
+            "target_url": "https://example.com",
+            "instructions": "Navigate https://example.com/login",
+            "assertions": ['contains "Welcome"'],
+            "timeout_seconds": 30,
+        }))
+        mock = _mock_run_cmd()
+        with patch.object(provider, "_run_cmd", mock):
+            await provider.start_session(task, "/tmp/work")
+
+        # Find the call that used the normalized command (not "Navigate")
+        cmd_calls = [
+            c for c in mock.call_args_list
+            if len(c.args) >= 2 and c.args[1] == "open"
+        ]
+        # At least 2 "open" calls: initial open + the Navigate instruction
+        assert len(cmd_calls) >= 2
