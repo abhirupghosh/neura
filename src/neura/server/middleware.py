@@ -65,6 +65,15 @@ class IPAllowlistMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_ip = request.client.host if request.client else "0.0.0.0"
+
+        # Allow local fan-out requests from the webhook fan-out system.
+        # Safe because: (1) request is from localhost, (2) HMAC still runs.
+        if (
+            client_ip == "127.0.0.1"
+            and request.headers.get("x-forwarded-by") == "neura-webhook-fanout"
+        ):
+            return await call_next(request)
+
         try:
             addr = ipaddress.ip_address(client_ip)
         except ValueError:
