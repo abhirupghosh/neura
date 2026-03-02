@@ -125,6 +125,61 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T>
 - `Record<string, T>` for dynamic mappings
 - Generic `apiFetch<T>` for typed responses
 
+
+## Self-Testing with Deploy Slots
+
+When you need to verify your changes work end-to-end (not just unit tests), you can deploy to your own isolated environment.
+
+**Your slot name:** `frontend`
+
+### Setup and Deploy
+
+```bash
+# First time -- create your slot (requires agent-env.sh from PRD-1):
+./scripts/agent-env.sh up frontend --branch $(git branch --show-current)
+
+# Deploy your changes from the current worktree:
+./scripts/agent-deploy.sh deploy frontend --from-worktree $(pwd)
+
+# Or deploy from a branch:
+./scripts/agent-deploy.sh deploy frontend --from-branch feature/new-ui
+```
+
+### Test Your Changes
+
+After deploying, verify at these URLs (ports assigned from the slot registry):
+- **Frontend:** `http://127.0.0.1:{frontend-port}`
+- **Backend API:** `http://127.0.0.1:{backend-port}/docs`
+- **Health:** `http://127.0.0.1:{backend-port}/health`
+
+### Iterate
+
+Make more changes, then run `agent-deploy.sh deploy frontend --from-worktree $(pwd)` again. Only changed components rebuild (smart detection skips backend restart if only frontend/ changed).
+
+### Pre-PR Smoke Test
+
+```bash
+./scripts/agent-pre-pr-check.sh frontend --from-worktree $(pwd)
+```
+
+### Watch Mode (Auto-Rebuild)
+
+```bash
+./scripts/agent-deploy.sh watch frontend --service frontend
+```
+
+### Clean Up
+
+```bash
+./scripts/agent-env.sh down frontend --drop-db
+```
+
+### Rules
+
+- You can deploy to your agent slot freely.
+- **Never** run `deploy-production.sh`. Production deployments are handled by humans after PR merge.
+- Prefer running the pre-PR check before creating a PR for visual or integration changes.
+
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.

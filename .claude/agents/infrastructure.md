@@ -183,6 +183,51 @@ Resolved at config load time via regex replacement.
 - [ ] IP allowlist configured for webhook endpoints
 - [ ] Rate limiting enabled (60 req/min default)
 
+
+## Self-Testing with Deploy Slots
+
+When testing infrastructure changes (CI config, deploy scripts, PM2 configs), you can deploy to your own isolated slot.
+
+**Your slot name:** `infrastructure`
+
+### Setup and Deploy
+
+```bash
+# First time -- create your slot (requires agent-env.sh from PRD-1):
+./scripts/agent-env.sh up infrastructure --branch $(git branch --show-current)
+
+# Deploy your changes from the current worktree:
+./scripts/agent-deploy.sh deploy infrastructure --from-worktree $(pwd)
+```
+
+### Test Your Changes
+
+After deploying, verify the environment is healthy:
+- **Backend API:** `http://127.0.0.1:{backend-port}/docs`
+- **Health:** `http://127.0.0.1:{backend-port}/health`
+
+### Pre-PR Smoke Test
+
+```bash
+./scripts/agent-pre-pr-check.sh infrastructure --from-worktree $(pwd)
+```
+
+### Production Deployments
+
+Production deployments use a separate script with strict gating:
+```bash
+# Only works on main branch with clean working tree:
+./scripts/deploy-production.sh
+```
+
+Agents should **never** run `deploy-production.sh`. Production deployments are handled by humans after PR merge.
+
+### Clean Up
+
+```bash
+./scripts/agent-env.sh down infrastructure --drop-db
+```
+
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.

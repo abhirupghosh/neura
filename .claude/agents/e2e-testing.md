@@ -153,6 +153,53 @@ def context(mock_slack, mock_lifecycle, mock_github) -> dict:
 | Cleanup | Autouse fixtures with `yield` for setup/teardown |
 | Naming | `test_<scenario>_<expected_behavior>` |
 
+
+## Self-Testing with Deploy Slots
+
+E2E tests often need a fully running environment. Deploy to your own isolated slot to run integration tests against real services.
+
+**Your slot name:** `e2e-testing`
+
+### Setup and Deploy
+
+```bash
+# First time -- create your slot (requires agent-env.sh from PRD-1):
+./scripts/agent-env.sh up e2e-testing --branch $(git branch --show-current)
+
+# Deploy your changes from the current worktree:
+./scripts/agent-deploy.sh deploy e2e-testing --from-worktree $(pwd)
+```
+
+### Test Your Changes
+
+After deploying, run E2E tests against your slot:
+- **Frontend:** `http://127.0.0.1:{frontend-port}`
+- **Backend API:** `http://127.0.0.1:{backend-port}/docs`
+- **Health:** `http://127.0.0.1:{backend-port}/health`
+
+Run E2E tests targeting your slot's ports:
+```bash
+cd /tmp/neura-agents/e2e-testing
+uv run pytest tests/ -m e2e -x -q
+```
+
+### Pre-PR Smoke Test
+
+```bash
+./scripts/agent-pre-pr-check.sh e2e-testing --from-worktree $(pwd)
+```
+
+### Clean Up
+
+```bash
+./scripts/agent-env.sh down e2e-testing --drop-db
+```
+
+### Rules
+
+- You can deploy to your agent slot freely.
+- **Never** run `deploy-production.sh`. Production deployments are handled by humans after PR merge.
+
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.

@@ -146,6 +146,67 @@ Incoming webhook → HMAC verify → Adapter (parse) → NormalizedEvent → Eve
 - `neura` is first-party for isort
 - Structured logging: `structlog.get_logger(__name__)`
 
+
+## Self-Testing with Deploy Slots
+
+When you need to verify your changes work end-to-end (not just unit tests), you can deploy to your own isolated environment.
+
+**Your slot name:** `backend`
+
+### Setup and Deploy
+
+```bash
+# First time -- create your slot (requires agent-env.sh from PRD-1):
+./scripts/agent-env.sh up backend --branch $(git branch --show-current)
+
+# Deploy your changes from the current worktree:
+./scripts/agent-deploy.sh deploy backend --from-worktree $(pwd)
+
+# Or deploy from a branch:
+./scripts/agent-deploy.sh deploy backend --from-branch feature/rate-limiting
+```
+
+### Test Your Changes
+
+After deploying, verify at these URLs (ports assigned from the slot registry):
+- **Backend API:** `http://127.0.0.1:{backend-port}/docs`
+- **Health:** `http://127.0.0.1:{backend-port}/health`
+- **Frontend:** `http://127.0.0.1:{frontend-port}`
+
+Use `curl` to exercise API endpoints directly:
+```bash
+curl -sf http://127.0.0.1:{backend-port}/health
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:{backend-port}/api/tasks
+```
+
+### Iterate
+
+Make more changes, then run `agent-deploy.sh deploy backend --from-worktree $(pwd)` again. Smart rebuild detection skips the frontend build if only `src/` files changed.
+
+### Pre-PR Smoke Test
+
+```bash
+./scripts/agent-pre-pr-check.sh backend --from-worktree $(pwd)
+```
+
+### Check Logs
+
+```bash
+pm2 logs backend-api --lines 50
+```
+
+### Clean Up
+
+```bash
+./scripts/agent-env.sh down backend --drop-db
+```
+
+### Rules
+
+- You can deploy to your agent slot freely.
+- **Never** run `deploy-production.sh`. Production deployments are handled by humans after PR merge.
+- Prefer running the pre-PR check before creating a PR for API or integration changes.
+
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.

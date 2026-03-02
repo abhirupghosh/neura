@@ -170,6 +170,55 @@ def repo(db) -> MyRepository:
 - Mock Redis as `AsyncMock()`
 - Use `monkeypatch.setenv()` for database config
 
+
+## Self-Testing with Deploy Slots
+
+When you need to verify schema changes, migrations, or repository code works end-to-end, you can deploy to your own isolated environment with its own MySQL database.
+
+**Your slot name:** `database`
+
+### Setup and Deploy
+
+```bash
+# First time -- create your slot (requires agent-env.sh from PRD-1):
+./scripts/agent-env.sh up database --branch $(git branch --show-current)
+
+# Deploy your changes from the current worktree:
+./scripts/agent-deploy.sh deploy database --from-worktree $(pwd)
+```
+
+Your slot gets its own database: `neura__database`. Migrations run automatically during deploy if changes are detected in `src/neura/db/migrations/`.
+
+### Test Your Changes
+
+After deploying, verify:
+- **Health:** `http://127.0.0.1:{backend-port}/health`
+- **Backend API:** `http://127.0.0.1:{backend-port}/docs`
+
+Check that migrations applied correctly:
+```bash
+cd /tmp/neura-agents/database
+uv run alembic -c src/neura/db/migrations/alembic.ini current
+```
+
+### Pre-PR Smoke Test
+
+```bash
+./scripts/agent-pre-pr-check.sh database --from-worktree $(pwd)
+```
+
+### Clean Up
+
+```bash
+./scripts/agent-env.sh down database --drop-db
+```
+
+### Rules
+
+- You can deploy to your agent slot freely.
+- **Never** run `deploy-production.sh`. Production deployments are handled by humans after PR merge.
+- Always test migrations in your slot before creating a PR.
+
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.

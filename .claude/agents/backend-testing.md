@@ -200,6 +200,46 @@ uv run pytest -m "not e2e"              # Skip E2E tests
 uv run pytest --no-cov                  # Skip coverage (faster)
 ```
 
+
+## Self-Testing with Deploy Slots
+
+When you need to verify backend tests against a running environment (e.g., integration tests that need real HTTP endpoints), you can deploy to your own isolated slot.
+
+**Your slot name:** `backend-testing`
+
+### Setup and Deploy
+
+```bash
+# First time -- create your slot (requires agent-env.sh from PRD-1):
+./scripts/agent-env.sh up backend-testing --branch $(git branch --show-current)
+
+# Deploy your changes from the current worktree:
+./scripts/agent-deploy.sh deploy backend-testing --from-worktree $(pwd)
+```
+
+### Test Your Changes
+
+After deploying, run tests against your slot's backend:
+- **Backend API:** `http://127.0.0.1:{backend-port}/docs`
+- **Health:** `http://127.0.0.1:{backend-port}/health`
+
+### Pre-PR Smoke Test
+
+```bash
+./scripts/agent-pre-pr-check.sh backend-testing --from-worktree $(pwd)
+```
+
+### Clean Up
+
+```bash
+./scripts/agent-env.sh down backend-testing --drop-db
+```
+
+### Rules
+
+- You can deploy to your agent slot freely.
+- **Never** run `deploy-production.sh`. Production deployments are handled by humans after PR merge.
+
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.
