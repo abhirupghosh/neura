@@ -143,6 +143,46 @@ When establishing React/Next.js component tests:
 | `Settings(_env_file=None)` | Avoid .env contamination |
 | `monkeypatch.setenv()` | Override env vars per test |
 
+
+## Self-Testing with Deploy Slots
+
+When you need to verify browser tests or frontend integration tests against a running environment, you can deploy to your own isolated slot.
+
+**Your slot name:** `frontend-testing`
+
+### Setup and Deploy
+
+```bash
+# First time -- create your slot (requires agent-env.sh from PRD-1):
+./scripts/agent-env.sh up frontend-testing --branch $(git branch --show-current)
+
+# Deploy your changes from the current worktree:
+./scripts/agent-deploy.sh deploy frontend-testing --from-worktree $(pwd)
+```
+
+### Test Your Changes
+
+After deploying, run browser tests against your slot's frontend:
+- **Frontend:** `http://127.0.0.1:{frontend-port}`
+- **Backend API:** `http://127.0.0.1:{backend-port}/docs`
+
+### Pre-PR Smoke Test
+
+```bash
+./scripts/agent-pre-pr-check.sh frontend-testing --from-worktree $(pwd)
+```
+
+### Clean Up
+
+```bash
+./scripts/agent-env.sh down frontend-testing --drop-db
+```
+
+### Rules
+
+- You can deploy to your agent slot freely.
+- **Never** run `deploy-production.sh`. Production deployments are handled by humans after PR merge.
+
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.

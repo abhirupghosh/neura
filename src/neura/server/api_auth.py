@@ -41,13 +41,25 @@ def verify_api_token(token: str) -> bool:
     return hmac.compare_digest(token, expected)
 
 
+def _get_db_pool(request: Request):
+    """Extract the DatabasePool from app state, or None if unavailable."""
+    ctx = getattr(request.app.state, "ctx", None)
+    return getattr(ctx, "db_pool", None) if ctx else None
+
+
 async def api_auth_dependency(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # noqa: B008
 ) -> str:
     """FastAPI dependency that enforces bearer-token authentication.
 
-    Returns the validated token string on success.
-    When API_AUTH_TOKEN is not configured, auth is disabled and all requests pass.
+    Authentication flow:
+    1. If API_AUTH_TOKEN is not configured, auth is disabled -- all requests pass.
+    2. Check the shared API_AUTH_TOKEN first (fast path, no DB hit).
+    3. Fall back to per-user API token lookup in the database.
+
+    Returns the shared token for shared-token auth, the user ID for per-user
+    auth, or ``""`` when auth is disabled.
 
     Raises:
         HTTPException 401: When the token is missing or invalid.
@@ -58,10 +70,24 @@ async def api_auth_dependency(
     if credentials is None:
         raise HTTPException(status_code=401, detail="Invalid or missing API token")
     token = credentials.credentials
-    if not verify_api_token(token):
-        logger.warning("api.auth_failed", token_prefix=token[:8] if len(token) >= 8 else "***")
-        raise HTTPException(status_code=401, detail="Invalid or missing API token")
-    return token
+
+    # 1. Check shared token first (fast path, no DB hit)
+    if verify_api_token(token):
+        return token
+
+    # 2. Check per-user API tokens via the database
+    db_pool = _get_db_pool(request)
+    if db_pool:
+        from neura.db.repositories.user_repo import UserRepository
+
+        user_repo = UserRepository(db=db_pool)
+        user = await user_repo.get_by_api_token(token)
+        if user:
+            request.state.user = user
+            return user.id
+
+    logger.warning("api.auth_failed", token_prefix=token[:8] if len(token) >= 8 else "***")
+    raise HTTPException(status_code=401, detail="Invalid or missing API token")
 
 
 class RateLimiter:

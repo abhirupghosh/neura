@@ -1,0 +1,76 @@
+"""User repository for CRUD operations on the users table."""
+
+from __future__ import annotations
+
+from neura.db.models.user import User
+from neura.db.repositories.base import BaseRepository
+
+
+class UserRepository(BaseRepository):
+    """CRUD operations for the users table."""
+
+    TABLE = "users"
+
+    async def create(self, user: User) -> User:
+        """Insert a new user row."""
+        await self._execute(
+            f"INSERT INTO {self.TABLE} "
+            "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                user.id,
+                user.email,
+                user.name,
+                user.password_hash,
+                user.api_token,
+                user.role,
+                user.agent_slot,
+                user.is_active,
+            ),
+        )
+        return user
+
+    async def get_by_email(self, email: str) -> User | None:
+        """Fetch an active user by email address."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE email = %s AND is_active = TRUE",
+            (email,),
+        )
+        return User(**rows[0]) if rows else None
+
+    async def get_by_api_token(self, token: str) -> User | None:
+        """Fetch an active user by API token."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE api_token = %s AND is_active = TRUE",
+            (token,),
+        )
+        return User(**rows[0]) if rows else None
+
+    async def get_by_id(self, user_id: str) -> User | None:
+        """Fetch a user by primary key."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE id = %s",
+            (user_id,),
+        )
+        return User(**rows[0]) if rows else None
+
+    async def get_by_agent_slot(self, slot: str) -> User | None:
+        """Fetch an active user by agent slot."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE agent_slot = %s AND is_active = TRUE",
+            (slot,),
+        )
+        return User(**rows[0]) if rows else None
+
+    async def delete_by_agent_slot(self, slot: str) -> None:
+        """Soft-delete all users for an agent slot (used during teardown)."""
+        await self._execute(
+            f"UPDATE {self.TABLE} SET is_active = FALSE WHERE agent_slot = %s",
+            (slot,),
+        )
+
+    async def list_active(self) -> list[dict]:
+        """List all active users."""
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE is_active = TRUE ORDER BY created_at DESC"
+        )

@@ -88,6 +88,7 @@ class Settings(BaseSettings):
 
     # Agent isolation
     AGENT_SLOT: str = ""  # Agent slot ID (empty = production)
+    WEBHOOK_FANOUT_ENABLED: bool = True  # Enable webhook fan-out to agent environments
 
     # Per-worktree isolation
     LOG_DIR: Path = Path("/tmp/neura/logs")

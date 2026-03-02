@@ -43,6 +43,7 @@ class AppContext:
     action_repo: Any | None = None
     task_repo: Any | None = None
     repo_config_repo: Any | None = None
+    user_repo: Any | None = None
 
     # MCP — populated when MCP servers are configured (NEURA-276)
     mcp_manager: Any | None = None
@@ -204,6 +205,7 @@ def create_app_context(settings: Settings) -> AppContext:
     browser_test_repo = None
     browser_test_run_repo = None
     browser_test_credential_repo = None
+    user_repo = None
     db_pool = None
 
     if settings.MYSQL_PASSWORD:
@@ -214,6 +216,7 @@ def create_app_context(settings: Settings) -> AppContext:
             )
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.browser_tests import BrowserTestRepository
+            from neura.db.repositories.user_repo import UserRepository
 
             db_pool = DatabasePool(
                 host=settings.MYSQL_HOST,
@@ -225,9 +228,10 @@ def create_app_context(settings: Settings) -> AppContext:
             browser_test_repo = BrowserTestRepository(db_pool)
             browser_test_run_repo = BrowserTestRunRepository(db_pool)
             browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
-            logger.info("bootstrap.browser_test_repos_created")
+            user_repo = UserRepository(db_pool)
+            logger.info("bootstrap.repos_created")
         except Exception:
-            logger.warning("bootstrap.browser_test_repos_failed", exc_info=True)
+            logger.warning("bootstrap.repos_failed", exc_info=True)
 
     logger.info("bootstrap.complete")
     return AppContext(
@@ -244,4 +248,5 @@ def create_app_context(settings: Settings) -> AppContext:
         browser_test_repo=browser_test_repo,
         browser_test_run_repo=browser_test_run_repo,
         browser_test_credential_repo=browser_test_credential_repo,
+        user_repo=user_repo,
     )
