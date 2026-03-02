@@ -54,7 +54,7 @@ class TestApiAuthDependencyPerUser:
         request = MagicMock()
 
         with patch("neura.server.api_auth._get_api_auth_token", return_value="shared-token"):
-            result = await api_auth_dependency(request, credentials)
+            result = await api_auth_dependency(request=request, credentials=credentials)
         assert result == "shared-token"
 
     @pytest.mark.asyncio
@@ -87,7 +87,7 @@ class TestApiAuthDependencyPerUser:
                 "neura.server.api_auth.UserRepository", return_value=mock_repo
             ),
         ):
-            result = await api_auth_dependency(request, credentials)
+            result = await api_auth_dependency(request=request, credentials=credentials)
 
         assert result == "user-123"
         assert request.state.user == user
