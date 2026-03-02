@@ -84,7 +84,7 @@ class TestApiAuthDependencyPerUser:
         with (
             patch("neura.server.api_auth._get_api_auth_token", return_value="shared-token"),
             patch(
-                "neura.server.api_auth.UserRepository", return_value=mock_repo
+                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
             ),
         ):
             result = await api_auth_dependency(request=request, credentials=credentials)
@@ -110,7 +110,7 @@ class TestApiAuthDependencyPerUser:
         with (
             patch("neura.server.api_auth._get_api_auth_token", return_value="shared-token"),
             patch(
-                "neura.server.api_auth.UserRepository", return_value=mock_repo
+                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
             ),
             pytest.raises(HTTPException) as exc_info,
         ):
