@@ -81,7 +81,7 @@ class CLIOutputRenderer:
         # Codex exec_command -> thread reply
         elif msg_type in ("exec_command_begin", "exec_command_end"):
             cmd = data.get("command", "")
-            output = data.get("output", "")[:1000]
+            output = (data.get("output") or "")[:1000]
             await self._post_thread_reply(f"`{cmd}`\n{output}")
 
         # Codex patch_apply -> thread reply
