@@ -65,12 +65,14 @@ class Settings(BaseSettings):
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379"
+    REDIS_KEY_PREFIX: str = ""  # Prefix for all Redis keys (set by agent-env)
 
     # Claude CLI
     CLAUDE_CLI_PATH: str = "claude"
 
     # Server
     PORT: int = 7891
+    BACKEND_PORT: int = 7892  # Backend API port (overridden per agent slot)
     ALLOWED_IPS: str = ""  # Comma-separated CIDRs; empty = allow all (rely on HMAC)
 
     # API Authentication
@@ -83,6 +85,9 @@ class Settings(BaseSettings):
     WORK_DIR: Path = Path("/tmp/neura-work")
     BARE_CLONE_PATH: Path = Path("/tmp/neura-work/bare")
     WORKTREES_PATH: Path = Path("/tmp/neura-work/worktrees")
+
+    # Agent isolation
+    AGENT_SLOT: str = ""  # Agent slot ID (empty = production)
 
     # Per-worktree isolation
     LOG_DIR: Path = Path("/tmp/neura/logs")
