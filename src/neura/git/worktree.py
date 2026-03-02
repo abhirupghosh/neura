@@ -194,7 +194,7 @@ class WorktreeManager:
     # Multi-repo worktree API (NEURA-305)
     # ------------------------------------------------------------------
 
-    async def create_for_repo(self, owner: str, name: str, branch: str) -> Path:
+    async def create_for_repo(self, owner: str, name: str, branch: str) -> dict[str, Any]:
         """Create a worktree for a specific ``owner/name`` repository.
 
         Worktrees are placed under ``<worktrees_path>/<owner>__<name>/<branch>-<uuid>``.
@@ -207,11 +207,25 @@ class WorktreeManager:
             branch: Branch to check out (created if it does not exist).
 
         Returns:
-            Path to the new worktree directory.
+            A dict with keys ``worktree_path``, ``branch``, ``base_commit``,
+            and ``base_branch``, consistent with :meth:`create_worktree`.
         """
         bare_path = self._bare_path.parent / f"{owner}__{name}.git"
         repo_wt_dir = self._worktrees_path / f"{owner}__{name}"
         repo_wt_dir.mkdir(parents=True, exist_ok=True)
+
+        # Capture base state.
+        base_commit = (
+            await self._run_git("-C", str(bare_path), "rev-parse", "HEAD")
+        ).strip()
+        try:
+            base_branch = (
+                await self._run_git(
+                    "-C", str(bare_path), "symbolic-ref", "--short", "HEAD",
+                )
+            ).strip()
+        except RuntimeError:
+            base_branch = "HEAD"
 
         wt_name = f"{branch}-{uuid.uuid4().hex[:8]}"
         wt_path = repo_wt_dir / wt_name
@@ -236,7 +250,12 @@ class WorktreeManager:
                 str(wt_path),
             )
         logger.info("Created worktree for %s/%s at %s (branch=%s)", owner, name, wt_path, branch)
-        return wt_path
+        return {
+            "worktree_path": wt_path,
+            "branch": branch,
+            "base_commit": base_commit,
+            "base_branch": base_branch,
+        }
 
     async def list_worktrees_for_repo(self, owner: str, name: str) -> list[Path]:
         """List worktree directories for a specific ``owner/name`` repository.

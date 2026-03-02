@@ -146,17 +146,22 @@ class TestWorktreeManagerPerRepo:
         # its own path using bare_path.parent
         bare_path = bare_base_parent / "Org__myrepo.git"
         mgr = WorktreeManager(bare_path, wt_base)
-        wt_path = await mgr.create_for_repo("Org", "myrepo", "feature-x")
+        result = await mgr.create_for_repo("Org", "myrepo", "feature-x")
+        wt_path = result["worktree_path"]
         assert wt_path.exists()
         assert (wt_path / "README.md").exists()
         # Should be under the per-repo directory
         assert "Org__myrepo" in str(wt_path)
+        assert result["branch"] == "feature-x"
+        assert "base_commit" in result
+        assert "base_branch" in result
 
     async def test_create_for_repo_existing_branch(self, multi_repo_setup):
         bare_base_parent, wt_base = multi_repo_setup
         bare_path = bare_base_parent / "Org__myrepo.git"
         mgr = WorktreeManager(bare_path, wt_base)
-        wt_path = await mgr.create_for_repo("Org", "myrepo", "main")
+        result = await mgr.create_for_repo("Org", "myrepo", "main")
+        wt_path = result["worktree_path"]
         assert wt_path.exists()
         assert (wt_path / "README.md").exists()
 
@@ -185,6 +190,7 @@ class TestWorktreeManagerPerRepo:
         bare_base_parent, wt_base = multi_repo_setup
         bare_path = bare_base_parent / "Org__myrepo.git"
         mgr = WorktreeManager(bare_path, wt_base)
-        wt_path = await mgr.create_for_repo("Org", "myrepo", "my-branch")
+        result = await mgr.create_for_repo("Org", "myrepo", "my-branch")
+        wt_path = result["worktree_path"]
         assert wt_path.parent == wt_base / "Org__myrepo"
         assert wt_path.name.startswith("my-branch-")

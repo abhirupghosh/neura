@@ -79,6 +79,7 @@ class AgentOrchestrator:
         tool: str = "claude",
         name: str = "",
         base_branch: str = "main",
+        repo_full: str = "",
         output_callback: Callable[[OutputEvent], None] | None = None,
         status_callback: Callable[[str, SessionStatus], None] | None = None,
     ) -> str:
@@ -109,7 +110,7 @@ class AgentOrchestrator:
             env = build_codex_env(config)
         else:
             system_prompt = compose_system_prompt(
-                repo_full=base_branch,
+                repo_full=repo_full or base_branch,
                 task_description=prompt,
             )
             config = ClaudeSpawnConfig(

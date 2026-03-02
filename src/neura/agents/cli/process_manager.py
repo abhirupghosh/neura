@@ -97,7 +97,7 @@ class ProcessManager:
             stdin=subprocess.DEVNULL,
             cwd=cwd,
             env=spawn_env,
-            preexec_fn=os.setsid,
+            start_new_session=True,
         )
 
         managed = ManagedProcess(

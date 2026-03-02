@@ -182,7 +182,7 @@ class TestProcessManagerSpawn:
         call_args, call_kwargs = mock_popen.call_args
         assert call_args[0] == ["claude", "--verbose", "-p", "test"]
         assert call_kwargs["cwd"] == "/my/dir"
-        assert call_kwargs["preexec_fn"] is os.setsid
+        assert call_kwargs["start_new_session"] is True
 
 
 class TestProcessManagerKill:
