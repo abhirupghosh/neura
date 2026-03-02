@@ -141,7 +141,7 @@ class TestLoginEndpoint:
 
     @pytest.mark.asyncio
     async def test_login_success(self) -> None:
-        from neura.server.auth_routes import login, LoginRequest
+        from neura.server.auth_routes import LoginRequest, login
 
         user = _make_user()
         mock_repo = AsyncMock()
@@ -155,7 +155,8 @@ class TestLoginEndpoint:
         with patch(
             "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
         ):
-            result = await login(LoginRequest(email="agent@neura.local", password="secret"), request)
+            req = LoginRequest(email="agent@neura.local", password="secret")
+            result = await login(req, request)
 
         assert result.id == "user-123"
         assert result.email == "agent@neura.local"
@@ -165,7 +166,7 @@ class TestLoginEndpoint:
     async def test_login_wrong_password(self) -> None:
         from fastapi import HTTPException
 
-        from neura.server.auth_routes import login, LoginRequest
+        from neura.server.auth_routes import LoginRequest, login
 
         user = _make_user()
         mock_repo = AsyncMock()
@@ -190,7 +191,7 @@ class TestLoginEndpoint:
     async def test_login_unknown_email(self) -> None:
         from fastapi import HTTPException
 
-        from neura.server.auth_routes import login, LoginRequest
+        from neura.server.auth_routes import LoginRequest, login
 
         mock_repo = AsyncMock()
         mock_repo.get_by_email = AsyncMock(return_value=None)
@@ -214,7 +215,7 @@ class TestLoginEndpoint:
     async def test_login_no_db(self) -> None:
         from fastapi import HTTPException
 
-        from neura.server.auth_routes import login, LoginRequest
+        from neura.server.auth_routes import LoginRequest, login
 
         request = MagicMock()
         request.app.state.ctx = None
