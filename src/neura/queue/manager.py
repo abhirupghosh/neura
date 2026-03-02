@@ -13,6 +13,7 @@ from arq.connections import RedisSettings
 
 from neura.config import get_settings
 from neura.events.normalized import NormalizedEvent
+from neura.redis_keys import queue_dedup_key, queue_pr_lock_key
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,7 @@ class QueueManager:
 
     def _dedup_key(self, event: NormalizedEvent) -> str:
         repo_full = f"{event.repo_owner}/{event.repo_name}"
-        return f"dedup:{repo_full}:{event.pr_number}:{event.event_type}:{event.action}"
+        return queue_dedup_key(repo_full, event.pr_number, event.event_type, event.action)
 
     async def is_duplicate(self, event: NormalizedEvent) -> bool:
         """Return True if an identical event was recently enqueued."""
@@ -109,7 +110,7 @@ class QueueManager:
     # ------------------------------------------------------------------
 
     def _pr_lock_key(self, pr_key: str) -> str:
-        return f"prlock:{pr_key}"
+        return queue_pr_lock_key(pr_key)
 
     async def acquire_pr_lock(
         self,

@@ -342,7 +342,8 @@ async def stream_session(session_id: str) -> StreamingResponse:
     from neura.server.sse import create_sse_stream
 
     settings = get_settings()
-    channel = f"stream:{session_id}"
+    from neura.redis_keys import stream_key as _stream_key
+    channel = _stream_key(session_id)
 
     async def _sse_with_cleanup() -> AsyncGenerator[str, None]:
         redis = Redis.from_url(settings.REDIS_URL)
@@ -545,7 +546,8 @@ async def _run_agent_for_chat(session_id: str, user_message: str) -> str:
 
     settings = get_settings()
     redis = Redis.from_url(settings.REDIS_URL)
-    channel = f"stream:{session_id}"
+    from neura.redis_keys import stream_key as _stream_key
+    channel = _stream_key(session_id)
 
     try:
         # Ensure agents are loaded
@@ -697,7 +699,8 @@ async def stream_chat_session(session_id: str) -> StreamingResponse:
     from neura.server.sse import create_sse_stream
 
     settings = get_settings()
-    channel = f"stream:{session_id}"
+    from neura.redis_keys import stream_key as _stream_key
+    channel = _stream_key(session_id)
 
     async def _sse_with_cleanup() -> AsyncGenerator[str, None]:
         redis = Redis.from_url(settings.REDIS_URL)

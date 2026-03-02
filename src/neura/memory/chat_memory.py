@@ -236,7 +236,8 @@ class ChatMemoryStore:
     @staticmethod
     def _redis_key(chat_id: str) -> str:
         """Build the Redis hash key for a chat's memories."""
-        return f"memory:chat:{chat_id}"
+        from neura.redis_keys import memory_chat_key
+        return memory_chat_key(chat_id)
 
     @staticmethod
     def _rows_to_dict(rows: list[dict]) -> dict[str, Any]:

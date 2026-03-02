@@ -11,6 +11,7 @@ import structlog
 from neura.agents.schema import ToolDefinition
 from neura.mcp.client_manager import MCPClientManager
 from neura.mcp.tool_adapter import mcp_tool_to_definition
+from neura.redis_keys import mcp_tools_key
 
 logger = structlog.get_logger(__name__)
 
@@ -45,7 +46,7 @@ class MCPServerRegistry:
 
         # Check Redis cache
         if self._redis:
-            cache_key = f"mcp:{server_name}:tools"
+            cache_key = mcp_tools_key(server_name)
             try:
                 cached = await self._redis.get(cache_key)
                 if cached:
@@ -72,7 +73,7 @@ class MCPServerRegistry:
         # Cache results
         self._tool_cache[server_name] = tools
         if self._redis:
-            cache_key = f"mcp:{server_name}:tools"
+            cache_key = mcp_tools_key(server_name)
             try:
                 tools_json = json.dumps([t.model_dump() for t in tools])
                 await self._redis.set(cache_key, tools_json, ex=TOOL_CACHE_TTL)
@@ -91,10 +92,10 @@ class MCPServerRegistry:
             self._tool_cache.pop(server_name, None)
             if self._redis:
                 with contextlib.suppress(Exception):
-                    await self._redis.delete(f"mcp:{server_name}:tools")
+                    await self._redis.delete(mcp_tools_key(server_name))
         else:
             if self._redis:
-                keys = [f"mcp:{name}:tools" for name in self._tool_cache]
+                keys = [mcp_tools_key(name) for name in self._tool_cache]
                 with contextlib.suppress(Exception):
                     for key in keys:
                         await self._redis.delete(key)

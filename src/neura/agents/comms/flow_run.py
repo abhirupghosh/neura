@@ -39,7 +39,8 @@ class FlowRunContext(BaseModel):
 
 
 def _flow_run_key(flow_run_id: str) -> str:
-    return f"flow:run:{flow_run_id}"
+    from neura.redis_keys import flow_run_key
+    return flow_run_key(flow_run_id)
 
 
 async def save_flow_run(redis: Redis, ctx: FlowRunContext) -> None:
