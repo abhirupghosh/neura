@@ -9,6 +9,7 @@ from typing import Any
 import structlog
 
 from neura.mcp.client_manager import MCPClientManager
+from neura.redis_keys import mcp_health_key
 
 logger = structlog.get_logger(__name__)
 
@@ -68,7 +69,7 @@ class MCPHealthMonitor:
 
             # Store health status in Redis
             if self._redis:
-                cache_key = f"mcp:{server_name}:health"
+                cache_key = mcp_health_key(server_name)
                 with contextlib.suppress(Exception):
                     await self._redis.set(
                         cache_key,

@@ -12,6 +12,7 @@ from neura.agents.providers.base import (
     SessionHandle,
     SessionStatus,
 )
+from neura.redis_keys import session_key
 
 logger = structlog.get_logger(__name__)
 
@@ -52,7 +53,7 @@ class SessionManager:
         # Cache in Redis
         if self._redis:
             await self._redis.set(
-                f"session:{handle.session_id}",
+session_key(handle.session_id),
                 handle.status.value,
                 ex=3600,
             )

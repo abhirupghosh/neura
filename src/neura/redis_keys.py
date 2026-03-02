@@ -1,83 +1,154 @@
-"""Redis key pattern helpers for consistent key naming across the application."""
+"""Redis key namespace management with optional prefix for agent isolation.
+
+When REDIS_KEY_PREFIX is set (e.g., "agent-1"), all keys are prefixed:
+    "session:abc" -> "agent-1:session:abc"
+
+When REDIS_KEY_PREFIX is empty (production), keys are returned unchanged.
+"""
 
 from __future__ import annotations
+
+from neura.config import get_settings
+
+
+def _prefix(key: str) -> str:
+    """Apply the agent slot prefix to a Redis key.
+
+    When REDIS_KEY_PREFIX is set (e.g., "agent-1"), transforms:
+        "session:abc" -> "agent-1:session:abc"
+
+    When REDIS_KEY_PREFIX is empty (production), returns key unchanged.
+    """
+    prefix = get_settings().REDIS_KEY_PREFIX
+    if prefix:
+        return f"{prefix}:{key}"
+    return key
+
+
+def _prefix_pattern(pattern: str) -> str:
+    """Apply prefix to a SCAN/KEYS glob pattern.
+
+    When REDIS_KEY_PREFIX is set (e.g., "agent-1"), transforms:
+        "session:*" -> "agent-1:session:*"
+
+    When REDIS_KEY_PREFIX is empty (production), returns pattern unchanged.
+    """
+    prefix = get_settings().REDIS_KEY_PREFIX
+    if prefix:
+        return f"{prefix}:{pattern}"
+    return pattern
 
 
 def session_key(session_id: str) -> str:
     """Key for agent session state."""
-    return f"session:{session_id}"
+    return _prefix(f"session:{session_id}")
 
 
 def stream_key(session_id: str) -> str:
     """Key for SSE streaming pub/sub channel."""
-    return f"stream:{session_id}"
+    return _prefix(f"stream:{session_id}")
 
 
 def pr_lock_key(repo: str, pr_number: int) -> str:
     """Key for per-PR exclusive lock."""
-    return f"pr_lock:{repo}:{pr_number}"
+    return _prefix(f"pr_lock:{repo}:{pr_number}")
 
 
 def dedup_key(event_type: str, source_id: str) -> str:
     """Key for event deduplication."""
-    return f"dedup:{event_type}:{source_id}"
+    return _prefix(f"dedup:{event_type}:{source_id}")
 
 
 def mcp_health_key(server_name: str) -> str:
     """Key for MCP server health status."""
-    return f"mcp:{server_name}:health"
+    return _prefix(f"mcp:{server_name}:health")
 
 
 def mcp_tools_key(server_name: str) -> str:
     """Key for cached MCP server tool list."""
-    return f"mcp:{server_name}:tools"
+    return _prefix(f"mcp:{server_name}:tools")
 
 
 def tool_loaded_key(session_id: str, tool_name: str) -> str:
     """Key tracking whether a tool is loaded in a session."""
-    return f"tool:loaded:{session_id}:{tool_name}"
+    return _prefix(f"tool:loaded:{session_id}:{tool_name}")
 
 
 def tool_lru_key(session_id: str) -> str:
     """Key for per-session tool LRU ordering."""
-    return f"tool:lru:{session_id}"
+    return _prefix(f"tool:lru:{session_id}")
 
 
 def throttle_key(scope: str, identifier: str) -> str:
     """Key for rate limiting / throttling."""
-    return f"throttle:{scope}:{identifier}"
+    return _prefix(f"throttle:{scope}:{identifier}")
 
 
 def tool_category_key(category: str) -> str:
     """Key for cached tools in a category."""
-    return f"tool:category:{category}"
+    return _prefix(f"tool:category:{category}")
 
 
 def token_usage_key(session_id: str) -> str:
     """Key for accumulated token usage per session."""
-    return f"token:usage:{session_id}"
+    return _prefix(f"token:usage:{session_id}")
 
 
 def memory_chat_key(chat_id: str) -> str:
     """Key for chat-scoped memory hash."""
-    return f"memory:chat:{chat_id}"
+    return _prefix(f"memory:chat:{chat_id}")
 
 
 def memory_user_key(user_id: str) -> str:
     """Key for user-scoped memory cache."""
-    return f"memory:user:{user_id}"
+    return _prefix(f"memory:user:{user_id}")
 
 
 def memory_repo_key(owner: str, repo: str) -> str:
     """Key for repo-scoped memory cache."""
-    return f"memory:repo:{owner}/{repo}"
+    return _prefix(f"memory:repo:{owner}/{repo}")
 
 
 def browser_test_run_key(run_id: str) -> str:
     """Key for browser test run state."""
-    return f"browser_test:run:{run_id}"
+    return _prefix(f"browser_test:run:{run_id}")
 
 
 def browser_test_stream_key(run_id: str) -> str:
     """Key for browser test run SSE streaming channel."""
-    return f"browser_test:stream:{run_id}"
+    return _prefix(f"browser_test:stream:{run_id}")
+
+
+def agent_mailbox_key(agent_name: str) -> str:
+    """Key for an agent's message queue."""
+    return _prefix(f"agent:mailbox:{agent_name}")
+
+
+def taskboard_task_key(task_id: str) -> str:
+    """Key for a task on the shared task board."""
+    return _prefix(f"taskboard:task:{task_id}")
+
+
+def taskboard_agent_key(agent_name: str) -> str:
+    """Key for the set of task IDs assigned to an agent."""
+    return _prefix(f"taskboard:agent:{agent_name}")
+
+
+def flow_run_key(flow_run_id: str) -> str:
+    """Key for a flow run context."""
+    return _prefix(f"flow:run:{flow_run_id}")
+
+
+def queue_dedup_key(
+    repo_full: str,
+    pr_number: int | str,
+    event_type: str,
+    action: str,
+) -> str:
+    """Key for queue event deduplication."""
+    return _prefix(f"dedup:{repo_full}:{pr_number}:{event_type}:{action}")
+
+
+def queue_pr_lock_key(pr_key: str) -> str:
+    """Key for per-PR exclusive lock in the queue manager."""
+    return _prefix(f"prlock:{pr_key}")
