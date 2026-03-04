@@ -38,13 +38,11 @@ def upgrade() -> None:
             "allowed_notion_page_ids",
             sa.Text,
             nullable=False,
-            server_default="[]",
         ),
         sa.Column(
             "repo_bindings",
             sa.Text,
             nullable=False,
-            server_default="[]",
         ),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
         sa.Column(
