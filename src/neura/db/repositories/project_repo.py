@@ -1,0 +1,95 @@
+"""Repository for the projects table."""
+
+from __future__ import annotations
+
+import uuid
+
+from neura.db.repositories.base import BaseRepository
+
+
+class ProjectRepository(BaseRepository):
+    """CRUD operations for the projects table."""
+
+    TABLE = "projects"
+
+    async def get(self, project_id: str) -> dict | None:
+        """Fetch a project by ID."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE project_id = %s",
+            (project_id,),
+        )
+        return rows[0] if rows else None
+
+    async def list_all(self) -> list[dict]:
+        """List all projects ordered by creation date."""
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC"
+        )
+
+    async def create(
+        self,
+        *,
+        project_slug: str,
+        linear_project_id: str = "",
+        linear_team_id: str = "",
+        notion_root_page_id: str = "",
+        workspace_root: str = "",
+        branch_name: str = "",
+        allowed_notion_page_ids: str = "[]",
+        repo_bindings: str = "[]",
+    ) -> dict:
+        """Create a new project."""
+        project_id = str(uuid.uuid4())
+        await self._execute(
+            f"INSERT INTO {self.TABLE} "
+            "(project_id, project_slug, linear_project_id, linear_team_id, "
+            "notion_root_page_id, workspace_root, branch_name, "
+            "allowed_notion_page_ids, repo_bindings) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                project_id,
+                project_slug,
+                linear_project_id,
+                linear_team_id,
+                notion_root_page_id,
+                workspace_root,
+                branch_name,
+                allowed_notion_page_ids,
+                repo_bindings,
+            ),
+        )
+        return {
+            "project_id": project_id,
+            "project_slug": project_slug,
+            "linear_project_id": linear_project_id,
+            "linear_team_id": linear_team_id,
+        }
+
+    async def update(self, project_id: str, **fields: object) -> dict | None:
+        """Update a project. Returns updated row or None if not found."""
+        existing = await self.get(project_id)
+        if not existing:
+            return None
+
+        set_parts = []
+        values: list[object] = []
+        for col, val in fields.items():
+            set_parts.append(f"{col}=%s")
+            values.append(val)
+
+        if not set_parts:
+            return existing
+
+        values.append(project_id)
+        await self._execute(
+            f"UPDATE {self.TABLE} SET {', '.join(set_parts)} WHERE project_id=%s",
+            tuple(values),
+        )
+        return {**existing, **fields}
+
+    async def delete(self, project_id: str) -> None:
+        """Delete a project."""
+        await self._execute(
+            f"DELETE FROM {self.TABLE} WHERE project_id = %s",
+            (project_id,),
+        )
