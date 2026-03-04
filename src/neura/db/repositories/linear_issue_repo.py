@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.base import BaseRepository, _validate_column_names
 
 
 class LinearIssueRepository(BaseRepository):
@@ -20,6 +20,7 @@ class LinearIssueRepository(BaseRepository):
 
     async def upsert(self, *, issue_id: str, **fields: object) -> dict:
         """Insert or update a single cached issue."""
+        _validate_column_names(fields.keys())
         existing = await self.get(issue_id)
         if existing:
             set_parts = []
@@ -49,7 +50,8 @@ class LinearIssueRepository(BaseRepository):
     async def bulk_upsert(self, issues: list[dict]) -> int:
         """Insert or update multiple issues. Returns count processed."""
         count = 0
-        for issue in issues:
+        for raw in issues:
+            issue = dict(raw)  # shallow copy — don't mutate the caller's data
             issue_id = issue.pop("id", issue.get("issue_id", ""))
             if not issue_id:
                 continue

@@ -47,7 +47,7 @@ class AdminConfigRequest(BaseModel):
     """Admin Linear OAuth config request."""
 
     client_id: str
-    client_secret: str
+    client_secret: str = ""
     redirect_uri: str = ""
     webhook_secret: str = ""
 
@@ -57,7 +57,7 @@ class AdminConfigResponse(BaseModel):
 
     client_id: str = ""
     redirect_uri: str = ""
-    webhook_secret: str = ""
+    webhook_secret_configured: bool = False
     configured: bool = False
 
 
@@ -168,12 +168,14 @@ def _get_repos(request: Request) -> dict[str, Any]:
 
 
 def _get_user_id(request: Request) -> str:
-    """Extract the current user ID from the request state."""
+    """Extract the current user ID from the request state.
+
+    Raises HTTPException 401 if no authenticated user is found.
+    """
     user = getattr(request.state, "user", None)
     if user:
         return user.id if hasattr(user, "id") else str(user)
-    # Fall back to a default for API token auth
-    return "default-user"
+    raise HTTPException(401, "Not authenticated")
 
 
 # ---------------------------------------------------------------------------
@@ -255,8 +257,7 @@ async def oauth_callback(
 
     Validates state, exchanges code for tokens, stores encrypted tokens.
     """
-    # Validate state from Redis
-    user_id = _get_user_id(request)
+    # Validate CSRF state from Redis — reject on any failure
     try:
         from redis.asyncio import Redis
 
@@ -271,11 +272,14 @@ async def oauth_callback(
                 await redis.delete(linear_oauth_state(state))
                 user_id = stored_user.decode()
             else:
-                logger.warning("linear.oauth_state_not_found", state=state[:8])
+                raise HTTPException(400, "Invalid or expired OAuth state")
         finally:
             await redis.aclose()
-    except Exception:
+    except HTTPException:
+        raise
+    except Exception as exc:
         logger.warning("linear.oauth_state_redis_check_failed", exc_info=True)
+        raise HTTPException(503, "Cannot validate OAuth state — Redis unavailable") from exc
 
     repos = _get_repos(request)
     config_repo = repos["linear_oauth_config_repo"]
@@ -356,9 +360,20 @@ async def oauth_disconnect(request: Request) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
+def _require_admin(request: Request) -> None:
+    """Raise 403 if the current user is not an admin."""
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(401, "Not authenticated")
+    role = getattr(user, "role", None) or (user.get("role") if isinstance(user, dict) else None)
+    if role != "admin":
+        raise HTTPException(403, "Admin access required")
+
+
 @linear_router.get("/admin/config", response_model=AdminConfigResponse)
 async def get_admin_config(request: Request) -> AdminConfigResponse:
-    """Get the current Linear OAuth admin config (client_id only, no secret)."""
+    """Get the current Linear OAuth admin config (client_id only, no secrets)."""
+    _require_admin(request)
     repos = _get_repos(request)
     config_repo = repos["linear_oauth_config_repo"]
     if not config_repo:
@@ -371,7 +386,7 @@ async def get_admin_config(request: Request) -> AdminConfigResponse:
     return AdminConfigResponse(
         client_id=config.get("client_id", ""),
         redirect_uri=config.get("redirect_uri", ""),
-        webhook_secret=config.get("webhook_secret", ""),
+        webhook_secret_configured=bool(config.get("webhook_secret")),
         configured=True,
     )
 
@@ -382,6 +397,7 @@ async def save_admin_config(
     request: Request,
 ) -> AdminConfigResponse:
     """Save Linear OAuth admin config (admin only)."""
+    _require_admin(request)
     repos = _get_repos(request)
     config_repo = repos["linear_oauth_config_repo"]
     if not config_repo:
@@ -389,18 +405,26 @@ async def save_admin_config(
 
     from neura.linear.crypto import encrypt_token
 
-    await config_repo.upsert(
-        client_id=body.client_id,
-        client_secret=encrypt_token(body.client_secret),
-        webhook_secret=body.webhook_secret,
-        redirect_uri=body.redirect_uri,
-    )
+    # Build update kwargs — only update client_secret if a non-empty value is provided
+    upsert_kwargs: dict[str, str] = {
+        "client_id": body.client_id,
+        "webhook_secret": body.webhook_secret,
+        "redirect_uri": body.redirect_uri,
+    }
+    if body.client_secret:
+        upsert_kwargs["client_secret"] = encrypt_token(body.client_secret)
+    else:
+        # Preserve existing secret
+        existing = await config_repo.get()
+        upsert_kwargs["client_secret"] = existing["client_secret"] if existing else ""
+
+    await config_repo.upsert(**upsert_kwargs)
 
     logger.info("linear.admin_config_saved")
     return AdminConfigResponse(
         client_id=body.client_id,
         redirect_uri=body.redirect_uri,
-        webhook_secret=body.webhook_secret,
+        webhook_secret_configured=bool(body.webhook_secret),
         configured=True,
     )
 

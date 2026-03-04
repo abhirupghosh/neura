@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.base import BaseRepository, _validate_column_names
 
 
 class ProjectRepository(BaseRepository):
@@ -65,6 +65,7 @@ class ProjectRepository(BaseRepository):
 
     async def update(self, project_id: str, **fields: object) -> dict | None:
         """Update a project. Returns updated row or None if not found."""
+        _validate_column_names(fields.keys())
         existing = await self.get(project_id)
         if not existing:
             return None

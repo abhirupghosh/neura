@@ -31,6 +31,12 @@ def _make_settings(**overrides: Any) -> Settings:
 
 
 @dataclass
+class MockUser:
+    id: str = "test-user-1"
+    role: str = "admin"
+
+
+@dataclass
 class MockContext:
     db_pool: Any = None
     linear_oauth_config_repo: Any = None
@@ -57,6 +63,7 @@ def mock_ctx() -> MockContext:
 @pytest.fixture
 def app(mock_ctx: MockContext) -> Any:
     from fastapi import FastAPI
+    from starlette.middleware.base import BaseHTTPMiddleware
 
     from neura.server.api_linear import linear_router
     from neura.server.api_projects import project_router
@@ -68,6 +75,14 @@ def app(mock_ctx: MockContext) -> Any:
         application.include_router(linear_router)
         application.include_router(project_router)
         application.state.ctx = mock_ctx
+
+    # Inject a mock admin user on every request for testing
+    class InjectUserMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            request.state.user = MockUser()
+            return await call_next(request)
+
+    application.add_middleware(InjectUserMiddleware)
 
     return application
 
@@ -123,6 +138,7 @@ class TestAdminConfig:
         data = response.json()
         assert data["configured"] is True
         assert data["client_id"] == "cid"
+        assert data["webhook_secret_configured"] is True
 
     def test_save_config(self, client: TestClient, mock_ctx: MockContext) -> None:
         from cryptography.fernet import Fernet
