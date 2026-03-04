@@ -16,4 +16,4 @@ RUN uv sync --no-dev --no-editable
 ENV PATH="/app/.venv/bin:$PATH"
 
 EXPOSE ${PORT:-8080}
-CMD ["sh", "-c", "uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "alembic -c src/neura/db/migrations/alembic.ini upgrade head && uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
