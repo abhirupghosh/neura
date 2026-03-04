@@ -24,11 +24,13 @@ class TaskItem(BaseModel):
 
 def _task_key(task_id: str) -> str:
     from neura.redis_keys import taskboard_task_key
+
     return taskboard_task_key(task_id)
 
 
 def _agent_tasks_key(agent_name: str) -> str:
     from neura.redis_keys import taskboard_agent_key
+
     return taskboard_agent_key(agent_name)
 
 

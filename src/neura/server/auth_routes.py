@@ -63,5 +63,5 @@ async def login(body: LoginRequest, request: Request) -> LoginResponse:
         email=user.email,
         name=user.name,
         role=user.role,
-        api_token=user.api_token,
+        api_token=None,
     )

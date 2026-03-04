@@ -28,9 +28,9 @@ def _get_database_url(fallback_url: str = "") -> str:
         url = fallback_url
     # Ensure we use pymysql driver (aiomysql is async-only)
     if url.startswith("mysql://"):
-        url = "mysql+pymysql://" + url[len("mysql://"):]
+        url = "mysql+pymysql://" + url[len("mysql://") :]
     elif url.startswith("mysql+aiomysql://"):
-        url = "mysql+pymysql://" + url[len("mysql+aiomysql://"):]
+        url = "mysql+pymysql://" + url[len("mysql+aiomysql://") :]
     return url
 
 

@@ -53,7 +53,7 @@ class SessionManager:
         # Cache in Redis
         if self._redis:
             await self._redis.set(
-session_key(handle.session_id),
+                session_key(handle.session_id),
                 handle.status.value,
                 ex=3600,
             )

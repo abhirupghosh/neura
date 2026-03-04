@@ -35,9 +35,9 @@ def _get_database_url(fallback_url: str = "") -> str:
         url = fallback_url
     # Ensure we use pymysql driver (aiomysql is async-only)
     if url.startswith("mysql://"):
-        url = "mysql+pymysql://" + url[len("mysql://"):]
+        url = "mysql+pymysql://" + url[len("mysql://") :]
     elif url.startswith("mysql+aiomysql://"):
-        url = "mysql+pymysql://" + url[len("mysql+aiomysql://"):]
+        url = "mysql+pymysql://" + url[len("mysql+aiomysql://") :]
     return url
 
 
@@ -53,9 +53,7 @@ def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
     from sqlalchemy import create_engine
 
-    connectable = create_engine(
-        _get_database_url(config.get_main_option("sqlalchemy.url", ""))
-    )
+    connectable = create_engine(_get_database_url(config.get_main_option("sqlalchemy.url", "")))
 
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=None)

@@ -69,21 +69,27 @@ async def seed(slot: str, password: str) -> dict:
             (admin_id, admin_email, f"Admin {slot}", admin_password_hash, admin_token, slot),
         )
 
+        # Re-read rows to get actual IDs (upsert may keep the original ID)
+        agent_rows = await pool.execute(
+            "SELECT id, api_token FROM users WHERE email = %s", (email,)
+        )
+        admin_rows = await pool.execute(
+            "SELECT id, api_token FROM users WHERE email = %s", (admin_email,)
+        )
+
         return {
             "agent_user": {
-                "id": user_id,
+                "id": agent_rows[0]["id"] if agent_rows else user_id,
                 "email": email,
                 "name": name,
-                "password": password,
-                "api_token": api_token,
+                "api_token": agent_rows[0]["api_token"] if agent_rows else api_token,
                 "role": "agent",
             },
             "admin_user": {
-                "id": admin_id,
+                "id": admin_rows[0]["id"] if admin_rows else admin_id,
                 "email": admin_email,
                 "name": f"Admin {slot}",
-                "password": f"admin-{password}",
-                "api_token": admin_token,
+                "api_token": admin_rows[0]["api_token"] if admin_rows else admin_token,
                 "role": "admin",
             },
         }

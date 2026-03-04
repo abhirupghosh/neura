@@ -27,11 +27,7 @@ logger = structlog.get_logger(__name__)
 # When installed as editable, __file__ is under src/neura/ so 3 parents up = project root.
 # When installed as a wheel (Docker), __file__ is under site-packages/ — fall back to cwd.
 _SRC_ROOT = Path(__file__).resolve().parent.parent.parent
-_AGENTS_DIR = (
-    _SRC_ROOT / "agents"
-    if (_SRC_ROOT / "agents").is_dir()
-    else Path.cwd() / "agents"
-)
+_AGENTS_DIR = _SRC_ROOT / "agents" if (_SRC_ROOT / "agents").is_dir() else Path.cwd() / "agents"
 
 
 @dataclass

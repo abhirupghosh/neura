@@ -23,6 +23,7 @@ class Message(BaseModel):
 def _queue_key(agent_name: str) -> str:
     """Return the Redis key for an agent's mailbox queue."""
     from neura.redis_keys import agent_mailbox_key
+
     return agent_mailbox_key(agent_name)
 
 

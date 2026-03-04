@@ -40,6 +40,7 @@ class FlowRunContext(BaseModel):
 
 def _flow_run_key(flow_run_id: str) -> str:
     from neura.redis_keys import flow_run_key
+
     return flow_run_key(flow_run_id)
 
 

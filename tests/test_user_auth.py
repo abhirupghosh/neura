@@ -83,9 +83,7 @@ class TestApiAuthDependencyPerUser:
 
         with (
             patch("neura.server.api_auth._get_api_auth_token", return_value="shared-token"),
-            patch(
-                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
-            ),
+            patch("neura.db.repositories.user_repo.UserRepository", return_value=mock_repo),
         ):
             result = await api_auth_dependency(request=request, credentials=credentials)
 
@@ -109,9 +107,7 @@ class TestApiAuthDependencyPerUser:
 
         with (
             patch("neura.server.api_auth._get_api_auth_token", return_value="shared-token"),
-            patch(
-                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
-            ),
+            patch("neura.db.repositories.user_repo.UserRepository", return_value=mock_repo),
             pytest.raises(HTTPException) as exc_info,
         ):
             await api_auth_dependency(request, credentials)
@@ -152,9 +148,7 @@ class TestLoginEndpoint:
         mock_ctx.db_pool = MagicMock()
         request.app.state.ctx = mock_ctx
 
-        with patch(
-            "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
-        ):
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=mock_repo):
             req = LoginRequest(email="agent@neura.local", password="secret")
             result = await login(req, request)
 
@@ -178,9 +172,7 @@ class TestLoginEndpoint:
         request.app.state.ctx = mock_ctx
 
         with (
-            patch(
-                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
-            ),
+            patch("neura.db.repositories.user_repo.UserRepository", return_value=mock_repo),
             pytest.raises(HTTPException) as exc_info,
         ):
             await login(LoginRequest(email="agent@neura.local", password="wrong"), request)
@@ -202,9 +194,7 @@ class TestLoginEndpoint:
         request.app.state.ctx = mock_ctx
 
         with (
-            patch(
-                "neura.db.repositories.user_repo.UserRepository", return_value=mock_repo
-            ),
+            patch("neura.db.repositories.user_repo.UserRepository", return_value=mock_repo),
             pytest.raises(HTTPException) as exc_info,
         ):
             await login(LoginRequest(email="nobody@example.com", password="any"), request)

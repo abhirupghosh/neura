@@ -38,7 +38,9 @@ def _mock_settings(prefix: str = ""):
     from neura.config import Settings
 
     return Settings(
-        _env_file=None, GITHUB_WEBHOOK_SECRET="test", REDIS_KEY_PREFIX=prefix,
+        _env_file=None,
+        GITHUB_WEBHOOK_SECRET="test",
+        REDIS_KEY_PREFIX=prefix,
     )
 
 

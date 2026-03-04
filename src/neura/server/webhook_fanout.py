@@ -78,16 +78,12 @@ def resign_github_payload(body: bytes, secret: str) -> str:
     so we re-sign with the same secret. This ensures the agent's
     middleware HMAC check passes.
     """
-    return "sha256=" + hmac_mod.new(
-        secret.encode(), body, hashlib.sha256
-    ).hexdigest()
+    return "sha256=" + hmac_mod.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
 def resign_linear_payload(body: bytes, secret: str) -> str:
     """Generate a new HMAC signature for Linear webhook."""
-    return hmac_mod.new(
-        secret.encode(), body, hashlib.sha256
-    ).hexdigest()
+    return hmac_mod.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
 async def _forward_to_slot(
@@ -148,9 +144,7 @@ async def _forward_to_slot(
     except httpx.TimeoutException:
         logger.warning("webhook_fanout_timeout slot=%s port=%d source=%s", slot, port, source)
     except httpx.ConnectError:
-        logger.debug(
-            "webhook_fanout_connect_failed slot=%s port=%d source=%s", slot, port, source
-        )
+        logger.debug("webhook_fanout_connect_failed slot=%s port=%d source=%s", slot, port, source)
     except Exception:
         logger.warning(
             "webhook_fanout_error slot=%s port=%d source=%s",
@@ -219,8 +213,15 @@ async def fanout_webhook(
     async with httpx.AsyncClient() as client:
         tasks = [
             _forward_to_slot(
-                client, slot, port, path, body, headers, source,
-                github_secret, linear_secret,
+                client,
+                slot,
+                port,
+                path,
+                body,
+                headers,
+                source,
+                github_secret,
+                linear_secret,
             )
             for slot, port in targets
         ]

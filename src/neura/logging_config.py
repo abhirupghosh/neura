@@ -10,9 +10,7 @@ from typing import Any
 import structlog
 
 
-def add_agent_slot(
-    logger: Any, method_name: str, event_dict: dict[str, Any]
-) -> dict[str, Any]:
+def add_agent_slot(logger: Any, method_name: str, event_dict: dict[str, Any]) -> dict[str, Any]:
     """Add agent_slot to log events when running in an agent environment."""
     slot = os.environ.get("AGENT_SLOT", "")
     if slot:

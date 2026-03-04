@@ -343,6 +343,7 @@ async def stream_session(session_id: str) -> StreamingResponse:
 
     settings = get_settings()
     from neura.redis_keys import stream_key as _stream_key
+
     channel = _stream_key(session_id)
 
     async def _sse_with_cleanup() -> AsyncGenerator[str, None]:
@@ -547,6 +548,7 @@ async def _run_agent_for_chat(session_id: str, user_message: str) -> str:
     settings = get_settings()
     redis = Redis.from_url(settings.REDIS_URL)
     from neura.redis_keys import stream_key as _stream_key
+
     channel = _stream_key(session_id)
 
     try:
@@ -700,6 +702,7 @@ async def stream_chat_session(session_id: str) -> StreamingResponse:
 
     settings = get_settings()
     from neura.redis_keys import stream_key as _stream_key
+
     channel = _stream_key(session_id)
 
     async def _sse_with_cleanup() -> AsyncGenerator[str, None]:

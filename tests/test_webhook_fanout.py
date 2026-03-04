@@ -32,9 +32,7 @@ class TestResignGitHubPayload:
         sig = resign_github_payload(body, secret)
 
         assert sig.startswith("sha256=")
-        expected = "sha256=" + hmac.new(
-            secret.encode(), body, hashlib.sha256
-        ).hexdigest()
+        expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
         assert sig == expected
 
     def test_different_secrets_produce_different_signatures(self) -> None:
