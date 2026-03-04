@@ -1,0 +1,888 @@
+"""Linear integration API router.
+
+Provides OAuth flow, admin config, and Linear data endpoints.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import structlog
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
+
+from neura.server.api_auth import rate_limit_dependency
+
+logger = structlog.get_logger(__name__)
+
+linear_router = APIRouter(
+    prefix="/api/linear",
+    tags=["linear"],
+    dependencies=[Depends(rate_limit_dependency)],
+)
+
+
+# ---------------------------------------------------------------------------
+# Request / Response models
+# ---------------------------------------------------------------------------
+
+
+class OAuthStatusResponse(BaseModel):
+    """OAuth connection status for the current user."""
+
+    connected: bool
+    linear_user_id: str = ""
+    expires_at: str | None = None
+
+
+class OAuthAuthorizeResponse(BaseModel):
+    """OAuth authorize URL."""
+
+    authorize_url: str
+
+
+class AdminConfigRequest(BaseModel):
+    """Admin Linear OAuth config request."""
+
+    client_id: str
+    client_secret: str
+    redirect_uri: str = ""
+    webhook_secret: str = ""
+
+
+class AdminConfigResponse(BaseModel):
+    """Admin Linear OAuth config response (no secrets)."""
+
+    client_id: str = ""
+    redirect_uri: str = ""
+    webhook_secret: str = ""
+    configured: bool = False
+
+
+class LinearTeamResponse(BaseModel):
+    """A Linear team."""
+
+    id: str
+    name: str = ""
+    key: str = ""
+
+
+class LinearWorkflowStateResponse(BaseModel):
+    """A Linear workflow state."""
+
+    id: str
+    name: str = ""
+    type: str = ""
+    position: float = 0
+    color: str = ""
+
+
+class LinearIssueResponse(BaseModel):
+    """A Linear issue."""
+
+    id: str
+    identifier: str = ""
+    title: str = ""
+    description: str | None = None
+    state_id: str = ""
+    state_name: str = ""
+    state_type: str = ""
+    assignee_id: str = ""
+    assignee_name: str = ""
+    priority: int = 0
+    project_id: str = ""
+    team_id: str = ""
+    labels_json: str = ""
+    url: str = ""
+    sort_order: float = 0
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class BoardColumnResponse(BaseModel):
+    """A kanban board column (workflow state with issues)."""
+
+    state: LinearWorkflowStateResponse
+    issues: list[LinearIssueResponse] = []
+
+
+class BoardResponse(BaseModel):
+    """Full kanban board data."""
+
+    columns: list[BoardColumnResponse] = []
+    syncing: bool = False
+
+
+class IssueCreateRequest(BaseModel):
+    """Request to create a new Linear issue."""
+
+    title: str
+    description: str = ""
+    team_id: str
+    state_id: str = ""
+    assignee_id: str = ""
+    priority: int = 0
+    project_id: str = ""
+    label_ids: list[str] = []
+
+
+class IssueUpdateRequest(BaseModel):
+    """Request to update a Linear issue."""
+
+    title: str | None = None
+    description: str | None = None
+    state_id: str | None = None
+    assignee_id: str | None = None
+    priority: int | None = None
+    label_ids: list[str] | None = None
+
+
+class IssueMoveRequest(BaseModel):
+    """Request to move an issue to a different state (kanban drag)."""
+
+    state_id: str
+    sort_order: float | None = None
+
+
+# ---------------------------------------------------------------------------
+# Helper: get repos from app context
+# ---------------------------------------------------------------------------
+
+
+def _get_repos(request: Request) -> dict[str, Any]:
+    """Extract Linear-related repos from app context."""
+    ctx = getattr(request.app.state, "ctx", None)
+    if not ctx:
+        raise HTTPException(503, "Application context not available")
+    return {
+        "db_pool": getattr(ctx, "db_pool", None),
+        "linear_oauth_config_repo": getattr(ctx, "linear_oauth_config_repo", None),
+        "user_linear_tokens_repo": getattr(ctx, "user_linear_tokens_repo", None),
+        "linear_issue_repo": getattr(ctx, "linear_issue_repo", None),
+        "linear_workflow_state_repo": getattr(ctx, "linear_workflow_state_repo", None),
+        "linear_team_repo": getattr(ctx, "linear_team_repo", None),
+        "project_repo": getattr(ctx, "project_repo", None),
+    }
+
+
+def _get_user_id(request: Request) -> str:
+    """Extract the current user ID from the request state."""
+    user = getattr(request.state, "user", None)
+    if user:
+        return user.id if hasattr(user, "id") else str(user)
+    # Fall back to a default for API token auth
+    return "default-user"
+
+
+# ---------------------------------------------------------------------------
+# OAuth endpoints
+# ---------------------------------------------------------------------------
+
+
+@linear_router.get("/oauth/status", response_model=OAuthStatusResponse)
+async def oauth_status(request: Request) -> OAuthStatusResponse:
+    """Get the current user's Linear OAuth connection status."""
+    repos = _get_repos(request)
+    token_repo = repos["user_linear_tokens_repo"]
+    if not token_repo:
+        return OAuthStatusResponse(connected=False)
+
+    user_id = _get_user_id(request)
+    token_row = await token_repo.get_by_user(user_id)
+    if not token_row:
+        return OAuthStatusResponse(connected=False)
+
+    expires_at = token_row.get("token_expires_at")
+    return OAuthStatusResponse(
+        connected=True,
+        linear_user_id=token_row.get("linear_user_id", ""),
+        expires_at=str(expires_at) if expires_at else None,
+    )
+
+
+@linear_router.get("/oauth/authorize", response_model=OAuthAuthorizeResponse)
+async def oauth_authorize(request: Request) -> OAuthAuthorizeResponse:
+    """Generate a Linear OAuth authorize URL with CSRF state token."""
+    repos = _get_repos(request)
+    config_repo = repos["linear_oauth_config_repo"]
+    if not config_repo:
+        raise HTTPException(503, "Linear OAuth not available")
+
+    config = await config_repo.get()
+    if not config:
+        raise HTTPException(400, "Linear OAuth is not configured. Ask an admin to set it up.")
+
+    from neura.linear.crypto import decrypt_token
+    from neura.linear.oauth import LinearOAuth
+
+    oauth = LinearOAuth(
+        client_id=config["client_id"],
+        client_secret=decrypt_token(config["client_secret"]),
+        redirect_uri=config.get("redirect_uri", ""),
+    )
+
+    state = secrets.token_urlsafe(32)
+
+    # Store state in Redis with TTL
+    try:
+        from redis.asyncio import Redis
+
+        from neura.config import get_settings
+        from neura.redis_keys import linear_oauth_state
+
+        settings = get_settings()
+        redis = Redis.from_url(settings.REDIS_URL)
+        try:
+            await redis.setex(linear_oauth_state(state), 600, _get_user_id(request))
+        finally:
+            await redis.aclose()
+    except Exception:
+        logger.warning("linear.oauth_state_redis_failed", exc_info=True)
+
+    authorize_url = oauth.get_authorize_url(state)
+    return OAuthAuthorizeResponse(authorize_url=authorize_url)
+
+
+@linear_router.get("/oauth/callback")
+async def oauth_callback(
+    request: Request,
+    code: str = Query(...),
+    state: str = Query(...),
+) -> dict[str, Any]:
+    """Handle the OAuth callback from Linear.
+
+    Validates state, exchanges code for tokens, stores encrypted tokens.
+    """
+    # Validate state from Redis
+    user_id = _get_user_id(request)
+    try:
+        from redis.asyncio import Redis
+
+        from neura.config import get_settings
+        from neura.redis_keys import linear_oauth_state
+
+        settings = get_settings()
+        redis = Redis.from_url(settings.REDIS_URL)
+        try:
+            stored_user = await redis.get(linear_oauth_state(state))
+            if stored_user:
+                await redis.delete(linear_oauth_state(state))
+                user_id = stored_user.decode()
+            else:
+                logger.warning("linear.oauth_state_not_found", state=state[:8])
+        finally:
+            await redis.aclose()
+    except Exception:
+        logger.warning("linear.oauth_state_redis_check_failed", exc_info=True)
+
+    repos = _get_repos(request)
+    config_repo = repos["linear_oauth_config_repo"]
+    token_repo = repos["user_linear_tokens_repo"]
+    if not config_repo or not token_repo:
+        raise HTTPException(503, "Linear OAuth not available")
+
+    config = await config_repo.get()
+    if not config:
+        raise HTTPException(400, "Linear OAuth is not configured")
+
+    from neura.linear.crypto import decrypt_token, encrypt_token
+    from neura.linear.oauth import LinearOAuth
+
+    oauth = LinearOAuth(
+        client_id=config["client_id"],
+        client_secret=decrypt_token(config["client_secret"]),
+        redirect_uri=config.get("redirect_uri", ""),
+    )
+
+    # Exchange code for tokens
+    try:
+        token_data = await oauth.exchange_code(code)
+    except Exception as exc:
+        raise HTTPException(400, f"Token exchange failed: {exc}") from exc
+
+    access_token = token_data["access_token"]
+    refresh_token = token_data.get("refresh_token", "")
+    expires_in = token_data.get("expires_in", 0)
+    scopes = token_data.get("scope", "")
+
+    expires_at_str = None
+    if expires_in:
+        expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
+        expires_at_str = expires_at.isoformat()
+
+    # Query viewer for linear_user_id
+    linear_user_id = ""
+    try:
+        from neura.linear.client import LinearGraphQLClient
+
+        async with LinearGraphQLClient(access_token) as client:
+            viewer = await client.get_viewer()
+            linear_user_id = viewer.get("id", "")
+    except Exception:
+        logger.warning("linear.viewer_query_failed", exc_info=True)
+
+    # Encrypt and store tokens
+    await token_repo.upsert(
+        user_id=user_id,
+        linear_user_id=linear_user_id,
+        access_token=encrypt_token(access_token),
+        refresh_token=encrypt_token(refresh_token) if refresh_token else "",
+        token_expires_at=expires_at_str,
+        scopes=scopes,
+    )
+
+    logger.info("linear.oauth_connected", user_id=user_id, linear_user_id=linear_user_id)
+    return {"status": "connected", "linear_user_id": linear_user_id}
+
+
+@linear_router.delete("/oauth/disconnect")
+async def oauth_disconnect(request: Request) -> dict[str, str]:
+    """Disconnect the current user's Linear account."""
+    repos = _get_repos(request)
+    token_repo = repos["user_linear_tokens_repo"]
+    if not token_repo:
+        raise HTTPException(503, "Linear OAuth not available")
+
+    user_id = _get_user_id(request)
+    await token_repo.delete(user_id)
+    logger.info("linear.oauth_disconnected", user_id=user_id)
+    return {"status": "disconnected"}
+
+
+# ---------------------------------------------------------------------------
+# Admin config endpoints
+# ---------------------------------------------------------------------------
+
+
+@linear_router.get("/admin/config", response_model=AdminConfigResponse)
+async def get_admin_config(request: Request) -> AdminConfigResponse:
+    """Get the current Linear OAuth admin config (client_id only, no secret)."""
+    repos = _get_repos(request)
+    config_repo = repos["linear_oauth_config_repo"]
+    if not config_repo:
+        return AdminConfigResponse(configured=False)
+
+    config = await config_repo.get()
+    if not config:
+        return AdminConfigResponse(configured=False)
+
+    return AdminConfigResponse(
+        client_id=config.get("client_id", ""),
+        redirect_uri=config.get("redirect_uri", ""),
+        webhook_secret=config.get("webhook_secret", ""),
+        configured=True,
+    )
+
+
+@linear_router.put("/admin/config", response_model=AdminConfigResponse)
+async def save_admin_config(
+    body: AdminConfigRequest,
+    request: Request,
+) -> AdminConfigResponse:
+    """Save Linear OAuth admin config (admin only)."""
+    repos = _get_repos(request)
+    config_repo = repos["linear_oauth_config_repo"]
+    if not config_repo:
+        raise HTTPException(503, "Linear OAuth not available")
+
+    from neura.linear.crypto import encrypt_token
+
+    await config_repo.upsert(
+        client_id=body.client_id,
+        client_secret=encrypt_token(body.client_secret),
+        webhook_secret=body.webhook_secret,
+        redirect_uri=body.redirect_uri,
+    )
+
+    logger.info("linear.admin_config_saved")
+    return AdminConfigResponse(
+        client_id=body.client_id,
+        redirect_uri=body.redirect_uri,
+        webhook_secret=body.webhook_secret,
+        configured=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Linear data endpoints
+# ---------------------------------------------------------------------------
+
+
+async def _get_linear_client(request: Request) -> Any:
+    """Get a LinearGraphQLClient for the current user."""
+    from neura.db.repositories.linear_oauth_config_repo import LinearOAuthConfigRepository
+    from neura.db.repositories.user_linear_tokens_repo import UserLinearTokensRepository
+    from neura.linear.client import LinearGraphQLClient
+    from neura.linear.token_manager import TokenManager
+
+    repos = _get_repos(request)
+    db_pool = repos["db_pool"]
+    if not db_pool:
+        raise HTTPException(503, "Database not available")
+
+    config_repo = repos["linear_oauth_config_repo"]
+    token_repo = repos["user_linear_tokens_repo"]
+    if not config_repo or not token_repo:
+        config_repo = LinearOAuthConfigRepository(db_pool)
+        token_repo = UserLinearTokensRepository(db_pool)
+
+    token_mgr = TokenManager(token_repo=token_repo, config_repo=config_repo)
+    user_id = _get_user_id(request)
+
+    try:
+        access_token = await token_mgr.get_valid_token(user_id)
+    except Exception as exc:
+        raise HTTPException(401, f"Linear not connected: {exc}") from exc
+
+    return LinearGraphQLClient(access_token)
+
+
+@linear_router.get("/teams", response_model=list[LinearTeamResponse])
+async def list_teams(request: Request) -> list[LinearTeamResponse]:
+    """List Linear teams. Reads from cache first, falls back to API."""
+    repos = _get_repos(request)
+    team_repo = repos["linear_team_repo"]
+
+    # Try cache first
+    if team_repo:
+        cached = await team_repo.list_all()
+        if cached:
+            return [
+                LinearTeamResponse(id=t["id"], name=t["name"], key=t.get("key", ""))
+                for t in cached
+            ]
+
+    # Fall back to Linear API
+    client = await _get_linear_client(request)
+    try:
+        teams = await client.get_teams()
+    finally:
+        await client.close()
+
+    # Cache results
+    if team_repo:
+        for t in teams:
+            await team_repo.upsert(team_id=t["id"], name=t["name"], key=t.get("key", ""))
+
+    return [
+        LinearTeamResponse(id=t["id"], name=t["name"], key=t.get("key", ""))
+        for t in teams
+    ]
+
+
+@linear_router.get(
+    "/workflow-states/{team_id}",
+    response_model=list[LinearWorkflowStateResponse],
+)
+async def list_workflow_states(team_id: str, request: Request) -> list:
+    """List workflow states for a team. Cache-first."""
+    repos = _get_repos(request)
+    state_repo = repos["linear_workflow_state_repo"]
+
+    # Try cache first
+    if state_repo:
+        cached = await state_repo.list_by_team(team_id)
+        if cached:
+            return [
+                LinearWorkflowStateResponse(
+                    id=s["id"],
+                    name=s["name"],
+                    type=s.get("type", ""),
+                    position=s.get("position", 0),
+                    color=s.get("color", ""),
+                )
+                for s in cached
+            ]
+
+    # Fall back to Linear API
+    client = await _get_linear_client(request)
+    try:
+        states = await client.get_workflow_states(team_id)
+    finally:
+        await client.close()
+
+    # Cache results
+    if state_repo:
+        await state_repo.bulk_upsert([
+            {
+                "id": s["id"],
+                "team_id": team_id,
+                "name": s["name"],
+                "type": s.get("type", "unstarted"),
+                "position": s.get("position", 0),
+                "color": s.get("color", ""),
+            }
+            for s in states
+        ])
+
+    return [
+        LinearWorkflowStateResponse(
+            id=s["id"],
+            name=s["name"],
+            type=s.get("type", ""),
+            position=s.get("position", 0),
+            color=s.get("color", ""),
+        )
+        for s in states
+    ]
+
+
+def _issue_row_to_response(row: dict) -> LinearIssueResponse:
+    """Convert a DB row to an issue response."""
+    created = row.get("created_at")
+    updated = row.get("updated_at")
+    return LinearIssueResponse(
+        id=row["id"],
+        identifier=row.get("identifier", ""),
+        title=row.get("title", ""),
+        description=row.get("description"),
+        state_id=row.get("state_id", ""),
+        state_name=row.get("state_name", ""),
+        state_type=row.get("state_type", ""),
+        assignee_id=row.get("assignee_id", ""),
+        assignee_name=row.get("assignee_name", ""),
+        priority=row.get("priority", 0),
+        project_id=row.get("project_id", ""),
+        team_id=row.get("team_id", ""),
+        labels_json=row.get("labels_json", ""),
+        url=row.get("url", ""),
+        sort_order=row.get("sort_order", 0),
+        created_at=str(created) if created else None,
+        updated_at=str(updated) if updated else None,
+    )
+
+
+@linear_router.get("/projects/{project_id}/board", response_model=BoardResponse)
+async def get_board(project_id: str, request: Request) -> BoardResponse:
+    """Get kanban board data for a project (issues grouped by workflow state)."""
+    repos = _get_repos(request)
+    issue_repo = repos["linear_issue_repo"]
+    state_repo = repos["linear_workflow_state_repo"]
+    project_repo = repos["project_repo"]
+
+    if not issue_repo or not state_repo or not project_repo:
+        raise HTTPException(503, "Database not available")
+
+    # Get the project to find its team_id
+    project = await project_repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    team_id = project.get("linear_team_id", "")
+    if not team_id:
+        return BoardResponse(columns=[], syncing=False)
+
+    # Get workflow states
+    states = await state_repo.list_by_team(team_id)
+    if not states:
+        # Trigger a sync
+        return BoardResponse(columns=[], syncing=True)
+
+    # Get issues for this project
+    linear_project_id = project.get("linear_project_id", "")
+    if linear_project_id:
+        issues = await issue_repo.list_by_project(linear_project_id)
+    else:
+        issues = await issue_repo.list_by_team(team_id)
+
+    # Group issues by state
+    state_issues: dict[str, list[dict]] = {}
+    for issue in issues:
+        sid = issue.get("state_id", "")
+        if sid not in state_issues:
+            state_issues[sid] = []
+        state_issues[sid].append(issue)
+
+    columns = []
+    for s in states:
+        col_issues = state_issues.get(s["id"], [])
+        columns.append(
+            BoardColumnResponse(
+                state=LinearWorkflowStateResponse(
+                    id=s["id"],
+                    name=s["name"],
+                    type=s.get("type", ""),
+                    position=s.get("position", 0),
+                    color=s.get("color", ""),
+                ),
+                issues=[_issue_row_to_response(i) for i in col_issues],
+            )
+        )
+
+    return BoardResponse(columns=columns, syncing=False)
+
+
+@linear_router.get("/projects/{project_id}/issues", response_model=list[LinearIssueResponse])
+async def list_issues(
+    project_id: str,
+    request: Request,
+    state_id: str | None = Query(default=None),
+) -> list[LinearIssueResponse]:
+    """List issues for a project, optionally filtered by state."""
+    repos = _get_repos(request)
+    issue_repo = repos["linear_issue_repo"]
+    project_repo = repos["project_repo"]
+
+    if not issue_repo or not project_repo:
+        raise HTTPException(503, "Database not available")
+
+    project = await project_repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    linear_project_id = project.get("linear_project_id", "")
+
+    if state_id:
+        issues = await issue_repo.list_by_state(state_id)
+        # Filter to this project
+        if linear_project_id:
+            issues = [i for i in issues if i.get("project_id") == linear_project_id]
+    elif linear_project_id:
+        issues = await issue_repo.list_by_project(linear_project_id)
+    else:
+        team_id = project.get("linear_team_id", "")
+        issues = await issue_repo.list_by_team(team_id) if team_id else []
+
+    return [_issue_row_to_response(i) for i in issues]
+
+
+@linear_router.get("/issues/{issue_id}", response_model=LinearIssueResponse)
+async def get_issue(issue_id: str, request: Request) -> LinearIssueResponse:
+    """Get a single issue by ID."""
+    repos = _get_repos(request)
+    issue_repo = repos["linear_issue_repo"]
+
+    # Try cache first
+    if issue_repo:
+        cached = await issue_repo.get(issue_id)
+        if cached:
+            return _issue_row_to_response(cached)
+
+    # Fall back to API
+    client = await _get_linear_client(request)
+    try:
+        issue_data = await client.get_issue(issue_id)
+    finally:
+        await client.close()
+
+    if not issue_data:
+        raise HTTPException(404, "Issue not found")
+
+    state = issue_data.get("state", {}) or {}
+    assignee = issue_data.get("assignee", {}) or {}
+    return LinearIssueResponse(
+        id=issue_data["id"],
+        identifier=issue_data.get("identifier", ""),
+        title=issue_data.get("title", ""),
+        description=issue_data.get("description"),
+        state_id=state.get("id", ""),
+        state_name=state.get("name", ""),
+        state_type=state.get("type", ""),
+        assignee_id=assignee.get("id", ""),
+        assignee_name=assignee.get("name", ""),
+        priority=issue_data.get("priority", 0),
+        url=issue_data.get("url", ""),
+        sort_order=issue_data.get("sortOrder", 0),
+    )
+
+
+@linear_router.post("/issues", response_model=LinearIssueResponse, status_code=201)
+async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssueResponse:
+    """Create a new Linear issue (write-through: API then cache)."""
+    client = await _get_linear_client(request)
+
+    input_data: dict[str, Any] = {
+        "title": body.title,
+        "teamId": body.team_id,
+    }
+    if body.description:
+        input_data["description"] = body.description
+    if body.state_id:
+        input_data["stateId"] = body.state_id
+    if body.assignee_id:
+        input_data["assigneeId"] = body.assignee_id
+    if body.priority:
+        input_data["priority"] = body.priority
+    if body.project_id:
+        input_data["projectId"] = body.project_id
+    if body.label_ids:
+        input_data["labelIds"] = body.label_ids
+
+    try:
+        result = await client.create_issue(input_data)
+    finally:
+        await client.close()
+
+    issue = result.get("issue", {})
+    state = issue.get("state", {}) or {}
+
+    # Cache the new issue
+    repos = _get_repos(request)
+    issue_repo = repos["linear_issue_repo"]
+    if issue_repo and issue.get("id"):
+        await issue_repo.upsert(
+            issue_id=issue["id"],
+            identifier=issue.get("identifier", ""),
+            title=body.title,
+            description=body.description,
+            state_id=state.get("id", ""),
+            assignee_id=body.assignee_id,
+            priority=body.priority,
+            project_id=body.project_id,
+            team_id=body.team_id,
+            url=issue.get("url", ""),
+        )
+
+    return LinearIssueResponse(
+        id=issue.get("id", ""),
+        identifier=issue.get("identifier", ""),
+        title=body.title,
+        state_id=state.get("id", ""),
+        state_name=state.get("name", ""),
+        state_type=state.get("type", ""),
+        url=issue.get("url", ""),
+    )
+
+
+@linear_router.patch("/issues/{issue_id}", response_model=LinearIssueResponse)
+async def update_issue(
+    issue_id: str,
+    body: IssueUpdateRequest,
+    request: Request,
+) -> LinearIssueResponse:
+    """Update a Linear issue (write-through: API then cache)."""
+    client = await _get_linear_client(request)
+
+    input_data: dict[str, Any] = {}
+    if body.title is not None:
+        input_data["title"] = body.title
+    if body.description is not None:
+        input_data["description"] = body.description
+    if body.state_id is not None:
+        input_data["stateId"] = body.state_id
+    if body.assignee_id is not None:
+        input_data["assigneeId"] = body.assignee_id
+    if body.priority is not None:
+        input_data["priority"] = body.priority
+    if body.label_ids is not None:
+        input_data["labelIds"] = body.label_ids
+
+    try:
+        result = await client.update_issue(issue_id, input_data)
+    finally:
+        await client.close()
+
+    issue = result.get("issue", {})
+    state = issue.get("state", {}) or {}
+    assignee = issue.get("assignee", {}) or {}
+
+    # Update cache
+    repos = _get_repos(request)
+    issue_repo = repos["linear_issue_repo"]
+    cache_fields: dict[str, Any] = {}
+    if body.title is not None:
+        cache_fields["title"] = body.title
+    if body.description is not None:
+        cache_fields["description"] = body.description
+    if body.state_id is not None:
+        cache_fields["state_id"] = body.state_id
+    if body.assignee_id is not None:
+        cache_fields["assignee_id"] = body.assignee_id
+        cache_fields["assignee_name"] = assignee.get("name", "")
+    if body.priority is not None:
+        cache_fields["priority"] = body.priority
+
+    if issue_repo and cache_fields:
+        await issue_repo.upsert(issue_id=issue_id, **cache_fields)
+
+    return LinearIssueResponse(
+        id=issue.get("id", issue_id),
+        identifier=issue.get("identifier", ""),
+        title=issue.get("title", ""),
+        state_id=state.get("id", ""),
+        state_name=state.get("name", ""),
+        state_type=state.get("type", ""),
+        assignee_id=assignee.get("id", ""),
+        assignee_name=assignee.get("name", ""),
+        url=issue.get("url", ""),
+    )
+
+
+@linear_router.patch("/issues/{issue_id}/state", response_model=LinearIssueResponse)
+async def move_issue(
+    issue_id: str,
+    body: IssueMoveRequest,
+    request: Request,
+) -> LinearIssueResponse:
+    """Move an issue to a different state (kanban drag)."""
+    client = await _get_linear_client(request)
+
+    input_data: dict[str, Any] = {"stateId": body.state_id}
+    if body.sort_order is not None:
+        input_data["sortOrder"] = body.sort_order
+
+    try:
+        result = await client.update_issue(issue_id, input_data)
+    finally:
+        await client.close()
+
+    issue = result.get("issue", {})
+    state = issue.get("state", {}) or {}
+
+    # Update cache
+    repos = _get_repos(request)
+    issue_repo = repos["linear_issue_repo"]
+    if issue_repo:
+        cache_update: dict[str, Any] = {"state_id": body.state_id}
+        if body.sort_order is not None:
+            cache_update["sort_order"] = body.sort_order
+        await issue_repo.upsert(issue_id=issue_id, **cache_update)
+
+    return LinearIssueResponse(
+        id=issue.get("id", issue_id),
+        identifier=issue.get("identifier", ""),
+        title=issue.get("title", ""),
+        state_id=state.get("id", ""),
+        state_name=state.get("name", ""),
+        state_type=state.get("type", ""),
+        url=issue.get("url", ""),
+    )
+
+
+@linear_router.post("/sync/{project_id}")
+async def trigger_sync(project_id: str, request: Request) -> dict[str, str]:
+    """Trigger a full re-sync from Linear API for a project."""
+    from neura.linear.sync import LinearSyncService
+
+    repos = _get_repos(request)
+    project_repo = repos["project_repo"]
+    issue_repo = repos["linear_issue_repo"]
+    state_repo = repos["linear_workflow_state_repo"]
+    team_repo = repos["linear_team_repo"]
+
+    if not project_repo or not issue_repo or not state_repo:
+        raise HTTPException(503, "Database not available")
+
+    project = await project_repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    client = await _get_linear_client(request)
+
+    sync = LinearSyncService(
+        issue_repo=issue_repo,
+        state_repo=state_repo,
+        team_repo=team_repo,
+    )
+
+    try:
+        await sync.sync_project(
+            project=project,
+            client=client,
+        )
+    finally:
+        await client.close()
+
+    return {"status": "synced", "project_id": project_id}

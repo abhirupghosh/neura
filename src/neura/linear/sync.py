@@ -1,0 +1,151 @@
+"""Linear sync service — fetches all data from Linear API into cache tables."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+if TYPE_CHECKING:
+    from neura.db.repositories.linear_issue_repo import LinearIssueRepository
+    from neura.db.repositories.linear_team_repo import LinearTeamRepository
+    from neura.db.repositories.linear_workflow_state_repo import LinearWorkflowStateRepository
+    from neura.linear.client import LinearGraphQLClient
+
+logger = structlog.get_logger(__name__)
+
+
+class LinearSyncService:
+    """Synchronize Linear data into local cache tables."""
+
+    def __init__(
+        self,
+        *,
+        issue_repo: LinearIssueRepository,
+        state_repo: LinearWorkflowStateRepository,
+        team_repo: LinearTeamRepository | None = None,
+    ) -> None:
+        self._issue_repo = issue_repo
+        self._state_repo = state_repo
+        self._team_repo = team_repo
+
+    async def sync_project(
+        self,
+        *,
+        project: dict[str, Any],
+        client: LinearGraphQLClient,
+    ) -> int:
+        """Sync all issues and workflow states for a project from Linear API.
+
+        Args:
+            project: Project dict with linear_project_id, linear_team_id.
+            client: Authenticated LinearGraphQLClient.
+
+        Returns:
+            Number of issues synced.
+        """
+        team_id = project.get("linear_team_id", "")
+        linear_project_id = project.get("linear_project_id", "")
+
+        if not team_id:
+            logger.warning("linear.sync_no_team_id", project_id=project.get("project_id"))
+            return 0
+
+        logger.info(
+            "linear.sync_start",
+            team_id=team_id,
+            linear_project_id=linear_project_id,
+        )
+
+        # Sync teams
+        if self._team_repo:
+            try:
+                teams = await client.get_teams()
+                for t in teams:
+                    await self._team_repo.upsert(
+                        team_id=t["id"],
+                        name=t["name"],
+                        key=t.get("key", ""),
+                    )
+            except Exception:
+                logger.warning("linear.sync_teams_failed", exc_info=True)
+
+        # Sync workflow states
+        try:
+            states = await client.get_workflow_states(team_id)
+            await self._state_repo.bulk_upsert([
+                {
+                    "id": s["id"],
+                    "team_id": team_id,
+                    "name": s["name"],
+                    "type": s.get("type", "unstarted"),
+                    "position": s.get("position", 0),
+                    "color": s.get("color", ""),
+                }
+                for s in states
+            ])
+            logger.info("linear.sync_states", count=len(states))
+        except Exception:
+            logger.warning("linear.sync_states_failed", exc_info=True)
+
+        # Sync issues (paginated)
+        now = datetime.now(UTC).isoformat()
+        total_issues = 0
+
+        try:
+            from neura.linear.queries import ISSUES_QUERY
+
+            variables: dict[str, Any] = {"first": 50}
+            if team_id:
+                variables["teamId"] = team_id
+            if linear_project_id:
+                variables["projectId"] = linear_project_id
+
+            async for page in client.paginate(
+                ISSUES_QUERY,
+                variables,
+                collection_key="issues",
+            ):
+                for issue_data in page:
+                    await self._sync_issue(issue_data, now)
+                    total_issues += 1
+
+        except Exception:
+            logger.warning("linear.sync_issues_failed", exc_info=True)
+
+        logger.info("linear.sync_complete", issues=total_issues)
+        return total_issues
+
+    async def _sync_issue(self, issue_data: dict[str, Any], synced_at: str) -> None:
+        """Sync a single issue from API response into the cache."""
+        state = issue_data.get("state", {}) or {}
+        assignee = issue_data.get("assignee", {}) or {}
+        team = issue_data.get("team", {}) or {}
+        project = issue_data.get("project", {}) or {}
+
+        labels = issue_data.get("labels", {})
+        if isinstance(labels, dict):
+            labels = labels.get("nodes", [])
+        labels_json = json.dumps(
+            [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+             for lb in (labels or [])]
+        )
+
+        await self._issue_repo.upsert(
+            issue_id=issue_data["id"],
+            identifier=issue_data.get("identifier", ""),
+            title=issue_data.get("title", ""),
+            description=issue_data.get("description"),
+            state_id=state.get("id", ""),
+            assignee_id=assignee.get("id", ""),
+            assignee_name=assignee.get("name", ""),
+            priority=issue_data.get("priority", 0),
+            project_id=project.get("id", ""),
+            team_id=team.get("id", ""),
+            labels_json=labels_json,
+            url=issue_data.get("url", ""),
+            sort_order=issue_data.get("sortOrder", 0),
+            synced_at=synced_at,
+        )
