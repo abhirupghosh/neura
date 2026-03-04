@@ -32,9 +32,7 @@ class TestLinearWorkflowState:
         assert state.type == "started"
 
     def test_with_alias(self) -> None:
-        state = LinearWorkflowState.model_validate(
-            {"id": "s1", "name": "Todo", "teamId": "t1"}
-        )
+        state = LinearWorkflowState.model_validate({"id": "s1", "name": "Todo", "teamId": "t1"})
         assert state.team_id == "t1"
 
 

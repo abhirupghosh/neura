@@ -22,9 +22,7 @@ class ProjectRepository(BaseRepository):
 
     async def list_all(self) -> list[dict]:
         """List all projects ordered by creation date."""
-        return await self._execute(
-            f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC"
-        )
+        return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC")
 
     async def create(
         self,

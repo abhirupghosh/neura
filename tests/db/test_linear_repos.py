@@ -91,9 +91,7 @@ class TestLinearIssueRepo:
 
     async def test_list_by_project(self, mock_db: AsyncMock) -> None:
         repo = LinearIssueRepository(mock_db)
-        mock_db.execute.return_value = [
-            {"id": "i1", "title": "Issue 1", "sort_order": 1}
-        ]
+        mock_db.execute.return_value = [{"id": "i1", "title": "Issue 1", "sort_order": 1}]
         result = await repo.list_by_project("p1")
         assert len(result) == 1
 
@@ -113,19 +111,19 @@ class TestLinearIssueRepo:
 class TestLinearWorkflowStateRepo:
     async def test_list_by_team(self, mock_db: AsyncMock) -> None:
         repo = LinearWorkflowStateRepository(mock_db)
-        mock_db.execute.return_value = [
-            {"id": "s1", "name": "Todo", "team_id": "t1"}
-        ]
+        mock_db.execute.return_value = [{"id": "s1", "name": "Todo", "team_id": "t1"}]
         result = await repo.list_by_team("t1")
         assert len(result) == 1
 
     async def test_bulk_upsert(self, mock_db: AsyncMock) -> None:
         repo = LinearWorkflowStateRepository(mock_db)
         mock_db.execute.return_value = []  # No existing states
-        count = await repo.bulk_upsert([
-            {"id": "s1", "team_id": "t1", "name": "Todo", "type": "unstarted"},
-            {"id": "s2", "team_id": "t1", "name": "Done", "type": "completed"},
-        ])
+        count = await repo.bulk_upsert(
+            [
+                {"id": "s1", "team_id": "t1", "name": "Todo", "type": "unstarted"},
+                {"id": "s2", "team_id": "t1", "name": "Done", "type": "completed"},
+            ]
+        )
         assert count == 2
 
 

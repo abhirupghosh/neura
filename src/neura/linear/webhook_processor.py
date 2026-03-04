@@ -59,8 +59,14 @@ class LinearWebhookProcessor:
 
             labels = data.get("labels", [])
             labels_json = json.dumps(
-                [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
-                 for lb in (labels if isinstance(labels, list) else [])]
+                [
+                    {
+                        "id": lb.get("id", ""),
+                        "name": lb.get("name", ""),
+                        "color": lb.get("color", ""),
+                    }
+                    for lb in (labels if isinstance(labels, list) else [])
+                ]
             )
 
             await self._issue_repo.upsert(
@@ -89,8 +95,13 @@ class LinearWebhookProcessor:
         labels = data.get("labels", [])
         if isinstance(labels, list):
             labels_json = json.dumps(
-                [{"id": lb.get("id", ""), "name": lb.get("name", ""),
-                  "color": lb.get("color", "")}
-                 for lb in labels]
+                [
+                    {
+                        "id": lb.get("id", ""),
+                        "name": lb.get("name", ""),
+                        "color": lb.get("color", ""),
+                    }
+                    for lb in labels
+                ]
             )
             await self._issue_repo.upsert(issue_id=issue_id, labels_json=labels_json)

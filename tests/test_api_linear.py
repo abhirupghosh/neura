@@ -105,18 +105,14 @@ class TestOAuthDisconnect:
 
 
 class TestAdminConfig:
-    def test_get_config_unconfigured(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_get_config_unconfigured(self, client: TestClient, mock_ctx: MockContext) -> None:
         mock_ctx.linear_oauth_config_repo.get.return_value = None
         response = client.get("/api/linear/admin/config")
         assert response.status_code == 200
         data = response.json()
         assert data["configured"] is False
 
-    def test_get_config_configured(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_get_config_configured(self, client: TestClient, mock_ctx: MockContext) -> None:
         mock_ctx.linear_oauth_config_repo.get.return_value = {
             "client_id": "cid",
             "redirect_uri": "https://app/cb",
@@ -150,9 +146,7 @@ class TestAdminConfig:
 
 
 class TestTeams:
-    def test_list_teams_from_cache(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_list_teams_from_cache(self, client: TestClient, mock_ctx: MockContext) -> None:
         mock_ctx.linear_team_repo.list_all.return_value = [
             {"id": "t1", "name": "Engineering", "key": "ENG"}
         ]
@@ -199,9 +193,7 @@ class TestProjectsAPI:
         data = response.json()
         assert data["project_slug"] == "new-project"
 
-    def test_get_project_not_found(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_get_project_not_found(self, client: TestClient, mock_ctx: MockContext) -> None:
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent")
         assert response.status_code == 404
@@ -264,9 +256,7 @@ class TestBoard:
         assert len(data["columns"]) == 1
         assert len(data["columns"][0]["issues"]) == 1
 
-    def test_board_project_not_found(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_board_project_not_found(self, client: TestClient, mock_ctx: MockContext) -> None:
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/linear/projects/nonexistent/board")
         assert response.status_code == 404

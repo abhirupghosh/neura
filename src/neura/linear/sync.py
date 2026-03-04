@@ -75,17 +75,19 @@ class LinearSyncService:
         # Sync workflow states
         try:
             states = await client.get_workflow_states(team_id)
-            await self._state_repo.bulk_upsert([
-                {
-                    "id": s["id"],
-                    "team_id": team_id,
-                    "name": s["name"],
-                    "type": s.get("type", "unstarted"),
-                    "position": s.get("position", 0),
-                    "color": s.get("color", ""),
-                }
-                for s in states
-            ])
+            await self._state_repo.bulk_upsert(
+                [
+                    {
+                        "id": s["id"],
+                        "team_id": team_id,
+                        "name": s["name"],
+                        "type": s.get("type", "unstarted"),
+                        "position": s.get("position", 0),
+                        "color": s.get("color", ""),
+                    }
+                    for s in states
+                ]
+            )
             logger.info("linear.sync_states", count=len(states))
         except Exception:
             logger.warning("linear.sync_states_failed", exc_info=True)
@@ -129,8 +131,10 @@ class LinearSyncService:
         if isinstance(labels, dict):
             labels = labels.get("nodes", [])
         labels_json = json.dumps(
-            [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
-             for lb in (labels or [])]
+            [
+                {"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+                for lb in (labels or [])
+            ]
         )
 
         await self._issue_repo.upsert(

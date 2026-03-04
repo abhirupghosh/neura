@@ -250,9 +250,7 @@ class LinearGraphQLClient:
         data = await self.mutate(ISSUE_CREATE_MUTATION, {"input": input_data})
         return data.get("issueCreate", {})
 
-    async def update_issue(
-        self, issue_id: str, input_data: dict[str, Any]
-    ) -> dict[str, Any]:
+    async def update_issue(self, issue_id: str, input_data: dict[str, Any]) -> dict[str, Any]:
         """Update an existing issue."""
         from neura.linear.queries import ISSUE_UPDATE_MUTATION
 

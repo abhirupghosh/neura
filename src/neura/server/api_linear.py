@@ -450,8 +450,7 @@ async def list_teams(request: Request) -> list[LinearTeamResponse]:
         cached = await team_repo.list_all()
         if cached:
             return [
-                LinearTeamResponse(id=t["id"], name=t["name"], key=t.get("key", ""))
-                for t in cached
+                LinearTeamResponse(id=t["id"], name=t["name"], key=t.get("key", "")) for t in cached
             ]
 
     # Fall back to Linear API
@@ -466,10 +465,7 @@ async def list_teams(request: Request) -> list[LinearTeamResponse]:
         for t in teams:
             await team_repo.upsert(team_id=t["id"], name=t["name"], key=t.get("key", ""))
 
-    return [
-        LinearTeamResponse(id=t["id"], name=t["name"], key=t.get("key", ""))
-        for t in teams
-    ]
+    return [LinearTeamResponse(id=t["id"], name=t["name"], key=t.get("key", "")) for t in teams]
 
 
 @linear_router.get(
@@ -505,17 +501,19 @@ async def list_workflow_states(team_id: str, request: Request) -> list:
 
     # Cache results
     if state_repo:
-        await state_repo.bulk_upsert([
-            {
-                "id": s["id"],
-                "team_id": team_id,
-                "name": s["name"],
-                "type": s.get("type", "unstarted"),
-                "position": s.get("position", 0),
-                "color": s.get("color", ""),
-            }
-            for s in states
-        ])
+        await state_repo.bulk_upsert(
+            [
+                {
+                    "id": s["id"],
+                    "team_id": team_id,
+                    "name": s["name"],
+                    "type": s.get("type", "unstarted"),
+                    "position": s.get("position", 0),
+                    "color": s.get("color", ""),
+                }
+                for s in states
+            ]
+        )
 
     return [
         LinearWorkflowStateResponse(

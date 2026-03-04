@@ -16,9 +16,7 @@ class LinearTeamRepository(BaseRepository):
 
     async def upsert(self, *, team_id: str, name: str, key: str = "") -> dict:
         """Insert or update a cached team."""
-        existing = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE id = %s", (team_id,)
-        )
+        existing = await self._execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (team_id,))
         if existing:
             await self._execute(
                 f"UPDATE {self.TABLE} SET name=%s, `key`=%s WHERE id=%s",

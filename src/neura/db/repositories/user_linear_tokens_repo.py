@@ -52,8 +52,15 @@ class UserLinearTokensRepository(BaseRepository):
             f"INSERT INTO {self.TABLE} "
             "(id, user_id, linear_user_id, access_token, refresh_token, token_expires_at, scopes)"
             " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (row_id, user_id, linear_user_id, access_token, refresh_token,
-             token_expires_at, scopes),
+            (
+                row_id,
+                user_id,
+                linear_user_id,
+                access_token,
+                refresh_token,
+                token_expires_at,
+                scopes,
+            ),
         )
         return {
             "id": row_id,

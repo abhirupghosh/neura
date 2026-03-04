@@ -162,11 +162,7 @@ class TestConvenienceMethods:
         respx.post("https://mock.linear.app/graphql").mock(
             return_value=httpx.Response(
                 200,
-                json={
-                    "data": {
-                        "teams": {"nodes": [{"id": "t1", "name": "Eng", "key": "ENG"}]}
-                    }
-                },
+                json={"data": {"teams": {"nodes": [{"id": "t1", "name": "Eng", "key": "ENG"}]}}},
             )
         )
         teams = await client.get_teams()
@@ -195,11 +191,7 @@ class TestConvenienceMethods:
         respx.post("https://mock.linear.app/graphql").mock(
             return_value=httpx.Response(
                 200,
-                json={
-                    "data": {
-                        "issue": {"id": "i1", "identifier": "ENG-42", "title": "Fix bug"}
-                    }
-                },
+                json={"data": {"issue": {"id": "i1", "identifier": "ENG-42", "title": "Fix bug"}}},
             )
         )
         issue = await client.get_issue("i1")

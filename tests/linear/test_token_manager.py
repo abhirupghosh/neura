@@ -44,16 +44,12 @@ def manager(token_repo: AsyncMock, config_repo: AsyncMock) -> TokenManager:
 
 
 class TestGetValidToken:
-    async def test_no_tokens_raises(
-        self, manager: TokenManager, token_repo: AsyncMock
-    ) -> None:
+    async def test_no_tokens_raises(self, manager: TokenManager, token_repo: AsyncMock) -> None:
         token_repo.get_by_user.return_value = None
         with pytest.raises(LinearAuthError, match="not connected"):
             await manager.get_valid_token("user1")
 
-    async def test_valid_token_returned(
-        self, manager: TokenManager, token_repo: AsyncMock
-    ) -> None:
+    async def test_valid_token_returned(self, manager: TokenManager, token_repo: AsyncMock) -> None:
         from cryptography.fernet import Fernet
 
         key = Fernet.generate_key().decode()

@@ -38,9 +38,7 @@ def sync_service(
 
 
 class TestSyncProject:
-    async def test_no_team_id_returns_zero(
-        self, sync_service: LinearSyncService
-    ) -> None:
+    async def test_no_team_id_returns_zero(self, sync_service: LinearSyncService) -> None:
         client = AsyncMock()
         count = await sync_service.sync_project(
             project={"project_id": "p1", "linear_team_id": ""},
@@ -56,9 +54,7 @@ class TestSyncProject:
         state_repo: AsyncMock,
     ) -> None:
         client = AsyncMock()
-        client.get_teams.return_value = [
-            {"id": "t1", "name": "Engineering", "key": "ENG"}
-        ]
+        client.get_teams.return_value = [{"id": "t1", "name": "Engineering", "key": "ENG"}]
         client.get_workflow_states.return_value = [
             {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": "#ccc"}
         ]
@@ -93,9 +89,7 @@ class TestSyncProject:
         )
 
         assert count == 1
-        team_repo.upsert.assert_called_once_with(
-            team_id="t1", name="Engineering", key="ENG"
-        )
+        team_repo.upsert.assert_called_once_with(team_id="t1", name="Engineering", key="ENG")
         state_repo.bulk_upsert.assert_called_once()
         assert sync_service._issue_repo.upsert.call_count == 1
 
