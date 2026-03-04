@@ -22,7 +22,7 @@ function CallbackHandler() {
     }
 
     // Call the backend callback endpoint
-    fetch(`/api/proxy/linear/oauth/callback?code=${code}&state=${state}`)
+    fetch(`/api/proxy/linear/oauth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`)
       .then(async (res) => {
         if (!res.ok) {
           throw new Error(`Failed: ${res.statusText}`);

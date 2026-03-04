@@ -65,7 +65,7 @@ def app(mock_ctx: MockContext) -> Any:
     from fastapi import FastAPI
     from starlette.middleware.base import BaseHTTPMiddleware
 
-    from neura.server.api_linear import linear_router
+    from neura.server.api_linear import linear_public_router, linear_router
     from neura.server.api_projects import project_router
 
     _make_settings()
@@ -73,6 +73,7 @@ def app(mock_ctx: MockContext) -> Any:
     with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
         application = FastAPI()
         application.include_router(linear_router)
+        application.include_router(linear_public_router)
         application.include_router(project_router)
         application.state.ctx = mock_ctx
 

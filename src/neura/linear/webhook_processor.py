@@ -75,6 +75,8 @@ class LinearWebhookProcessor:
                 title=data.get("title", ""),
                 description=data.get("description"),
                 state_id=state.get("id", data.get("stateId", "")),
+                state_name=state.get("name", ""),
+                state_type=state.get("type", ""),
                 assignee_id=assignee.get("id", data.get("assigneeId", "")),
                 assignee_name=assignee.get("name", ""),
                 priority=data.get("priority", 0),

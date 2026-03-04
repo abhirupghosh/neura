@@ -59,6 +59,8 @@ def upgrade() -> None:
         sa.Column("title", sa.String(500), nullable=False),
         sa.Column("description", sa.Text, nullable=True),
         sa.Column("state_id", sa.String(100), nullable=True),
+        sa.Column("state_name", sa.String(255), nullable=True),
+        sa.Column("state_type", sa.String(50), nullable=True),
         sa.Column("assignee_id", sa.String(100), nullable=True),
         sa.Column("assignee_name", sa.String(255), nullable=True),
         sa.Column("priority", sa.SmallInteger, nullable=False, server_default=sa.text("0")),

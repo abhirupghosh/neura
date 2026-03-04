@@ -23,6 +23,13 @@ linear_router = APIRouter(
     dependencies=[Depends(rate_limit_dependency)],
 )
 
+# Public router for endpoints that must NOT require Bearer auth
+# (e.g. OAuth callback — browser redirect from Linear has no token).
+linear_public_router = APIRouter(
+    prefix="/api/linear",
+    tags=["linear"],
+)
+
 
 # ---------------------------------------------------------------------------
 # Request / Response models
@@ -240,14 +247,17 @@ async def oauth_authorize(request: Request) -> OAuthAuthorizeResponse:
             await redis.setex(linear_oauth_state(state), 600, _get_user_id(request))
         finally:
             await redis.aclose()
-    except Exception:
+    except Exception as exc:
         logger.warning("linear.oauth_state_redis_failed", exc_info=True)
+        raise HTTPException(
+            503, "Cannot initiate OAuth — Redis unavailable for state storage"
+        ) from exc
 
     authorize_url = oauth.get_authorize_url(state)
     return OAuthAuthorizeResponse(authorize_url=authorize_url)
 
 
-@linear_router.get("/oauth/callback")
+@linear_public_router.get("/oauth/callback")
 async def oauth_callback(
     request: Request,
     code: str = Query(...),
@@ -304,7 +314,8 @@ async def oauth_callback(
     try:
         token_data = await oauth.exchange_code(code)
     except Exception as exc:
-        raise HTTPException(400, f"Token exchange failed: {exc}") from exc
+        logger.error("linear.token_exchange_failed", exc_info=True)
+        raise HTTPException(400, "Token exchange failed") from exc
 
     access_token = token_data["access_token"]
     refresh_token = token_data.get("refresh_token", "")
@@ -405,18 +416,21 @@ async def save_admin_config(
 
     from neura.linear.crypto import encrypt_token
 
-    # Build update kwargs — only update client_secret if a non-empty value is provided
+    # Build update kwargs — preserve existing secrets when empty values are provided
+    existing = await config_repo.get()
     upsert_kwargs: dict[str, str] = {
         "client_id": body.client_id,
-        "webhook_secret": body.webhook_secret,
         "redirect_uri": body.redirect_uri,
     }
     if body.client_secret:
         upsert_kwargs["client_secret"] = encrypt_token(body.client_secret)
     else:
-        # Preserve existing secret
-        existing = await config_repo.get()
         upsert_kwargs["client_secret"] = existing["client_secret"] if existing else ""
+
+    if body.webhook_secret:
+        upsert_kwargs["webhook_secret"] = body.webhook_secret
+    else:
+        upsert_kwargs["webhook_secret"] = existing["webhook_secret"] if existing else ""
 
     await config_repo.upsert(**upsert_kwargs)
 
@@ -424,7 +438,7 @@ async def save_admin_config(
     return AdminConfigResponse(
         client_id=body.client_id,
         redirect_uri=body.redirect_uri,
-        webhook_secret_configured=bool(body.webhook_secret),
+        webhook_secret_configured=bool(upsert_kwargs["webhook_secret"]),
         configured=True,
     )
 
@@ -458,7 +472,8 @@ async def _get_linear_client(request: Request) -> Any:
     try:
         access_token = await token_mgr.get_valid_token(user_id)
     except Exception as exc:
-        raise HTTPException(401, f"Linear not connected: {exc}") from exc
+        logger.warning("linear.token_unavailable", user_id=user_id, exc_info=True)
+        raise HTTPException(401, "Linear not connected") from exc
 
     return LinearGraphQLClient(access_token)
 
@@ -750,6 +765,8 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
             title=body.title,
             description=body.description,
             state_id=state.get("id", ""),
+            state_name=state.get("name", ""),
+            state_type=state.get("type", ""),
             assignee_id=body.assignee_id,
             priority=body.priority,
             project_id=body.project_id,
@@ -810,6 +827,8 @@ async def update_issue(
         cache_fields["description"] = body.description
     if body.state_id is not None:
         cache_fields["state_id"] = body.state_id
+        cache_fields["state_name"] = state.get("name", "")
+        cache_fields["state_type"] = state.get("type", "")
     if body.assignee_id is not None:
         cache_fields["assignee_id"] = body.assignee_id
         cache_fields["assignee_name"] = assignee.get("name", "")
@@ -857,7 +876,11 @@ async def move_issue(
     repos = _get_repos(request)
     issue_repo = repos["linear_issue_repo"]
     if issue_repo:
-        cache_update: dict[str, Any] = {"state_id": body.state_id}
+        cache_update: dict[str, Any] = {
+            "state_id": body.state_id,
+            "state_name": state.get("name", ""),
+            "state_type": state.get("type", ""),
+        }
         if body.sort_order is not None:
             cache_update["sort_order"] = body.sort_order
         await issue_repo.upsert(issue_id=issue_id, **cache_update)

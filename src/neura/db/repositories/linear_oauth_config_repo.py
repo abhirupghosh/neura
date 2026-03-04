@@ -33,7 +33,13 @@ class LinearOAuthConfigRepository(BaseRepository):
                 "webhook_secret=%s, redirect_uri=%s WHERE id=%s",
                 (client_id, client_secret, webhook_secret, redirect_uri, existing["id"]),
             )
-            return {**existing, "client_id": client_id, "redirect_uri": redirect_uri}
+            return {
+                **existing,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "webhook_secret": webhook_secret,
+                "redirect_uri": redirect_uri,
+            }
 
         row_id = str(uuid.uuid4())
         await self._execute(
@@ -44,6 +50,7 @@ class LinearOAuthConfigRepository(BaseRepository):
         return {
             "id": row_id,
             "client_id": client_id,
+            "client_secret": client_secret,
             "webhook_secret": webhook_secret,
             "redirect_uri": redirect_uri,
         }

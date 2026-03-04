@@ -21,7 +21,7 @@ def upgrade() -> None:
         "linear_oauth_config",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("client_id", sa.String(255), nullable=False),
-        sa.Column("client_secret", sa.String(500), nullable=False),
+        sa.Column("client_secret", sa.Text, nullable=False),
         sa.Column("webhook_secret", sa.String(255), nullable=False, server_default=""),
         sa.Column("redirect_uri", sa.String(500), nullable=False, server_default=""),
         sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.func.now()),

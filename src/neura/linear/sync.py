@@ -143,6 +143,8 @@ class LinearSyncService:
             title=issue_data.get("title", ""),
             description=issue_data.get("description"),
             state_id=state.get("id", ""),
+            state_name=state.get("name", ""),
+            state_type=state.get("type", ""),
             assignee_id=assignee.get("id", ""),
             assignee_name=assignee.get("name", ""),
             priority=issue_data.get("priority", 0),
