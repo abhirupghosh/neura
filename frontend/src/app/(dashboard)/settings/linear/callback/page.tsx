@@ -25,7 +25,8 @@ function CallbackHandler() {
     fetch(`/api/proxy/linear/oauth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`)
       .then(async (res) => {
         if (!res.ok) {
-          throw new Error(`Failed: ${res.statusText}`);
+          const body = await res.text().catch(() => "");
+          throw new Error(body || res.statusText || `HTTP ${res.status}`);
         }
         const data = await res.json();
         setStatus("success");
