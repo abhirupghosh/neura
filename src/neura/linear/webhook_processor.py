@@ -93,17 +93,15 @@ class LinearWebhookProcessor:
             logger.info("linear.webhook_issue_removed", issue_id=issue_id)
 
     async def _handle_issue_label(self, issue_id: str, data: dict[str, Any]) -> None:
-        """Handle label changes on issues — update the labels_json field."""
-        labels = data.get("labels", [])
-        if isinstance(labels, list):
-            labels_json = json.dumps(
-                [
-                    {
-                        "id": lb.get("id", ""),
-                        "name": lb.get("name", ""),
-                        "color": lb.get("color", ""),
-                    }
-                    for lb in labels
-                ]
-            )
-            await self._issue_repo.upsert(issue_id=issue_id, labels_json=labels_json)
+        """Handle label changes on issues.
+
+        Note: IssueLabel webhook ``data`` is the label object itself, not the
+        parent issue with a full labels list.  We cannot reliably rebuild the
+        labels array from a single-label event, so we skip the cache update here.
+        The full Issue webhook (create/update) already handles labels correctly.
+        """
+        logger.debug(
+            "linear.webhook_issue_label_skipped",
+            issue_id=issue_id,
+            reason="IssueLabel payload lacks full label list; Issue webhook handles labels",
+        )

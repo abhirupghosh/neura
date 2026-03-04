@@ -22,7 +22,8 @@ async function apiFetch<T>(
 
   const res = await fetch(`${API_BASE}${proxyPath(path)}`, { ...options, headers });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `API error ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -120,7 +121,8 @@ export async function deleteMemory(
     { method: "DELETE", headers: { "Content-Type": "application/json" } }
   );
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -232,7 +234,8 @@ export async function deleteBrowserTest(testId: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -291,7 +294,8 @@ export async function deleteCredential(credId: string): Promise<void> {
     { method: "DELETE", headers: { "Content-Type": "application/json" } }
   );
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -390,7 +394,8 @@ export async function stopCLISession(id: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -400,7 +405,8 @@ export async function destroyCLISession(id: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -484,7 +490,8 @@ export async function disconnectLinear(): Promise<void> {
     { method: "DELETE", headers: { "Content-Type": "application/json" } }
   );
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 

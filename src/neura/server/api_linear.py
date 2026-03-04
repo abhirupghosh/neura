@@ -181,7 +181,11 @@ def _get_user_id(request: Request) -> str:
     """
     user = getattr(request.state, "user", None)
     if user:
-        return user.id if hasattr(user, "id") else str(user)
+        if hasattr(user, "id"):
+            return user.id
+        if isinstance(user, dict) and "id" in user:
+            return user["id"]
+        return str(user)
     raise HTTPException(401, "Not authenticated")
 
 

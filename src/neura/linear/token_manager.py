@@ -115,7 +115,11 @@ class TokenManager:
             user_id=user_id,
             linear_user_id=token_row.get("linear_user_id", ""),
             access_token=encrypt_token(new_access_token),
-            refresh_token=encrypt_token(new_refresh_token) if new_refresh_token else "",
+            refresh_token=(
+                encrypt_token(new_refresh_token)
+                if new_refresh_token
+                else token_row.get("refresh_token", "")
+            ),
             token_expires_at=expires_at_str,
             scopes=token_row.get("scopes", ""),
         )

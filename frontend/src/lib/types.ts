@@ -263,6 +263,6 @@ export interface LinearOAuthStatus {
 export interface LinearAdminConfig {
   client_id: string;
   redirect_uri: string;
-  webhook_secret: string;
+  webhook_secret_configured: boolean;
   configured: boolean;
 }

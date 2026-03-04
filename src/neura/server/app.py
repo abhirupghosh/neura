@@ -112,14 +112,15 @@ async def linear_webhook(
         linear_secret=settings.LINEAR_WEBHOOK_SECRET,
     )
 
-    # Update local cache via webhook processor (fire-and-forget)
-    ctx = getattr(request.app.state, "ctx", None)
-    issue_repo = getattr(ctx, "linear_issue_repo", None) if ctx else None
-    if issue_repo:
-        from neura.linear.webhook_processor import LinearWebhookProcessor
+    # Update local cache only when webhook secret is configured (HMAC verified by middleware)
+    if settings.LINEAR_WEBHOOK_SECRET:
+        ctx = getattr(request.app.state, "ctx", None)
+        issue_repo = getattr(ctx, "linear_issue_repo", None) if ctx else None
+        if issue_repo:
+            from neura.linear.webhook_processor import LinearWebhookProcessor
 
-        processor = LinearWebhookProcessor(issue_repo=issue_repo)
-        background_tasks.add_task(processor.process, payload)
+            processor = LinearWebhookProcessor(issue_repo=issue_repo)
+            background_tasks.add_task(processor.process, payload)
 
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}

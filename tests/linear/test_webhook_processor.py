@@ -99,19 +99,19 @@ class TestUnhandledEvents:
 
 
 class TestIssueLabel:
-    async def test_label_change_updates_cache(
+    async def test_label_event_skipped(
         self, processor: LinearWebhookProcessor, issue_repo: AsyncMock
     ) -> None:
+        """IssueLabel payloads lack the full labels list, so we skip cache updates."""
         payload = {
             "type": "IssueLabel",
             "action": "update",
             "data": {
                 "issueId": "i1",
-                "labels": [{"id": "l1", "name": "Bug", "color": "#ff0000"}],
+                "id": "l1",
+                "name": "Bug",
+                "color": "#ff0000",
             },
         }
         await processor.process(payload)
-        issue_repo.upsert.assert_called_once()
-        call_kwargs = issue_repo.upsert.call_args
-        assert call_kwargs.kwargs["issue_id"] == "i1"
-        assert "Bug" in call_kwargs.kwargs["labels_json"]
+        issue_repo.upsert.assert_not_called()

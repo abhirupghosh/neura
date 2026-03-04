@@ -4,12 +4,16 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Plus, FolderKanban } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { listProjects, createProject } from "@/lib/api";
 import type { Project } from "@/lib/types";
 
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [showForm, setShowForm] = useState(false);
+  const [newSlug, setNewSlug] = useState("");
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     listProjects()
@@ -19,13 +23,17 @@ export default function ProjectsPage() {
   }, []);
 
   const handleCreate = async () => {
-    const name = prompt("Project slug:");
-    if (!name) return;
+    if (!newSlug.trim()) return;
+    setCreating(true);
     try {
-      const project = await createProject({ project_slug: name });
+      const project = await createProject({ project_slug: newSlug.trim() });
       setProjects((prev) => [project, ...prev]);
+      setNewSlug("");
+      setShowForm(false);
     } catch {
       // handle error
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -42,10 +50,43 @@ export default function ProjectsPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">Projects</h1>
-        <Button onClick={handleCreate} size="sm">
-          <Plus className="mr-2 h-4 w-4" />
-          New Project
-        </Button>
+        {showForm ? (
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleCreate();
+            }}
+          >
+            <Input
+              autoFocus
+              placeholder="project-slug"
+              value={newSlug}
+              onChange={(e) => setNewSlug(e.target.value)}
+              className="h-8 w-48"
+              disabled={creating}
+            />
+            <Button type="submit" size="sm" disabled={creating || !newSlug.trim()}>
+              {creating ? "Creating..." : "Create"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setShowForm(false);
+                setNewSlug("");
+              }}
+            >
+              Cancel
+            </Button>
+          </form>
+        ) : (
+          <Button onClick={() => setShowForm(true)} size="sm">
+            <Plus className="mr-2 h-4 w-4" />
+            New Project
+          </Button>
+        )}
       </div>
 
       {projects.length === 0 ? (
@@ -55,7 +96,7 @@ export default function ProjectsPage() {
           <p className="mt-1 text-sm text-muted-foreground">
             Create a project to get started with Linear integration.
           </p>
-          <Button onClick={handleCreate} className="mt-4" size="sm">
+          <Button onClick={() => setShowForm(true)} className="mt-4" size="sm">
             <Plus className="mr-2 h-4 w-4" />
             Create Project
           </Button>
