@@ -195,3 +195,74 @@ export interface CLIOutputEvent {
   data: Record<string, unknown> | string | number;
   timestamp: number;
 }
+
+// ---------- Linear Integration ----------
+
+export interface Project {
+  project_id: string;
+  project_slug: string;
+  linear_project_id: string;
+  linear_team_id: string;
+  notion_root_page_id: string;
+  workspace_root: string;
+  branch_name: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface LinearTeam {
+  id: string;
+  name: string;
+  key: string;
+}
+
+export interface LinearWorkflowState {
+  id: string;
+  name: string;
+  type: string;
+  position: number;
+  color: string;
+}
+
+export interface LinearIssue {
+  id: string;
+  identifier: string;
+  title: string;
+  description: string | null;
+  state_id: string;
+  state_name: string;
+  state_type: string;
+  assignee_id: string;
+  assignee_name: string;
+  priority: number;
+  project_id: string;
+  team_id: string;
+  labels_json: string;
+  url: string;
+  sort_order: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface LinearBoardColumn {
+  state: LinearWorkflowState;
+  issues: LinearIssue[];
+}
+
+export interface LinearBoardResponse {
+  columns: LinearBoardColumn[];
+  syncing: boolean;
+}
+
+export interface LinearOAuthStatus {
+  connected: boolean;
+  linear_user_id: string;
+  expires_at: string | null;
+}
+
+export interface LinearAdminConfig {
+  client_id: string;
+  redirect_uri: string;
+  webhook_secret: string;
+  configured: boolean;
+}

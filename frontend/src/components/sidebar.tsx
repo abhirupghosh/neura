@@ -6,9 +6,10 @@ import {
   Brain,
   MessageSquare,
   Terminal,
-  Users,
+  FolderKanban,
   ListTodo,
   LogOut,
+  Settings,
 } from "lucide-react";
 import { signOut, useSession } from "next-auth/react";
 import { Button } from "@/components/ui/button";
@@ -17,11 +18,12 @@ import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
+  { href: "/projects", label: "Projects", icon: FolderKanban },
   { href: "/memories", label: "Memories", icon: Brain },
-  { href: "/workspaces", label: "Workspaces", icon: Users },
   { href: "/tasks", label: "Tasks", icon: ListTodo },
   { href: "/chat", label: "Chat", icon: MessageSquare },
   { href: "/cli-sessions", label: "Sessions", icon: Terminal },
+  { href: "/settings", label: "Settings", icon: Settings },
 ];
 
 export function Sidebar() {

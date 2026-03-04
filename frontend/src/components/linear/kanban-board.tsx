@@ -1,0 +1,140 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { getLinearBoard, moveLinearIssue, syncLinearProject } from "@/lib/api";
+import type { LinearBoardColumn, LinearBoardResponse, LinearIssue } from "@/lib/types";
+import { KanbanColumn } from "./kanban-column";
+import { IssueDetailPanel } from "./issue-detail-panel";
+
+interface KanbanBoardProps {
+  projectId: string;
+}
+
+export function KanbanBoard({ projectId }: KanbanBoardProps) {
+  const [board, setBoard] = useState<LinearBoardResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [selectedIssue, setSelectedIssue] = useState<LinearIssue | null>(null);
+
+  const fetchBoard = useCallback(async () => {
+    try {
+      const data = await getLinearBoard(projectId);
+      setBoard(data);
+      if (data.syncing) {
+        setSyncing(true);
+      }
+    } catch {
+      // handle error
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    fetchBoard();
+  }, [fetchBoard]);
+
+  const handleDrop = async (issueId: string, stateId: string) => {
+    if (!board) return;
+
+    // Optimistic update
+    setBoard((prev) => {
+      if (!prev) return prev;
+      const newColumns = prev.columns.map((col) => ({
+        ...col,
+        issues: col.issues.filter((i) => i.id !== issueId),
+      }));
+      const issue = prev.columns
+        .flatMap((c) => c.issues)
+        .find((i) => i.id === issueId);
+      if (issue) {
+        const targetCol = newColumns.find((c) => c.state.id === stateId);
+        if (targetCol) {
+          targetCol.issues.push({ ...issue, state_id: stateId });
+        }
+      }
+      return { ...prev, columns: newColumns };
+    });
+
+    try {
+      await moveLinearIssue(issueId, { state_id: stateId });
+    } catch {
+      // Revert on error
+      fetchBoard();
+    }
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      await syncLinearProject(projectId);
+      await fetchBoard();
+    } catch {
+      // handle error
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (!board || board.columns.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12 text-center">
+        <h3 className="text-lg font-medium">No board data</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Connect a Linear team in project settings and sync to see the board.
+        </p>
+        <Button onClick={handleSync} className="mt-4" size="sm" disabled={syncing}>
+          <RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          {syncing ? "Syncing..." : "Sync Now"}
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Board</h2>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleSync}
+          disabled={syncing}
+        >
+          <RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          {syncing ? "Syncing..." : "Sync"}
+        </Button>
+      </div>
+
+      <div className="flex gap-4 overflow-x-auto pb-4">
+        {board.columns.map((col: LinearBoardColumn) => (
+          <KanbanColumn
+            key={col.state.id}
+            state={col.state}
+            issues={col.issues}
+            onIssueClick={setSelectedIssue}
+            onDrop={handleDrop}
+          />
+        ))}
+      </div>
+
+      {selectedIssue && (
+        <IssueDetailPanel
+          issue={selectedIssue}
+          onClose={() => setSelectedIssue(null)}
+          onUpdate={() => fetchBoard()}
+        />
+      )}
+    </div>
+  );
+}

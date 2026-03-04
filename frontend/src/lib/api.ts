@@ -44,6 +44,13 @@ import type {
   BrowserTest,
   BrowserTestRun,
   BrowserTestCredential,
+  Project,
+  LinearTeam,
+  LinearWorkflowState,
+  LinearIssue,
+  LinearBoardResponse,
+  LinearOAuthStatus,
+  LinearAdminConfig,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -428,4 +435,149 @@ export function connectCLISSE(
   }
 
   return es;
+}
+
+// ---------- Projects ----------
+
+export async function listProjects(): Promise<Project[]> {
+  return apiFetch<Project[]>("/api/projects/");
+}
+
+export async function getProject(id: string): Promise<Project> {
+  return apiFetch<Project>(`/api/projects/${id}`);
+}
+
+export async function createProject(data: {
+  project_slug: string;
+  linear_project_id?: string;
+  linear_team_id?: string;
+}): Promise<Project> {
+  return apiFetch<Project>("/api/projects/", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateProject(
+  id: string,
+  data: Partial<Project>
+): Promise<Project> {
+  return apiFetch<Project>(`/api/projects/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+// ---------- Linear ----------
+
+export async function getLinearOAuthStatus(): Promise<LinearOAuthStatus> {
+  return apiFetch<LinearOAuthStatus>("/api/linear/oauth/status");
+}
+
+export async function getLinearOAuthUrl(): Promise<{ authorize_url: string }> {
+  return apiFetch<{ authorize_url: string }>("/api/linear/oauth/authorize");
+}
+
+export async function disconnectLinear(): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}${proxyPath("/api/linear/oauth/disconnect")}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    throw new Error(`API ${res.status}: ${res.statusText}`);
+  }
+}
+
+export async function getLinearAdminConfig(): Promise<LinearAdminConfig> {
+  return apiFetch<LinearAdminConfig>("/api/linear/admin/config");
+}
+
+export async function saveLinearAdminConfig(data: {
+  client_id: string;
+  client_secret: string;
+  redirect_uri?: string;
+  webhook_secret?: string;
+}): Promise<LinearAdminConfig> {
+  return apiFetch<LinearAdminConfig>("/api/linear/admin/config", {
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function getLinearTeams(): Promise<LinearTeam[]> {
+  return apiFetch<LinearTeam[]>("/api/linear/teams");
+}
+
+export async function getLinearWorkflowStates(
+  teamId: string
+): Promise<LinearWorkflowState[]> {
+  return apiFetch<LinearWorkflowState[]>(
+    `/api/linear/workflow-states/${teamId}`
+  );
+}
+
+export async function getLinearBoard(
+  projectId: string
+): Promise<LinearBoardResponse> {
+  return apiFetch<LinearBoardResponse>(
+    `/api/linear/projects/${projectId}/board`
+  );
+}
+
+export async function listLinearIssues(
+  projectId: string,
+  stateId?: string
+): Promise<LinearIssue[]> {
+  const qs = stateId ? `?state_id=${stateId}` : "";
+  return apiFetch<LinearIssue[]>(
+    `/api/linear/projects/${projectId}/issues${qs}`
+  );
+}
+
+export async function getLinearIssue(issueId: string): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}`);
+}
+
+export async function createLinearIssue(data: {
+  title: string;
+  description?: string;
+  team_id: string;
+  state_id?: string;
+  assignee_id?: string;
+  priority?: number;
+  project_id?: string;
+  label_ids?: string[];
+}): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>("/api/linear/issues", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateLinearIssue(
+  issueId: string,
+  data: Partial<LinearIssue>
+): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function moveLinearIssue(
+  issueId: string,
+  data: { state_id: string; sort_order?: number }
+): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}/state`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function syncLinearProject(
+  projectId: string
+): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(`/api/linear/sync/${projectId}`, {
+    method: "POST",
+  });
 }
