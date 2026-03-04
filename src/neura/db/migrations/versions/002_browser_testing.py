@@ -1,6 +1,6 @@
 """Browser testing tables.
 
-Revision ID: 002
+Revision ID: 002b
 Create Date: 2026-02-28
 """
 
@@ -9,8 +9,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "002"
-down_revision = "001"
+revision = "002b"
+down_revision = "002"
 branch_labels = None
 depends_on = None
 
