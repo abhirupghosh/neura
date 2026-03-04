@@ -72,6 +72,29 @@ The `test` job sets `GITHUB_WEBHOOK_SECRET=ci-test-secret` (required by Settings
 - Webhook security: HMAC verification for GitHub (`x-hub-signature-256`) and Linear (`linear-signature`)
 - Slack output uses `md_to_slack()` converter (`neura/slack/markdown.py`) for Block Kit mrkdwn
 
+## Seed Users (Railway / Production Database)
+
+The users table is seeded via Alembic migration `005_seed_users`. Three default accounts are created:
+
+| Email | Password | Role | Purpose |
+|-------|----------|------|---------|
+| `abhirup.ghosh@abhirupghosh.com` | `***REMOVED***` | admin | Primary admin account |
+| `test@abhirupghosh.com` | `***REMOVED***` | admin | QA / integration testing |
+| `agent@abhirupghosh.com` | `***REMOVED***` | agent | Agent self-service (slot: `default`) |
+
+**Management script** (requires `DATABASE_URL` or `MYSQL_*` env vars):
+
+```bash
+uv run python scripts/seed_users.py          # Insert missing seed users
+uv run python scripts/seed_users.py --reset   # Delete and re-create seed users
+uv run python scripts/seed_users.py --list    # Show all users in the database
+```
+
+If login fails after a fresh deploy, verify:
+1. Migration 005 ran: `SELECT * FROM users;` should show 3 rows
+2. If empty, run the seed script or trigger `alembic upgrade head`
+3. If password mismatch, use `--reset` to regenerate bcrypt hashes
+
 ## Environment Variables
 
 Required for production:
