@@ -414,9 +414,7 @@ class TestTranslateInstructions:
         original = "Navigate to the login page"
 
         with patch("neura.browser.executor.get_settings", return_value=settings):
-            result = await _translate_instructions(
-                original, target_url="https://example.com"
-            )
+            result = await _translate_instructions(original, target_url="https://example.com")
 
         assert result == original
 
@@ -435,13 +433,11 @@ class TestTranslateInstructions:
             ),
             pytest.raises(httpx.HTTPStatusError),
         ):
-            await _translate_instructions(
-                "Navigate to login", target_url="https://example.com"
-            )
+            await _translate_instructions("Navigate to login", target_url="https://example.com")
 
     async def test_strips_markdown_fencing(self) -> None:
         settings = _make_settings(OPENROUTER_API_KEY="test-key")
-        fenced_response = "```\nclick \"Login\"\nfill input[name=email] user@test.com\n```"
+        fenced_response = '```\nclick "Login"\nfill input[name=email] user@test.com\n```'
         mock_request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
         mock_response = httpx.Response(
             200,
@@ -480,9 +476,7 @@ class TestTranslateInstructions:
                 side_effect=RuntimeError("LLM down"),
             ),
         ):
-            result = await execute_browser_test(
-                {}, run_id="run-t", test_config=_make_test_config()
-            )
+            result = await execute_browser_test({}, run_id="run-t", test_config=_make_test_config())
 
         assert result["status"] == "passed"
         # Verify original instructions were used as fallback

@@ -57,9 +57,7 @@ class CascadedMemory:
 
     def add_layer(self, level: str, content: str, source: str) -> None:
         """Append a memory layer."""
-        self.layers.append(
-            MemoryLayer(level=level, content=content, source=source)
-        )
+        self.layers.append(MemoryLayer(level=level, content=content, source=source))
 
     @property
     def is_empty(self) -> bool:

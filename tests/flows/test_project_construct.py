@@ -72,10 +72,12 @@ class TestProjectConstructFlowValidation:
     @pytest.mark.asyncio
     async def test_missing_slug_returns_error(self) -> None:
         flow = ProjectConstructFlow()
-        event = _make_event({
-            "linear_project_id": "lin",
-            "notion_root_page_id": "n",
-        })
+        event = _make_event(
+            {
+                "linear_project_id": "lin",
+                "notion_root_page_id": "n",
+            }
+        )
         result = await flow.execute(event, {})
         assert result.success is False
         assert result.error is not None
@@ -84,10 +86,12 @@ class TestProjectConstructFlowValidation:
     @pytest.mark.asyncio
     async def test_missing_linear_id_returns_error(self) -> None:
         flow = ProjectConstructFlow()
-        event = _make_event({
-            "project_slug": "test",
-            "notion_root_page_id": "n",
-        })
+        event = _make_event(
+            {
+                "project_slug": "test",
+                "notion_root_page_id": "n",
+            }
+        )
         result = await flow.execute(event, {})
         assert result.success is False
         assert result.error is not None
@@ -96,10 +100,12 @@ class TestProjectConstructFlowValidation:
     @pytest.mark.asyncio
     async def test_missing_notion_id_returns_error(self) -> None:
         flow = ProjectConstructFlow()
-        event = _make_event({
-            "project_slug": "test",
-            "linear_project_id": "lin",
-        })
+        event = _make_event(
+            {
+                "project_slug": "test",
+                "linear_project_id": "lin",
+            }
+        )
         result = await flow.execute(event, {})
         assert result.success is False
         assert result.error is not None
@@ -132,9 +138,7 @@ class TestProjectConstructFlowExecution:
 
         flow = ProjectConstructFlow(db_pool=db_pool)
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         assert "successfully" in result.output
@@ -147,9 +151,7 @@ class TestProjectConstructFlowExecution:
 
         flow = ProjectConstructFlow(db_pool=db_pool)
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         db_pool.execute.assert_called_once()
@@ -158,33 +160,23 @@ class TestProjectConstructFlowExecution:
     async def test_flow_without_db_pool(self, tmp_path: object) -> None:
         flow = ProjectConstructFlow()
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         assert "db_record" in result.output
 
     @pytest.mark.asyncio
-    async def test_flow_result_has_duration(
-        self, tmp_path: object
-    ) -> None:
+    async def test_flow_result_has_duration(self, tmp_path: object) -> None:
         flow = ProjectConstructFlow()
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
         assert result.duration_seconds >= 0
 
     @pytest.mark.asyncio
-    async def test_workspace_directories_created(
-        self, tmp_path: object
-    ) -> None:
+    async def test_workspace_directories_created(self, tmp_path: object) -> None:
         flow = ProjectConstructFlow()
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         # Workspace contains a project-id dir with repos/ and .neura/
@@ -200,9 +192,7 @@ class TestProjectConstructFlowExecution:
     async def test_manifest_written(self, tmp_path: object) -> None:
         flow = ProjectConstructFlow()
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
 
@@ -218,14 +208,10 @@ class TestProjectConstructFlowExecution:
         assert manifest["notion_root_page_id"] == "notion-456"
 
     @pytest.mark.asyncio
-    async def test_steps_completed_list(
-        self, tmp_path: object
-    ) -> None:
+    async def test_steps_completed_list(self, tmp_path: object) -> None:
         flow = ProjectConstructFlow()
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         assert "db_record" in result.output
@@ -233,9 +219,7 @@ class TestProjectConstructFlowExecution:
         assert "manifest" in result.output
 
     @pytest.mark.asyncio
-    async def test_notion_scaffold_with_executor(
-        self, tmp_path: object
-    ) -> None:
+    async def test_notion_scaffold_with_executor(self, tmp_path: object) -> None:
         executor = AsyncMock()
         executor.execute = AsyncMock(
             return_value=MagicMock(
@@ -246,9 +230,7 @@ class TestProjectConstructFlowExecution:
 
         flow = ProjectConstructFlow(tool_executor=executor)
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         assert "notion_scaffold" in result.output
@@ -256,41 +238,33 @@ class TestProjectConstructFlowExecution:
         assert executor.execute.call_count == 6
 
     @pytest.mark.asyncio
-    async def test_worktree_created_when_repo_name(
-        self, tmp_path: object
-    ) -> None:
+    async def test_worktree_created_when_repo_name(self, tmp_path: object) -> None:
         worktree_mgr = AsyncMock()
         worktree_mgr.create_worktree = AsyncMock(return_value={})
 
-        event = _make_event({
-            "project_slug": "test-project",
-            "linear_project_id": "lin-123",
-            "notion_root_page_id": "notion-456",
-            "repo_name": "my-repo",
-        })
+        event = _make_event(
+            {
+                "project_slug": "test-project",
+                "linear_project_id": "lin-123",
+                "notion_root_page_id": "notion-456",
+                "repo_name": "my-repo",
+            }
+        )
 
         flow = ProjectConstructFlow(worktree_manager=worktree_mgr)
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         assert "worktree" in result.output
-        worktree_mgr.create_worktree.assert_called_once_with(
-            "neura/project/test-project"
-        )
+        worktree_mgr.create_worktree.assert_called_once_with("neura/project/test-project")
 
     @pytest.mark.asyncio
-    async def test_worktree_skipped_without_repo_name(
-        self, tmp_path: object
-    ) -> None:
+    async def test_worktree_skipped_without_repo_name(self, tmp_path: object) -> None:
         worktree_mgr = AsyncMock()
 
         flow = ProjectConstructFlow(worktree_manager=worktree_mgr)
         event = _make_event()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
         assert "worktree" not in result.output
@@ -299,9 +273,7 @@ class TestProjectConstructFlowExecution:
     @pytest.mark.asyncio
     async def test_exception_returns_failure(self) -> None:
         db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(
-            side_effect=RuntimeError("db down")
-        )
+        db_pool.execute = AsyncMock(side_effect=RuntimeError("db down"))
 
         flow = ProjectConstructFlow(db_pool=db_pool)
         event = _make_event()
@@ -313,20 +285,18 @@ class TestProjectConstructFlowExecution:
         assert result.duration_seconds >= 0
 
     @pytest.mark.asyncio
-    async def test_manifest_includes_repo_binding(
-        self, tmp_path: object
-    ) -> None:
-        event = _make_event({
-            "project_slug": "test-project",
-            "linear_project_id": "lin-123",
-            "notion_root_page_id": "notion-456",
-            "repo_name": "my-repo",
-        })
+    async def test_manifest_includes_repo_binding(self, tmp_path: object) -> None:
+        event = _make_event(
+            {
+                "project_slug": "test-project",
+                "linear_project_id": "lin-123",
+                "notion_root_page_id": "notion-456",
+                "repo_name": "my-repo",
+            }
+        )
 
         flow = ProjectConstructFlow()
-        result = await flow.execute(
-            event, {"workspaces_root": str(tmp_path)}
-        )
+        result = await flow.execute(event, {"workspaces_root": str(tmp_path)})
 
         assert result.success is True
 

@@ -89,7 +89,9 @@ class TestCascadedMemory:
 class TestMemoryLayer:
     def test_creation(self) -> None:
         layer = MemoryLayer(
-            level="L0", content="notes", source="issue_scratchpad",
+            level="L0",
+            content="notes",
+            source="issue_scratchpad",
         )
         assert layer.level == "L0"
         assert layer.content == "notes"
@@ -114,7 +116,10 @@ class TestLoadMemory:
             "issue:issue-1": "issue-page",
         }
         memory = await load_memory(
-            "issue-1", project_context, mock_executor, page_registry,
+            "issue-1",
+            project_context,
+            mock_executor,
+            page_registry,
         )
         assert len(memory.layers) > 0
         assert not memory.is_empty
@@ -126,7 +131,10 @@ class TestLoadMemory:
         mock_executor: AsyncMock,
     ) -> None:
         memory = await load_memory(
-            None, project_context, mock_executor, {},
+            None,
+            project_context,
+            mock_executor,
+            {},
         )
         l0_layers = [lyr for lyr in memory.layers if lyr.level == "L0"]
         assert len(l0_layers) == 0
@@ -139,7 +147,10 @@ class TestLoadMemory:
     ) -> None:
         """Missing page registry entries should not cause errors."""
         memory = await load_memory(
-            "issue-1", project_context, mock_executor, {},
+            "issue-1",
+            project_context,
+            mock_executor,
+            {},
         )
         assert isinstance(memory, CascadedMemory)
 

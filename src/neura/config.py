@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote, urlparse
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,12 +31,38 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
 
+    # Database URL (composite — alternative to individual MYSQL_* fields)
+    # Railway sets MYSQL_URL automatically via ${{MySQL.MYSQL_URL}}
+    DATABASE_URL: str = ""
+    MYSQL_URL: str = ""  # Railway alias for DATABASE_URL
+
     # MySQL
     MYSQL_HOST: str = "localhost"
     MYSQL_PORT: int = 3306
     MYSQL_USER: str = "neura"
     MYSQL_PASSWORD: str = ""
     MYSQL_DATABASE: str = "neura"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse_database_url(cls, values: dict) -> dict:
+        url = values.get("DATABASE_URL") or values.get("MYSQL_URL") or ""
+        if url:
+            parsed = urlparse(url)
+            values["MYSQL_HOST"] = parsed.hostname or "localhost"
+            values["MYSQL_PORT"] = parsed.port or 3306
+            values["MYSQL_USER"] = parsed.username or "neura"
+            values["MYSQL_PASSWORD"] = parsed.password or ""
+            values["MYSQL_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
+        return values
+
+    @property
+    def database_url_sqlalchemy(self) -> str:
+        """Build SQLAlchemy connection URL from individual MySQL fields."""
+        user = quote(self.MYSQL_USER, safe="")
+        password = quote(self.MYSQL_PASSWORD, safe="")
+        database = quote(self.MYSQL_DATABASE, safe="")
+        return f"mysql+pymysql://{user}:{password}@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{database}"
 
     # OpenRouter
     OPENROUTER_API_KEY: str = ""

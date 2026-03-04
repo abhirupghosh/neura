@@ -523,13 +523,9 @@ async def _safe_writeback(
     agent_output: str,
 ) -> None:
     """Fire-and-forget write-back -- never raises."""
-    journal_page = (
-        project_context.get_page_id("Run Journal")
-        or project_context.notion_root_page_id
-    )
+    journal_page = project_context.get_page_id("Run Journal") or project_context.notion_root_page_id
     scratchpad_page = (
-        project_context.get_page_id("Issue Scratchpads")
-        or project_context.notion_root_page_id
+        project_context.get_page_id("Issue Scratchpads") or project_context.notion_root_page_id
     )
 
     try:

@@ -56,9 +56,7 @@ class ProjectConstructFlow(FlowDefinition):
         """Match only project_create events."""
         return event.event_type == "project_create"
 
-    async def execute(
-        self, event: NormalizedEvent, context: dict[str, Any]
-    ) -> FlowResult:
+    async def execute(self, event: NormalizedEvent, context: dict[str, Any]) -> FlowResult:
         """Execute the full project construction pipeline."""
         start = time.monotonic()
 
@@ -81,10 +79,7 @@ class ProjectConstructFlow(FlowDefinition):
                     success=False,
                     output="",
                     duration_seconds=time.monotonic() - start,
-                    error=(
-                        "Missing required fields: "
-                        "linear_project_id and notion_root_page_id"
-                    ),
+                    error=("Missing required fields: linear_project_id and notion_root_page_id"),
                 )
 
             log.info(
@@ -105,9 +100,7 @@ class ProjectConstructFlow(FlowDefinition):
             steps_completed.append("db_record")
 
             # Step 2: Create workspace directory
-            workspace_path = await self._create_workspace(
-                project_id, context
-            )
+            workspace_path = await self._create_workspace(project_id, context)
             steps_completed.append("workspace")
 
             # Step 3: Scaffold Notion pages
@@ -212,9 +205,7 @@ class ProjectConstructFlow(FlowDefinition):
         )
         return str(workspace)
 
-    async def _scaffold_notion(
-        self, notion_root_page_id: str
-    ) -> dict[str, str]:
+    async def _scaffold_notion(self, notion_root_page_id: str) -> dict[str, str]:
         """Scaffold Notion pages for the project.
 
         Uses scaffold_notion_project to create the standard set of child pages.
@@ -247,11 +238,13 @@ class ProjectConstructFlow(FlowDefinition):
         """Write project manifest to the workspace .neura directory."""
         repos: list[RepoBinding] = []
         if payload.get("repo_name"):
-            repos.append(RepoBinding(
-                name=payload["repo_name"],
-                path=f"repos/{payload['repo_name']}",
-                branch=f"neura/project/{payload.get('project_slug', '')}",
-            ))
+            repos.append(
+                RepoBinding(
+                    name=payload["repo_name"],
+                    path=f"repos/{payload['repo_name']}",
+                    branch=f"neura/project/{payload.get('project_slug', '')}",
+                )
+            )
 
         manifest = ProjectManifest(
             project_id=project_id,
@@ -266,9 +259,7 @@ class ProjectConstructFlow(FlowDefinition):
             path=str(manifest_path),
         )
 
-    async def _create_worktree(
-        self, branch: str
-    ) -> dict[str, Any]:
+    async def _create_worktree(self, branch: str) -> dict[str, Any]:
         """Create initial worktree for the project repo."""
         if self._worktree_mgr:
             return await self._worktree_mgr.create_worktree(branch)

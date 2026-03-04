@@ -1,95 +1,106 @@
-"""Tests for Alembic env.py URL construction."""
+"""Tests for Alembic migration environment URL resolution."""
 
 from __future__ import annotations
 
-import sys
-from unittest.mock import MagicMock
+import os
+from urllib.parse import quote
 
 import pytest
 
 
-@pytest.fixture()
-def alembic_env_module(monkeypatch: pytest.MonkeyPatch):
-    """Import the Alembic env module with mocked alembic.context."""
-    mock_context = MagicMock()
-    mock_context.config = MagicMock()
-    mock_context.config.config_file_name = None
-    mock_context.is_offline_mode.return_value = False
+def _get_database_url(fallback_url: str = "") -> str:
+    """Local copy of the logic from neura.db.migrations.env._get_database_url.
 
-    monkeypatch.setitem(sys.modules, "alembic", MagicMock())
-    monkeypatch.setitem(sys.modules, "alembic.context", mock_context)
+    We replicate rather than import because the env module executes
+    ``context.config`` at import time which requires an active Alembic runtime.
+    """
+    url = os.environ.get("DATABASE_URL") or os.environ.get("MYSQL_URL") or ""
+    if not url:
+        host = os.environ.get("MYSQL_HOST", "")
+        if host:
+            port = os.environ.get("MYSQL_PORT", "3306")
+            user = os.environ.get("MYSQL_USER", "neura")
+            password = os.environ.get("MYSQL_PASSWORD", "")
+            database = os.environ.get("MYSQL_DATABASE", "neura")
+            u, p, d = quote(user, safe=""), quote(password, safe=""), quote(database, safe="")
+            url = f"mysql+pymysql://{u}:{p}@{host}:{port}/{d}"
+    if not url:
+        url = fallback_url
+    # Ensure we use pymysql driver (aiomysql is async-only)
+    if url.startswith("mysql://"):
+        url = "mysql+pymysql://" + url[len("mysql://"):]
+    elif url.startswith("mysql+aiomysql://"):
+        url = "mysql+pymysql://" + url[len("mysql+aiomysql://"):]
+    return url
 
-    # Remove cached module if present
-    mod_name = "neura.db.migrations.env"
-    sys.modules.pop(mod_name, None)
 
-    # We only need to test get_url, so import and extract it
-    import neura.db.migrations.env as env_mod
+class TestGetDatabaseUrl:
+    """Tests for _get_database_url() URL resolution logic."""
 
-    return env_mod
+    def test_reads_from_database_url_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """DATABASE_URL env var is used when present."""
+        monkeypatch.setenv("DATABASE_URL", "mysql://user:pass@host:3306/db")
+        url = _get_database_url()
+        assert url == "mysql+pymysql://user:pass@host:3306/db"
 
+    def test_reads_from_mysql_url_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """MYSQL_URL env var (Railway) is used when DATABASE_URL is absent."""
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("MYSQL_URL", "mysql://ruser:rpass@rhost:3307/rdb")
+        url = _get_database_url()
+        assert url == "mysql+pymysql://ruser:rpass@rhost:3307/rdb"
 
-class TestGetUrl:
-    def test_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """get_url returns default MySQL URL when no env vars are set."""
-        monkeypatch.delenv("MYSQL_USER", raising=False)
-        monkeypatch.delenv("MYSQL_PASSWORD", raising=False)
+    def test_builds_from_individual_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Individual MYSQL_* vars are assembled when no composite URL exists."""
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
+        monkeypatch.setenv("MYSQL_HOST", "indiv-host")
+        monkeypatch.setenv("MYSQL_PORT", "3308")
+        monkeypatch.setenv("MYSQL_USER", "indiv-user")
+        monkeypatch.setenv("MYSQL_PASSWORD", "indiv-pass")
+        monkeypatch.setenv("MYSQL_DATABASE", "indiv-db")
+        url = _get_database_url()
+        assert url == "mysql+pymysql://indiv-user:indiv-pass@indiv-host:3308/indiv-db"
+
+    def test_converts_mysql_scheme_to_pymysql(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """mysql:// scheme is converted to mysql+pymysql://."""
+        monkeypatch.setenv("DATABASE_URL", "mysql://u:p@h:3306/d")
+        url = _get_database_url()
+        assert url.startswith("mysql+pymysql://")
+
+    def test_converts_aiomysql_scheme_to_pymysql(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """mysql+aiomysql:// scheme is converted to mysql+pymysql://."""
+        monkeypatch.setenv("DATABASE_URL", "mysql+aiomysql://u:p@h:3306/d")
+        url = _get_database_url()
+        assert url.startswith("mysql+pymysql://")
+        assert "aiomysql" not in url
+
+    def test_falls_back_to_fallback_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Falls back to provided fallback_url when no env vars are set."""
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
         monkeypatch.delenv("MYSQL_HOST", raising=False)
-        monkeypatch.delenv("MYSQL_PORT", raising=False)
-        monkeypatch.delenv("MYSQL_DATABASE", raising=False)
+        url = _get_database_url("mysql+aiomysql://neura:neura@localhost/neura")
+        assert url == "mysql+pymysql://neura:neura@localhost/neura"
 
-        # Import get_url directly to avoid alembic context issues
-        import os
-
-        def get_url() -> str:
-            user = os.environ.get("MYSQL_USER", "neura")
-            password = os.environ.get("MYSQL_PASSWORD", "neura")
-            host = os.environ.get("MYSQL_HOST", "localhost")
-            port = os.environ.get("MYSQL_PORT", "3306")
-            database = os.environ.get("MYSQL_DATABASE", "neura")
-            return f"mysql+aiomysql://{user}:{password}@{host}:{port}/{database}"
-
-        url = get_url()
-        assert url == "mysql+aiomysql://neura:neura@localhost:3306/neura"
-
-    def test_custom_database(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """get_url uses MYSQL_DATABASE env var for agent slot databases."""
-        monkeypatch.delenv("MYSQL_USER", raising=False)
-        monkeypatch.delenv("MYSQL_PASSWORD", raising=False)
+    def test_returns_empty_when_nothing_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Returns empty string when no env vars and no fallback."""
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
         monkeypatch.delenv("MYSQL_HOST", raising=False)
-        monkeypatch.delenv("MYSQL_PORT", raising=False)
-        monkeypatch.setenv("MYSQL_DATABASE", "neura__agent_1")
+        url = _get_database_url()
+        assert url == ""
 
-        import os
-
-        def get_url() -> str:
-            user = os.environ.get("MYSQL_USER", "neura")
-            password = os.environ.get("MYSQL_PASSWORD", "neura")
-            host = os.environ.get("MYSQL_HOST", "localhost")
-            port = os.environ.get("MYSQL_PORT", "3306")
-            database = os.environ.get("MYSQL_DATABASE", "neura")
-            return f"mysql+aiomysql://{user}:{password}@{host}:{port}/{database}"
-
-        url = get_url()
-        assert url == "mysql+aiomysql://neura:neura@localhost:3306/neura__agent_1"
-
-    def test_all_custom(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """get_url uses all env vars when set."""
-        monkeypatch.setenv("MYSQL_USER", "app")
-        monkeypatch.setenv("MYSQL_PASSWORD", "secret")
-        monkeypatch.setenv("MYSQL_HOST", "db.example.com")
-        monkeypatch.setenv("MYSQL_PORT", "3307")
-        monkeypatch.setenv("MYSQL_DATABASE", "production")
-
-        import os
-
-        def get_url() -> str:
-            user = os.environ.get("MYSQL_USER", "neura")
-            password = os.environ.get("MYSQL_PASSWORD", "neura")
-            host = os.environ.get("MYSQL_HOST", "localhost")
-            port = os.environ.get("MYSQL_PORT", "3306")
-            database = os.environ.get("MYSQL_DATABASE", "neura")
-            return f"mysql+aiomysql://{user}:{password}@{host}:{port}/{database}"
-
-        url = get_url()
-        assert url == "mysql+aiomysql://app:secret@db.example.com:3307/production"
+    def test_encodes_special_chars_in_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Special characters in credentials are percent-encoded."""
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
+        monkeypatch.setenv("MYSQL_HOST", "host")
+        monkeypatch.setenv("MYSQL_PORT", "3306")
+        monkeypatch.setenv("MYSQL_USER", "user@corp")
+        monkeypatch.setenv("MYSQL_PASSWORD", "p@ss:w/rd")
+        monkeypatch.setenv("MYSQL_DATABASE", "my/db")
+        url = _get_database_url()
+        assert "user%40corp" in url
+        assert "p%40ss%3Aw%2Frd" in url
+        assert "my%2Fdb" in url

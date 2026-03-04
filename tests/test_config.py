@@ -142,3 +142,64 @@ class TestSettings:
         monkeypatch.setenv("DEFAULT_AGENT_MODEL", "x-ai/grok-4.1-fast")
         settings = Settings()
         assert settings.DEFAULT_AGENT_MODEL == "x-ai/grok-4.1-fast"
+
+    def test_database_url_parsing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """DATABASE_URL is decomposed into individual MYSQL_* fields."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "mysql://admin:s3cret@db.example.com:3307/prod_db")
+        settings = Settings(_env_file=None)
+        assert settings.MYSQL_HOST == "db.example.com"
+        assert settings.MYSQL_PORT == 3307
+        assert settings.MYSQL_USER == "admin"
+        assert settings.MYSQL_PASSWORD == "s3cret"
+        assert settings.MYSQL_DATABASE == "prod_db"
+
+    def test_mysql_url_alias(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """MYSQL_URL (Railway's name) works the same as DATABASE_URL."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("MYSQL_URL", "mysql://railuser:railpass@railway.host:5432/railway")
+        settings = Settings(_env_file=None)
+        assert settings.MYSQL_HOST == "railway.host"
+        assert settings.MYSQL_PORT == 5432
+        assert settings.MYSQL_USER == "railuser"
+        assert settings.MYSQL_PASSWORD == "railpass"
+        assert settings.MYSQL_DATABASE == "railway"
+
+    def test_database_url_overrides_individual_fields(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """DATABASE_URL takes full precedence over individual MYSQL_* fields."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "mysql://urluser:urlpass@urlhost:3307/urldb")
+        monkeypatch.setenv("MYSQL_PASSWORD", "explicit-pass")
+        settings = Settings(_env_file=None)
+        # DATABASE_URL wins — this is the standard Railway/Heroku pattern
+        assert settings.MYSQL_PASSWORD == "urlpass"
+        assert settings.MYSQL_HOST == "urlhost"
+        assert settings.MYSQL_USER == "urluser"
+
+    def test_database_url_sqlalchemy_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """database_url_sqlalchemy property builds a valid pymysql URL."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("MYSQL_HOST", "myhost")
+        monkeypatch.setenv("MYSQL_PORT", "3306")
+        monkeypatch.setenv("MYSQL_USER", "myuser")
+        monkeypatch.setenv("MYSQL_PASSWORD", "mypass")
+        monkeypatch.setenv("MYSQL_DATABASE", "mydb")
+        settings = Settings(_env_file=None)
+        assert settings.database_url_sqlalchemy == "mysql+pymysql://myuser:mypass@myhost:3306/mydb"
+
+    def test_database_url_sqlalchemy_encodes_special_chars(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """database_url_sqlalchemy percent-encodes special characters in credentials."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("MYSQL_HOST", "host")
+        monkeypatch.setenv("MYSQL_PORT", "3306")
+        monkeypatch.setenv("MYSQL_USER", "user@corp")
+        monkeypatch.setenv("MYSQL_PASSWORD", "p@ss:w/rd")
+        monkeypatch.setenv("MYSQL_DATABASE", "my/db")
+        settings = Settings(_env_file=None)
+        assert "user%40corp" in settings.database_url_sqlalchemy
+        assert "p%40ss%3Aw%2Frd" in settings.database_url_sqlalchemy
+        assert "my%2Fdb" in settings.database_url_sqlalchemy

@@ -135,7 +135,9 @@ class AgentOrchestrator:
 
         # 4. Create wrapped callbacks that update metadata.
         _output_cb, _status_cb = self._make_callbacks(
-            meta, output_callback, status_callback,
+            meta,
+            output_callback,
+            status_callback,
         )
 
         # 5. Spawn process.
@@ -246,7 +248,9 @@ class AgentOrchestrator:
 
         # Build wrapped callbacks that update metadata, same as create_session.
         _output_cb, _status_cb = self._make_callbacks(
-            meta, output_callback, status_callback,
+            meta,
+            output_callback,
+            status_callback,
         )
 
         # Re-spawn process in existing worktree

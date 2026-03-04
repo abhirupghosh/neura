@@ -268,12 +268,20 @@ class TestMakeCallbacks:
 
     def test_output_cb_captures_claude_session_id(self, orchestrator):
         meta = SessionMetadata(
-            session_id="s1", tool="claude", name="t", status=SessionStatus.RUNNING,
-            worktree_path="/tmp", branch="b", base_commit="c", base_branch="main",
+            session_id="s1",
+            tool="claude",
+            name="t",
+            status=SessionStatus.RUNNING,
+            worktree_path="/tmp",
+            branch="b",
+            base_commit="c",
+            base_branch="main",
         )
         output_cb, _ = orchestrator._make_callbacks(meta)
         event = OutputEvent(
-            session_id="s1", type="json", timestamp=0,
+            session_id="s1",
+            type="json",
+            timestamp=0,
             data={"type": "system", "subtype": "init", "session_id": "claude-abc"},
         )
         output_cb(event)
@@ -281,12 +289,20 @@ class TestMakeCallbacks:
 
     def test_output_cb_captures_codex_session_id(self, orchestrator):
         meta = SessionMetadata(
-            session_id="s1", tool="codex", name="t", status=SessionStatus.RUNNING,
-            worktree_path="/tmp", branch="b", base_commit="c", base_branch="main",
+            session_id="s1",
+            tool="codex",
+            name="t",
+            status=SessionStatus.RUNNING,
+            worktree_path="/tmp",
+            branch="b",
+            base_commit="c",
+            base_branch="main",
         )
         output_cb, _ = orchestrator._make_callbacks(meta)
         event = OutputEvent(
-            session_id="s1", type="json", timestamp=0,
+            session_id="s1",
+            type="json",
+            timestamp=0,
             data={"type": "task_started", "msg": {"session_id": "codex-xyz"}},
         )
         output_cb(event)
@@ -294,12 +310,20 @@ class TestMakeCallbacks:
 
     def test_output_cb_captures_cost_and_duration(self, orchestrator):
         meta = SessionMetadata(
-            session_id="s1", tool="claude", name="t", status=SessionStatus.RUNNING,
-            worktree_path="/tmp", branch="b", base_commit="c", base_branch="main",
+            session_id="s1",
+            tool="claude",
+            name="t",
+            status=SessionStatus.RUNNING,
+            worktree_path="/tmp",
+            branch="b",
+            base_commit="c",
+            base_branch="main",
         )
         output_cb, _ = orchestrator._make_callbacks(meta)
         event = OutputEvent(
-            session_id="s1", type="json", timestamp=0,
+            session_id="s1",
+            type="json",
+            timestamp=0,
             data={"type": "result", "cost_usd": 0.05, "duration_ms": 12345},
         )
         output_cb(event)
@@ -308,8 +332,14 @@ class TestMakeCallbacks:
 
     def test_output_cb_forwards_to_caller(self, orchestrator):
         meta = SessionMetadata(
-            session_id="s1", tool="claude", name="t", status=SessionStatus.RUNNING,
-            worktree_path="/tmp", branch="b", base_commit="c", base_branch="main",
+            session_id="s1",
+            tool="claude",
+            name="t",
+            status=SessionStatus.RUNNING,
+            worktree_path="/tmp",
+            branch="b",
+            base_commit="c",
+            base_branch="main",
         )
         received = []
         output_cb, _ = orchestrator._make_callbacks(meta, output_callback=received.append)
@@ -319,19 +349,33 @@ class TestMakeCallbacks:
 
     def test_status_cb_updates_meta(self, orchestrator):
         meta = SessionMetadata(
-            session_id="s1", tool="claude", name="t", status=SessionStatus.RUNNING,
-            worktree_path="/tmp", branch="b", base_commit="c", base_branch="main",
+            session_id="s1",
+            tool="claude",
+            name="t",
+            status=SessionStatus.RUNNING,
+            worktree_path="/tmp",
+            branch="b",
+            base_commit="c",
+            base_branch="main",
         )
         _, status_cb = orchestrator._make_callbacks(meta)
         status_cb("s1", SessionStatus.COMPLETED)
         assert meta.status == SessionStatus.COMPLETED
 
     def test_status_cb_sets_exit_code_on_terminal(
-        self, orchestrator, mock_process_manager,
+        self,
+        orchestrator,
+        mock_process_manager,
     ):
         meta = SessionMetadata(
-            session_id="s1", tool="claude", name="t", status=SessionStatus.RUNNING,
-            worktree_path="/tmp", branch="b", base_commit="c", base_branch="main",
+            session_id="s1",
+            tool="claude",
+            name="t",
+            status=SessionStatus.RUNNING,
+            worktree_path="/tmp",
+            branch="b",
+            base_commit="c",
+            base_branch="main",
         )
         managed = mock_process_manager.get.return_value
         managed.process.returncode = 0
@@ -341,12 +385,19 @@ class TestMakeCallbacks:
 
     def test_status_cb_forwards_to_caller(self, orchestrator):
         meta = SessionMetadata(
-            session_id="s1", tool="claude", name="t", status=SessionStatus.RUNNING,
-            worktree_path="/tmp", branch="b", base_commit="c", base_branch="main",
+            session_id="s1",
+            tool="claude",
+            name="t",
+            status=SessionStatus.RUNNING,
+            worktree_path="/tmp",
+            branch="b",
+            base_commit="c",
+            base_branch="main",
         )
         received = []
         _, status_cb = orchestrator._make_callbacks(
-            meta, status_callback=lambda sid, st: received.append((sid, st)),
+            meta,
+            status_callback=lambda sid, st: received.append((sid, st)),
         )
         status_cb("s1", SessionStatus.ERROR)
         assert received == [("s1", SessionStatus.ERROR)]
@@ -367,7 +418,9 @@ class TestResumeSession:
 
     @pytest.mark.asyncio
     async def test_resume_passes_callbacks_to_spawn(
-        self, orchestrator, mock_process_manager,
+        self,
+        orchestrator,
+        mock_process_manager,
     ):
         sid = await orchestrator.create_session(prompt="test", tool="claude")
         meta = orchestrator.sessions[sid]
@@ -382,7 +435,9 @@ class TestResumeSession:
 
     @pytest.mark.asyncio
     async def test_resume_callbacks_update_meta(
-        self, orchestrator, mock_process_manager,
+        self,
+        orchestrator,
+        mock_process_manager,
     ):
         sid = await orchestrator.create_session(prompt="test", tool="claude")
         meta = orchestrator.sessions[sid]
@@ -398,7 +453,9 @@ class TestResumeSession:
 
         # Simulate a result event — should update meta
         result_event = OutputEvent(
-            session_id=sid, type="json", timestamp=0,
+            session_id=sid,
+            type="json",
+            timestamp=0,
             data={"type": "result", "cost_usd": 0.12, "duration_ms": 9999},
         )
         output_cb(result_event)
@@ -411,7 +468,9 @@ class TestResumeSession:
 
     @pytest.mark.asyncio
     async def test_resume_resets_status_to_initializing(
-        self, orchestrator, mock_process_manager,
+        self,
+        orchestrator,
+        mock_process_manager,
     ):
         sid = await orchestrator.create_session(prompt="test", tool="claude")
         meta = orchestrator.sessions[sid]
@@ -423,7 +482,9 @@ class TestResumeSession:
 
     @pytest.mark.asyncio
     async def test_resume_forwards_caller_callbacks(
-        self, orchestrator, mock_process_manager,
+        self,
+        orchestrator,
+        mock_process_manager,
     ):
         sid = await orchestrator.create_session(prompt="test", tool="claude")
         meta = orchestrator.sessions[sid]
@@ -434,7 +495,8 @@ class TestResumeSession:
         status_changes: list[tuple[str, SessionStatus]] = []
 
         await orchestrator.resume_session(
-            sid, "continue",
+            sid,
+            "continue",
             output_callback=output_events.append,
             status_callback=lambda s, st: status_changes.append((s, st)),
         )

@@ -88,9 +88,7 @@ def _run_executor(run_id: str, test_config: dict[str, Any]) -> dict[str, Any]:
     """Run the browser test executor directly (bypasses ArQ queue)."""
     from neura.browser.executor import execute_browser_test
 
-    return asyncio.run(
-        execute_browser_test({}, run_id=run_id, test_config=test_config)
-    )
+    return asyncio.run(execute_browser_test({}, run_id=run_id, test_config=test_config))
 
 
 class TestBrowserTestE2E:
@@ -174,14 +172,17 @@ class TestBrowserTestE2E:
         run_resp = client.post(f"/api/browser-tests/{test_id}/run")
         run_id = run_resp.json()["id"]
 
-        result = _run_executor(run_id, {
-            "id": test_id,
-            "name": "E2E fail check",
-            "target_url": "https://example.com",
-            "instructions": "snapshot",
-            "assertions_json": '["contains:This text does not exist on example.com"]',
-            "timeout_seconds": 60,
-        })
+        result = _run_executor(
+            run_id,
+            {
+                "id": test_id,
+                "name": "E2E fail check",
+                "target_url": "https://example.com",
+                "instructions": "snapshot",
+                "assertions_json": '["contains:This text does not exist on example.com"]',
+                "timeout_seconds": 60,
+            },
+        )
 
         assert result["status"] == "failed"
         report = result.get("report", {})
@@ -297,14 +298,17 @@ class TestBrowserTestE2E:
         run_id = run_resp.json()["id"]
 
         # Execute directly
-        result = _run_executor(run_id, {
-            "id": test_id,
-            "name": "Artifact test",
-            "target_url": "https://example.com",
-            "instructions": "snapshot",
-            "assertions_json": "[]",
-            "timeout_seconds": 60,
-        })
+        result = _run_executor(
+            run_id,
+            {
+                "id": test_id,
+                "name": "Artifact test",
+                "target_url": "https://example.com",
+                "instructions": "snapshot",
+                "assertions_json": "[]",
+                "timeout_seconds": 60,
+            },
+        )
 
         # Update in-memory run with results
         _complete_run(run_id, result)

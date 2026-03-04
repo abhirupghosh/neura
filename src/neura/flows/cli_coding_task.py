@@ -82,9 +82,7 @@ class CLICodingTaskFlow(FlowDefinition):
                         logger.warning("cli_coding_task.callback_error", exc_info=True)
 
                 def output_cb(event: Any) -> None:
-                    fut = asyncio.run_coroutine_threadsafe(
-                        renderer.on_json_event(event), loop
-                    )
+                    fut = asyncio.run_coroutine_threadsafe(renderer.on_json_event(event), loop)
                     fut.add_done_callback(_log_future_error)
 
                 def status_cb(sid: str, status: Any) -> None:

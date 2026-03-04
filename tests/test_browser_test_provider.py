@@ -332,24 +332,23 @@ class TestNormalizeCommand:
 class TestInstructionNormalization:
     """Integration: instructions with aliased commands resolve correctly."""
 
-    async def test_navigate_instruction_calls_open(
-        self, provider: BrowserTestProvider
-    ) -> None:
+    async def test_navigate_instruction_calls_open(self, provider: BrowserTestProvider) -> None:
         """'Navigate https://...' in instructions should call 'open', not 'Navigate'."""
-        task = _make_task(description=json.dumps({
-            "target_url": "https://example.com",
-            "instructions": "Navigate https://example.com/login",
-            "assertions": ['contains "Welcome"'],
-            "timeout_seconds": 30,
-        }))
+        task = _make_task(
+            description=json.dumps(
+                {
+                    "target_url": "https://example.com",
+                    "instructions": "Navigate https://example.com/login",
+                    "assertions": ['contains "Welcome"'],
+                    "timeout_seconds": 30,
+                }
+            )
+        )
         mock = _mock_run_cmd()
         with patch.object(provider, "_run_cmd", mock):
             await provider.start_session(task, "/tmp/work")
 
         # Find the call that used the normalized command (not "Navigate")
-        cmd_calls = [
-            c for c in mock.call_args_list
-            if len(c.args) >= 2 and c.args[1] == "open"
-        ]
+        cmd_calls = [c for c in mock.call_args_list if len(c.args) >= 2 and c.args[1] == "open"]
         # At least 2 "open" calls: initial open + the Navigate instruction
         assert len(cmd_calls) >= 2

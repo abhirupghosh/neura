@@ -134,9 +134,7 @@ class TestWriteRunJournal:
 class TestUpdateIssueScratchpad:
     @pytest.mark.asyncio
     async def test_scratchpad_updated(self, mock_executor: AsyncMock) -> None:
-        await update_issue_scratchpad(
-            "NEURA-100", "Important finding", mock_executor, "sp-page"
-        )
+        await update_issue_scratchpad("NEURA-100", "Important finding", mock_executor, "sp-page")
         mock_executor.execute.assert_called_once()
         call_args = mock_executor.execute.call_args
         assert call_args[0][0] == "append_block_children"
@@ -188,9 +186,7 @@ class TestUpdateIssueScratchpad:
     @pytest.mark.asyncio
     async def test_notes_include_issue_id(self, mock_executor: AsyncMock) -> None:
         """The appended text should be prefixed with the issue ID."""
-        await update_issue_scratchpad(
-            "NEURA-200", "Root cause found", mock_executor, "sp-page"
-        )
+        await update_issue_scratchpad("NEURA-200", "Root cause found", mock_executor, "sp-page")
         call_args = mock_executor.execute.call_args
         children = call_args[0][1]["children"]
         text: str = children[0]["paragraph"]["rich_text"][0]["text"]["content"]

@@ -215,13 +215,15 @@ class WorktreeManager:
         repo_wt_dir.mkdir(parents=True, exist_ok=True)
 
         # Capture base state.
-        base_commit = (
-            await self._run_git("-C", str(bare_path), "rev-parse", "HEAD")
-        ).strip()
+        base_commit = (await self._run_git("-C", str(bare_path), "rev-parse", "HEAD")).strip()
         try:
             base_branch = (
                 await self._run_git(
-                    "-C", str(bare_path), "symbolic-ref", "--short", "HEAD",
+                    "-C",
+                    str(bare_path),
+                    "symbolic-ref",
+                    "--short",
+                    "HEAD",
                 )
             ).strip()
         except RuntimeError:
@@ -288,9 +290,7 @@ class WorktreeManager:
             )
             # Create an empty tree, then a commit pointing to it.
             tree_hash = (
-                await WorktreeManager._run_git(
-                    "-C", str(bare_path), "mktree", input_data=""
-                )
+                await WorktreeManager._run_git("-C", str(bare_path), "mktree", input_data="")
             ).strip()
             commit_hash = (
                 await WorktreeManager._run_git(

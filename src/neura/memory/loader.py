@@ -53,7 +53,10 @@ async def load_memory(
         try:
             if layer == "L0":
                 await _load_l0(
-                    memory, issue_id, tool_executor, page_registry,
+                    memory,
+                    issue_id,
+                    tool_executor,
+                    page_registry,
                 )
             elif layer == "L1":
                 await _load_l1(memory, tool_executor, page_registry)
@@ -63,7 +66,9 @@ async def load_memory(
                 await _load_l3(memory)
         except Exception:
             log.warning(
-                "memory_layer_load_failed", layer=layer, exc_info=True,
+                "memory_layer_load_failed",
+                layer=layer,
+                exc_info=True,
             )
 
     log.info(
@@ -137,7 +142,9 @@ async def _load_l2(
             try:
                 content = agent_yaml_path.read_text(encoding="utf-8")
                 memory.add_layer(
-                    "L2", content, f"agent_yaml:{binding.name}",
+                    "L2",
+                    content,
+                    f"agent_yaml:{binding.name}",
                 )
             except OSError:
                 log.debug(

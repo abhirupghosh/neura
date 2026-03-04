@@ -36,20 +36,14 @@ class TestScaffoldNotionProject:
             nonlocal call_idx
             call_idx += 1
             if tool_name == "get_block_children":
-                return ToolResult(
-                    output=json.dumps({"results": []})
-                )
+                return ToolResult(output=json.dumps({"results": []}))
             if tool_name == "create_page":
-                return ToolResult(
-                    output=json.dumps({"id": f"page-{call_idx}"})
-                )
+                return ToolResult(output=json.dumps({"id": f"page-{call_idx}"}))
             return ToolResult(output="ok")
 
         executor = _make_executor(side_effect)
 
-        result = await scaffold_notion_project(
-            "root-page", executor
-        )
+        result = await scaffold_notion_project("root-page", executor)
         assert len(result) == len(SCAFFOLD_PAGES)
         for page_name in SCAFFOLD_PAGES:
             assert page_name in result
@@ -99,18 +93,12 @@ class TestScaffoldNotionProject:
             nonlocal call_count
             call_count += 1
             if tool_name == "get_block_children":
-                return ToolResult(
-                    output=json.dumps(existing_children)
-                )
-            return ToolResult(
-                output=json.dumps({"id": f"new-{call_count}"})
-            )
+                return ToolResult(output=json.dumps(existing_children))
+            return ToolResult(output=json.dumps({"id": f"new-{call_count}"}))
 
         executor = _make_executor(side_effect)
 
-        result = await scaffold_notion_project(
-            "root-page", executor
-        )
+        result = await scaffold_notion_project("root-page", executor)
         assert result["Scratchpad"] == "sp-1"
         assert result["Decisions (ADR)"] == "dec-1"
         assert result["Run Journal"] == "rj-1"
@@ -129,18 +117,14 @@ class TestScaffoldNotionProject:
             session_id: str | None = None,
         ) -> ToolResult:
             if tool_name == "get_block_children":
-                return ToolResult(
-                    output=json.dumps({"results": []})
-                )
+                return ToolResult(output=json.dumps({"results": []}))
             if tool_name == "create_page":
                 return ToolResult(error="API error")
             return ToolResult(output="ok")
 
         executor = _make_executor(side_effect)
 
-        result = await scaffold_notion_project(
-            "root-page", executor
-        )
+        result = await scaffold_notion_project("root-page", executor)
         # All pages failed to create
         assert len(result) == 0
 
@@ -172,9 +156,7 @@ class TestScaffoldNotionProject:
             session_id: str | None = None,
         ) -> ToolResult:
             if tool_name == "get_block_children":
-                return ToolResult(
-                    output=json.dumps(existing_children)
-                )
+                return ToolResult(output=json.dumps(existing_children))
             if tool_name == "create_page":
                 title = (
                     arguments.get("properties", {})
@@ -183,16 +165,12 @@ class TestScaffoldNotionProject:
                     .get("content", "")
                 )
                 create_calls.append(title)
-                return ToolResult(
-                    output=json.dumps({"id": f"new-{title}"})
-                )
+                return ToolResult(output=json.dumps({"id": f"new-{title}"}))
             return ToolResult(output="ok")
 
         executor = _make_executor(side_effect)
 
-        result = await scaffold_notion_project(
-            "root-page", executor
-        )
+        result = await scaffold_notion_project("root-page", executor)
         # Existing pages preserved
         assert result["Scratchpad"] == "sp-1"
         assert result["Run Journal"] == "rj-1"
@@ -218,18 +196,12 @@ class TestScaffoldNotionProject:
             nonlocal call_idx
             call_idx += 1
             if tool_name == "get_block_children":
-                return ToolResult(
-                    output=json.dumps({"results": []})
-                )
-            return ToolResult(
-                output=json.dumps({"id": f"p-{call_idx}"})
-            )
+                return ToolResult(output=json.dumps({"results": []}))
+            return ToolResult(output=json.dumps({"id": f"p-{call_idx}"}))
 
         executor = _make_executor(side_effect)
 
-        await scaffold_notion_project(
-            "root-page", executor
-        )
+        await scaffold_notion_project("root-page", executor)
         # First call should be get_block_children to check existing
         first_call = executor.execute.call_args_list[0]
         assert first_call[0][0] == "get_block_children"
@@ -251,16 +223,12 @@ class TestScaffoldNotionProject:
             if tool_name == "get_block_children":
                 return ToolResult(error="Network error")
             if tool_name == "create_page":
-                return ToolResult(
-                    output=json.dumps({"id": f"p-{call_idx}"})
-                )
+                return ToolResult(output=json.dumps({"id": f"p-{call_idx}"}))
             return ToolResult(output="ok")
 
         executor = _make_executor(side_effect)
 
-        result = await scaffold_notion_project(
-            "root-page", executor
-        )
+        result = await scaffold_notion_project("root-page", executor)
         # All pages should be created since we couldn't check existing
         assert len(result) == len(SCAFFOLD_PAGES)
 

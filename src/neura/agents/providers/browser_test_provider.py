@@ -208,9 +208,7 @@ class BrowserTestProvider(CodingAgentProvider):
                 parts = instruction.split(None, 1)
                 cmd_name = _normalize_command(parts[0])
                 cmd_args = tuple(parts[1:]) if len(parts) > 1 else ()
-                await self._run_cmd(
-                    session_name, cmd_name, *cmd_args, timeout=_remaining()
-                )
+                await self._run_cmd(session_name, cmd_name, *cmd_args, timeout=_remaining())
 
                 # Per-step screenshot
                 screenshot_path = str(run_dir / f"step_{i:03d}.png")

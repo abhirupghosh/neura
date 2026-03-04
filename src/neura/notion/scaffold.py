@@ -50,9 +50,7 @@ async def scaffold_notion_project(
     page_ids: dict[str, str] = {}
 
     # First, check existing child pages
-    existing = await _get_existing_children(
-        notion_root_page_id, tool_executor
-    )
+    existing = await _get_existing_children(notion_root_page_id, tool_executor)
 
     for page_name in SCAFFOLD_PAGES:
         if page_name in existing:
