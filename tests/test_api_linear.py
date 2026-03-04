@@ -1,0 +1,272 @@
+"""Tests for Linear API routes."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from neura.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def _clear_settings_cache() -> None:
+    from neura.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _make_settings(**overrides: Any) -> Settings:
+    defaults: dict[str, Any] = {
+        "GITHUB_WEBHOOK_SECRET": "test-secret",
+        "API_AUTH_TOKEN": "",
+    }
+    defaults.update(overrides)
+    return Settings(_env_file=None, **defaults)
+
+
+@dataclass
+class MockContext:
+    db_pool: Any = None
+    linear_oauth_config_repo: Any = None
+    user_linear_tokens_repo: Any = None
+    linear_issue_repo: Any = None
+    linear_workflow_state_repo: Any = None
+    linear_team_repo: Any = None
+    project_repo: Any = None
+
+
+@pytest.fixture
+def mock_ctx() -> MockContext:
+    return MockContext(
+        db_pool=AsyncMock(),
+        linear_oauth_config_repo=AsyncMock(),
+        user_linear_tokens_repo=AsyncMock(),
+        linear_issue_repo=AsyncMock(),
+        linear_workflow_state_repo=AsyncMock(),
+        linear_team_repo=AsyncMock(),
+        project_repo=AsyncMock(),
+    )
+
+
+@pytest.fixture
+def app(mock_ctx: MockContext) -> Any:
+    from fastapi import FastAPI
+
+    from neura.server.api_linear import linear_router
+    from neura.server.api_projects import project_router
+
+    _make_settings()
+
+    with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
+        application = FastAPI()
+        application.include_router(linear_router)
+        application.include_router(project_router)
+        application.state.ctx = mock_ctx
+
+    return application
+
+
+@pytest.fixture
+def client(app: Any) -> TestClient:
+    return TestClient(app)
+
+
+class TestOAuthStatus:
+    def test_not_connected(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.user_linear_tokens_repo.get_by_user.return_value = None
+        response = client.get("/api/linear/oauth/status")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["connected"] is False
+
+    def test_connected(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.user_linear_tokens_repo.get_by_user.return_value = {
+            "linear_user_id": "lu1",
+            "token_expires_at": "2026-12-31T00:00:00",
+        }
+        response = client.get("/api/linear/oauth/status")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["connected"] is True
+        assert data["linear_user_id"] == "lu1"
+
+
+class TestOAuthDisconnect:
+    def test_disconnect(self, client: TestClient, mock_ctx: MockContext) -> None:
+        response = client.delete("/api/linear/oauth/disconnect")
+        assert response.status_code == 200
+        mock_ctx.user_linear_tokens_repo.delete.assert_called_once()
+
+
+class TestAdminConfig:
+    def test_get_config_unconfigured(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.linear_oauth_config_repo.get.return_value = None
+        response = client.get("/api/linear/admin/config")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["configured"] is False
+
+    def test_get_config_configured(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.linear_oauth_config_repo.get.return_value = {
+            "client_id": "cid",
+            "redirect_uri": "https://app/cb",
+            "webhook_secret": "ws",
+        }
+        response = client.get("/api/linear/admin/config")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["configured"] is True
+        assert data["client_id"] == "cid"
+
+    def test_save_config(self, client: TestClient, mock_ctx: MockContext) -> None:
+        from cryptography.fernet import Fernet
+
+        key = Fernet.generate_key().decode()
+        settings = _make_settings(LINEAR_TOKEN_ENCRYPTION_KEY=key)
+
+        with patch("neura.linear.crypto.get_settings", return_value=settings):
+            response = client.put(
+                "/api/linear/admin/config",
+                json={
+                    "client_id": "new-cid",
+                    "client_secret": "new-secret",
+                    "redirect_uri": "https://app/cb",
+                },
+            )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["client_id"] == "new-cid"
+        mock_ctx.linear_oauth_config_repo.upsert.assert_called_once()
+
+
+class TestTeams:
+    def test_list_teams_from_cache(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.linear_team_repo.list_all.return_value = [
+            {"id": "t1", "name": "Engineering", "key": "ENG"}
+        ]
+        response = client.get("/api/linear/teams")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["name"] == "Engineering"
+
+
+class TestProjectsAPI:
+    def test_list_projects(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.project_repo.list_all.return_value = [
+            {
+                "project_id": "p1",
+                "project_slug": "my-project",
+                "linear_project_id": "",
+                "linear_team_id": "",
+                "notion_root_page_id": "",
+                "workspace_root": "",
+                "branch_name": "",
+                "created_at": None,
+                "updated_at": None,
+            }
+        ]
+        response = client.get("/api/projects/")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["project_slug"] == "my-project"
+
+    def test_create_project(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.project_repo.create.return_value = {
+            "project_id": "p1",
+            "project_slug": "new-project",
+            "linear_project_id": "",
+            "linear_team_id": "",
+        }
+        response = client.post(
+            "/api/projects/",
+            json={"project_slug": "new-project"},
+        )
+        assert response.status_code == 201
+        data = response.json()
+        assert data["project_slug"] == "new-project"
+
+    def test_get_project_not_found(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = None
+        response = client.get("/api/projects/nonexistent")
+        assert response.status_code == 404
+
+    def test_update_project(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.project_repo.update.return_value = {
+            "project_id": "p1",
+            "project_slug": "proj",
+            "linear_project_id": "lp1",
+            "linear_team_id": "t1",
+            "notion_root_page_id": "",
+            "workspace_root": "",
+            "branch_name": "",
+            "created_at": None,
+            "updated_at": None,
+        }
+        response = client.patch(
+            "/api/projects/p1",
+            json={"linear_team_id": "t1", "linear_project_id": "lp1"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["linear_team_id"] == "t1"
+
+
+class TestBoard:
+    def test_board_no_team(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.project_repo.get.return_value = {
+            "project_id": "p1",
+            "linear_team_id": "",
+            "linear_project_id": "",
+        }
+        response = client.get("/api/linear/projects/p1/board")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["columns"] == []
+
+    def test_board_with_data(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.project_repo.get.return_value = {
+            "project_id": "p1",
+            "linear_team_id": "t1",
+            "linear_project_id": "lp1",
+        }
+        mock_ctx.linear_workflow_state_repo.list_by_team.return_value = [
+            {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": "#ccc"}
+        ]
+        mock_ctx.linear_issue_repo.list_by_project.return_value = [
+            {
+                "id": "i1",
+                "identifier": "ENG-1",
+                "title": "Issue",
+                "state_id": "s1",
+                "sort_order": 1,
+                "priority": 0,
+            }
+        ]
+        response = client.get("/api/linear/projects/p1/board")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data["columns"]) == 1
+        assert len(data["columns"][0]["issues"]) == 1
+
+    def test_board_project_not_found(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = None
+        response = client.get("/api/linear/projects/nonexistent/board")
+        assert response.status_code == 404

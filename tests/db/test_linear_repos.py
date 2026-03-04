@@ -1,0 +1,168 @@
+"""Tests for Linear database repositories with mock DB."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from neura.db.repositories.linear_issue_repo import LinearIssueRepository
+from neura.db.repositories.linear_oauth_config_repo import LinearOAuthConfigRepository
+from neura.db.repositories.linear_team_repo import LinearTeamRepository
+from neura.db.repositories.linear_workflow_state_repo import LinearWorkflowStateRepository
+from neura.db.repositories.project_repo import ProjectRepository
+from neura.db.repositories.user_linear_tokens_repo import UserLinearTokensRepository
+
+
+@pytest.fixture
+def mock_db() -> AsyncMock:
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=[])
+    db.pool = AsyncMock()
+    return db
+
+
+class TestLinearOAuthConfigRepo:
+    async def test_get_empty(self, mock_db: AsyncMock) -> None:
+        repo = LinearOAuthConfigRepository(mock_db)
+        mock_db.execute.return_value = []
+        result = await repo.get()
+        assert result is None
+
+    async def test_get_existing(self, mock_db: AsyncMock) -> None:
+        repo = LinearOAuthConfigRepository(mock_db)
+        mock_db.execute.return_value = [{"id": "c1", "client_id": "cid"}]
+        result = await repo.get()
+        assert result is not None
+        assert result["client_id"] == "cid"
+
+    async def test_upsert_new(self, mock_db: AsyncMock) -> None:
+        repo = LinearOAuthConfigRepository(mock_db)
+        mock_db.execute.return_value = []  # No existing row
+        result = await repo.upsert(
+            client_id="cid",
+            client_secret="secret",
+            redirect_uri="https://app/cb",
+        )
+        assert result["client_id"] == "cid"
+        assert mock_db.execute.call_count >= 2  # SELECT + INSERT
+
+
+class TestUserLinearTokensRepo:
+    async def test_get_by_user_none(self, mock_db: AsyncMock) -> None:
+        repo = UserLinearTokensRepository(mock_db)
+        mock_db.execute.return_value = []
+        result = await repo.get_by_user("user1")
+        assert result is None
+
+    async def test_delete(self, mock_db: AsyncMock) -> None:
+        repo = UserLinearTokensRepository(mock_db)
+        await repo.delete("user1")
+        mock_db.execute.assert_called_once()
+
+    async def test_upsert_new(self, mock_db: AsyncMock) -> None:
+        repo = UserLinearTokensRepository(mock_db)
+        mock_db.execute.return_value = []  # No existing
+        result = await repo.upsert(
+            user_id="user1",
+            access_token="encrypted_at",
+            linear_user_id="lu1",
+        )
+        assert result["user_id"] == "user1"
+
+
+class TestLinearIssueRepo:
+    async def test_get_none(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        mock_db.execute.return_value = []
+        result = await repo.get("i1")
+        assert result is None
+
+    async def test_upsert_new(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        mock_db.execute.return_value = []  # No existing
+        result = await repo.upsert(
+            issue_id="i1",
+            title="Test",
+            identifier="ENG-1",
+        )
+        assert result["id"] == "i1"
+        assert result["title"] == "Test"
+
+    async def test_list_by_project(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        mock_db.execute.return_value = [
+            {"id": "i1", "title": "Issue 1", "sort_order": 1}
+        ]
+        result = await repo.list_by_project("p1")
+        assert len(result) == 1
+
+    async def test_update_state(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        mock_db.execute.return_value = [{"id": "i1", "state_id": "s1"}]
+        result = await repo.update_state("i1", "s2")
+        assert result is not None
+        assert result["state_id"] == "s2"
+
+    async def test_delete(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        await repo.delete("i1")
+        mock_db.execute.assert_called_once()
+
+
+class TestLinearWorkflowStateRepo:
+    async def test_list_by_team(self, mock_db: AsyncMock) -> None:
+        repo = LinearWorkflowStateRepository(mock_db)
+        mock_db.execute.return_value = [
+            {"id": "s1", "name": "Todo", "team_id": "t1"}
+        ]
+        result = await repo.list_by_team("t1")
+        assert len(result) == 1
+
+    async def test_bulk_upsert(self, mock_db: AsyncMock) -> None:
+        repo = LinearWorkflowStateRepository(mock_db)
+        mock_db.execute.return_value = []  # No existing states
+        count = await repo.bulk_upsert([
+            {"id": "s1", "team_id": "t1", "name": "Todo", "type": "unstarted"},
+            {"id": "s2", "team_id": "t1", "name": "Done", "type": "completed"},
+        ])
+        assert count == 2
+
+
+class TestLinearTeamRepo:
+    async def test_list_all(self, mock_db: AsyncMock) -> None:
+        repo = LinearTeamRepository(mock_db)
+        mock_db.execute.return_value = [{"id": "t1", "name": "Eng", "key": "ENG"}]
+        result = await repo.list_all()
+        assert len(result) == 1
+
+    async def test_upsert_new(self, mock_db: AsyncMock) -> None:
+        repo = LinearTeamRepository(mock_db)
+        mock_db.execute.return_value = []  # No existing
+        result = await repo.upsert(team_id="t1", name="Engineering", key="ENG")
+        assert result["name"] == "Engineering"
+
+
+class TestProjectRepo:
+    async def test_get_none(self, mock_db: AsyncMock) -> None:
+        repo = ProjectRepository(mock_db)
+        mock_db.execute.return_value = []
+        result = await repo.get("p1")
+        assert result is None
+
+    async def test_list_all(self, mock_db: AsyncMock) -> None:
+        repo = ProjectRepository(mock_db)
+        mock_db.execute.return_value = [{"project_id": "p1", "project_slug": "proj"}]
+        result = await repo.list_all()
+        assert len(result) == 1
+
+    async def test_create(self, mock_db: AsyncMock) -> None:
+        repo = ProjectRepository(mock_db)
+        result = await repo.create(project_slug="my-project")
+        assert result["project_slug"] == "my-project"
+        assert "project_id" in result
+
+    async def test_delete(self, mock_db: AsyncMock) -> None:
+        repo = ProjectRepository(mock_db)
+        await repo.delete("p1")
+        mock_db.execute.assert_called_once()
