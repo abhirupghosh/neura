@@ -13,6 +13,7 @@ from neura.linear.queries import (
     USERS_QUERY,
     VIEWER_QUERY,
     WORKFLOW_STATES_QUERY,
+    build_issues_query,
 )
 
 
@@ -33,11 +34,22 @@ class TestQueryStrings:
     def test_workflow_states_query_has_team_filter(self) -> None:
         assert "$teamId" in WORKFLOW_STATES_QUERY
 
-    def test_issues_query_has_filters(self) -> None:
-        assert "$teamId" in ISSUES_QUERY
-        assert "$projectId" in ISSUES_QUERY
+    def test_issues_query_default_has_no_filters(self) -> None:
+        # Default query omits team/project filters to avoid `eq: null` matching
+        assert "$teamId" not in ISSUES_QUERY
+        assert "$projectId" not in ISSUES_QUERY
         assert "state" in ISSUES_QUERY
         assert "assignee" in ISSUES_QUERY
+
+    def test_build_issues_query_with_team(self) -> None:
+        q = build_issues_query(team_id=True)
+        assert "$teamId: String!" in q
+        assert "$projectId" not in q
+
+    def test_build_issues_query_with_both(self) -> None:
+        q = build_issues_query(team_id=True, project_id=True)
+        assert "$teamId: String!" in q
+        assert "$projectId: String!" in q
 
     def test_issue_detail_query(self) -> None:
         assert "$issueId" in ISSUE_DETAIL_QUERY

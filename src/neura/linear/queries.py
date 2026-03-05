@@ -62,17 +62,7 @@ query WorkflowStates($teamId: String!) {
 }
 """
 
-ISSUES_QUERY = """
-query Issues($teamId: String, $projectId: String, $first: Int, $after: String) {
-  issues(
-    filter: {
-      team: { id: { eq: $teamId } }
-      project: { id: { eq: $projectId } }
-    }
-    first: $first
-    after: $after
-    orderBy: sortOrder
-  ) {
+_ISSUES_FIELDS = """
     nodes {
       id
       identifier
@@ -117,10 +107,46 @@ query Issues($teamId: String, $projectId: String, $first: Int, $after: String) {
     pageInfo {
       hasNextPage
       endCursor
-    }
-  }
-}
+    }"""
+
+
+def build_issues_query(
+    *, team_id: bool = False, project_id: bool = False
+) -> str:
+    """Build an issues query with only the filters that are actually needed.
+
+    Linear's GraphQL API treats ``eq: null`` as "match NULL", not "skip filter".
+    We therefore omit filter clauses for parameters that are not provided.
+    """
+    params = ["$first: Int", "$after: String"]
+    filters: list[str] = []
+
+    if team_id:
+        params.append("$teamId: String!")
+        filters.append("team: { id: { eq: $teamId } }")
+    if project_id:
+        params.append("$projectId: String!")
+        filters.append("project: { id: { eq: $projectId } }")
+
+    params_str = ", ".join(params)
+    filter_block = (
+        f"filter: {{ {' '.join(filters)} }}\n    " if filters else ""
+    )
+
+    return f"""
+query Issues({params_str}) {{
+  issues(
+    {filter_block}first: $first
+    after: $after
+    orderBy: sortOrder
+  ) {{{_ISSUES_FIELDS}
+  }}
+}}
 """
+
+
+# Pre-built variant for backwards compatibility (no filters).
+ISSUES_QUERY = build_issues_query()
 
 ISSUE_DETAIL_QUERY = """
 query IssueDetail($issueId: String!) {

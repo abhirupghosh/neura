@@ -429,14 +429,14 @@ async def save_admin_config(
     if body.client_secret:
         upsert_kwargs["client_secret"] = encrypt_token(body.client_secret)
     elif existing:
-        upsert_kwargs["client_secret"] = existing["client_secret"]
+        upsert_kwargs["client_secret"] = existing.get("client_secret", "")
     else:
         raise HTTPException(400, "client_secret is required for initial setup")
 
     if body.webhook_secret:
         upsert_kwargs["webhook_secret"] = body.webhook_secret
     else:
-        upsert_kwargs["webhook_secret"] = existing["webhook_secret"] if existing else ""
+        upsert_kwargs["webhook_secret"] = existing.get("webhook_secret", "") if existing else ""
 
     await config_repo.upsert(**upsert_kwargs)
 
@@ -679,9 +679,13 @@ async def list_issues(
 
     if state_id:
         issues = await issue_repo.list_by_state(state_id)
-        # Filter to this project
+        # Filter to this project or team to prevent cross-project leaks
         if linear_project_id:
             issues = [i for i in issues if i.get("project_id") == linear_project_id]
+        else:
+            team_id = project.get("linear_team_id", "")
+            if team_id:
+                issues = [i for i in issues if i.get("team_id") == team_id]
     elif linear_project_id:
         issues = await issue_repo.list_by_project(linear_project_id)
     else:
@@ -760,6 +764,7 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
 
     issue = result.get("issue", {})
     state = issue.get("state", {}) or {}
+    assignee = issue.get("assignee", {}) or {}
 
     # Cache the new issue
     repos = _get_repos(request)
@@ -773,7 +778,8 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
             state_id=state.get("id", ""),
             state_name=state.get("name", ""),
             state_type=state.get("type", ""),
-            assignee_id=body.assignee_id,
+            assignee_id=assignee.get("id", body.assignee_id),
+            assignee_name=assignee.get("name", ""),
             priority=body.priority,
             project_id=body.project_id,
             team_id=body.team_id,
@@ -787,6 +793,8 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
         state_id=state.get("id", ""),
         state_name=state.get("name", ""),
         state_type=state.get("type", ""),
+        assignee_id=assignee.get("id", ""),
+        assignee_name=assignee.get("name", ""),
         url=issue.get("url", ""),
     )
 

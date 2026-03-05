@@ -205,4 +205,7 @@ class HMACMiddleware(BaseHTTPMiddleware):
             logger.warning("HMAC signature mismatch on %s", request.url.path)
             return Response(content="Invalid signature", status_code=401)
 
+        # Signal to downstream handlers that HMAC was verified
+        request.state.hmac_verified = True
+
         return await call_next(request)

@@ -89,10 +89,11 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     setSyncing(true);
     try {
       await syncLinearProject(projectId);
+      // fetchBoard updates syncing based on the server's `syncing` flag,
+      // so we do NOT reset syncing here — the auto-poll will clear it.
       await fetchBoard();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sync failed");
-    } finally {
       setSyncing(false);
     }
   };

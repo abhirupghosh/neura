@@ -232,7 +232,7 @@ class LinearGraphQLClient:
         first: int = 50,
     ) -> list[dict[str, Any]]:
         """Get issues, optionally filtered by team/project."""
-        from neura.linear.queries import ISSUES_QUERY
+        from neura.linear.queries import build_issues_query
 
         variables: dict[str, Any] = {"first": first}
         if team_id:
@@ -240,7 +240,10 @@ class LinearGraphQLClient:
         if project_id:
             variables["projectId"] = project_id
 
-        data = await self.query(ISSUES_QUERY, variables)
+        query = build_issues_query(
+            team_id=bool(team_id), project_id=bool(project_id)
+        )
+        data = await self.query(query, variables)
         return data.get("issues", {}).get("nodes", [])
 
     async def create_issue(self, input_data: dict[str, Any]) -> dict[str, Any]:
