@@ -23,6 +23,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([getProject(projectId), getLinearTeams().catch(() => [])])
@@ -32,20 +33,23 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         setSelectedTeamId(proj.linear_team_id || "");
         setLinearProjectId(proj.linear_project_id || "");
       })
-      .catch(() => {})
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Failed to load project");
+      })
       .finally(() => setLoading(false));
   }, [projectId]);
 
   const handleSave = async () => {
     setSaving(true);
+    setError(null);
     try {
       const updated = await updateProject(projectId, {
         linear_team_id: selectedTeamId,
         linear_project_id: linearProjectId,
       });
       setProject(updated);
-    } catch {
-      // handle error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setSaving(false);
     }
@@ -53,10 +57,11 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
 
   const handleSync = async () => {
     setSyncing(true);
+    setError(null);
     try {
       await syncLinearProject(projectId);
-    } catch {
-      // handle error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sync failed");
     } finally {
       setSyncing(false);
     }
@@ -106,21 +111,26 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
           />
         </div>
 
-        <div className="flex gap-2">
-          <Button onClick={handleSave} disabled={saving} size="sm">
-            {saving ? "Saving..." : "Save"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleSync}
-            disabled={syncing || !selectedTeamId}
-          >
-            <RefreshCw
-              className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`}
-            />
-            {syncing ? "Syncing..." : "Sync Now"}
-          </Button>
+        <div className="space-y-2">
+          <div className="flex gap-2">
+            <Button onClick={handleSave} disabled={saving} size="sm">
+              {saving ? "Saving..." : "Save"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleSync}
+              disabled={syncing || !selectedTeamId}
+            >
+              <RefreshCw
+                className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`}
+              />
+              {syncing ? "Syncing..." : "Sync Now"}
+            </Button>
+          </div>
+          {error && (
+            <p className="text-sm text-red-600">{error}</p>
+          )}
         </div>
 
         {project.linear_team_id && (

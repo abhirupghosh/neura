@@ -7,14 +7,14 @@ export interface User {
   passwordHash: string;
 }
 
-// Pre-computed bcrypt hashes (cost 10) to avoid blocking hashSync on every import.
+// Pre-computed bcrypt hashes (cost 10) — passwords match the DB seed (migration 005).
 // To regenerate: node -e "const b=require('bcryptjs'); console.log(b.hashSync('password',10))"
 export const USERS: User[] = [
   {
     id: "abhirup",
     name: "Abhirup Ghosh",
     email: "abhirup.ghosh@abhirupghosh.com",
-    passwordHash: "$2b$10$.9vHRGEfssRIyEAqBPmS7esGmgLG2MX3viGbJKc6KKGnCBwhXRi.a",
+    passwordHash: "$2b$10$486lVjEUEno4BtFf8LdQ4ulDmeHaEYzCiWQn7.orffagLc7P1WJO.",
   },
   {
     id: "sam",

@@ -831,12 +831,18 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
         id=issue.get("id", ""),
         identifier=issue.get("identifier", ""),
         title=body.title,
+        description=body.description,
         state_id=state.get("id", ""),
         state_name=state.get("name", ""),
         state_type=state.get("type", ""),
-        assignee_id=assignee.get("id", ""),
+        assignee_id=assignee.get("id", body.assignee_id or ""),
         assignee_name=assignee.get("name", ""),
+        priority=body.priority or 0,
+        project_id=body.project_id or "",
+        team_id=body.team_id,
+        labels_json=labels_json,
         url=issue.get("url", ""),
+        sort_order=issue.get("sortOrder", 0),
     )
 
 
