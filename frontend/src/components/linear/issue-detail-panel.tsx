@@ -21,23 +21,32 @@ export function IssueDetailPanel({
   const [title, setTitle] = useState(issue.title);
   const [description, setDescription] = useState(issue.description || "");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError(null);
     try {
       await updateLinearIssue(issue.id, {
         title,
         description,
       } as Partial<LinearIssue>);
       onUpdate?.();
-    } catch {
-      // handle error
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to save changes");
     } finally {
       setSaving(false);
     }
   };
 
-  const labels = issue.labels_json ? JSON.parse(issue.labels_json) : [];
+  const labels = (() => {
+    if (!issue.labels_json) return [];
+    try {
+      return JSON.parse(issue.labels_json) as { id: string; name: string; color: string }[];
+    } catch {
+      return [];
+    }
+  })();
 
   return (
     <div className="fixed inset-y-0 right-0 z-50 flex">
@@ -108,7 +117,7 @@ export function IssueDetailPanel({
           {labels.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {labels.map(
-                (label: { id: string; name: string; color: string }) => (
+                (label) => (
                   <span
                     key={label.id}
                     className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
@@ -140,20 +149,25 @@ export function IssueDetailPanel({
           </div>
 
           {/* Actions */}
-          <div className="flex gap-2">
-            <Button
-              onClick={handleSave}
-              disabled={saving}
-              size="sm"
-            >
-              {saving ? "Saving..." : "Save Changes"}
-            </Button>
-            {issue.url && (
-              <Button variant="outline" size="sm" asChild>
-                <a href={issue.url} target="_blank" rel="noopener noreferrer">
-                  Open in Linear
-                </a>
+          <div className="space-y-2">
+            <div className="flex gap-2">
+              <Button
+                onClick={handleSave}
+                disabled={saving}
+                size="sm"
+              >
+                {saving ? "Saving..." : "Save Changes"}
               </Button>
+              {issue.url && (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={issue.url} target="_blank" rel="noopener noreferrer">
+                    Open in Linear
+                  </a>
+                </Button>
+              )}
+            </div>
+            {saveError && (
+              <p className="text-sm text-red-600">{saveError}</p>
             )}
           </div>
         </div>

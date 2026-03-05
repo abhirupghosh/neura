@@ -81,7 +81,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
       await moveLinearIssue(issueId, { state_id: stateId });
     } catch {
       // Revert on error
-      fetchBoard();
+      void fetchBoard();
     }
   };
 

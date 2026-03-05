@@ -63,7 +63,11 @@ class LinearGraphQLClient:
                 # Handle rate limiting
                 if response.status_code == 429:
                     retry_after = float(response.headers.get("Retry-After", "60"))
-                    wait = min(retry_after, 120)
+                    # Raise immediately if the backoff is too long to avoid
+                    # blocking the event loop.  Let the caller/job queue retry.
+                    if retry_after > 10:
+                        raise LinearRateLimitError(retry_after=retry_after)
+                    wait = min(retry_after, 10)
                     logger.warning(
                         "linear.rate_limited",
                         attempt=attempt + 1,
