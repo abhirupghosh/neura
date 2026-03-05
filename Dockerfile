@@ -22,4 +22,4 @@ ENV PYTHONUNBUFFERED=1
 
 USER neura
 EXPOSE ${PORT:-8080}
-CMD ["sh", "-c", "alembic -c src/neura/db/migrations/alembic.ini upgrade head && uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "alembic -c src/neura/db/migrations/alembic.ini upgrade head && uvicorn neura.main:app --host :: --port ${PORT:-8080}"]

@@ -155,4 +155,4 @@ def main() -> None:
     from neura.config import get_settings
 
     settings = get_settings()
-    uvicorn.run(app, host="0.0.0.0", port=settings.PORT, log_level=settings.LOG_LEVEL.lower())
+    uvicorn.run(app, host="::", port=settings.PORT, log_level=settings.LOG_LEVEL.lower())

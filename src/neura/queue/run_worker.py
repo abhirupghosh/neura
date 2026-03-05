@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -41,10 +42,16 @@ class _HealthHandler(BaseHTTPRequestHandler):
         pass  # Suppress request logs
 
 
+class _DualStackHTTPServer(HTTPServer):
+    """HTTPServer that listens on IPv6 (dual-stack) for Railway private networking."""
+
+    address_family = socket.AF_INET6
+
+
 def _start_health_server() -> None:
     """Run a tiny HTTP health server in a daemon thread."""
     port = int(os.environ.get("PORT", "8080"))
-    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+    server = _DualStackHTTPServer(("::", port), _HealthHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
