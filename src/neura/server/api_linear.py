@@ -180,12 +180,12 @@ def _get_user_id(request: Request) -> str:
     Raises HTTPException 401 if no authenticated user is found.
     """
     user = getattr(request.state, "user", None)
-    if user:
-        if hasattr(user, "id"):
-            return user.id
-        if isinstance(user, dict) and "id" in user:
-            return user["id"]
-        return str(user)
+    if not user:
+        raise HTTPException(401, "Not authenticated")
+    if hasattr(user, "id"):
+        return user.id
+    if isinstance(user, dict) and "id" in user:
+        return user["id"]
     raise HTTPException(401, "Not authenticated")
 
 
@@ -428,8 +428,10 @@ async def save_admin_config(
     }
     if body.client_secret:
         upsert_kwargs["client_secret"] = encrypt_token(body.client_secret)
+    elif existing:
+        upsert_kwargs["client_secret"] = existing["client_secret"]
     else:
-        upsert_kwargs["client_secret"] = existing["client_secret"] if existing else ""
+        raise HTTPException(400, "client_secret is required for initial setup")
 
     if body.webhook_secret:
         upsert_kwargs["webhook_secret"] = body.webhook_secret

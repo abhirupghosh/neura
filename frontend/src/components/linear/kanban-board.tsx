@@ -16,17 +16,19 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const [board, setBoard] = useState<LinearBoardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<LinearIssue | null>(null);
 
   const fetchBoard = useCallback(async () => {
     try {
+      setError(null);
       const data = await getLinearBoard(projectId);
       setBoard(data);
       if (data.syncing) {
         setSyncing(true);
       }
-    } catch {
-      // handle error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load board");
     } finally {
       setLoading(false);
     }
@@ -35,6 +37,23 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   useEffect(() => {
     fetchBoard();
   }, [fetchBoard]);
+
+  // Auto-poll when a sync is in progress
+  useEffect(() => {
+    if (!syncing) return;
+    const interval = setInterval(async () => {
+      try {
+        const data = await getLinearBoard(projectId);
+        setBoard(data);
+        if (!data.syncing) {
+          setSyncing(false);
+        }
+      } catch {
+        // keep polling — sync may still be running
+      }
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [syncing, projectId]);
 
   const handleDrop = async (issueId: string, stateId: string) => {
     if (!board) return;
@@ -71,8 +90,8 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     try {
       await syncLinearProject(projectId);
       await fetchBoard();
-    } catch {
-      // handle error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sync failed");
     } finally {
       setSyncing(false);
     }
@@ -82,6 +101,18 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     return (
       <div className="flex items-center justify-center py-12">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12 text-center">
+        <h3 className="text-lg font-medium text-red-600">Error loading board</h3>
+        <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+        <Button onClick={fetchBoard} className="mt-4" size="sm">
+          Retry
+        </Button>
       </div>
     );
   }

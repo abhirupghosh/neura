@@ -112,8 +112,23 @@ async def linear_webhook(
         linear_secret=settings.LINEAR_WEBHOOK_SECRET,
     )
 
-    # Update local cache only when webhook secret is configured (HMAC verified by middleware)
-    if settings.LINEAR_WEBHOOK_SECRET:
+    # Update local cache only when HMAC verification is possible.
+    # The HMACMiddleware verifies the Linear-Signature header using the env-var
+    # LINEAR_WEBHOOK_SECRET.  If no env-var is set we also check the DB-stored
+    # webhook_secret (admin config) so operators who configure via the UI are
+    # still protected.
+    webhook_secret_available = bool(settings.LINEAR_WEBHOOK_SECRET)
+    if not webhook_secret_available:
+        ctx_check = getattr(request.app.state, "ctx", None)
+        config_repo = getattr(ctx_check, "linear_oauth_config_repo", None) if ctx_check else None
+        if config_repo:
+            try:
+                config = await config_repo.get()
+                webhook_secret_available = bool(config and config.get("webhook_secret"))
+            except Exception:
+                pass
+
+    if webhook_secret_available:
         ctx = getattr(request.app.state, "ctx", None)
         issue_repo = getattr(ctx, "linear_issue_repo", None) if ctx else None
         if issue_repo:

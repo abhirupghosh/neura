@@ -159,11 +159,29 @@ class HMACMiddleware(BaseHTTPMiddleware):
             return self.linear_secret, request.headers.get("linear-signature"), False
         return None, None, False
 
+    async def _get_db_linear_secret(self, request: Request) -> str | None:
+        """Fall back to the DB-stored webhook_secret from admin config."""
+        ctx = getattr(request.app.state, "ctx", None)
+        repo = getattr(ctx, "linear_oauth_config_repo", None) if ctx else None
+        if not repo:
+            return None
+        try:
+            config = await repo.get()
+            return config.get("webhook_secret") if config else None
+        except Exception:
+            return None
+
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         if not request.url.path.startswith("/webhook/"):
             return await call_next(request)
 
         secret, signature_header, use_prefix = self._get_signature_info(request)
+
+        # If no env-var secret for Linear, try the DB-stored admin config secret
+        if not secret and request.url.path.startswith("/webhook/linear"):
+            secret = await self._get_db_linear_secret(request)
+            signature_header = request.headers.get("linear-signature")
+            use_prefix = False
 
         # No secret configured for this provider — skip verification
         if not secret:
