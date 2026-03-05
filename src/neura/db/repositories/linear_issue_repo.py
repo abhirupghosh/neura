@@ -19,30 +19,20 @@ class LinearIssueRepository(BaseRepository):
         return rows[0] if rows else None
 
     async def upsert(self, *, issue_id: str, **fields: object) -> dict:
-        """Insert or update a single cached issue."""
+        """Insert or update a single cached issue (atomic)."""
         _validate_column_names(fields.keys())
-        existing = await self.get(issue_id)
-        if existing:
-            set_parts = []
-            values: list[object] = []
-            for col, val in fields.items():
-                set_parts.append(f"{col}=%s")
-                values.append(val)
-            if not set_parts:
-                return existing
-            values.append(issue_id)
-            await self._execute(
-                f"UPDATE {self.TABLE} SET {', '.join(set_parts)} WHERE id=%s",
-                tuple(values),
-            )
-            return {**existing, **fields}
+        if not fields:
+            return {"id": issue_id}
 
         cols = ["id"] + list(fields.keys())
         placeholders = ", ".join(["%s"] * len(cols))
         col_names = ", ".join(cols)
         vals = [issue_id] + list(fields.values())
+
+        update_parts = [f"{col}=VALUES({col})" for col in fields]
         await self._execute(
-            f"INSERT INTO {self.TABLE} ({col_names}) VALUES ({placeholders})",
+            f"INSERT INTO {self.TABLE} ({col_names}) VALUES ({placeholders}) "
+            f"ON DUPLICATE KEY UPDATE {', '.join(update_parts)}",
             tuple(vals),
         )
         return {"id": issue_id, **fields}

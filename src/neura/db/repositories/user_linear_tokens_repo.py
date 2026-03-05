@@ -30,28 +30,18 @@ class UserLinearTokensRepository(BaseRepository):
         token_expires_at: str | None = None,
         scopes: str = "",
     ) -> dict:
-        """Insert or update tokens for a user."""
-        existing = await self.get_by_user(user_id)
-        if existing:
-            await self._execute(
-                f"UPDATE {self.TABLE} SET linear_user_id=%s, access_token=%s, "
-                "refresh_token=%s, token_expires_at=%s, scopes=%s WHERE user_id=%s",
-                (linear_user_id, access_token, refresh_token, token_expires_at, scopes, user_id),
-            )
-            return {
-                **existing,
-                "linear_user_id": linear_user_id,
-                "access_token": access_token,
-                "refresh_token": refresh_token,
-                "token_expires_at": token_expires_at,
-                "scopes": scopes,
-            }
-
+        """Insert or update tokens for a user (atomic via UNIQUE user_id)."""
         row_id = str(uuid.uuid4())
         await self._execute(
             f"INSERT INTO {self.TABLE} "
             "(id, user_id, linear_user_id, access_token, refresh_token, token_expires_at, scopes)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+            " ON DUPLICATE KEY UPDATE"
+            " linear_user_id=VALUES(linear_user_id),"
+            " access_token=VALUES(access_token),"
+            " refresh_token=VALUES(refresh_token),"
+            " token_expires_at=VALUES(token_expires_at),"
+            " scopes=VALUES(scopes)",
             (
                 row_id,
                 user_id,

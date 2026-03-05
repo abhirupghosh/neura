@@ -18,41 +18,27 @@ class LinearWorkflowStateRepository(BaseRepository):
         )
 
     async def bulk_upsert(self, states: list[dict]) -> int:
-        """Insert or update multiple workflow states. Returns count processed."""
+        """Insert or update multiple workflow states (atomic). Returns count processed."""
         count = 0
         for state in states:
             state_id = state.get("id", "")
             if not state_id:
                 continue
 
-            existing = await self._execute(
-                f"SELECT id FROM {self.TABLE} WHERE id = %s", (state_id,)
+            await self._execute(
+                f"INSERT INTO {self.TABLE} (id, team_id, name, type, position, color)"
+                " VALUES (%s, %s, %s, %s, %s, %s)"
+                " ON DUPLICATE KEY UPDATE team_id=VALUES(team_id),"
+                " name=VALUES(name), type=VALUES(type),"
+                " position=VALUES(position), color=VALUES(color)",
+                (
+                    state_id,
+                    state.get("team_id", ""),
+                    state.get("name", ""),
+                    state.get("type", "unstarted"),
+                    state.get("position", 0),
+                    state.get("color", ""),
+                ),
             )
-            if existing:
-                await self._execute(
-                    f"UPDATE {self.TABLE} SET team_id=%s, name=%s, type=%s, "
-                    "position=%s, color=%s WHERE id=%s",
-                    (
-                        state.get("team_id", ""),
-                        state.get("name", ""),
-                        state.get("type", "unstarted"),
-                        state.get("position", 0),
-                        state.get("color", ""),
-                        state_id,
-                    ),
-                )
-            else:
-                await self._execute(
-                    f"INSERT INTO {self.TABLE} (id, team_id, name, type, position, color)"
-                    " VALUES (%s, %s, %s, %s, %s, %s)",
-                    (
-                        state_id,
-                        state.get("team_id", ""),
-                        state.get("name", ""),
-                        state.get("type", "unstarted"),
-                        state.get("position", 0),
-                        state.get("color", ""),
-                    ),
-                )
             count += 1
         return count

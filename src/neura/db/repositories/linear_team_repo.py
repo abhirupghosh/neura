@@ -15,17 +15,10 @@ class LinearTeamRepository(BaseRepository):
         return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY name")
 
     async def upsert(self, *, team_id: str, name: str, key: str = "") -> dict:
-        """Insert or update a cached team."""
-        existing = await self._execute(f"SELECT * FROM {self.TABLE} WHERE id = %s", (team_id,))
-        if existing:
-            await self._execute(
-                f"UPDATE {self.TABLE} SET name=%s, `key`=%s WHERE id=%s",
-                (name, key, team_id),
-            )
-            return {**existing[0], "name": name, "key": key}
-
+        """Insert or update a cached team (atomic)."""
         await self._execute(
-            f"INSERT INTO {self.TABLE} (id, name, `key`) VALUES (%s, %s, %s)",
+            f"INSERT INTO {self.TABLE} (id, name, `key`) VALUES (%s, %s, %s)"
+            " ON DUPLICATE KEY UPDATE name=VALUES(name), `key`=VALUES(`key`)",
             (team_id, name, key),
         )
         return {"id": team_id, "name": name, "key": key}

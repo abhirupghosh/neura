@@ -761,6 +761,9 @@ async def get_issue(issue_id: str, request: Request) -> LinearIssueResponse:
         assignee_id=assignee.get("id", ""),
         assignee_name=assignee.get("name", ""),
         priority=issue_data.get("priority", 0),
+        project_id=project.get("id", ""),
+        team_id=team.get("id", ""),
+        labels_json=labels_json,
         url=issue_data.get("url", ""),
         sort_order=issue_data.get("sortOrder", 0),
     )
