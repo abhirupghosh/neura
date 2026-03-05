@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { listLinearIssues } from "@/lib/api";
 import type { LinearIssue } from "@/lib/types";
+import { Button } from "@/components/ui/button";
 import { IssuePriorityIcon } from "./issue-priority-icon";
 import { IssueDetailPanel } from "./issue-detail-panel";
 
@@ -13,15 +14,24 @@ interface IssueListProps {
 export function IssueList({ projectId }: IssueListProps) {
   const [issues, setIssues] = useState<LinearIssue[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<LinearIssue | null>(null);
   const [search, setSearch] = useState("");
 
-  useEffect(() => {
+  const fetchIssues = () => {
+    setLoading(true);
+    setError(null);
     listLinearIssues(projectId)
       .then(setIssues)
-      .catch(() => {})
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Failed to load issues");
+      })
       .finally(() => setLoading(false));
-  }, [projectId]);
+  };
+
+  useEffect(() => {
+    fetchIssues();
+  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filtered = issues.filter(
     (issue) =>
@@ -34,6 +44,18 @@ export function IssueList({ projectId }: IssueListProps) {
     return (
       <div className="flex items-center justify-center py-12">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12 text-center">
+        <h3 className="text-lg font-medium text-red-600">Error loading issues</h3>
+        <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+        <Button onClick={fetchIssues} className="mt-4" size="sm">
+          Retry
+        </Button>
       </div>
     );
   }
@@ -112,7 +134,9 @@ export function IssueList({ projectId }: IssueListProps) {
           issue={selectedIssue}
           onClose={() => setSelectedIssue(null)}
           onUpdate={() => {
-            listLinearIssues(projectId).then(setIssues).catch(() => {});
+            listLinearIssues(projectId).then(setIssues).catch((err) => {
+              setError(err instanceof Error ? err.message : "Failed to refresh issues");
+            });
           }}
         />
       )}

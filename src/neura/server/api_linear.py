@@ -251,6 +251,8 @@ async def oauth_authorize(request: Request) -> OAuthAuthorizeResponse:
             await redis.setex(linear_oauth_state(state), 600, _get_user_id(request))
         finally:
             await redis.aclose()
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.warning("linear.oauth_state_redis_failed", exc_info=True)
         raise HTTPException(
@@ -750,7 +752,7 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
         input_data["stateId"] = body.state_id
     if body.assignee_id:
         input_data["assigneeId"] = body.assignee_id
-    if body.priority:
+    if body.priority is not None:
         input_data["priority"] = body.priority
     if body.project_id:
         input_data["projectId"] = body.project_id
