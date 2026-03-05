@@ -66,6 +66,17 @@ async def api_auth_dependency(
     """
     expected = _get_api_auth_token()
     if not expected:
+        # Auth disabled — still populate user from X-User-Id if present.
+        forwarded_uid = request.headers.get("x-user-id")
+        if forwarded_uid:
+            db_pool = _get_db_pool(request)
+            if db_pool:
+                from neura.db.repositories.user_repo import UserRepository
+
+                user_repo = UserRepository(db=db_pool)
+                user = await user_repo.get_by_id(forwarded_uid)
+                if user:
+                    request.state.user = user
         return ""
     if credentials is None:
         raise HTTPException(status_code=401, detail="Invalid or missing API token")
@@ -73,6 +84,19 @@ async def api_auth_dependency(
 
     # 1. Check shared token first (fast path, no DB hit)
     if verify_api_token(token):
+        # When using the shared API token, the proxy may forward the
+        # authenticated user's ID via X-User-Id so that per-user
+        # endpoints (e.g. Linear OAuth) can identify the caller.
+        forwarded_uid = request.headers.get("x-user-id")
+        if forwarded_uid:
+            db_pool = _get_db_pool(request)
+            if db_pool:
+                from neura.db.repositories.user_repo import UserRepository
+
+                user_repo = UserRepository(db=db_pool)
+                user = await user_repo.get_by_id(forwarded_uid)
+                if user:
+                    request.state.user = user
         return token
 
     # 2. Check per-user API tokens via the database

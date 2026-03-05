@@ -52,6 +52,7 @@ class TestApiAuthDependencyPerUser:
         credentials = MagicMock()
         credentials.credentials = "shared-token"
         request = MagicMock()
+        request.headers.get.return_value = None  # no X-User-Id header
 
         with patch("neura.server.api_auth._get_api_auth_token", return_value="shared-token"):
             result = await api_auth_dependency(request=request, credentials=credentials)
@@ -60,6 +61,7 @@ class TestApiAuthDependencyPerUser:
     @pytest.mark.asyncio
     async def test_auth_disabled_returns_empty(self) -> None:
         request = MagicMock()
+        request.headers.get.return_value = None  # no X-User-Id header
         with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
             result = await api_auth_dependency(request, None)
         assert result == ""

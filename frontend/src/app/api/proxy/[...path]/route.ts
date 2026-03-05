@@ -5,6 +5,7 @@
  * Client code calls  /api/proxy/tasks  →  this handler  →  BACKEND_URL/api/tasks
  */
 import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
@@ -28,6 +29,13 @@ async function handler(
 
   if (API_AUTH_TOKEN) {
     headers["Authorization"] = `Bearer ${API_AUTH_TOKEN}`;
+  }
+
+  // Forward authenticated user ID from NextAuth session
+  const session = await auth();
+  const userId = (session?.user as Record<string, unknown> | undefined)?.id;
+  if (userId) {
+    headers["X-User-Id"] = String(userId);
   }
 
   // Forward the request body for non-GET methods
