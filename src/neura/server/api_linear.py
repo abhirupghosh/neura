@@ -5,6 +5,7 @@ Provides OAuth flow, admin config, and Linear data endpoints.
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -721,6 +722,34 @@ async def get_issue(issue_id: str, request: Request) -> LinearIssueResponse:
 
     state = issue_data.get("state", {}) or {}
     assignee = issue_data.get("assignee", {}) or {}
+    team = issue_data.get("team", {}) or {}
+    project = issue_data.get("project", {}) or {}
+    labels_nodes = (issue_data.get("labels") or {}).get("nodes") or []
+    labels_json = json.dumps(
+        [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+         for lb in labels_nodes]
+    )
+
+    # Populate cache so subsequent reads are fast
+    if issue_repo:
+        await issue_repo.upsert(
+            issue_id=issue_data["id"],
+            identifier=issue_data.get("identifier", ""),
+            title=issue_data.get("title", ""),
+            description=issue_data.get("description"),
+            state_id=state.get("id", ""),
+            state_name=state.get("name", ""),
+            state_type=state.get("type", ""),
+            assignee_id=assignee.get("id", ""),
+            assignee_name=assignee.get("name", ""),
+            priority=issue_data.get("priority", 0),
+            team_id=team.get("id", ""),
+            project_id=project.get("id", ""),
+            url=issue_data.get("url", ""),
+            sort_order=issue_data.get("sortOrder", 0),
+            labels_json=labels_json,
+        )
+
     return LinearIssueResponse(
         id=issue_data["id"],
         identifier=issue_data.get("identifier", ""),
@@ -767,6 +796,11 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
     issue = result.get("issue", {})
     state = issue.get("state", {}) or {}
     assignee = issue.get("assignee", {}) or {}
+    labels_nodes = (issue.get("labels") or {}).get("nodes") or []
+    labels_json = json.dumps(
+        [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+         for lb in labels_nodes]
+    )
 
     # Cache the new issue
     repos = _get_repos(request)
@@ -786,6 +820,8 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
             project_id=body.project_id,
             team_id=body.team_id,
             url=issue.get("url", ""),
+            labels_json=labels_json,
+            sort_order=issue.get("sortOrder", 0),
         )
 
     return LinearIssueResponse(
@@ -850,6 +886,12 @@ async def update_issue(
         cache_fields["assignee_name"] = assignee.get("name", "")
     if body.priority is not None:
         cache_fields["priority"] = body.priority
+    if body.label_ids is not None:
+        labels_nodes = (issue.get("labels") or {}).get("nodes") or []
+        cache_fields["labels_json"] = json.dumps(
+            [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+             for lb in labels_nodes]
+        )
 
     if issue_repo and cache_fields:
         await issue_repo.upsert(issue_id=issue_id, **cache_fields)

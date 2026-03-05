@@ -233,10 +233,22 @@ mutation IssueCreate($input: IssueCreateInput!) {
       identifier
       title
       url
+      sortOrder
       state {
         id
         name
         type
+      }
+      assignee {
+        id
+        name
+      }
+      labels {
+        nodes {
+          id
+          name
+          color
+        }
       }
     }
   }
@@ -252,6 +264,7 @@ mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
       identifier
       title
       url
+      sortOrder
       state {
         id
         name
@@ -260,6 +273,13 @@ mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
       assignee {
         id
         name
+      }
+      labels {
+        nodes {
+          id
+          name
+          color
+        }
       }
     }
   }

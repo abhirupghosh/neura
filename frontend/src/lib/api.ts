@@ -535,7 +535,7 @@ export async function listLinearIssues(
   projectId: string,
   stateId?: string
 ): Promise<LinearIssue[]> {
-  const qs = stateId ? `?state_id=${stateId}` : "";
+  const qs = stateId ? `?state_id=${encodeURIComponent(stateId)}` : "";
   return apiFetch<LinearIssue[]>(
     `/api/linear/projects/${projectId}/issues${qs}`
   );

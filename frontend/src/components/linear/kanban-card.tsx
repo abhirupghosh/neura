@@ -9,7 +9,14 @@ interface KanbanCardProps {
 }
 
 export function KanbanCard({ issue, onClick }: KanbanCardProps) {
-  const labels = issue.labels_json ? JSON.parse(issue.labels_json) : [];
+  const labels = (() => {
+    if (!issue.labels_json) return [];
+    try {
+      return JSON.parse(issue.labels_json) as { id: string; name: string; color: string }[];
+    } catch {
+      return [];
+    }
+  })();
 
   return (
     <div
@@ -28,7 +35,7 @@ export function KanbanCard({ issue, onClick }: KanbanCardProps) {
 
       <div className="mt-2 flex items-center gap-2 flex-wrap">
         {labels.map(
-          (label: { id: string; name: string; color: string }) => (
+          (label) => (
             <span
               key={label.id}
               className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
