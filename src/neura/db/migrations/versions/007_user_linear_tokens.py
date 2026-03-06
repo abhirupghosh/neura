@@ -23,7 +23,10 @@ def upgrade() -> None:
         sa.Column("user_id", sa.String(36), nullable=False),
         sa.Column("linear_user_id", sa.String(100), nullable=False, server_default=""),
         sa.Column("access_token", sa.Text, nullable=False),
-        sa.Column("refresh_token", sa.Text, nullable=False, server_default=""),
+        # MySQL does not allow defaults on TEXT/BLOB columns, so keep this
+        # column required but let the application explicitly persist "" when
+        # there is no refresh token.
+        sa.Column("refresh_token", sa.Text, nullable=False),
         sa.Column("token_expires_at", sa.DateTime, nullable=True),
         sa.Column("scopes", sa.String(500), nullable=False, server_default=""),
         sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.func.now()),
