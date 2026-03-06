@@ -93,6 +93,38 @@ class TestSyncProject:
         state_repo.bulk_upsert.assert_called_once()
         assert sync_service._issue_repo.upsert.call_count == 1
 
+    async def test_uses_scoped_issue_query(
+        self,
+        sync_service: LinearSyncService,
+    ) -> None:
+        client = AsyncMock()
+        client.get_teams.return_value = []
+        client.get_workflow_states.return_value = []
+
+        captured: dict[str, object] = {}
+
+        async def _paginate(query: str, variables: dict[str, object], **kwargs):
+            captured["query"] = query
+            captured["variables"] = variables
+            if False:
+                yield []
+
+        client.paginate = _paginate
+
+        count = await sync_service.sync_project(
+            project={
+                "project_id": "p1",
+                "linear_team_id": "t1",
+                "linear_project_id": "lp1",
+            },
+            client=client,
+        )
+
+        assert count == 0
+        assert "$teamId: String!" in str(captured["query"])
+        assert "$projectId: String!" in str(captured["query"])
+        assert captured["variables"] == {"first": 50, "teamId": "t1", "projectId": "lp1"}
+
     async def test_handles_empty_issues(
         self,
         sync_service: LinearSyncService,

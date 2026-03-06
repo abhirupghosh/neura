@@ -170,6 +170,36 @@ class TestConvenienceMethods:
         assert teams[0]["name"] == "Eng"
 
     @respx.mock
+    async def test_get_projects(self, client: LinearGraphQLClient) -> None:
+        respx.post("https://mock.linear.app/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "projects": {
+                            "nodes": [{"id": "p1", "name": "Alpha"}],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        }
+                    }
+                },
+            )
+        )
+        projects = await client.get_projects()
+        assert len(projects) == 1
+        assert projects[0]["name"] == "Alpha"
+
+    @respx.mock
+    async def test_get_project(self, client: LinearGraphQLClient) -> None:
+        respx.post("https://mock.linear.app/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": {"project": {"id": "p1", "name": "Alpha"}}},
+            )
+        )
+        project = await client.get_project("p1")
+        assert project["name"] == "Alpha"
+
+    @respx.mock
     async def test_get_workflow_states(self, client: LinearGraphQLClient) -> None:
         respx.post("https://mock.linear.app/graphql").mock(
             return_value=httpx.Response(
@@ -185,6 +215,42 @@ class TestConvenienceMethods:
         )
         states = await client.get_workflow_states("t1")
         assert len(states) == 1
+
+    @respx.mock
+    async def test_get_users(self, client: LinearGraphQLClient) -> None:
+        respx.post("https://mock.linear.app/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "users": {
+                            "nodes": [{"id": "u1", "name": "Alice", "active": True}]
+                        }
+                    }
+                },
+            )
+        )
+        users = await client.get_users()
+        assert len(users) == 1
+        assert users[0]["name"] == "Alice"
+
+    @respx.mock
+    async def test_get_labels(self, client: LinearGraphQLClient) -> None:
+        respx.post("https://mock.linear.app/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issueLabels": {
+                            "nodes": [{"id": "l1", "name": "Bug", "color": "#f00"}]
+                        }
+                    }
+                },
+            )
+        )
+        labels = await client.get_labels("t1")
+        assert len(labels) == 1
+        assert labels[0]["name"] == "Bug"
 
     @respx.mock
     async def test_get_issue(self, client: LinearGraphQLClient) -> None:
@@ -213,6 +279,47 @@ class TestConvenienceMethods:
             )
         )
         result = await client.create_issue({"title": "New", "teamId": "t1"})
+        assert result["success"] is True
+
+    @respx.mock
+    async def test_create_project(self, client: LinearGraphQLClient) -> None:
+        respx.post("https://mock.linear.app/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "projectCreate": {
+                            "success": True,
+                            "project": {"id": "p1", "name": "Alpha"},
+                        }
+                    }
+                },
+            )
+        )
+        result = await client.create_project({"name": "Alpha", "teamIds": ["t1"]})
+        assert result["success"] is True
+
+    @respx.mock
+    async def test_create_project_retries_with_team_id(self, client: LinearGraphQLClient) -> None:
+        route = respx.post("https://mock.linear.app/graphql")
+        route.side_effect = [
+            httpx.Response(
+                200,
+                json={"errors": [{"message": "Field teamIds is not defined"}]},
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "projectCreate": {
+                            "success": True,
+                            "project": {"id": "p1", "name": "Alpha"},
+                        }
+                    }
+                },
+            ),
+        ]
+        result = await client.create_project({"name": "Alpha", "teamIds": ["t1"]})
         assert result["success"] is True
 
     @respx.mock

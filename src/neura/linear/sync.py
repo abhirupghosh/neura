@@ -97,16 +97,20 @@ class LinearSyncService:
         total_issues = 0
 
         try:
-            from neura.linear.queries import ISSUES_QUERY
+            from neura.linear.queries import build_issues_query
 
             variables: dict[str, Any] = {"first": 50}
             if team_id:
                 variables["teamId"] = team_id
             if linear_project_id:
                 variables["projectId"] = linear_project_id
+            issues_query = build_issues_query(
+                team_id=bool(team_id),
+                project_id=bool(linear_project_id),
+            )
 
             async for page in client.paginate(
-                ISSUES_QUERY,
+                issues_query,
                 variables,
                 collection_key="issues",
             ):

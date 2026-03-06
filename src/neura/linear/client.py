@@ -214,12 +214,42 @@ class LinearGraphQLClient:
         data = await self.query(TEAMS_QUERY)
         return data.get("teams", {}).get("nodes", [])
 
+    async def get_projects(self) -> list[dict[str, Any]]:
+        """Get all accessible projects for the authenticated user."""
+        from neura.linear.queries import PROJECTS_QUERY
+
+        projects: list[dict[str, Any]] = []
+        async for page in self.paginate(PROJECTS_QUERY, collection_key="projects"):
+            projects.extend(page)
+        return projects
+
+    async def get_project(self, project_id: str) -> dict[str, Any]:
+        """Get a single project by ID."""
+        from neura.linear.queries import PROJECT_DETAIL_QUERY
+
+        data = await self.query(PROJECT_DETAIL_QUERY, {"projectId": project_id})
+        return data.get("project", {})
+
     async def get_workflow_states(self, team_id: str) -> list[dict[str, Any]]:
         """Get workflow states for a team."""
         from neura.linear.queries import WORKFLOW_STATES_QUERY
 
         data = await self.query(WORKFLOW_STATES_QUERY, {"teamId": team_id})
         return data.get("workflowStates", {}).get("nodes", [])
+
+    async def get_users(self) -> list[dict[str, Any]]:
+        """Get all accessible users for the authenticated user."""
+        from neura.linear.queries import USERS_QUERY
+
+        data = await self.query(USERS_QUERY)
+        return data.get("users", {}).get("nodes", [])
+
+    async def get_labels(self, team_id: str) -> list[dict[str, Any]]:
+        """Get issue labels for a team."""
+        from neura.linear.queries import LABELS_QUERY
+
+        data = await self.query(LABELS_QUERY, {"teamId": team_id})
+        return data.get("issueLabels", {}).get("nodes", [])
 
     async def get_issue(self, issue_id: str) -> dict[str, Any]:
         """Get a single issue by ID."""
@@ -256,6 +286,33 @@ class LinearGraphQLClient:
 
         data = await self.mutate(ISSUE_CREATE_MUTATION, {"input": input_data})
         return data.get("issueCreate", {})
+
+    async def create_project(self, input_data: dict[str, Any]) -> dict[str, Any]:
+        """Create a new project.
+
+        Linear's API historically used different team linkage field names.
+        Try ``teamIds`` first, then retry with ``teamId`` if necessary.
+        """
+        from neura.linear.queries import PROJECT_CREATE_MUTATION
+
+        payload = {"input": input_data}
+        try:
+            data = await self.mutate(PROJECT_CREATE_MUTATION, payload)
+            return data.get("projectCreate", {})
+        except LinearAPIError as exc:
+            team_ids = input_data.get("teamIds")
+            if not team_ids or "teamId" in input_data:
+                raise
+
+            retry_input = dict(input_data)
+            retry_input["teamId"] = team_ids[0]
+            retry_input.pop("teamIds", None)
+            logger.warning(
+                "linear.project_create_retry_team_id",
+                reason=str(exc),
+            )
+            data = await self.mutate(PROJECT_CREATE_MUTATION, {"input": retry_input})
+            return data.get("projectCreate", {})
 
     async def update_issue(self, issue_id: str, input_data: dict[str, Any]) -> dict[str, Any]:
         """Update an existing issue."""

@@ -30,20 +30,39 @@ query Teams {
 }
 """
 
-PROJECTS_QUERY = """
-query Projects($first: Int, $after: String) {
-  projects(first: $first, after: $after) {
-    nodes {
+_PROJECT_FIELDS = """
       id
       name
       description
       state
       url
+      teams {
+        nodes {
+          id
+          name
+          key
+        }
+      }
+"""
+
+PROJECTS_QUERY = """
+query Projects($first: Int, $after: String) {
+  projects(first: $first, after: $after) {
+    nodes {
+""" + _PROJECT_FIELDS + """
     }
     pageInfo {
       hasNextPage
       endCursor
     }
+  }
+}
+"""
+
+PROJECT_DETAIL_QUERY = """
+query ProjectDetail($projectId: String!) {
+  project(id: $projectId) {
+""" + _PROJECT_FIELDS + """
   }
 }
 """
@@ -215,6 +234,12 @@ query Users {
       email
       displayName
       avatarUrl
+      active
+      teams {
+        nodes {
+          id
+        }
+      }
     }
   }
 }
@@ -281,6 +306,17 @@ mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
           color
         }
       }
+    }
+  }
+}
+"""
+
+PROJECT_CREATE_MUTATION = """
+mutation ProjectCreate($input: ProjectCreateInput!) {
+  projectCreate(input: $input) {
+    success
+    project {
+""" + _PROJECT_FIELDS + """
     }
   }
 }

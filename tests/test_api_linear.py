@@ -174,6 +174,90 @@ class TestTeams:
         assert data[0]["name"] == "Engineering"
 
 
+class TestLinearMetadata:
+    def test_list_linear_projects(self, client: TestClient) -> None:
+        mock_linear_client = AsyncMock()
+        mock_linear_client.get_projects.return_value = [
+            {
+                "id": "lp1",
+                "name": "Alpha",
+                "description": "Test project",
+                "state": "planned",
+                "url": "https://linear.app/project/alpha",
+                "teams": {"nodes": [{"id": "t1", "name": "Engineering", "key": "ENG"}]},
+            }
+        ]
+
+        with patch("neura.server.api_linear._get_linear_client", return_value=mock_linear_client):
+            response = client.get("/api/linear/projects")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data[0]["id"] == "lp1"
+        assert data[0]["team_ids"] == ["t1"]
+        mock_linear_client.close.assert_called_once()
+
+    def test_get_linear_project_detail(self, client: TestClient) -> None:
+        mock_linear_client = AsyncMock()
+        mock_linear_client.get_project.return_value = {
+            "id": "lp1",
+            "name": "Alpha",
+            "description": "Test project",
+            "state": "planned",
+            "url": "https://linear.app/project/alpha",
+            "teams": {"nodes": [{"id": "t1", "name": "Engineering", "key": "ENG"}]},
+        }
+
+        with patch("neura.server.api_linear._get_linear_client", return_value=mock_linear_client):
+            response = client.get("/api/linear/projects/lp1")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["name"] == "Alpha"
+        assert data["team_names"] == ["Engineering"]
+
+    def test_list_linear_users_for_team(self, client: TestClient) -> None:
+        mock_linear_client = AsyncMock()
+        mock_linear_client.get_users.return_value = [
+            {
+                "id": "u1",
+                "name": "Alice",
+                "email": "alice@example.com",
+                "displayName": "Alice",
+                "avatarUrl": "https://example.com/alice.png",
+                "active": True,
+                "teams": {"nodes": [{"id": "t1"}]},
+            },
+            {
+                "id": "u2",
+                "name": "Inactive",
+                "active": False,
+                "teams": {"nodes": [{"id": "t1"}]},
+            },
+        ]
+
+        with patch("neura.server.api_linear._get_linear_client", return_value=mock_linear_client):
+            response = client.get("/api/linear/users?team_id=t1")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["id"] == "u1"
+
+    def test_list_linear_labels(self, client: TestClient) -> None:
+        mock_linear_client = AsyncMock()
+        mock_linear_client.get_labels.return_value = [
+            {"id": "l1", "name": "Bug", "color": "#f00"}
+        ]
+
+        with patch("neura.server.api_linear._get_linear_client", return_value=mock_linear_client):
+            response = client.get("/api/linear/labels/t1")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data == [{"id": "l1", "name": "Bug", "color": "#f00"}]
+
+
 class TestProjectsAPI:
     def test_list_projects(self, client: TestClient, mock_ctx: MockContext) -> None:
         mock_ctx.project_repo.list_all.return_value = [

@@ -77,6 +77,38 @@ class LinearTeamResponse(BaseModel):
     key: str = ""
 
 
+class LinearProjectResponse(BaseModel):
+    """A Linear project."""
+
+    id: str
+    name: str = ""
+    description: str | None = None
+    state: str = ""
+    url: str = ""
+    team_ids: list[str] = []
+    team_names: list[str] = []
+
+
+class LinearUserResponse(BaseModel):
+    """A Linear user that can be shown in assignee selectors."""
+
+    id: str
+    name: str = ""
+    email: str = ""
+    display_name: str = ""
+    avatar_url: str = ""
+    active: bool = True
+    team_ids: list[str] = []
+
+
+class LinearLabelResponse(BaseModel):
+    """A Linear issue label."""
+
+    id: str
+    name: str = ""
+    color: str = ""
+
+
 class LinearWorkflowStateResponse(BaseModel):
     """A Linear workflow state."""
 
@@ -188,6 +220,32 @@ def _get_user_id(request: Request) -> str:
     if isinstance(user, dict) and "id" in user:
         return user["id"]
     raise HTTPException(401, "Not authenticated")
+
+
+def _project_data_to_response(project: dict[str, Any]) -> LinearProjectResponse:
+    teams = (project.get("teams") or {}).get("nodes") or []
+    return LinearProjectResponse(
+        id=project.get("id", ""),
+        name=project.get("name", ""),
+        description=project.get("description"),
+        state=project.get("state", ""),
+        url=project.get("url", ""),
+        team_ids=[team.get("id", "") for team in teams if team.get("id")],
+        team_names=[team.get("name", "") for team in teams if team.get("name")],
+    )
+
+
+def _user_data_to_response(user: dict[str, Any]) -> LinearUserResponse:
+    teams = (user.get("teams") or {}).get("nodes") or []
+    return LinearUserResponse(
+        id=user.get("id", ""),
+        name=user.get("name", ""),
+        email=user.get("email", ""),
+        display_name=user.get("displayName", ""),
+        avatar_url=user.get("avatarUrl", ""),
+        active=user.get("active", True),
+        team_ids=[team.get("id", "") for team in teams if team.get("id")],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -514,6 +572,96 @@ async def list_teams(request: Request) -> list[LinearTeamResponse]:
             await team_repo.upsert(team_id=t["id"], name=t["name"], key=t.get("key", ""))
 
     return [LinearTeamResponse(id=t["id"], name=t["name"], key=t.get("key", "")) for t in teams]
+
+
+@linear_router.get("/projects", response_model=list[LinearProjectResponse])
+async def list_projects(
+    request: Request,
+    team_id: str | None = Query(default=None),
+) -> list[LinearProjectResponse]:
+    """List accessible Linear projects, optionally filtered by team."""
+    client = await _get_linear_client(request)
+    try:
+        projects = await client.get_projects()
+    finally:
+        await client.close()
+
+    if team_id:
+        filtered: list[dict[str, Any]] = []
+        for project in projects:
+            project_team_ids = {
+                team.get("id", "")
+                for team in ((project.get("teams") or {}).get("nodes") or [])
+                if team.get("id")
+            }
+            if team_id in project_team_ids:
+                filtered.append(project)
+        projects = filtered
+
+    return [_project_data_to_response(project) for project in projects]
+
+
+@linear_router.get("/projects/{linear_project_id}", response_model=LinearProjectResponse)
+async def get_project_detail(linear_project_id: str, request: Request) -> LinearProjectResponse:
+    """Get a single Linear project by ID."""
+    client = await _get_linear_client(request)
+    try:
+        project = await client.get_project(linear_project_id)
+    finally:
+        await client.close()
+
+    if not project:
+        raise HTTPException(404, "Linear project not found")
+
+    return _project_data_to_response(project)
+
+
+@linear_router.get("/users", response_model=list[LinearUserResponse])
+async def list_users(
+    request: Request,
+    team_id: str | None = Query(default=None),
+) -> list[LinearUserResponse]:
+    """List accessible Linear users, optionally filtered by team."""
+    client = await _get_linear_client(request)
+    try:
+        users = await client.get_users()
+    finally:
+        await client.close()
+
+    filtered_users: list[dict[str, Any]] = []
+    for user in users:
+        if user.get("active") is False:
+            continue
+        if team_id:
+            team_ids = {
+                team.get("id", "")
+                for team in ((user.get("teams") or {}).get("nodes") or [])
+                if team.get("id")
+            }
+            if team_id not in team_ids:
+                continue
+        filtered_users.append(user)
+
+    return [_user_data_to_response(user) for user in filtered_users]
+
+
+@linear_router.get("/labels/{team_id}", response_model=list[LinearLabelResponse])
+async def list_labels(team_id: str, request: Request) -> list[LinearLabelResponse]:
+    """List issue labels for a Linear team."""
+    client = await _get_linear_client(request)
+    try:
+        labels = await client.get_labels(team_id)
+    finally:
+        await client.close()
+
+    return [
+        LinearLabelResponse(
+            id=label.get("id", ""),
+            name=label.get("name", ""),
+            color=label.get("color", ""),
+        )
+        for label in labels
+    ]
 
 
 @linear_router.get(
