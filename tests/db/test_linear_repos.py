@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from neura.config import Settings
 from neura.db.repositories.linear_issue_repo import LinearIssueRepository
 from neura.db.repositories.linear_oauth_config_repo import LinearOAuthConfigRepository
 from neura.db.repositories.linear_team_repo import LinearTeamRepository
@@ -35,6 +36,28 @@ class TestLinearOAuthConfigRepo:
         result = await repo.get()
         assert result is not None
         assert result["client_id"] == "cid"
+
+    async def test_get_falls_back_to_env_settings(self, mock_db: AsyncMock) -> None:
+        repo = LinearOAuthConfigRepository(mock_db)
+        mock_db.execute.return_value = []
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test-secret",
+            LINEAR_OAUTH_CLIENT_ID="cid",
+            LINEAR_OAUTH_CLIENT_SECRET="secret",
+            LINEAR_OAUTH_REDIRECT_URI="https://app/callback",
+            LINEAR_WEBHOOK_SECRET="whsec",
+        )
+        with (
+            patch("neura.config.get_settings", return_value=settings),
+            patch("neura.linear.crypto.encrypt_token", return_value="encrypted-secret"),
+        ):
+            result = await repo.get()
+
+        assert result is not None
+        assert result["client_id"] == "cid"
+        assert result["client_secret"] == "encrypted-secret"
+        assert result["webhook_secret"] == "whsec"
 
     async def test_upsert_new(self, mock_db: AsyncMock) -> None:
         repo = LinearOAuthConfigRepository(mock_db)

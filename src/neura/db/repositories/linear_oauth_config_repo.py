@@ -17,7 +17,23 @@ class LinearOAuthConfigRepository(BaseRepository):
     async def get(self) -> dict | None:
         """Fetch the single OAuth config row, or None."""
         rows = await self._execute(f"SELECT * FROM {self.TABLE} LIMIT 1")
-        return rows[0] if rows else None
+        if rows:
+            return rows[0]
+
+        from neura.config import get_settings
+        from neura.linear.crypto import encrypt_token
+
+        settings = get_settings()
+        if not settings.LINEAR_OAUTH_CLIENT_ID or not settings.LINEAR_OAUTH_CLIENT_SECRET:
+            return None
+
+        return {
+            "id": _SINGLETON_ID,
+            "client_id": settings.LINEAR_OAUTH_CLIENT_ID,
+            "client_secret": encrypt_token(settings.LINEAR_OAUTH_CLIENT_SECRET),
+            "webhook_secret": settings.LINEAR_WEBHOOK_SECRET,
+            "redirect_uri": settings.LINEAR_OAUTH_REDIRECT_URI,
+        }
 
     async def upsert(
         self,
