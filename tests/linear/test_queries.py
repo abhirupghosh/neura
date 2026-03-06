@@ -8,6 +8,7 @@ from neura.linear.queries import (
     ISSUE_UPDATE_MUTATION,
     ISSUES_QUERY,
     LABELS_QUERY,
+    PROJECT_DETAIL_QUERY,
     PROJECTS_QUERY,
     TEAMS_QUERY,
     USERS_QUERY,
@@ -33,6 +34,7 @@ class TestQueryStrings:
 
     def test_workflow_states_query_has_team_filter(self) -> None:
         assert "$teamId" in WORKFLOW_STATES_QUERY
+        assert "$teamId: ID!" in WORKFLOW_STATES_QUERY
 
     def test_issues_query_default_has_no_filters(self) -> None:
         # Default query omits team/project filters to avoid `eq: null` matching
@@ -43,13 +45,16 @@ class TestQueryStrings:
 
     def test_build_issues_query_with_team(self) -> None:
         q = build_issues_query(team_id=True)
-        assert "$teamId: String!" in q
+        assert "$teamId: ID!" in q
         assert "$projectId" not in q
 
     def test_build_issues_query_with_both(self) -> None:
         q = build_issues_query(team_id=True, project_id=True)
-        assert "$teamId: String!" in q
-        assert "$projectId: String!" in q
+        assert "$teamId: ID!" in q
+        assert "$projectId: ID!" in q
+
+    def test_project_detail_query_uses_id_variable(self) -> None:
+        assert "$projectId: ID!" in PROJECT_DETAIL_QUERY
 
     def test_issue_detail_query(self) -> None:
         assert "$issueId" in ISSUE_DETAIL_QUERY
@@ -57,6 +62,7 @@ class TestQueryStrings:
 
     def test_labels_query(self) -> None:
         assert "$teamId" in LABELS_QUERY
+        assert "$teamId: ID!" in LABELS_QUERY
         assert "issueLabels" in LABELS_QUERY
 
     def test_users_query(self) -> None:

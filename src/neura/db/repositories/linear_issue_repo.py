@@ -71,6 +71,28 @@ class LinearIssueRepository(BaseRepository):
             (state_id,),
         )
 
+    async def update(self, issue_id: str, **fields: object) -> dict | None:
+        """Update selected columns for an existing cached issue."""
+        _validate_column_names(fields.keys())
+        existing = await self.get(issue_id)
+        if not existing:
+            return None
+        if not fields:
+            return existing
+
+        set_parts = []
+        values: list[object] = []
+        for col, val in fields.items():
+            set_parts.append(f"{col}=%s")
+            values.append(val)
+
+        values.append(issue_id)
+        await self._execute(
+            f"UPDATE {self.TABLE} SET {', '.join(set_parts)} WHERE id = %s",
+            tuple(values),
+        )
+        return {**existing, **fields}
+
     async def update_state(self, issue_id: str, state_id: str) -> dict | None:
         """Update just the state_id (for kanban drag)."""
         existing = await self.get(issue_id)

@@ -100,14 +100,34 @@ export function IssueDetailPanel({
     setSaving(true);
     setSaveError(null);
     try {
-      await updateLinearIssue(issueData.id, {
-        title,
-        description,
-        state_id: stateId,
-        assignee_id: assigneeId,
-        priority,
-        label_ids: selectedLabelIds,
-      } as Partial<LinearIssue>);
+      const currentLabelIds = issueLabels.map((label) => label.id);
+      const updatePayload: Record<string, unknown> = {};
+
+      if (title !== issueData.title) {
+        updatePayload.title = title;
+      }
+      if (description !== (issueData.description || "")) {
+        updatePayload.description = description;
+      }
+      if (stateId !== issueData.state_id && stateId) {
+        updatePayload.state_id = stateId;
+      }
+      if (assigneeId !== issueData.assignee_id) {
+        updatePayload.assignee_id = assigneeId || null;
+      }
+      if (priority !== issueData.priority) {
+        updatePayload.priority = priority;
+      }
+      if (JSON.stringify(selectedLabelIds) !== JSON.stringify(currentLabelIds)) {
+        updatePayload.label_ids = selectedLabelIds;
+      }
+
+      if (Object.keys(updatePayload).length === 0) {
+        setSaving(false);
+        return;
+      }
+
+      await updateLinearIssue(issueData.id, updatePayload as Partial<LinearIssue>);
       const refreshed = await getLinearIssue(issueData.id);
       setIssueData(refreshed);
       setTitle(refreshed.title);
@@ -183,7 +203,7 @@ export function IssueDetailPanel({
               <select
                 value={stateId}
                 onChange={(e) => setStateId(e.target.value)}
-                className="w-full rounded-md border px-3 py-2 text-sm"
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                 disabled={saving || loadingMetadata}
               >
                 <option value="">Select a status</option>
@@ -200,7 +220,7 @@ export function IssueDetailPanel({
               <select
                 value={assigneeId}
                 onChange={(e) => setAssigneeId(e.target.value)}
-                className="w-full rounded-md border px-3 py-2 text-sm"
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                 disabled={saving || loadingMetadata}
               >
                 <option value="">Unassigned</option>
@@ -217,7 +237,7 @@ export function IssueDetailPanel({
               <select
                 value={priority}
                 onChange={(e) => setPriority(Number(e.target.value))}
-                className="w-full rounded-md border px-3 py-2 text-sm"
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                 disabled={saving || loadingMetadata}
               >
                 <option value={0}>No priority</option>

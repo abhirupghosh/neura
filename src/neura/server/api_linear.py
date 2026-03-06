@@ -96,7 +96,7 @@ class LinearUserResponse(BaseModel):
     name: str = ""
     email: str = ""
     display_name: str = ""
-    avatar_url: str = ""
+    avatar_url: str | None = None
     active: bool = True
     team_ids: list[str] = []
 
@@ -242,7 +242,7 @@ def _user_data_to_response(user: dict[str, Any]) -> LinearUserResponse:
         name=user.get("name", ""),
         email=user.get("email", ""),
         display_name=user.get("displayName", ""),
-        avatar_url=user.get("avatarUrl", ""),
+        avatar_url=user.get("avatarUrl"),
         active=user.get("active", True),
         team_ids=[team.get("id", "") for team in teams if team.get("id")],
     )
@@ -1008,10 +1008,10 @@ async def update_issue(
         input_data["title"] = body.title
     if body.description is not None:
         input_data["description"] = body.description
-    if body.state_id is not None:
+    if body.state_id is not None and body.state_id != "":
         input_data["stateId"] = body.state_id
     if body.assignee_id is not None:
-        input_data["assigneeId"] = body.assignee_id
+        input_data["assigneeId"] = body.assignee_id or None
     if body.priority is not None:
         input_data["priority"] = body.priority
     if body.label_ids is not None:
@@ -1051,7 +1051,9 @@ async def update_issue(
         )
 
     if issue_repo and cache_fields:
-        await issue_repo.upsert(issue_id=issue_id, **cache_fields)
+        updated_cache = await issue_repo.update(issue_id, **cache_fields)
+        if updated_cache is None:
+            logger.warning("linear.issue_cache_missing_on_update", issue_id=issue_id)
 
     return LinearIssueResponse(
         id=issue.get("id", issue_id),
@@ -1098,7 +1100,9 @@ async def move_issue(
         }
         if body.sort_order is not None:
             cache_update["sort_order"] = body.sort_order
-        await issue_repo.upsert(issue_id=issue_id, **cache_update)
+        updated_cache = await issue_repo.update(issue_id, **cache_update)
+        if updated_cache is None:
+            logger.warning("linear.issue_cache_missing_on_move", issue_id=issue_id)
 
     return LinearIssueResponse(
         id=issue.get("id", issue_id),

@@ -125,6 +125,16 @@ class TestLinearIssueRepo:
         assert result is not None
         assert result["state_id"] == "s2"
 
+    async def test_update(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        mock_db.execute.side_effect = [
+            [{"id": "i1", "title": "Issue", "description": ""}],
+            [],
+        ]
+        result = await repo.update("i1", description="Updated")
+        assert result is not None
+        assert result["description"] == "Updated"
+
     async def test_delete(self, mock_db: AsyncMock) -> None:
         repo = LinearIssueRepository(mock_db)
         await repo.delete("i1")

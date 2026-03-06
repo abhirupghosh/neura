@@ -205,7 +205,7 @@ export function CreateIssueDialog({
               <div className="space-y-2">
                 <label className="text-sm font-medium">Status</label>
                 <select
-                  className="w-full rounded-md border px-3 py-2 text-sm"
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   value={stateId}
                   onChange={(e) => setStateId(e.target.value)}
                   disabled={loading}
@@ -222,7 +222,7 @@ export function CreateIssueDialog({
               <div className="space-y-2">
                 <label className="text-sm font-medium">Assignee</label>
                 <select
-                  className="w-full rounded-md border px-3 py-2 text-sm"
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   value={assigneeId}
                   onChange={(e) => setAssigneeId(e.target.value)}
                   disabled={loading}
@@ -239,7 +239,7 @@ export function CreateIssueDialog({
               <div className="space-y-2">
                 <label className="text-sm font-medium">Priority</label>
                 <select
-                  className="w-full rounded-md border px-3 py-2 text-sm"
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   value={priority}
                   onChange={(e) => setPriority(Number(e.target.value))}
                   disabled={loading}

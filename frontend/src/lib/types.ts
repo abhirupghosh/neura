@@ -231,7 +231,7 @@ export interface LinearUser {
   name: string;
   email: string;
   display_name: string;
-  avatar_url: string;
+  avatar_url: string | null;
   active: boolean;
   team_ids: string[];
 }

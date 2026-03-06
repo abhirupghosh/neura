@@ -183,7 +183,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
               <select
                 value={bindingMode}
                 onChange={(e) => setBindingMode(e.target.value as BindingMode)}
-                className="w-full rounded-md border px-3 py-2 text-sm"
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                 disabled={!connected || saving}
               >
                 <option value="create">Create a new Linear project</option>
@@ -196,7 +196,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
               <select
                 value={selectedTeamId}
                 onChange={(e) => setSelectedTeamId(e.target.value)}
-                className="w-full rounded-md border px-3 py-2 text-sm"
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                 disabled={!connected || saving}
               >
                 <option value="">Select a team</option>
@@ -245,7 +245,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
                 <select
                   value={selectedLinearProjectId}
                   onChange={(e) => setSelectedLinearProjectId(e.target.value)}
-                  className="w-full rounded-md border px-3 py-2 text-sm"
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   disabled={!connected || saving || !selectedTeamId}
                 >
                   <option value="">Select a project</option>

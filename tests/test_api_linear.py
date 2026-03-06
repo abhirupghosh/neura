@@ -226,7 +226,7 @@ class TestLinearMetadata:
                 "name": "Alice",
                 "email": "alice@example.com",
                 "displayName": "Alice",
-                "avatarUrl": "https://example.com/alice.png",
+                "avatarUrl": None,
                 "active": True,
                 "teams": {"nodes": [{"id": "t1"}]},
             },
@@ -245,6 +245,7 @@ class TestLinearMetadata:
         data = response.json()
         assert len(data) == 1
         assert data[0]["id"] == "u1"
+        assert data[0]["avatar_url"] is None
 
     def test_list_linear_labels(self, client: TestClient) -> None:
         mock_linear_client = AsyncMock()
@@ -453,3 +454,36 @@ class TestBoard:
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/linear/projects/nonexistent/board")
         assert response.status_code == 404
+
+
+class TestIssueUpdates:
+    def test_update_issue_normalizes_empty_assignee(
+        self,
+        client: TestClient,
+    ) -> None:
+        mock_linear_client = AsyncMock()
+        mock_linear_client.update_issue.return_value = {
+            "issue": {
+                "id": "i1",
+                "identifier": "L6-1",
+                "title": "Issue",
+                "url": "https://linear.app/issue/L6-1",
+                "state": {"id": "s1", "name": "Backlog", "type": "backlog"},
+                "assignee": {},
+                "labels": {"nodes": []},
+            }
+        }
+
+        with patch("neura.server.api_linear._get_linear_client", return_value=mock_linear_client):
+            response = client.patch(
+                "/api/linear/issues/i1",
+                json={"description": "updated", "assignee_id": "", "label_ids": []},
+            )
+
+        assert response.status_code == 200
+        mock_linear_client.update_issue.assert_called_once_with(
+            "i1",
+            {"description": "updated", "assigneeId": None, "labelIds": []},
+        )
+        mock_ctx = client.app.state.ctx
+        mock_ctx.linear_issue_repo.update.assert_called_once()

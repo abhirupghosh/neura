@@ -60,7 +60,7 @@ query Projects($first: Int, $after: String) {
 """
 
 PROJECT_DETAIL_QUERY = """
-query ProjectDetail($projectId: String!) {
+query ProjectDetail($projectId: ID!) {
   project(id: $projectId) {
 """ + _PROJECT_FIELDS + """
   }
@@ -68,7 +68,7 @@ query ProjectDetail($projectId: String!) {
 """
 
 WORKFLOW_STATES_QUERY = """
-query WorkflowStates($teamId: String!) {
+query WorkflowStates($teamId: ID!) {
   workflowStates(filter: { team: { id: { eq: $teamId } } }) {
     nodes {
       id
@@ -141,10 +141,10 @@ def build_issues_query(
     filters: list[str] = []
 
     if team_id:
-        params.append("$teamId: String!")
+        params.append("$teamId: ID!")
         filters.append("team: { id: { eq: $teamId } }")
     if project_id:
-        params.append("$projectId: String!")
+        params.append("$projectId: ID!")
         filters.append("project: { id: { eq: $projectId } }")
 
     params_str = ", ".join(params)
@@ -214,7 +214,7 @@ query IssueDetail($issueId: String!) {
 """
 
 LABELS_QUERY = """
-query Labels($teamId: String!) {
+query Labels($teamId: ID!) {
   issueLabels(filter: { team: { id: { eq: $teamId } } }) {
     nodes {
       id
