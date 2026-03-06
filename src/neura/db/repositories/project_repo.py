@@ -20,6 +20,14 @@ class ProjectRepository(BaseRepository):
         )
         return rows[0] if rows else None
 
+    async def get_by_slug(self, project_slug: str) -> dict | None:
+        """Fetch a project by slug."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE project_slug = %s",
+            (project_slug,),
+        )
+        return rows[0] if rows else None
+
     async def list_all(self) -> list[dict]:
         """List all projects ordered by creation date."""
         return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC")
@@ -56,7 +64,8 @@ class ProjectRepository(BaseRepository):
                 repo_bindings,
             ),
         )
-        return {
+        created = await self.get(project_id)
+        return created or {
             "project_id": project_id,
             "project_slug": project_slug,
             "linear_project_id": linear_project_id,
@@ -84,7 +93,7 @@ class ProjectRepository(BaseRepository):
             f"UPDATE {self.TABLE} SET {', '.join(set_parts)} WHERE project_id=%s",
             tuple(values),
         )
-        return {**existing, **fields}
+        return await self.get(project_id)
 
     async def delete(self, project_id: str) -> None:
         """Delete a project."""

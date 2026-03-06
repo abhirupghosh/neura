@@ -49,7 +49,7 @@ class MockContext:
 
 @pytest.fixture
 def mock_ctx() -> MockContext:
-    return MockContext(
+    ctx = MockContext(
         db_pool=AsyncMock(),
         linear_oauth_config_repo=AsyncMock(),
         user_linear_tokens_repo=AsyncMock(),
@@ -58,6 +58,8 @@ def mock_ctx() -> MockContext:
         linear_team_repo=AsyncMock(),
         project_repo=AsyncMock(),
     )
+    ctx.project_repo.get_by_slug.return_value = None
+    return ctx
 
 
 @pytest.fixture
@@ -294,12 +296,78 @@ class TestProjectsAPI:
         data = response.json()
         assert data["project_slug"] == "new-project"
 
+    def test_create_project_rejects_duplicate_slug(
+        self,
+        client: TestClient,
+        mock_ctx: MockContext,
+    ) -> None:
+        mock_ctx.project_repo.get_by_slug.return_value = {
+            "project_id": "p1",
+            "project_slug": "existing-project",
+        }
+
+        response = client.post(
+            "/api/projects/",
+            json={"project_slug": "existing-project"},
+        )
+
+        assert response.status_code == 409
+
+    def test_create_project_with_existing_linear_binding(
+        self,
+        client: TestClient,
+        mock_ctx: MockContext,
+    ) -> None:
+        mock_linear_client = AsyncMock()
+        mock_linear_client.get_project.return_value = {
+            "id": "lp1",
+            "name": "Alpha",
+            "teams": {"nodes": [{"id": "t1", "name": "Engineering"}]},
+        }
+        mock_ctx.project_repo.create.return_value = {
+            "project_id": "p1",
+            "project_slug": "bound-project",
+            "linear_project_id": "lp1",
+            "linear_team_id": "t1",
+            "notion_root_page_id": "",
+            "workspace_root": "",
+            "branch_name": "",
+            "created_at": None,
+            "updated_at": None,
+        }
+
+        with patch("neura.server.api_projects._get_linear_client", return_value=mock_linear_client):
+            response = client.post(
+                "/api/projects/",
+                json={
+                    "project_slug": "bound-project",
+                    "linear_binding_mode": "attach",
+                    "linear_project_id": "lp1",
+                    "linear_team_id": "t1",
+                },
+            )
+
+        assert response.status_code == 201
+        data = response.json()
+        assert data["linear_project_id"] == "lp1"
+
     def test_get_project_not_found(self, client: TestClient, mock_ctx: MockContext) -> None:
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent")
         assert response.status_code == 404
 
     def test_update_project(self, client: TestClient, mock_ctx: MockContext) -> None:
+        mock_ctx.project_repo.get.return_value = {
+            "project_id": "p1",
+            "project_slug": "proj",
+            "linear_project_id": "",
+            "linear_team_id": "",
+            "notion_root_page_id": "",
+            "workspace_root": "",
+            "branch_name": "",
+            "created_at": None,
+            "updated_at": None,
+        }
         mock_ctx.project_repo.update.return_value = {
             "project_id": "p1",
             "project_slug": "proj",
@@ -318,6 +386,30 @@ class TestProjectsAPI:
         assert response.status_code == 200
         data = response.json()
         assert data["linear_team_id"] == "t1"
+
+    def test_update_project_rejects_rebinding(
+        self,
+        client: TestClient,
+        mock_ctx: MockContext,
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = {
+            "project_id": "p1",
+            "project_slug": "proj",
+            "linear_project_id": "lp1",
+            "linear_team_id": "t1",
+            "notion_root_page_id": "",
+            "workspace_root": "",
+            "branch_name": "",
+            "created_at": None,
+            "updated_at": None,
+        }
+
+        response = client.patch(
+            "/api/projects/p1",
+            json={"linear_project_id": "lp2"},
+        )
+
+        assert response.status_code == 400
 
 
 class TestBoard:

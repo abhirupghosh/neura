@@ -148,6 +148,13 @@ class TestProjectRepo:
         result = await repo.get("p1")
         assert result is None
 
+    async def test_get_by_slug(self, mock_db: AsyncMock) -> None:
+        repo = ProjectRepository(mock_db)
+        mock_db.execute.return_value = [{"project_id": "p1", "project_slug": "proj"}]
+        result = await repo.get_by_slug("proj")
+        assert result is not None
+        assert result["project_id"] == "p1"
+
     async def test_list_all(self, mock_db: AsyncMock) -> None:
         repo = ProjectRepository(mock_db)
         mock_db.execute.return_value = [{"project_id": "p1", "project_slug": "proj"}]
@@ -156,9 +163,24 @@ class TestProjectRepo:
 
     async def test_create(self, mock_db: AsyncMock) -> None:
         repo = ProjectRepository(mock_db)
+        mock_db.execute.side_effect = [
+            [],
+            [{"project_id": "p1", "project_slug": "my-project"}],
+        ]
         result = await repo.create(project_slug="my-project")
         assert result["project_slug"] == "my-project"
-        assert "project_id" in result
+        assert result["project_id"] == "p1"
+
+    async def test_update_returns_latest_row(self, mock_db: AsyncMock) -> None:
+        repo = ProjectRepository(mock_db)
+        mock_db.execute.side_effect = [
+            [{"project_id": "p1", "project_slug": "proj", "linear_project_id": ""}],
+            [],
+            [{"project_id": "p1", "project_slug": "proj", "linear_project_id": "lp1"}],
+        ]
+        result = await repo.update("p1", linear_project_id="lp1")
+        assert result is not None
+        assert result["linear_project_id"] == "lp1"
 
     async def test_delete(self, mock_db: AsyncMock) -> None:
         repo = ProjectRepository(mock_db)
