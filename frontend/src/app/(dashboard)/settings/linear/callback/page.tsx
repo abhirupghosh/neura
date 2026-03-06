@@ -16,8 +16,10 @@ function CallbackHandler() {
     const state = searchParams.get("state");
 
     if (!code || !state) {
-      setStatus("error");
-      setMessage("Missing authorization code or state parameter.");
+      queueMicrotask(() => {
+        setStatus("error");
+        setMessage("Missing authorization code or state parameter.");
+      });
       return;
     }
 

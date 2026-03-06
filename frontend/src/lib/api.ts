@@ -47,6 +47,9 @@ import type {
   BrowserTestCredential,
   Project,
   LinearTeam,
+  LinearProject,
+  LinearUser,
+  LinearLabel,
   LinearWorkflowState,
   LinearIssue,
   LinearBoardResponse,
@@ -455,7 +458,10 @@ export async function getProject(id: string): Promise<Project> {
 
 export async function createProject(data: {
   project_slug: string;
+  linear_binding_mode?: "none" | "attach" | "create";
   linear_project_id?: string;
+  linear_project_name?: string;
+  linear_project_description?: string;
   linear_team_id?: string;
 }): Promise<Project> {
   return apiFetch<Project>("/api/projects/", {
@@ -466,7 +472,11 @@ export async function createProject(data: {
 
 export async function updateProject(
   id: string,
-  data: Partial<Project>
+  data: Partial<Project> & {
+    linear_binding_mode?: "none" | "attach" | "create";
+    linear_project_name?: string;
+    linear_project_description?: string;
+  }
 ): Promise<Project> {
   return apiFetch<Project>(`/api/projects/${id}`, {
     method: "PATCH",
@@ -513,6 +523,28 @@ export async function saveLinearAdminConfig(data: {
 
 export async function getLinearTeams(): Promise<LinearTeam[]> {
   return apiFetch<LinearTeam[]>("/api/linear/teams");
+}
+
+export async function getLinearProjects(
+  teamId?: string
+): Promise<LinearProject[]> {
+  const qs = teamId ? `?team_id=${encodeURIComponent(teamId)}` : "";
+  return apiFetch<LinearProject[]>(`/api/linear/projects${qs}`);
+}
+
+export async function getLinearProject(
+  linearProjectId: string
+): Promise<LinearProject> {
+  return apiFetch<LinearProject>(`/api/linear/projects/${linearProjectId}`);
+}
+
+export async function getLinearUsers(teamId?: string): Promise<LinearUser[]> {
+  const qs = teamId ? `?team_id=${encodeURIComponent(teamId)}` : "";
+  return apiFetch<LinearUser[]>(`/api/linear/users${qs}`);
+}
+
+export async function getLinearLabels(teamId: string): Promise<LinearLabel[]> {
+  return apiFetch<LinearLabel[]>(`/api/linear/labels/${teamId}`);
 }
 
 export async function getLinearWorkflowStates(

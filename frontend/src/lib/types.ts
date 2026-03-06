@@ -216,6 +216,32 @@ export interface LinearTeam {
   key: string;
 }
 
+export interface LinearProject {
+  id: string;
+  name: string;
+  description: string | null;
+  state: string;
+  url: string;
+  team_ids: string[];
+  team_names: string[];
+}
+
+export interface LinearUser {
+  id: string;
+  name: string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  active: boolean;
+  team_ids: string[];
+}
+
+export interface LinearLabel {
+  id: string;
+  name: string;
+  color: string;
+}
+
 export interface LinearWorkflowState {
   id: string;
   name: string;

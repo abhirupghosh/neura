@@ -7,6 +7,7 @@ import { getLinearBoard, moveLinearIssue, syncLinearProject } from "@/lib/api";
 import type { LinearBoardColumn, LinearBoardResponse, LinearIssue } from "@/lib/types";
 import { KanbanColumn } from "./kanban-column";
 import { IssueDetailPanel } from "./issue-detail-panel";
+import { CreateIssueDialog } from "./create-issue-dialog";
 
 interface KanbanBoardProps {
   projectId: string;
@@ -137,15 +138,18 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">Board</h2>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleSync}
-          disabled={syncing}
-        >
-          <RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-          {syncing ? "Syncing..." : "Sync"}
-        </Button>
+        <div className="flex items-center gap-2">
+          <CreateIssueDialog projectId={projectId} onCreated={() => fetchBoard()} />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleSync}
+            disabled={syncing}
+          >
+            <RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+            {syncing ? "Syncing..." : "Sync"}
+          </Button>
+        </div>
       </div>
 
       <div className="flex gap-4 overflow-x-auto pb-4">
@@ -163,6 +167,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
       {selectedIssue && (
         <IssueDetailPanel
           issue={selectedIssue}
+          projectId={projectId}
           onClose={() => setSelectedIssue(null)}
           onUpdate={() => fetchBoard()}
         />

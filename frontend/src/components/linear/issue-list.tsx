@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { listLinearIssues } from "@/lib/api";
 import type { LinearIssue } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { IssuePriorityIcon } from "./issue-priority-icon";
 import { IssueDetailPanel } from "./issue-detail-panel";
+import { CreateIssueDialog } from "./create-issue-dialog";
 
 interface IssueListProps {
   projectId: string;
@@ -18,7 +19,7 @@ export function IssueList({ projectId }: IssueListProps) {
   const [selectedIssue, setSelectedIssue] = useState<LinearIssue | null>(null);
   const [search, setSearch] = useState("");
 
-  const fetchIssues = () => {
+  const fetchIssues = useCallback(() => {
     setLoading(true);
     setError(null);
     listLinearIssues(projectId)
@@ -27,11 +28,14 @@ export function IssueList({ projectId }: IssueListProps) {
         setError(err instanceof Error ? err.message : "Failed to load issues");
       })
       .finally(() => setLoading(false));
-  };
+  }, [projectId]);
 
   useEffect(() => {
-    fetchIssues();
-  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+    const timeoutId = window.setTimeout(() => {
+      void fetchIssues();
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [fetchIssues]);
 
   const filtered = issues.filter(
     (issue) =>
@@ -70,6 +74,7 @@ export function IssueList({ projectId }: IssueListProps) {
           onChange={(e) => setSearch(e.target.value)}
           className="flex-1 rounded-md border px-3 py-2 text-sm"
         />
+        <CreateIssueDialog projectId={projectId} onCreated={() => fetchIssues()} />
       </div>
 
       {filtered.length === 0 ? (
@@ -132,12 +137,9 @@ export function IssueList({ projectId }: IssueListProps) {
       {selectedIssue && (
         <IssueDetailPanel
           issue={selectedIssue}
+          projectId={projectId}
           onClose={() => setSelectedIssue(null)}
-          onUpdate={() => {
-            listLinearIssues(projectId).then(setIssues).catch((err) => {
-              setError(err instanceof Error ? err.message : "Failed to refresh issues");
-            });
-          }}
+          onUpdate={() => fetchIssues()}
         />
       )}
     </div>
