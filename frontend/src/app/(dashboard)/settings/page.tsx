@@ -13,6 +13,9 @@ export default function SettingsPage() {
         <div className="rounded-lg border p-6 space-y-6">
           <div>
             <h3 className="text-sm font-medium mb-2">OAuth Configuration (Admin)</h3>
+            <p className="mb-3 text-sm text-muted-foreground">
+              Configure the Linear OAuth app and webhook secret used by Neura.
+            </p>
             <OAuthSetupWizard />
           </div>
           <div className="border-t pt-4">

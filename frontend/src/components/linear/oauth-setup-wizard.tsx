@@ -8,7 +8,9 @@ export function OAuthSetupWizard() {
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [redirectUri, setRedirectUri] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
   const [configured, setConfigured] = useState(false);
+  const [webhookConfigured, setWebhookConfigured] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -19,6 +21,7 @@ export function OAuthSetupWizard() {
         setClientId(config.client_id || "");
         setRedirectUri(config.redirect_uri || "");
         setConfigured(config.configured);
+        setWebhookConfigured(config.webhook_secret_configured);
       })
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -32,9 +35,12 @@ export function OAuthSetupWizard() {
         client_id: clientId,
         client_secret: clientSecret,
         redirect_uri: redirectUri,
+        webhook_secret: webhookSecret,
       });
       setConfigured(result.configured);
+      setWebhookConfigured(result.webhook_secret_configured);
       setClientSecret("");
+      setWebhookSecret("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save configuration");
     } finally {
@@ -87,6 +93,25 @@ export function OAuthSetupWizard() {
             className="w-full rounded-md border px-3 py-2 text-sm"
             placeholder="https://your-app.com/settings/linear/callback"
           />
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1">
+            Webhook Secret
+          </label>
+          <input
+            type="password"
+            value={webhookSecret}
+            onChange={(e) => setWebhookSecret(e.target.value)}
+            className="w-full rounded-md border px-3 py-2 text-sm"
+            placeholder={
+              webhookConfigured
+                ? "Leave blank to keep existing webhook secret"
+                : "Linear webhook signing secret"
+            }
+          />
+          <p className="mt-1 text-xs text-muted-foreground">
+            Optional but recommended for near-real-time sync from Linear webhooks.
+          </p>
         </div>
         <Button onClick={handleSave} disabled={saving || !clientId} size="sm">
           {saving ? "Saving..." : configured ? "Update Configuration" : "Save Configuration"}
