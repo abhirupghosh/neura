@@ -11,6 +11,7 @@ export function OAuthSetupWizard() {
   const [configured, setConfigured] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     getLinearAdminConfig()
@@ -25,6 +26,7 @@ export function OAuthSetupWizard() {
 
   const handleSave = async () => {
     setSaving(true);
+    setError("");
     try {
       const result = await saveLinearAdminConfig({
         client_id: clientId,
@@ -33,8 +35,8 @@ export function OAuthSetupWizard() {
       });
       setConfigured(result.configured);
       setClientSecret("");
-    } catch {
-      // handle error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save configuration");
     } finally {
       setSaving(false);
     }
@@ -89,6 +91,7 @@ export function OAuthSetupWizard() {
         <Button onClick={handleSave} disabled={saving || !clientId} size="sm">
           {saving ? "Saving..." : configured ? "Update Configuration" : "Save Configuration"}
         </Button>
+        {error && <p className="text-sm text-red-600">{error}</p>}
       </div>
     </div>
   );

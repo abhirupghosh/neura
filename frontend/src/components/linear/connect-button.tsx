@@ -12,6 +12,7 @@ export function ConnectButton() {
   const [connected, setConnected] = useState(false);
   const [linearUserId, setLinearUserId] = useState("");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     getLinearOAuthStatus()
@@ -24,21 +25,23 @@ export function ConnectButton() {
   }, []);
 
   const handleConnect = async () => {
+    setError("");
     try {
       const { authorize_url } = await getLinearOAuthUrl();
       window.location.href = authorize_url;
-    } catch {
-      // handle error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to start OAuth flow");
     }
   };
 
   const handleDisconnect = async () => {
+    setError("");
     try {
       await disconnectLinear();
       setConnected(false);
       setLinearUserId("");
-    } catch {
-      // handle error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to disconnect");
     }
   };
 
@@ -63,8 +66,11 @@ export function ConnectButton() {
   }
 
   return (
-    <Button onClick={handleConnect} size="sm">
-      Connect Linear
-    </Button>
+    <div className="space-y-2">
+      <Button onClick={handleConnect} size="sm">
+        Connect Linear
+      </Button>
+      {error && <p className="text-sm text-red-600">{error}</p>}
+    </div>
   );
 }
