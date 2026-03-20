@@ -12,9 +12,14 @@ COPY agents/ agents/
 COPY mcp_servers/ mcp_servers/
 RUN uv sync --no-dev --no-editable
 
+# Create non-root user — Claude CLI refuses --dangerously-skip-permissions as root
+RUN groupadd --gid 1000 neura && useradd --uid 1000 --gid neura --create-home neura \
+    && chown -R neura:neura /app /tmp
+
 # Use venv directly — avoids uv run re-sync at startup
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
 
+USER neura
 EXPOSE ${PORT:-8080}
 CMD ["sh", "-c", "alembic -c src/neura/db/migrations/alembic.ini upgrade head && uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
