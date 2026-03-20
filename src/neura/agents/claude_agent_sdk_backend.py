@@ -75,6 +75,9 @@ class ClaudeAgentSDKBackend(AgentBackend):
     - run_streaming(): Streams SDK messages to a SlackMessageRenderer
     """
 
+    # Maximum number of stderr lines to retain for error reporting.
+    _STDERR_MAX_LINES = 50
+
     def __init__(
         self,
         *,
@@ -84,6 +87,7 @@ class ClaudeAgentSDKBackend(AgentBackend):
         self._timeout = timeout
         self._api_key = api_key or get_settings().OPENROUTER_API_KEY
         self._status = AgentStatus.IDLE
+        self._stderr_lines: list[str] = []
 
     @staticmethod
     async def _ensure_proxy() -> OpenRouterProxy:
@@ -154,6 +158,30 @@ class ClaudeAgentSDKBackend(AgentBackend):
             logger.info("claude_agent_sdk.mcp_servers_loaded", count=len(servers))
         return servers
 
+    def _collect_stderr(self) -> str:
+        """Return collected stderr lines as a single string and clear the buffer."""
+        text = "\n".join(self._stderr_lines).strip()
+        self._stderr_lines.clear()
+        return text
+
+    @staticmethod
+    def _extract_real_error(exc: Exception) -> str:
+        """Extract a human-readable error from a ProcessError or generic exception.
+
+        The Claude Agent SDK wraps CLI failures in ``ProcessError`` with a
+        hardcoded ``stderr="Check stderr output for details"`` message that
+        is unhelpful.  When actual stderr content was captured via the
+        callback we replace the generic message with the real output.
+        """
+        try:
+            from claude_agent_sdk._errors import ProcessError
+        except (ImportError, ModuleNotFoundError):
+            return str(exc)
+
+        if isinstance(exc, ProcessError):
+            return f"CLI process failed (exit code {exc.exit_code})"
+        return str(exc)
+
     async def _build_options(self, working_dir: Path, **kwargs: Any) -> Any:
         """Build ClaudeAgentOptions for the SDK query call."""
         from claude_agent_sdk import ClaudeAgentOptions
@@ -162,8 +190,14 @@ class ClaudeAgentSDKBackend(AgentBackend):
         system_prompt = str(kwargs.get("system_prompt") or "")
         max_turns = int(kwargs.get("max_turns", 10))
 
+        # Reset stderr buffer for this run.
+        self._stderr_lines.clear()
+
         def _on_stderr(line: str) -> None:
-            logger.warning("claude_cli.stderr", line=line.rstrip())
+            stripped = line.rstrip()
+            logger.warning("claude_cli.stderr", line=stripped)
+            if len(self._stderr_lines) < self._STDERR_MAX_LINES:
+                self._stderr_lines.append(stripped)
 
         mcp_servers = self._build_mcp_servers()
 
@@ -221,13 +255,21 @@ class ClaudeAgentSDKBackend(AgentBackend):
         except Exception as exc:
             elapsed = time.monotonic() - start
             self._status = AgentStatus.FAILED
-            logger.error("claude_agent_sdk.run_failed", error=str(exc))
+            captured_stderr = self._collect_stderr()
+            error_summary = self._extract_real_error(exc)
+            if captured_stderr:
+                error_summary = f"{error_summary}\n{captured_stderr}"
+            logger.error(
+                "claude_agent_sdk.run_failed",
+                error=str(exc),
+                stderr=captured_stderr or "(none)",
+            )
             return AgentResult(
                 output="",
                 exit_code=1,
                 duration_seconds=elapsed,
                 backend=self.name,
-                error=str(exc),
+                error=error_summary,
             )
 
     async def run_streaming(
@@ -293,17 +335,28 @@ class ClaudeAgentSDKBackend(AgentBackend):
         except Exception as exc:
             elapsed = time.monotonic() - start
             self._status = AgentStatus.FAILED
-            logger.error("claude_agent_sdk.streaming_failed", error=str(exc))
+            captured_stderr = self._collect_stderr()
+            error_summary = self._extract_real_error(exc)
+            if captured_stderr:
+                error_summary = f"{error_summary}\n{captured_stderr}"
+            logger.error(
+                "claude_agent_sdk.streaming_failed",
+                error=str(exc),
+                stderr=captured_stderr or "(none)",
+            )
             try:
-                await renderer.on_error(str(exc))
+                await renderer.on_error(error_summary)
             except Exception:
-                logger.warning("claude_agent_sdk.renderer_on_error_failed", original_error=str(exc))
+                logger.warning(
+                    "claude_agent_sdk.renderer_on_error_failed",
+                    original_error=str(exc),
+                )
             return AgentResult(
                 output="",
                 exit_code=1,
                 duration_seconds=elapsed,
                 backend=self.name,
-                error=str(exc),
+                error=error_summary,
             )
 
     async def stop(self) -> None:
