@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "skills": {
+    "gstack": {
+      "source": "garrytan/gstack",
+      "sourceType": "github",
+      "computedHash": "c2b29b627c4a80352b0fcf4959f45027d7d1069e730db3a6a66f7049a2fbad22"
+    }
+  }
+}
