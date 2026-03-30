@@ -53,8 +53,8 @@ class TestQueryStrings:
         assert "$teamId: ID!" in q
         assert "$projectId: ID!" in q
 
-    def test_project_detail_query_uses_id_variable(self) -> None:
-        assert "$projectId: ID!" in PROJECT_DETAIL_QUERY
+    def test_project_detail_query_uses_string_variable(self) -> None:
+        assert "$projectId: String!" in PROJECT_DETAIL_QUERY
 
     def test_issue_detail_query(self) -> None:
         assert "$issueId" in ISSUE_DETAIL_QUERY

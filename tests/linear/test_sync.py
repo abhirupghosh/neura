@@ -121,8 +121,8 @@ class TestSyncProject:
         )
 
         assert count == 0
-        assert "$teamId: String!" in str(captured["query"])
-        assert "$projectId: String!" in str(captured["query"])
+        assert "$teamId: ID!" in str(captured["query"])
+        assert "$projectId: ID!" in str(captured["query"])
         assert captured["variables"] == {"first": 50, "teamId": "t1", "projectId": "lp1"}
 
     async def test_handles_empty_issues(

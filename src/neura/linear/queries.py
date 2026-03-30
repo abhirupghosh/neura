@@ -60,7 +60,7 @@ query Projects($first: Int, $after: String) {
 """
 
 PROJECT_DETAIL_QUERY = """
-query ProjectDetail($projectId: ID!) {
+query ProjectDetail($projectId: String!) {
   project(id: $projectId) {
 """ + _PROJECT_FIELDS + """
   }
