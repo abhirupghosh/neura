@@ -11,6 +11,7 @@ import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins";
 import { Pool } from "pg";
 import { APIError, createAuthMiddleware } from "better-auth/api";
+import { Resend } from "resend";
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -104,9 +105,32 @@ export const auth = betterAuth({
   plugins: [
     magicLink({
       sendMagicLink: async ({ email, url }) => {
-        // TODO: Wire up a real email provider (Resend, SES, etc.)
-        // For now, log the link so developers can authenticate in dev/staging.
-        console.log(`[auth] Magic link for ${email}: ${url}`);
+        const resendKey = process.env.RESEND_API_KEY;
+        if (!resendKey) {
+          console.log(`[auth] No RESEND_API_KEY — magic link for ${email}: ${url}`);
+          return;
+        }
+
+        const resend = new Resend(resendKey);
+        const { error } = await resend.emails.send({
+          from: process.env.EMAIL_FROM || "Neura <onboarding@resend.dev>",
+          to: email,
+          subject: "Your Neura sign-in link",
+          html: `
+            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 40px 20px;">
+              <h2 style="margin: 0 0 16px;">Sign in to Neura</h2>
+              <p style="color: #555; line-height: 1.5;">Click the button below to sign in. This link expires in 10 minutes.</p>
+              <a href="${url}" style="display: inline-block; margin: 24px 0; padding: 12px 32px; background: #111; color: #fff; text-decoration: none; border-radius: 6px; font-weight: 500;">Sign in</a>
+              <p style="color: #999; font-size: 13px;">If you didn't request this, you can safely ignore this email.</p>
+            </div>
+          `,
+        });
+
+        if (error) {
+          console.error("[auth] Resend error:", error);
+          throw new Error(`Failed to send magic link: ${error.message}`);
+        }
+        console.log(`[auth] Magic link sent to ${email}`);
       },
       expiresIn: 600, // 10 minutes
     }),
