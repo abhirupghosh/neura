@@ -13,12 +13,17 @@ from typing import Any
 from neura.events.normalized import NormalizedEvent
 
 
-def parse_slack_event(event: dict[str, Any]) -> NormalizedEvent:
+def parse_slack_event(
+    event: dict[str, Any],
+    *,
+    is_dm: bool = False,
+) -> NormalizedEvent:
     """Parse a Slack app_mention (or message) event into a NormalizedEvent.
 
     Args:
         event: The Slack event dict (the inner ``event`` object from the
                Events API envelope, as provided by Bolt's event handler).
+        is_dm: Whether this event is a direct message to the bot.
 
     Returns:
         A NormalizedEvent with source="slack".
@@ -32,9 +37,12 @@ def parse_slack_event(event: dict[str, Any]) -> NormalizedEvent:
     ts = event.get("ts", "")
     thread_ts = event.get("thread_ts") or ts
 
-    # Determine action: thread replies (message events in an existing thread)
-    # get action="thread_reply"; everything else defaults to "mention".
-    if event_type == "message" and event.get("thread_ts") and event.get("thread_ts") != ts:
+    # Determine action based on context
+    if is_dm:
+        action = "direct_message"
+        # For DMs, use app_mention event_type so existing flows match
+        event_type = "app_mention"
+    elif event_type == "message" and event.get("thread_ts") and event.get("thread_ts") != ts:
         action = "thread_reply"
     else:
         action = "mention"
@@ -51,6 +59,7 @@ def parse_slack_event(event: dict[str, Any]) -> NormalizedEvent:
             "thread_ts": thread_ts,
             "team": event.get("team", ""),
             "raw_text": text,
+            "is_dm": is_dm,
         },
     )
 
