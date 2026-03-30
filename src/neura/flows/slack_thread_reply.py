@@ -106,6 +106,15 @@ class SlackThreadReplyFlow(FlowDefinition):
                 success=result.success,
             )
 
+            # Resolve Slack user to Neura email via OAuth connection
+            neura_email = None
+            try:
+                from neura.slack.thread_store import resolve_slack_user
+
+                neura_email = await resolve_slack_user(slack_user_id)
+            except Exception:
+                pass
+
             # Persist interaction to thread store
             try:
                 from neura.slack.thread_store import record_interaction
@@ -118,6 +127,7 @@ class SlackThreadReplyFlow(FlowDefinition):
                     user_text=text,
                     neura_response=result.output,
                     success=result.success,
+                    neura_user_email=neura_email,
                 )
             except Exception as persist_exc:
                 logger.error("slack_thread_reply.persist_failed", error=str(persist_exc))
@@ -135,6 +145,15 @@ class SlackThreadReplyFlow(FlowDefinition):
             with contextlib.suppress(Exception):
                 await renderer.on_error(f"Agent error: {exc}")
 
+            # Resolve Slack user to Neura email via OAuth connection
+            neura_email = None
+            try:
+                from neura.slack.thread_store import resolve_slack_user
+
+                neura_email = await resolve_slack_user(slack_user_id)
+            except Exception:
+                pass
+
             # Persist failed interaction to thread store
             try:
                 from neura.slack.thread_store import record_interaction
@@ -147,6 +166,7 @@ class SlackThreadReplyFlow(FlowDefinition):
                     user_text=text,
                     neura_response=str(exc),
                     success=False,
+                    neura_user_email=neura_email,
                 )
             except Exception as persist_exc:
                 logger.error("slack_thread_reply.persist_failed", error=str(persist_exc))

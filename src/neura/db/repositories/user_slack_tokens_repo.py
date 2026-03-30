@@ -71,6 +71,14 @@ class UserSlackTokensRepository(BaseRepository):
             "user_scopes": user_scopes,
         }
 
+    async def get_by_slack_user_id(self, slack_user_id: str) -> dict | None:
+        """Fetch token row by Slack user ID, or None."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE slack_user_id = %s",
+            (slack_user_id,),
+        )
+        return rows[0] if rows else None
+
     async def delete(self, user_id: str) -> None:
         """Delete all tokens for a user."""
         await self._execute(

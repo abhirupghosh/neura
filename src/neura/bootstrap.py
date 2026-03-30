@@ -137,6 +137,9 @@ def create_app_context(settings: Settings) -> AppContext:
         except json.JSONDecodeError:
             logger.error("bootstrap.slack_user_map_invalid", raw=settings.SLACK_USER_MAP[:100])
 
+    # 3c. Configure DB-backed Slack user resolution (wired after repos are created below)
+    # This is deferred to after repo creation — see the configure_repos call near the end.
+
     # 4. GitHub client
     from neura.github.client import GitHubClient
 
@@ -285,6 +288,15 @@ def create_app_context(settings: Settings) -> AppContext:
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
+
+    # Wire DB-backed Slack user resolution into the thread store
+    if user_slack_tokens_repo and user_repo:
+        from neura.slack.thread_store import configure_repos
+
+        configure_repos(
+            user_slack_tokens_repo=user_slack_tokens_repo,
+            user_repo=user_repo,
+        )
 
     logger.info("bootstrap.complete")
     return AppContext(

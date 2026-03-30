@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 import structlog
 
@@ -57,8 +58,14 @@ class SlackChannelSummary:
 
 _slack_threads: dict[str, SlackThread] = {}  # thread_ts -> SlackThread
 _channel_threads: dict[str, list[str]] = {}  # channel_id -> [thread_ts, ...]
-_user_map: dict[str, str] = {}  # slack_user_id -> canonical email
+_user_map: dict[str, str] = {}  # slack_user_id -> canonical email (static fallback)
 _email_aliases: dict[str, str] = {}  # alias email -> canonical email
+
+# DB-backed repos for OAuth-based user resolution
+_user_slack_tokens_repo: Any = None
+_user_repo: Any = None
+# In-memory cache: slack_user_id -> email (populated from DB lookups)
+_db_user_cache: dict[str, str | None] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +100,24 @@ def configure_user_map(mapping: dict[str, str | list[str]]) -> None:
     )
 
 
+def configure_repos(
+    user_slack_tokens_repo: Any = None,
+    user_repo: Any = None,
+) -> None:
+    """Set the DB repos used for OAuth-based Slack user resolution.
+
+    When both repos are set, resolve_slack_user will query user_slack_tokens
+    to find the Neura user_id for a given slack_user_id, then look up their
+    email from the users table. This makes the mapping dynamic and based on
+    the OAuth connection rather than a static env var.
+    """
+    global _user_slack_tokens_repo, _user_repo  # noqa: PLW0603
+    _user_slack_tokens_repo = user_slack_tokens_repo
+    _user_repo = user_repo
+    if user_slack_tokens_repo and user_repo:
+        logger.info("slack.thread_store.db_repos_configured")
+
+
 def resolve_email(email: str) -> str:
     """Normalize an email through the alias map.
 
@@ -100,6 +125,52 @@ def resolve_email(email: str) -> str:
     returns the input unchanged.
     """
     return _email_aliases.get(email, email)
+
+
+async def resolve_slack_user(slack_user_id: str) -> str | None:
+    """Resolve a Slack user ID to a Neura email address.
+
+    Resolution order:
+    1. In-memory DB cache (fast path for repeated lookups)
+    2. DB lookup via user_slack_tokens + users tables (OAuth-based)
+    3. Static SLACK_USER_MAP fallback (legacy env var)
+
+    Returns the email or None if the user is unmapped.
+    """
+    # 1. Check DB cache
+    if slack_user_id in _db_user_cache:
+        cached = _db_user_cache[slack_user_id]
+        if cached is not None:
+            return cached
+        # cached None means DB lookup was done but found nothing, fall through to static
+
+    # 2. DB lookup if repos are configured
+    if _user_slack_tokens_repo and _user_repo:
+        try:
+            token_row = await _user_slack_tokens_repo.get_by_slack_user_id(slack_user_id)
+            if token_row:
+                user = await _user_repo.get_by_id(token_row["user_id"])
+                if user:
+                    email = user.email if hasattr(user, "email") else user.get("email")
+                    if email:
+                        _db_user_cache[slack_user_id] = email
+                        logger.debug(
+                            "slack.thread_store.user_resolved_from_db",
+                            slack_user_id=slack_user_id,
+                            email=email,
+                        )
+                        return email
+            # DB lookup found nothing, cache the miss
+            _db_user_cache[slack_user_id] = None
+        except Exception:
+            logger.warning(
+                "slack.thread_store.db_lookup_failed",
+                slack_user_id=slack_user_id,
+                exc_info=True,
+            )
+
+    # 3. Static map fallback
+    return _user_map.get(slack_user_id)
 
 
 def record_interaction(
@@ -111,15 +182,19 @@ def record_interaction(
     neura_response: str,
     *,
     success: bool = True,
+    neura_user_email: str | None = None,
 ) -> SlackThread:
     """Create or append to a tracked Slack thread.
 
     When creating a new thread, two messages are added (user + neura).
     When appending to an existing thread, two more messages are added.
     If *success* is ``False``, the neura message is prefixed with ``[Error] ``.
+
+    If *neura_user_email* is provided (from async resolution), it is used directly.
+    Otherwise falls back to the static _user_map.
     """
     now = datetime.now(UTC).isoformat()
-    email = _user_map.get(slack_user_id)
+    email = neura_user_email or _user_map.get(slack_user_id)
 
     neura_content = f"[Error] {neura_response}" if not success else neura_response
 
