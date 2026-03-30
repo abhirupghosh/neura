@@ -7,9 +7,13 @@
  * calling the auth server's get-session endpoint.
  */
 
+// AUTH_SERVER_URL is a full URL (e.g. https://neura-auth.up.railway.app).
+// BETTER_AUTH_URL is a bare hostname (no protocol) — normalize it.
 const AUTH_SERVER_URL =
   process.env.AUTH_SERVER_URL ||
-  process.env.BETTER_AUTH_URL ||
+  (process.env.BETTER_AUTH_URL
+    ? `https://${process.env.BETTER_AUTH_URL}`
+    : null) ||
   "http://localhost:4000";
 
 export interface AuthUser {

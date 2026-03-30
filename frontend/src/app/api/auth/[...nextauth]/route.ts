@@ -9,7 +9,9 @@ import { NextRequest, NextResponse } from "next/server";
 
 const AUTH_SERVER_URL =
   process.env.AUTH_SERVER_URL ||
-  process.env.BETTER_AUTH_URL ||
+  (process.env.BETTER_AUTH_URL
+    ? `https://${process.env.BETTER_AUTH_URL}`
+    : null) ||
   "http://localhost:4000";
 
 async function handler(req: NextRequest): Promise<NextResponse> {

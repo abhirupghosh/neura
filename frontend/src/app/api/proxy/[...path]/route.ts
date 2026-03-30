@@ -48,6 +48,11 @@ async function handler(
   if (userId) {
     headers["X-User-Id"] = userId;
     headers["X-User-Id-Signature"] = signUserId(userId);
+    // Forward user context so the backend can build a user object
+    // without hitting the legacy users table.
+    if (session?.user?.email) headers["X-User-Email"] = session.user.email;
+    if (session?.user?.name) headers["X-User-Name"] = session.user.name;
+    if (session?.user?.role) headers["X-User-Role"] = session.user.role;
   }
 
   // Forward the request body for non-GET methods

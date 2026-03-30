@@ -76,6 +76,34 @@ def _verify_user_id_signature(request: Request) -> str | None:
     return user_id
 
 
+async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
+    """Set request.state.user from a proxy-forwarded Better Auth user ID.
+
+    Tries the Neura ``users`` table first (backward compat). If the ID is not
+    found there (i.e. it is a Better Auth-managed user), builds a minimal user
+    dict from the proxy-forwarded headers so downstream handlers still get a
+    valid user context.
+    """
+    db_pool = _get_db_pool(request)
+    if db_pool:
+        from neura.db.repositories.user_repo import UserRepository
+
+        user_repo = UserRepository(db=db_pool)
+        user = await user_repo.get_by_id(user_id)
+        if user:
+            request.state.user = user
+            return
+
+    # Better Auth user — proxy forwards identity headers alongside X-User-Id.
+    # Build a minimal user dict so downstream code (e.g. _get_user_id) works.
+    request.state.user = {
+        "id": user_id,
+        "email": request.headers.get("x-user-email", ""),
+        "name": request.headers.get("x-user-name", ""),
+        "role": request.headers.get("x-user-role", "viewer"),
+    }
+
+
 async def api_auth_dependency(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # noqa: B008
@@ -99,14 +127,7 @@ async def api_auth_dependency(
         # by the trusted proxy (prevents impersonation via direct calls).
         forwarded_uid = _verify_user_id_signature(request)
         if forwarded_uid:
-            db_pool = _get_db_pool(request)
-            if db_pool:
-                from neura.db.repositories.user_repo import UserRepository
-
-                user_repo = UserRepository(db=db_pool)
-                user = await user_repo.get_by_id(forwarded_uid)
-                if user:
-                    request.state.user = user
+            await _populate_user_from_proxy(request, forwarded_uid)
         return ""
     if credentials is None:
         raise HTTPException(status_code=401, detail="Invalid or missing API token")
@@ -118,14 +139,7 @@ async def api_auth_dependency(
         # with an HMAC signature to prevent impersonation.
         forwarded_uid = _verify_user_id_signature(request)
         if forwarded_uid:
-            db_pool = _get_db_pool(request)
-            if db_pool:
-                from neura.db.repositories.user_repo import UserRepository
-
-                user_repo = UserRepository(db=db_pool)
-                user = await user_repo.get_by_id(forwarded_uid)
-                if user:
-                    request.state.user = user
+            await _populate_user_from_proxy(request, forwarded_uid)
         return token
 
     # 2. Check per-user API tokens via the database
