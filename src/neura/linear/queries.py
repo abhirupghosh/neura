@@ -157,7 +157,7 @@ query Issues({params_str}) {{
   issues(
     {filter_block}first: $first
     after: $after
-    orderBy: sortOrder
+    orderBy: updatedAt
   ) {{{_ISSUES_FIELDS}
   }}
 }}
