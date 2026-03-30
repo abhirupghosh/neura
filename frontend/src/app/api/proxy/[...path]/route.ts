@@ -6,7 +6,7 @@
  */
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth/server";
+import { getSession } from "@/lib/auth/server";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
@@ -43,7 +43,7 @@ async function handler(
 
   // Forward authenticated user ID from Better Auth session with HMAC signature
   // so the backend can verify this header came from the trusted proxy.
-  const session = await auth.api.getSession({ headers: req.headers });
+  const session = await getSession(req.headers);
   const userId = session?.user?.id;
   if (userId) {
     headers["X-User-Id"] = userId;
