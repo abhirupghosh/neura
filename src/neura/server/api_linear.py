@@ -399,12 +399,14 @@ async def oauth_callback(
     """Handle the OAuth callback from Linear.
 
     Linear redirects the browser here (the backend's public URL).  We validate
-    the state, exchange the code for tokens, store them, then **302-redirect**
-    the browser back to whichever frontend started the flow.
+    the state, exchange the code for tokens, then store the encrypted tokens
+    under a short-lived confirmation code in Redis.  The browser is redirected
+    back to the frontend with this code as a query parameter.
 
-    This means only ONE redirect_uri needs to be registered in Linear —
-    the backend's public callback URL.  Production, PR deployments, and
-    localhost all work without additional registration.
+    The frontend then calls the auth-required ``POST /oauth/confirm`` endpoint
+    to finalize the connection.  This prevents OAuth flow hijacking: the
+    confirmation uses the *currently authenticated* user's ID, not the ID
+    baked into the original state token.
     """
     from urllib.parse import urlencode
 
@@ -417,7 +419,7 @@ async def oauth_callback(
         from redis.asyncio import Redis
 
         from neura.config import get_settings
-        from neura.redis_keys import linear_oauth_state
+        from neura.redis_keys import linear_oauth_confirm, linear_oauth_state
 
         settings = get_settings()
         redis = Redis.from_url(settings.REDIS_URL)
@@ -428,12 +430,10 @@ async def oauth_callback(
                 raw = stored_data.decode()
                 try:
                     payload = json.loads(raw)
-                    user_id = payload["user_id"]
                     state_redirect_uri = payload.get("redirect_uri", "")
                     return_to = payload.get("return_to", "")
                 except (json.JSONDecodeError, KeyError):
-                    # Legacy: plain user_id string
-                    user_id = raw
+                    pass  # Legacy: plain user_id string
             else:
                 raise HTTPException(400, "Invalid or expired OAuth state")
         finally:
@@ -448,8 +448,7 @@ async def oauth_callback(
 
     repos = _get_repos(request)
     config_repo = repos["linear_oauth_config_repo"]
-    token_repo = repos["user_linear_tokens_repo"]
-    if not config_repo or not token_repo:
+    if not config_repo:
         raise HTTPException(503, "Linear OAuth not available")
 
     config = await config_repo.get()
@@ -502,29 +501,98 @@ async def oauth_callback(
     except Exception:
         logger.warning("linear.viewer_query_failed", exc_info=True)
 
-    # --- 3. Encrypt and store tokens ---
+    # --- 3. Store encrypted tokens under a one-time confirmation code ---
+    # The code is short-lived (5 min) and consumed by POST /oauth/confirm,
+    # which uses the authenticated user's ID — not the state payload's.
+    confirm_code = secrets.token_urlsafe(32)
+    confirm_payload = json.dumps({
+        "linear_user_id": linear_user_id,
+        "access_token": encrypt_token(access_token),
+        "refresh_token": encrypt_token(refresh_token) if refresh_token else "",
+        "token_expires_at": expires_at_str,
+        "scopes": scopes,
+    })
+
+    try:
+        redis = Redis.from_url(get_settings().REDIS_URL)
+        try:
+            await redis.setex(linear_oauth_confirm(confirm_code), 300, confirm_payload)
+        finally:
+            await redis.aclose()
+    except Exception as exc:
+        logger.error("linear.oauth_confirm_store_failed", exc_info=True)
+        raise HTTPException(503, "Cannot store OAuth result") from exc
+
+    # --- 4. Redirect browser back to the frontend with confirmation code ---
+    if return_to:
+        params = urlencode({"linear": "confirm", "oauth_code": confirm_code})
+        return RedirectResponse(f"{return_to}/settings?{params}")
+
+    return {"status": "pending_confirmation", "oauth_code": confirm_code}
+
+
+@linear_router.post("/oauth/confirm")
+async def oauth_confirm(
+    request: Request,
+    body: dict[str, str],
+) -> dict[str, str]:
+    """Finalize OAuth by persisting tokens under the authenticated user.
+
+    Requires the ``oauth_code`` returned by the callback redirect.  Because
+    this endpoint sits on ``linear_router`` (auth-required), the tokens are
+    always stored under the *currently signed-in* user, preventing the
+    hijack vector where an attacker initiates the flow and tricks another
+    user into completing it.
+    """
+    oauth_code = body.get("oauth_code", "")
+    if not oauth_code:
+        raise HTTPException(400, "Missing oauth_code")
+
+    from redis.asyncio import Redis
+
+    from neura.config import get_settings
+    from neura.redis_keys import linear_oauth_confirm
+
+    try:
+        redis = Redis.from_url(get_settings().REDIS_URL)
+        try:
+            raw = await redis.get(linear_oauth_confirm(oauth_code))
+            if not raw:
+                raise HTTPException(400, "Invalid or expired confirmation code")
+            await redis.delete(linear_oauth_confirm(oauth_code))
+        finally:
+            await redis.aclose()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("linear.oauth_confirm_redis_failed", exc_info=True)
+        raise HTTPException(503, "Cannot validate confirmation code") from exc
+
+    payload = json.loads(raw.decode())  # type: ignore[union-attr]
+
+    repos = _get_repos(request)
+    token_repo = repos["user_linear_tokens_repo"]
+    if not token_repo:
+        raise HTTPException(503, "Linear OAuth not available")
+
+    user_id = _get_user_id(request)
+
     await token_repo.upsert(
         user_id=user_id,
-        linear_user_id=linear_user_id,
-        access_token=encrypt_token(access_token),
-        refresh_token=encrypt_token(refresh_token) if refresh_token else "",
-        token_expires_at=expires_at_str,
-        scopes=scopes,
+        linear_user_id=payload["linear_user_id"],
+        access_token=payload["access_token"],
+        refresh_token=payload["refresh_token"],
+        token_expires_at=payload.get("token_expires_at"),
+        scopes=payload.get("scopes", ""),
     )
 
     logger.info(
         "linear.oauth_connected",
         user_id=user_id,
-        linear_user_id=linear_user_id,
+        linear_user_id=payload["linear_user_id"],
     )
 
-    # --- 4. Redirect browser back to the originating frontend ---
-    if return_to:
-        params = urlencode({"linear": "connected"})
-        return RedirectResponse(f"{return_to}/settings?{params}")
-
-    # No return_to (legacy state or direct API call) — return JSON
-    return {"status": "connected", "linear_user_id": linear_user_id}
+    return {"status": "connected", "linear_user_id": payload["linear_user_id"]}
 
 
 @linear_router.delete("/oauth/disconnect")
@@ -1144,7 +1212,7 @@ async def update_issue(
         cache_fields["title"] = body.title
     if body.description is not None:
         cache_fields["description"] = body.description
-    if body.state_id is not None:
+    if body.state_id is not None and body.state_id != "":
         cache_fields["state_id"] = body.state_id
         cache_fields["state_name"] = state.get("name", "")
         cache_fields["state_type"] = state.get("type", "")

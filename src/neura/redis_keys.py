@@ -159,6 +159,11 @@ def linear_oauth_state(state: str) -> str:
     return _prefix(f"linear:oauth:state:{state}")
 
 
+def linear_oauth_confirm(code: str) -> str:
+    """Key for Linear OAuth confirmation code (TTL 5 min)."""
+    return _prefix(f"linear:oauth:confirm:{code}")
+
+
 def linear_cache_channel(project_id: str) -> str:
     """Key for Linear cache update pub/sub channel."""
     return _prefix(f"linear:cache:{project_id}")

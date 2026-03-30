@@ -11,7 +11,24 @@ function LinearToast() {
 
   useEffect(() => {
     const linear = searchParams.get("linear");
-    if (linear === "connected") {
+    if (linear === "confirm") {
+      // Complete the OAuth flow by confirming with the auth-required endpoint
+      const oauthCode = searchParams.get("oauth_code");
+      if (oauthCode) {
+        fetch("/api/proxy/linear/oauth/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ oauth_code: oauthCode }),
+        })
+          .then(async (res) => {
+            if (!res.ok) throw new Error(await res.text().catch(() => "Confirmation failed"));
+            setToast({ type: "success", message: "Linear account connected successfully." });
+          })
+          .catch((err) => {
+            setToast({ type: "error", message: err.message });
+          });
+      }
+    } else if (linear === "connected") {
       setToast({ type: "success", message: "Linear account connected successfully." });
     } else if (linear === "error") {
       const msg = searchParams.get("message") || "Connection failed";
