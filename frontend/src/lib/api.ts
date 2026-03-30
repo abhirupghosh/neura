@@ -22,7 +22,8 @@ async function apiFetch<T>(
 
   const res = await fetch(`${API_BASE}${proxyPath(path)}`, { ...options, headers });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `API error ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -44,6 +45,16 @@ import type {
   BrowserTest,
   BrowserTestRun,
   BrowserTestCredential,
+  Project,
+  LinearTeam,
+  LinearProject,
+  LinearUser,
+  LinearLabel,
+  LinearWorkflowState,
+  LinearIssue,
+  LinearBoardResponse,
+  LinearOAuthStatus,
+  LinearAdminConfig,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -113,7 +124,8 @@ export async function deleteMemory(
     { method: "DELETE", headers: { "Content-Type": "application/json" } }
   );
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -225,7 +237,8 @@ export async function deleteBrowserTest(testId: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -284,7 +297,8 @@ export async function deleteCredential(credId: string): Promise<void> {
     { method: "DELETE", headers: { "Content-Type": "application/json" } }
   );
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -383,7 +397,8 @@ export async function stopCLISession(id: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -393,7 +408,8 @@ export async function destroyCLISession(id: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${res.statusText}`);
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
   }
 }
 
@@ -428,4 +444,179 @@ export function connectCLISSE(
   }
 
   return es;
+}
+
+// ---------- Projects ----------
+
+export async function listProjects(): Promise<Project[]> {
+  return apiFetch<Project[]>("/api/projects/");
+}
+
+export async function getProject(id: string): Promise<Project> {
+  return apiFetch<Project>(`/api/projects/${id}`);
+}
+
+export async function createProject(data: {
+  project_slug: string;
+  linear_binding_mode?: "none" | "attach" | "create";
+  linear_project_id?: string;
+  linear_project_name?: string;
+  linear_project_description?: string;
+  linear_team_id?: string;
+}): Promise<Project> {
+  return apiFetch<Project>("/api/projects/", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateProject(
+  id: string,
+  data: Partial<Project> & {
+    linear_binding_mode?: "none" | "attach" | "create";
+    linear_project_name?: string;
+    linear_project_description?: string;
+  }
+): Promise<Project> {
+  return apiFetch<Project>(`/api/projects/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+// ---------- Linear ----------
+
+export async function getLinearOAuthStatus(): Promise<LinearOAuthStatus> {
+  return apiFetch<LinearOAuthStatus>("/api/linear/oauth/status");
+}
+
+export async function getLinearOAuthUrl(): Promise<{ authorize_url: string }> {
+  return apiFetch<{ authorize_url: string }>("/api/linear/oauth/authorize");
+}
+
+export async function disconnectLinear(): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}${proxyPath("/api/linear/oauth/disconnect")}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+}
+
+export async function getLinearAdminConfig(): Promise<LinearAdminConfig> {
+  return apiFetch<LinearAdminConfig>("/api/linear/admin/config");
+}
+
+export async function saveLinearAdminConfig(data: {
+  client_id: string;
+  client_secret: string;
+  redirect_uri?: string;
+  webhook_secret?: string;
+}): Promise<LinearAdminConfig> {
+  return apiFetch<LinearAdminConfig>("/api/linear/admin/config", {
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function getLinearTeams(): Promise<LinearTeam[]> {
+  return apiFetch<LinearTeam[]>("/api/linear/teams");
+}
+
+export async function getLinearProjects(
+  teamId?: string
+): Promise<LinearProject[]> {
+  const qs = teamId ? `?team_id=${encodeURIComponent(teamId)}` : "";
+  return apiFetch<LinearProject[]>(`/api/linear/projects${qs}`);
+}
+
+export async function getLinearProject(
+  linearProjectId: string
+): Promise<LinearProject> {
+  return apiFetch<LinearProject>(`/api/linear/projects/${linearProjectId}`);
+}
+
+export async function getLinearUsers(teamId?: string): Promise<LinearUser[]> {
+  const qs = teamId ? `?team_id=${encodeURIComponent(teamId)}` : "";
+  return apiFetch<LinearUser[]>(`/api/linear/users${qs}`);
+}
+
+export async function getLinearLabels(teamId: string): Promise<LinearLabel[]> {
+  return apiFetch<LinearLabel[]>(`/api/linear/labels/${teamId}`);
+}
+
+export async function getLinearWorkflowStates(
+  teamId: string
+): Promise<LinearWorkflowState[]> {
+  return apiFetch<LinearWorkflowState[]>(
+    `/api/linear/workflow-states/${teamId}`
+  );
+}
+
+export async function getLinearBoard(
+  projectId: string
+): Promise<LinearBoardResponse> {
+  return apiFetch<LinearBoardResponse>(
+    `/api/linear/projects/${projectId}/board`
+  );
+}
+
+export async function listLinearIssues(
+  projectId: string,
+  stateId?: string
+): Promise<LinearIssue[]> {
+  const qs = stateId ? `?state_id=${encodeURIComponent(stateId)}` : "";
+  return apiFetch<LinearIssue[]>(
+    `/api/linear/projects/${projectId}/issues${qs}`
+  );
+}
+
+export async function getLinearIssue(issueId: string): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}`);
+}
+
+export async function createLinearIssue(data: {
+  title: string;
+  description?: string;
+  team_id: string;
+  state_id?: string;
+  assignee_id?: string;
+  priority?: number;
+  project_id?: string;
+  label_ids?: string[];
+}): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>("/api/linear/issues", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateLinearIssue(
+  issueId: string,
+  data: Partial<LinearIssue>
+): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function moveLinearIssue(
+  issueId: string,
+  data: { state_id: string; sort_order?: number }
+): Promise<LinearIssue> {
+  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}/state`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function syncLinearProject(
+  projectId: string
+): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(`/api/linear/sync/${projectId}`, {
+    method: "POST",
+  });
 }

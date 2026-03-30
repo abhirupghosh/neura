@@ -4,10 +4,21 @@
  *
  * Client code calls  /api/proxy/tasks  →  this handler  →  BACKEND_URL/api/tasks
  */
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { getSession } from "@/lib/auth/server";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
+
+/**
+ * HMAC-sign the user ID so the backend can verify the proxy is the source.
+ * Uses API_AUTH_TOKEN as the signing key — never exposed to the browser.
+ */
+function signUserId(userId: string): string {
+  const key = API_AUTH_TOKEN || "no-auth-token";
+  return crypto.createHmac("sha256", key).update(userId).digest("hex");
+}
 
 async function handler(
   req: NextRequest,
@@ -28,6 +39,20 @@ async function handler(
 
   if (API_AUTH_TOKEN) {
     headers["Authorization"] = `Bearer ${API_AUTH_TOKEN}`;
+  }
+
+  // Forward authenticated user ID from Better Auth session with HMAC signature
+  // so the backend can verify this header came from the trusted proxy.
+  const session = await getSession(req.headers);
+  const userId = session?.user?.id;
+  if (userId) {
+    headers["X-User-Id"] = userId;
+    headers["X-User-Id-Signature"] = signUserId(userId);
+    // Forward user context so the backend can build a user object
+    // without hitting the legacy users table.
+    if (session?.user?.email) headers["X-User-Email"] = session.user.email;
+    if (session?.user?.name) headers["X-User-Name"] = session.user.name;
+    if (session?.user?.role) headers["X-User-Role"] = session.user.role;
   }
 
   // Forward the request body for non-GET methods

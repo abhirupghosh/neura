@@ -1,0 +1,49 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useParams } from "next/navigation";
+import { cn } from "@/lib/utils";
+
+const TABS = [
+  { label: "Board", href: "board" },
+  { label: "Issues", href: "issues" },
+  { label: "Settings", href: "settings" },
+];
+
+export default function ProjectLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const params = useParams();
+  const projectId = params.projectId as string;
+  const base = `/projects/${projectId}`;
+
+  return (
+    <div className="space-y-4">
+      <nav className="flex gap-1 border-b">
+        {TABS.map((tab) => {
+          const href = `${base}/${tab.href}`;
+          const isActive =
+            pathname === href || pathname.startsWith(href + "/");
+          return (
+            <Link
+              key={tab.href}
+              href={href}
+              className={cn(
+                "border-b-2 px-4 py-2 text-sm font-medium transition-colors",
+                isActive
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {tab.label}
+            </Link>
+          );
+        })}
+      </nav>
+      {children}
+    </div>
+  );
+}

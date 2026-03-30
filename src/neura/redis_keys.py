@@ -152,3 +152,18 @@ def queue_dedup_key(
 def queue_pr_lock_key(pr_key: str) -> str:
     """Key for per-PR exclusive lock in the queue manager."""
     return _prefix(f"prlock:{pr_key}")
+
+
+def linear_oauth_state(state: str) -> str:
+    """Key for Linear OAuth CSRF state token (TTL 10 min)."""
+    return _prefix(f"linear:oauth:state:{state}")
+
+
+def linear_oauth_confirm(code: str) -> str:
+    """Key for Linear OAuth confirmation code (TTL 5 min)."""
+    return _prefix(f"linear:oauth:confirm:{code}")
+
+
+def linear_cache_channel(project_id: str) -> str:
+    """Key for Linear cache update pub/sub channel."""
+    return _prefix(f"linear:cache:{project_id}")

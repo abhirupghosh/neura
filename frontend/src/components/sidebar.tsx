@@ -6,22 +6,24 @@ import {
   Brain,
   MessageSquare,
   Terminal,
-  Users,
+  FolderKanban,
   ListTodo,
   LogOut,
+  Settings,
 } from "lucide-react";
-import { signOut, useSession } from "next-auth/react";
+import { useSession, signOut } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
+  { href: "/projects", label: "Projects", icon: FolderKanban },
   { href: "/memories", label: "Memories", icon: Brain },
-  { href: "/workspaces", label: "Workspaces", icon: Users },
   { href: "/tasks", label: "Tasks", icon: ListTodo },
   { href: "/chat", label: "Chat", icon: MessageSquare },
   { href: "/cli-sessions", label: "Sessions", icon: Terminal },
+  { href: "/settings", label: "Settings", icon: Settings },
 ];
 
 export function Sidebar() {
@@ -89,7 +91,10 @@ export function Sidebar() {
           variant="ghost"
           size="icon"
           className="h-8 w-8 shrink-0"
-          onClick={() => signOut({ callbackUrl: "/login" })}
+          onClick={async () => {
+            await signOut();
+            window.location.href = "/login";
+          }}
           title="Sign out"
         >
           <LogOut className="h-4 w-4" />

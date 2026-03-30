@@ -76,6 +76,14 @@ class AppContext:
     browser_test_run_repo: Any | None = None
     browser_test_credential_repo: Any | None = None
 
+    # Linear Integration
+    linear_oauth_config_repo: Any | None = None
+    user_linear_tokens_repo: Any | None = None
+    linear_issue_repo: Any | None = None
+    linear_workflow_state_repo: Any | None = None
+    linear_team_repo: Any | None = None
+    project_repo: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
@@ -210,6 +218,12 @@ def create_app_context(settings: Settings) -> AppContext:
     browser_test_credential_repo = None
     user_repo = None
     db_pool = None
+    linear_oauth_config_repo = None
+    user_linear_tokens_repo = None
+    linear_issue_repo = None
+    linear_workflow_state_repo = None
+    linear_team_repo = None
+    project_repo = None
 
     if settings.MYSQL_PASSWORD:
         try:
@@ -219,6 +233,18 @@ def create_app_context(settings: Settings) -> AppContext:
             )
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.browser_tests import BrowserTestRepository
+            from neura.db.repositories.linear_issue_repo import LinearIssueRepository
+            from neura.db.repositories.linear_oauth_config_repo import (
+                LinearOAuthConfigRepository,
+            )
+            from neura.db.repositories.linear_team_repo import LinearTeamRepository
+            from neura.db.repositories.linear_workflow_state_repo import (
+                LinearWorkflowStateRepository,
+            )
+            from neura.db.repositories.project_repo import ProjectRepository
+            from neura.db.repositories.user_linear_tokens_repo import (
+                UserLinearTokensRepository,
+            )
             from neura.db.repositories.user_repo import UserRepository
 
             db_pool = DatabasePool(
@@ -232,6 +258,14 @@ def create_app_context(settings: Settings) -> AppContext:
             browser_test_run_repo = BrowserTestRunRepository(db_pool)
             browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
             user_repo = UserRepository(db_pool)
+
+            # Linear integration repos
+            linear_oauth_config_repo = LinearOAuthConfigRepository(db_pool)
+            user_linear_tokens_repo = UserLinearTokensRepository(db_pool)
+            linear_issue_repo = LinearIssueRepository(db_pool)
+            linear_workflow_state_repo = LinearWorkflowStateRepository(db_pool)
+            linear_team_repo = LinearTeamRepository(db_pool)
+            project_repo = ProjectRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -252,4 +286,10 @@ def create_app_context(settings: Settings) -> AppContext:
         browser_test_run_repo=browser_test_run_repo,
         browser_test_credential_repo=browser_test_credential_repo,
         user_repo=user_repo,
+        linear_oauth_config_repo=linear_oauth_config_repo,
+        user_linear_tokens_repo=user_linear_tokens_repo,
+        linear_issue_repo=linear_issue_repo,
+        linear_workflow_state_repo=linear_workflow_state_repo,
+        linear_team_repo=linear_team_repo,
+        project_repo=project_repo,
     )

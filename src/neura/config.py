@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     LINEAR_API_KEY: str = ""
     LINEAR_TEAM_ID: str = ""
     LINEAR_WEBHOOK_SECRET: str = ""
+    LINEAR_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting OAuth tokens
+    LINEAR_OAUTH_REDIRECT_URI: str = ""  # OAuth callback URL
+    LINEAR_OAUTH_CLIENT_ID: str = ""
+    LINEAR_OAUTH_CLIENT_SECRET: str = ""
 
     # Sentry
     SENTRY_DSN: str = ""

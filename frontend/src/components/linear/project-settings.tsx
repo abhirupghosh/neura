@@ -1,0 +1,303 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ExternalLink, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  getProject,
+  getLinearProject,
+  getLinearProjects,
+  updateProject,
+  getLinearTeams,
+  syncLinearProject,
+  getLinearOAuthStatus,
+} from "@/lib/api";
+import type { LinearProject, LinearTeam, Project } from "@/lib/types";
+
+interface ProjectSettingsProps {
+  projectId: string;
+}
+
+type BindingMode = "create" | "attach";
+
+export function ProjectSettings({ projectId }: ProjectSettingsProps) {
+  const [project, setProject] = useState<Project | null>(null);
+  const [boundLinearProject, setBoundLinearProject] = useState<LinearProject | null>(
+    null
+  );
+  const [teams, setTeams] = useState<LinearTeam[]>([]);
+  const [availableProjects, setAvailableProjects] = useState<LinearProject[]>([]);
+  const [selectedTeamId, setSelectedTeamId] = useState("");
+  const [selectedLinearProjectId, setSelectedLinearProjectId] = useState("");
+  const [bindingMode, setBindingMode] = useState<BindingMode>("create");
+  const [linearProjectName, setLinearProjectName] = useState("");
+  const [linearProjectDescription, setLinearProjectDescription] = useState("");
+  const [connected, setConnected] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.all([
+      getProject(projectId),
+      getLinearTeams().catch(() => []),
+      getLinearOAuthStatus().catch(() => ({ connected: false })),
+    ])
+      .then(async ([proj, t, oauthStatus]) => {
+        setProject(proj);
+        setTeams(t);
+        setSelectedTeamId(proj.linear_team_id || "");
+        setConnected(Boolean(oauthStatus.connected));
+        if (proj.linear_project_id) {
+          try {
+            const linearProject = await getLinearProject(proj.linear_project_id);
+            setBoundLinearProject(linearProject);
+          } catch {
+            setBoundLinearProject(null);
+          }
+        }
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Failed to load project");
+      })
+      .finally(() => setLoading(false));
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!project || project.linear_project_id || bindingMode !== "attach" || !selectedTeamId) {
+      setAvailableProjects([]);
+      setSelectedLinearProjectId("");
+      return;
+    }
+
+    setSelectedLinearProjectId("");
+    getLinearProjects(selectedTeamId)
+      .then(setAvailableProjects)
+      .catch(() => setAvailableProjects([]));
+  }, [bindingMode, project, selectedTeamId]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const payload =
+        bindingMode === "create"
+          ? {
+              linear_binding_mode: "create" as const,
+              linear_team_id: selectedTeamId,
+              linear_project_name: linearProjectName || project?.project_slug,
+              linear_project_description: linearProjectDescription,
+            }
+          : {
+              linear_binding_mode: "attach" as const,
+              linear_team_id: selectedTeamId,
+              linear_project_id: selectedLinearProjectId,
+            };
+      const updated = await updateProject(projectId, payload);
+      setProject(updated);
+      if (updated.linear_project_id) {
+        try {
+          setBoundLinearProject(await getLinearProject(updated.linear_project_id));
+        } catch {
+          setBoundLinearProject(null);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save settings");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setError(null);
+    try {
+      await syncLinearProject(projectId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sync failed");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  if (loading) {
+    return <div className="text-muted-foreground">Loading...</div>;
+  }
+
+  if (!project) {
+    return <div className="text-muted-foreground">Project not found</div>;
+  }
+
+  const isBound = Boolean(project.linear_project_id);
+
+  return (
+    <div className="max-w-lg space-y-6">
+      <h2 className="text-lg font-semibold">Project Settings</h2>
+
+      <div className="rounded-lg border p-4 space-y-4">
+        <h3 className="text-sm font-medium">Linear Integration</h3>
+
+        {!connected && !isBound && (
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Connect your Linear account in Settings before binding this project.
+          </div>
+        )}
+
+        {isBound ? (
+          <div className="space-y-3 rounded-md bg-muted p-4 text-sm">
+            <div>
+              <p className="font-medium">{boundLinearProject?.name || project.project_slug}</p>
+              <p className="text-muted-foreground">
+                Team <code className="text-xs">{project.linear_team_id}</code>
+              </p>
+            </div>
+            {boundLinearProject?.description && (
+              <p className="text-muted-foreground">{boundLinearProject.description}</p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-background px-2 py-1 text-xs">
+                Linear project ID: {project.linear_project_id}
+              </span>
+              {boundLinearProject?.url && (
+                <a
+                  href={boundLinearProject.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                >
+                  Open in Linear
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              This binding is locked after the first successful link.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4 rounded-md border p-4">
+            <div>
+              <label className="mb-1 block text-sm font-medium">Binding mode</label>
+              <select
+                value={bindingMode}
+                onChange={(e) => setBindingMode(e.target.value as BindingMode)}
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+                disabled={!connected || saving}
+              >
+                <option value="create">Create a new Linear project</option>
+                <option value="attach">Attach an existing Linear project</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium">Linear team</label>
+              <select
+                value={selectedTeamId}
+                onChange={(e) => setSelectedTeamId(e.target.value)}
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+                disabled={!connected || saving}
+              >
+                <option value="">Select a team</option>
+                {teams.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.name} ({team.key})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {bindingMode === "create" ? (
+              <>
+                <div>
+                  <label className="mb-1 block text-sm font-medium">
+                    Linear project name
+                  </label>
+                  <input
+                    type="text"
+                    value={linearProjectName}
+                    onChange={(e) => setLinearProjectName(e.target.value)}
+                    className="w-full rounded-md border px-3 py-2 text-sm"
+                    placeholder={project.project_slug}
+                    disabled={!connected || saving}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium">
+                    Linear project description
+                  </label>
+                  <textarea
+                    value={linearProjectDescription}
+                    onChange={(e) => setLinearProjectDescription(e.target.value)}
+                    className="w-full rounded-md border px-3 py-2 text-sm"
+                    placeholder="Optional description for the Linear project"
+                    rows={4}
+                    disabled={!connected || saving}
+                  />
+                </div>
+              </>
+            ) : (
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  Existing Linear project
+                </label>
+                <select
+                  value={selectedLinearProjectId}
+                  onChange={(e) => setSelectedLinearProjectId(e.target.value)}
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+                  disabled={!connected || saving || !selectedTeamId}
+                >
+                  <option value="">Select a project</option>
+                  {availableProjects.map((linearProject) => (
+                    <option key={linearProject.id} value={linearProject.id}>
+                      {linearProject.name}
+                    </option>
+                  ))}
+                </select>
+                {selectedTeamId && availableProjects.length === 0 && (
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    No existing Linear projects found for this team.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <div className="flex gap-2">
+            {!isBound && (
+              <Button
+                onClick={handleSave}
+                disabled={
+                  saving ||
+                  !connected ||
+                  !selectedTeamId ||
+                  (bindingMode === "attach" && !selectedLinearProjectId)
+                }
+                size="sm"
+              >
+                {saving ? "Saving..." : bindingMode === "create" ? "Create & Bind" : "Bind"}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleSync}
+              disabled={syncing || !project.linear_team_id}
+            >
+              <RefreshCw
+                className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`}
+              />
+              {syncing ? "Syncing..." : "Sync Now"}
+            </Button>
+          </div>
+          {error && (
+            <p className="text-sm text-red-600">{error}</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

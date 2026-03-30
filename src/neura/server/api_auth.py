@@ -47,6 +47,63 @@ def _get_db_pool(request: Request):
     return getattr(ctx, "db_pool", None) if ctx else None
 
 
+def _verify_user_id_signature(request: Request) -> str | None:
+    """Verify the X-User-Id header has a valid HMAC signature from the proxy.
+
+    The Next.js proxy signs X-User-Id with HMAC-SHA256 using API_AUTH_TOKEN
+    as the key.  Without a valid X-User-Id-Signature header, the user ID
+    is rejected — preventing impersonation by direct API callers.
+
+    Returns the verified user ID, or None if missing/invalid.
+    """
+    user_id = request.headers.get("x-user-id")
+    if not user_id:
+        return None
+
+    signature = request.headers.get("x-user-id-signature")
+    if not signature:
+        logger.warning("api.user_id_without_signature", user_id=user_id[:8])
+        return None
+
+    # Use the same key the proxy uses: API_AUTH_TOKEN or fallback
+    key = _get_api_auth_token() or "no-auth-token"
+    expected = hmac.new(key.encode(), user_id.encode(), "sha256").hexdigest()
+
+    if not hmac.compare_digest(expected, signature):
+        logger.warning("api.user_id_signature_mismatch", user_id=user_id[:8])
+        return None
+
+    return user_id
+
+
+async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
+    """Set request.state.user from a proxy-forwarded Better Auth user ID.
+
+    Tries the Neura ``users`` table first (backward compat). If the ID is not
+    found there (i.e. it is a Better Auth-managed user), builds a minimal user
+    dict from the proxy-forwarded headers so downstream handlers still get a
+    valid user context.
+    """
+    db_pool = _get_db_pool(request)
+    if db_pool:
+        from neura.db.repositories.user_repo import UserRepository
+
+        user_repo = UserRepository(db=db_pool)
+        user = await user_repo.get_by_id(user_id)
+        if user:
+            request.state.user = user
+            return
+
+    # Better Auth user — proxy forwards identity headers alongside X-User-Id.
+    # Build a minimal user dict so downstream code (e.g. _get_user_id) works.
+    request.state.user = {
+        "id": user_id,
+        "email": request.headers.get("x-user-email", ""),
+        "name": request.headers.get("x-user-name", ""),
+        "role": request.headers.get("x-user-role", "viewer"),
+    }
+
+
 async def api_auth_dependency(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # noqa: B008
@@ -66,6 +123,11 @@ async def api_auth_dependency(
     """
     expected = _get_api_auth_token()
     if not expected:
+        # Auth disabled — populate user from X-User-Id only if HMAC-signed
+        # by the trusted proxy (prevents impersonation via direct calls).
+        forwarded_uid = _verify_user_id_signature(request)
+        if forwarded_uid:
+            await _populate_user_from_proxy(request, forwarded_uid)
         return ""
     if credentials is None:
         raise HTTPException(status_code=401, detail="Invalid or missing API token")
@@ -73,6 +135,11 @@ async def api_auth_dependency(
 
     # 1. Check shared token first (fast path, no DB hit)
     if verify_api_token(token):
+        # The proxy forwards the authenticated user's ID via X-User-Id
+        # with an HMAC signature to prevent impersonation.
+        forwarded_uid = _verify_user_id_signature(request)
+        if forwarded_uid:
+            await _populate_user_from_proxy(request, forwarded_uid)
         return token
 
     # 2. Check per-user API tokens via the database

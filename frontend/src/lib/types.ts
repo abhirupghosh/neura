@@ -195,3 +195,100 @@ export interface CLIOutputEvent {
   data: Record<string, unknown> | string | number;
   timestamp: number;
 }
+
+// ---------- Linear Integration ----------
+
+export interface Project {
+  project_id: string;
+  project_slug: string;
+  linear_project_id: string;
+  linear_team_id: string;
+  notion_root_page_id: string;
+  workspace_root: string;
+  branch_name: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface LinearTeam {
+  id: string;
+  name: string;
+  key: string;
+}
+
+export interface LinearProject {
+  id: string;
+  name: string;
+  description: string | null;
+  state: string;
+  url: string;
+  team_ids: string[];
+  team_names: string[];
+}
+
+export interface LinearUser {
+  id: string;
+  name: string;
+  email: string;
+  display_name: string;
+  avatar_url: string | null;
+  active: boolean;
+  team_ids: string[];
+}
+
+export interface LinearLabel {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface LinearWorkflowState {
+  id: string;
+  name: string;
+  type: string;
+  position: number;
+  color: string;
+}
+
+export interface LinearIssue {
+  id: string;
+  identifier: string;
+  title: string;
+  description: string | null;
+  state_id: string;
+  state_name: string;
+  state_type: string;
+  assignee_id: string;
+  assignee_name: string;
+  priority: number;
+  project_id: string;
+  team_id: string;
+  labels_json: string;
+  url: string;
+  sort_order: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface LinearBoardColumn {
+  state: LinearWorkflowState;
+  issues: LinearIssue[];
+}
+
+export interface LinearBoardResponse {
+  columns: LinearBoardColumn[];
+  syncing: boolean;
+}
+
+export interface LinearOAuthStatus {
+  connected: boolean;
+  linear_user_id: string;
+  expires_at: string | null;
+}
+
+export interface LinearAdminConfig {
+  client_id: string;
+  redirect_uri: string;
+  webhook_secret_configured: boolean;
+  configured: boolean;
+}
