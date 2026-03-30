@@ -55,6 +55,8 @@ import type {
   LinearBoardResponse,
   LinearOAuthStatus,
   LinearAdminConfig,
+  SlackOAuthStatus,
+  SlackAdminConfig,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -618,5 +620,44 @@ export async function syncLinearProject(
 ): Promise<{ status: string }> {
   return apiFetch<{ status: string }>(`/api/linear/sync/${projectId}`, {
     method: "POST",
+  });
+}
+
+// ---------- Slack ----------
+
+export async function getSlackOAuthStatus(): Promise<SlackOAuthStatus> {
+  return apiFetch<SlackOAuthStatus>("/api/slack/oauth/status");
+}
+
+export async function getSlackOAuthUrl(): Promise<{ authorize_url: string }> {
+  return apiFetch<{ authorize_url: string }>("/api/slack/oauth/authorize");
+}
+
+export async function disconnectSlack(): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}${proxyPath("/api/slack/oauth/disconnect")}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+}
+
+export async function getSlackAdminConfig(): Promise<SlackAdminConfig> {
+  return apiFetch<SlackAdminConfig>("/api/slack/admin/config");
+}
+
+export async function saveSlackAdminConfig(data: {
+  client_id: string;
+  client_secret: string;
+  signing_secret?: string;
+  redirect_uri?: string;
+  bot_scopes?: string;
+  user_scopes?: string;
+}): Promise<SlackAdminConfig> {
+  return apiFetch<SlackAdminConfig>("/api/slack/admin/config", {
+    method: "PUT",
+    body: JSON.stringify(data),
   });
 }

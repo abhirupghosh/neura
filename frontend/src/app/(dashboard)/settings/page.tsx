@@ -4,6 +4,8 @@ import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { OAuthSetupWizard } from "@/components/linear/oauth-setup-wizard";
 import { ConnectButton } from "@/components/linear/connect-button";
+import { SlackOAuthSetupWizard } from "@/components/slack/oauth-setup-wizard";
+import { SlackConnectButton } from "@/components/slack/connect-button";
 
 function LinearToast() {
   const searchParams = useSearchParams();
@@ -12,7 +14,6 @@ function LinearToast() {
   useEffect(() => {
     const linear = searchParams.get("linear");
     if (linear === "confirm") {
-      // Complete the OAuth flow by confirming with the auth-required endpoint
       const oauthCode = searchParams.get("oauth_code");
       if (oauthCode) {
         fetch("/api/proxy/linear/oauth/confirm", {
@@ -57,6 +58,57 @@ function LinearToast() {
   );
 }
 
+function SlackToast() {
+  const searchParams = useSearchParams();
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
+
+  useEffect(() => {
+    const slack = searchParams.get("slack");
+    if (slack === "confirm") {
+      const oauthCode = searchParams.get("oauth_code");
+      if (oauthCode) {
+        fetch("/api/proxy/slack/oauth/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ oauth_code: oauthCode }),
+        })
+          .then(async (res) => {
+            if (!res.ok) throw new Error(await res.text().catch(() => "Confirmation failed"));
+            setToast({ type: "success", message: "Slack workspace connected successfully." });
+          })
+          .catch((err) => {
+            setToast({ type: "error", message: err.message });
+          });
+      }
+    } else if (slack === "connected") {
+      setToast({ type: "success", message: "Slack workspace connected successfully." });
+    } else if (slack === "error") {
+      const msg = searchParams.get("message") || "Connection failed";
+      setToast({ type: "error", message: msg });
+    }
+  }, [searchParams]);
+
+  if (!toast) return null;
+
+  return (
+    <div
+      className={`rounded-md p-4 text-sm ${
+        toast.type === "success"
+          ? "bg-green-50 text-green-800 border border-green-200"
+          : "bg-red-50 text-red-800 border border-red-200"
+      }`}
+    >
+      {toast.message}
+      <button
+        className="ml-4 underline text-xs"
+        onClick={() => setToast(null)}
+      >
+        dismiss
+      </button>
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   return (
     <div className="space-y-8">
@@ -64,6 +116,9 @@ export default function SettingsPage() {
 
       <Suspense>
         <LinearToast />
+      </Suspense>
+      <Suspense>
+        <SlackToast />
       </Suspense>
 
       <section className="space-y-4">
@@ -79,6 +134,23 @@ export default function SettingsPage() {
           <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Your Connection</h3>
             <ConnectButton />
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold">Slack Integration</h2>
+        <div className="rounded-lg border p-6 space-y-6">
+          <div>
+            <h3 className="text-sm font-medium mb-2">OAuth Configuration (Admin)</h3>
+            <p className="mb-3 text-sm text-muted-foreground">
+              Configure the Slack OAuth app used by Neura for workspace connections.
+            </p>
+            <SlackOAuthSetupWizard />
+          </div>
+          <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
+            <SlackConnectButton />
           </div>
         </div>
       </section>
