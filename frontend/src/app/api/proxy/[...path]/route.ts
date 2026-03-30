@@ -6,7 +6,7 @@
  */
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
+import { auth } from "@/lib/auth/server";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
@@ -41,14 +41,13 @@ async function handler(
     headers["Authorization"] = `Bearer ${API_AUTH_TOKEN}`;
   }
 
-  // Forward authenticated user ID from NextAuth session with HMAC signature
+  // Forward authenticated user ID from Better Auth session with HMAC signature
   // so the backend can verify this header came from the trusted proxy.
-  const session = await auth();
-  const userId = (session?.user as Record<string, unknown> | undefined)?.id;
+  const session = await auth.api.getSession({ headers: req.headers });
+  const userId = session?.user?.id;
   if (userId) {
-    const uid = String(userId);
-    headers["X-User-Id"] = uid;
-    headers["X-User-Id-Signature"] = signUserId(uid);
+    headers["X-User-Id"] = userId;
+    headers["X-User-Id-Signature"] = signUserId(userId);
   }
 
   // Forward the request body for non-GET methods

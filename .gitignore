@@ -42,3 +42,4 @@ coverage.xml
 # Testing
 .pytest_cache/
 .mypy_cache/
+.gstack/

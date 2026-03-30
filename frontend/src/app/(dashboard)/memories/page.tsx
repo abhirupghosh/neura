@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import useSWR from "swr";
-import { useSession } from "next-auth/react";
+import { useSession } from "@/lib/auth/client";
 import Link from "next/link";
 import { Brain, MessageSquare, Plus, Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import type { MemoryEntry } from "@/lib/types";
 
 export default function MemoriesPage() {
   const { data: session } = useSession();
-  const userId = (session?.user as Record<string, unknown>)?.id as string;
+  const userId = session?.user?.id;
   const [search, setSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [newKey, setNewKey] = useState("");
@@ -30,7 +30,7 @@ export default function MemoriesPage() {
 
   const { data: memories, mutate } = useSWR<MemoryEntry[]>(
     userId ? ["memories", userId] : null,
-    () => readMemory(userId)
+    () => readMemory(userId!)
   );
 
   const filtered = memories?.filter(

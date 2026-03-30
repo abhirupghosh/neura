@@ -1,9 +1,9 @@
-import { auth } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import { getSessionCookie } from "better-auth/cookies";
 
-export const proxy = auth((req) => {
-  const { pathname } = req.nextUrl;
-  const isLoggedIn = !!req.auth?.user;
+export function proxy(request: NextRequest) {
+  const { pathname } = request.nextUrl;
   const isLoginPage = pathname === "/login";
   const isAuthApi = pathname.startsWith("/api/auth");
 
@@ -17,18 +17,21 @@ export const proxy = auth((req) => {
     return NextResponse.next();
   }
 
-  // Redirect to login if not authenticated
+  // Optimistic cookie check — full session validation happens server-side in
+  // the proxy route and in page-level checks.
+  const sessionCookie = getSessionCookie(request);
+  const isLoggedIn = !!sessionCookie;
+
   if (!isLoggedIn && !isLoginPage) {
-    return NextResponse.redirect(new URL("/login", req.url));
+    return NextResponse.redirect(new URL("/login", request.url));
   }
 
-  // Redirect to home if already logged in and on login page
   if (isLoggedIn && isLoginPage) {
-    return NextResponse.redirect(new URL("/memories", req.url));
+    return NextResponse.redirect(new URL("/memories", request.url));
   }
 
   return NextResponse.next();
-});
+}
 
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
