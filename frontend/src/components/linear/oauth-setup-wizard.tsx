@@ -4,6 +4,11 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { getLinearAdminConfig, saveLinearAdminConfig } from "@/lib/api";
 
+function maskValue(value: string): string {
+  if (!value || value.length <= 6) return value ? "••••••" : "";
+  return "••••••" + value.slice(-6);
+}
+
 export function OAuthSetupWizard() {
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
@@ -14,6 +19,7 @@ export function OAuthSetupWizard() {
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     getLinearAdminConfig()
@@ -41,6 +47,7 @@ export function OAuthSetupWizard() {
       setWebhookConfigured(result.webhook_secret_configured);
       setClientSecret("");
       setWebhookSecret("");
+      setExpanded(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save configuration");
     } finally {
@@ -52,11 +59,36 @@ export function OAuthSetupWizard() {
     return <div className="text-sm text-muted-foreground">Loading...</div>;
   }
 
+  if (configured && !expanded) {
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <div className="h-2 w-2 rounded-full bg-green-500" />
+          <span className="text-sm">OAuth app configured</span>
+          <span className="text-xs text-muted-foreground">
+            (Client ID: {maskValue(clientId)})
+          </span>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => setExpanded(true)}>
+          Edit Configuration
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {configured && (
-        <div className="rounded-md bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-300">
-          Linear OAuth is configured.
+        <div className="flex items-center justify-between">
+          <div className="rounded-md bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-300 flex-1">
+            Linear OAuth is configured.
+          </div>
+          <button
+            className="ml-3 text-xs text-muted-foreground underline"
+            onClick={() => setExpanded(false)}
+          >
+            collapse
+          </button>
         </div>
       )}
       <div className="space-y-3">

@@ -4,6 +4,11 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { getSlackAdminConfig, saveSlackAdminConfig } from "@/lib/api";
 
+function maskValue(value: string): string {
+  if (!value || value.length <= 6) return value ? "••••••" : "";
+  return "••••••" + value.slice(-6);
+}
+
 export function SlackOAuthSetupWizard() {
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
@@ -16,6 +21,7 @@ export function SlackOAuthSetupWizard() {
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     getSlackAdminConfig()
@@ -49,6 +55,7 @@ export function SlackOAuthSetupWizard() {
       setUserScopes(result.user_scopes || "");
       setClientSecret("");
       setSigningSecret("");
+      setExpanded(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save configuration");
     } finally {
@@ -60,11 +67,36 @@ export function SlackOAuthSetupWizard() {
     return <div className="text-sm text-muted-foreground">Loading...</div>;
   }
 
+  if (configured && !expanded) {
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <div className="h-2 w-2 rounded-full bg-green-500" />
+          <span className="text-sm">OAuth app configured</span>
+          <span className="text-xs text-muted-foreground">
+            (Client ID: {maskValue(clientId)})
+          </span>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => setExpanded(true)}>
+          Edit Configuration
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {configured && (
-        <div className="rounded-md bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-300">
-          Slack OAuth is configured.
+        <div className="flex items-center justify-between">
+          <div className="rounded-md bg-green-50 p-3 text-sm text-green-800 dark:bg-green-900/20 dark:text-green-300 flex-1">
+            Slack OAuth is configured.
+          </div>
+          <button
+            className="ml-3 text-xs text-muted-foreground underline"
+            onClick={() => setExpanded(false)}
+          >
+            collapse
+          </button>
         </div>
       )}
       <div className="space-y-3">
@@ -99,7 +131,7 @@ export function SlackOAuthSetupWizard() {
             value={redirectUri}
             onChange={(e) => setRedirectUri(e.target.value)}
             className="w-full rounded-md border px-3 py-2 text-sm"
-            placeholder="https://your-app.com/settings/slack/callback"
+            placeholder="https://your-app.com/api/slack/oauth/callback"
           />
         </div>
         <div>

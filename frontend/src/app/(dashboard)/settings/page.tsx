@@ -125,15 +125,18 @@ export default function SettingsPage() {
         <h2 className="text-lg font-semibold">Linear Integration</h2>
         <div className="rounded-lg border p-6 space-y-6">
           <div>
-            <h3 className="text-sm font-medium mb-2">OAuth Configuration (Admin)</h3>
+            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
             <p className="mb-3 text-sm text-muted-foreground">
-              Configure the Linear OAuth app and webhook secret used by Neura.
+              Connect your Linear account to sync issues and track work.
             </p>
-            <OAuthSetupWizard />
+            <ConnectButton />
           </div>
           <div className="border-t pt-4">
-            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
-            <ConnectButton />
+            <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
+            <p className="mb-3 text-sm text-muted-foreground">
+              OAuth app credentials for this Neura instance.
+            </p>
+            <OAuthSetupWizard />
           </div>
         </div>
       </section>
@@ -142,15 +145,18 @@ export default function SettingsPage() {
         <h2 className="text-lg font-semibold">Slack Integration</h2>
         <div className="rounded-lg border p-6 space-y-6">
           <div>
-            <h3 className="text-sm font-medium mb-2">OAuth Configuration (Admin)</h3>
+            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
             <p className="mb-3 text-sm text-muted-foreground">
-              Configure the Slack OAuth app used by Neura for workspace connections.
+              Connect your Slack workspace so Neura can communicate with your team.
             </p>
-            <SlackOAuthSetupWizard />
+            <SlackConnectButton />
           </div>
           <div className="border-t pt-4">
-            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
-            <SlackConnectButton />
+            <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
+            <p className="mb-3 text-sm text-muted-foreground">
+              OAuth app credentials for this Neura instance.
+            </p>
+            <SlackOAuthSetupWizard />
           </div>
         </div>
       </section>
