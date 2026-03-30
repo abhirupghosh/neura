@@ -1,7 +1,7 @@
 /**
  * Better Auth server configuration for the standalone Neura auth service.
  *
- * - PostgreSQL for persistence (Railway-managed)
+ * - MySQL for persistence (shared Railway MySQL instance)
  * - Magic link as primary auth, email/password as fallback
  * - All signups restricted to @abhirupghosh.com emails
  * - Custom user fields: role, agentSlot, isActive
@@ -9,13 +9,11 @@
  */
 import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins";
-import { Pool } from "pg";
+import mysql from "mysql2/promise";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { Resend } from "resend";
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+const pool = mysql.createPool(process.env.DATABASE_URL!);
 
 // Frontend origins that are allowed to call this auth server.
 // In production, the Next.js frontend reverse-proxies /api/auth/* here.
