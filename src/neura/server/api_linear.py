@@ -311,21 +311,39 @@ def _get_oauth_callback_uri(request: Request, config: dict[str, Any]) -> str:
 
 
 def _get_frontend_origin(request: Request) -> str:
-    """Extract the frontend origin from the request that initiated OAuth.
+    """Extract and validate the frontend origin from the request.
 
-    Used to redirect the user back to whichever frontend started the flow
-    (production, PR deployment, or localhost).
+    Returns the origin only if it matches the configured allowlist
+    (Railway *.up.railway.app domains or localhost).  Unrecognized
+    origins are rejected to prevent redirect-based OAuth code theft.
     """
+    candidate = ""
     origin = request.headers.get("origin") or ""
     if origin:
-        return origin
+        candidate = origin
+    else:
+        referer = request.headers.get("referer") or ""
+        if referer:
+            from urllib.parse import urlparse
 
-    referer = request.headers.get("referer") or ""
-    if referer:
-        from urllib.parse import urlparse
+            parsed = urlparse(referer)
+            candidate = f"{parsed.scheme}://{parsed.netloc}"
 
-        parsed = urlparse(referer)
-        return f"{parsed.scheme}://{parsed.netloc}"
+    if not candidate:
+        return ""
+
+    from urllib.parse import urlparse
+
+    parsed = urlparse(candidate)
+    host = parsed.hostname or ""
+
+    # Allow Railway domains, localhost, and 127.0.0.1
+    if (
+        host.endswith(".up.railway.app")
+        or host == "localhost"
+        or host == "127.0.0.1"
+    ):
+        return candidate
 
     return ""
 

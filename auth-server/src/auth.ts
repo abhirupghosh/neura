@@ -88,6 +88,7 @@ export const auth = betterAuth({
     before: createAuthMiddleware(async (ctx) => {
       if (
         ctx.path === "/sign-up/email" ||
+        ctx.path === "/sign-in/email" ||
         ctx.path === "/sign-in/magic-link"
       ) {
         const email: string | undefined = ctx.body?.email;

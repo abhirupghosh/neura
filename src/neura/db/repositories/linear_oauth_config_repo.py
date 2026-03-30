@@ -31,7 +31,11 @@ class LinearOAuthConfigRepository(BaseRepository):
             "id": _SINGLETON_ID,
             "client_id": settings.LINEAR_OAUTH_CLIENT_ID,
             "client_secret": encrypt_token(settings.LINEAR_OAUTH_CLIENT_SECRET),
-            "webhook_secret": settings.LINEAR_WEBHOOK_SECRET,
+            "webhook_secret": (
+                encrypt_token(settings.LINEAR_WEBHOOK_SECRET)
+                if settings.LINEAR_WEBHOOK_SECRET
+                else ""
+            ),
             "redirect_uri": settings.LINEAR_OAUTH_REDIRECT_URI,
         }
 
