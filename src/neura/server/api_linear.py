@@ -274,6 +274,62 @@ async def oauth_status(request: Request) -> OAuthStatusResponse:
     )
 
 
+def _get_oauth_callback_uri(request: Request, config: dict[str, Any]) -> str:
+    """Build the stable OAuth callback URI that Linear redirects to.
+
+    Always points to the **backend's own public URL** so only one redirect URI
+    needs to be registered in the Linear OAuth app — works for production AND
+    every PR / ephemeral environment.
+
+    Priority:
+    1. Explicit redirect_uri from DB config (admin-set override)
+    2. LINEAR_OAUTH_REDIRECT_URI env var
+    3. Derived from RAILWAY_PUBLIC_DOMAIN (auto-set by Railway)
+    4. Derived from the Host header of the current request
+    """
+    stored = config.get("redirect_uri", "")
+    if stored:
+        return stored
+
+    import os
+
+    from neura.config import get_settings
+
+    env_uri = get_settings().LINEAR_OAUTH_REDIRECT_URI
+    if env_uri:
+        return env_uri
+
+    # Railway sets RAILWAY_PUBLIC_DOMAIN on every service
+    public_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+    if public_domain:
+        return f"https://{public_domain}/api/linear/oauth/callback"
+
+    # Local dev fallback — use the request's own host
+    host = request.headers.get("host", "localhost:7892")
+    scheme = request.headers.get("x-forwarded-proto", "http")
+    return f"{scheme}://{host}/api/linear/oauth/callback"
+
+
+def _get_frontend_origin(request: Request) -> str:
+    """Extract the frontend origin from the request that initiated OAuth.
+
+    Used to redirect the user back to whichever frontend started the flow
+    (production, PR deployment, or localhost).
+    """
+    origin = request.headers.get("origin") or ""
+    if origin:
+        return origin
+
+    referer = request.headers.get("referer") or ""
+    if referer:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(referer)
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    return ""
+
+
 @linear_router.get("/oauth/authorize", response_model=OAuthAuthorizeResponse)
 async def oauth_authorize(request: Request) -> OAuthAuthorizeResponse:
     """Generate a Linear OAuth authorize URL with CSRF state token."""
@@ -289,15 +345,22 @@ async def oauth_authorize(request: Request) -> OAuthAuthorizeResponse:
     from neura.linear.crypto import decrypt_token
     from neura.linear.oauth import LinearOAuth
 
+    # redirect_uri always points to this backend's public callback endpoint.
+    # Only ONE URL needs to be registered in the Linear OAuth app settings.
+    redirect_uri = _get_oauth_callback_uri(request, config)
+
     oauth = LinearOAuth(
         client_id=config["client_id"],
         client_secret=decrypt_token(config["client_secret"]),
-        redirect_uri=config.get("redirect_uri", ""),
+        redirect_uri=redirect_uri,
     )
 
     state = secrets.token_urlsafe(32)
 
-    # Store state in Redis with TTL
+    # Store state in Redis with TTL.  Includes:
+    #   user_id      — who initiated the flow
+    #   redirect_uri — for the token exchange (must match authorize URL)
+    #   return_to    — frontend origin to redirect the browser back to
     try:
         from redis.asyncio import Redis
 
@@ -307,7 +370,12 @@ async def oauth_authorize(request: Request) -> OAuthAuthorizeResponse:
         settings = get_settings()
         redis = Redis.from_url(settings.REDIS_URL)
         try:
-            await redis.setex(linear_oauth_state(state), 600, _get_user_id(request))
+            state_payload = json.dumps({
+                "user_id": _get_user_id(request),
+                "redirect_uri": redirect_uri,
+                "return_to": _get_frontend_origin(request),
+            })
+            await redis.setex(linear_oauth_state(state), 600, state_payload)
         finally:
             await redis.aclose()
     except HTTPException:
@@ -327,12 +395,24 @@ async def oauth_callback(
     request: Request,
     code: str = Query(...),
     state: str = Query(...),
-) -> dict[str, Any]:
+) -> Any:
     """Handle the OAuth callback from Linear.
 
-    Validates state, exchanges code for tokens, stores encrypted tokens.
+    Linear redirects the browser here (the backend's public URL).  We validate
+    the state, exchange the code for tokens, store them, then **302-redirect**
+    the browser back to whichever frontend started the flow.
+
+    This means only ONE redirect_uri needs to be registered in Linear —
+    the backend's public callback URL.  Production, PR deployments, and
+    localhost all work without additional registration.
     """
-    # Validate CSRF state from Redis — reject on any failure
+    from urllib.parse import urlencode
+
+    from starlette.responses import RedirectResponse
+
+    # --- 1. Validate CSRF state from Redis ---
+    state_redirect_uri = ""
+    return_to = ""
     try:
         from redis.asyncio import Redis
 
@@ -342,10 +422,18 @@ async def oauth_callback(
         settings = get_settings()
         redis = Redis.from_url(settings.REDIS_URL)
         try:
-            stored_user = await redis.get(linear_oauth_state(state))
-            if stored_user:
+            stored_data = await redis.get(linear_oauth_state(state))
+            if stored_data:
                 await redis.delete(linear_oauth_state(state))
-                user_id = stored_user.decode()
+                raw = stored_data.decode()
+                try:
+                    payload = json.loads(raw)
+                    user_id = payload["user_id"]
+                    state_redirect_uri = payload.get("redirect_uri", "")
+                    return_to = payload.get("return_to", "")
+                except (json.JSONDecodeError, KeyError):
+                    # Legacy: plain user_id string
+                    user_id = raw
             else:
                 raise HTTPException(400, "Invalid or expired OAuth state")
         finally:
@@ -354,7 +442,9 @@ async def oauth_callback(
         raise
     except Exception as exc:
         logger.warning("linear.oauth_state_redis_check_failed", exc_info=True)
-        raise HTTPException(503, "Cannot validate OAuth state — Redis unavailable") from exc
+        raise HTTPException(
+            503, "Cannot validate OAuth state — Redis unavailable"
+        ) from exc
 
     repos = _get_repos(request)
     config_repo = repos["linear_oauth_config_repo"]
@@ -369,17 +459,26 @@ async def oauth_callback(
     from neura.linear.crypto import decrypt_token, encrypt_token
     from neura.linear.oauth import LinearOAuth
 
+    # Use the same redirect_uri that was in the authorize URL
+    redirect_uri = (
+        state_redirect_uri
+        or _get_oauth_callback_uri(request, config)
+    )
+
     oauth = LinearOAuth(
         client_id=config["client_id"],
         client_secret=decrypt_token(config["client_secret"]),
-        redirect_uri=config.get("redirect_uri", ""),
+        redirect_uri=redirect_uri,
     )
 
-    # Exchange code for tokens
+    # --- 2. Exchange code for tokens ---
     try:
         token_data = await oauth.exchange_code(code)
     except Exception as exc:
         logger.error("linear.token_exchange_failed", exc_info=True)
+        if return_to:
+            params = urlencode({"linear": "error", "message": "Token exchange failed"})
+            return RedirectResponse(f"{return_to}/settings?{params}")
         raise HTTPException(400, "Token exchange failed") from exc
 
     access_token = token_data["access_token"]
@@ -403,7 +502,7 @@ async def oauth_callback(
     except Exception:
         logger.warning("linear.viewer_query_failed", exc_info=True)
 
-    # Encrypt and store tokens
+    # --- 3. Encrypt and store tokens ---
     await token_repo.upsert(
         user_id=user_id,
         linear_user_id=linear_user_id,
@@ -413,7 +512,18 @@ async def oauth_callback(
         scopes=scopes,
     )
 
-    logger.info("linear.oauth_connected", user_id=user_id, linear_user_id=linear_user_id)
+    logger.info(
+        "linear.oauth_connected",
+        user_id=user_id,
+        linear_user_id=linear_user_id,
+    )
+
+    # --- 4. Redirect browser back to the originating frontend ---
+    if return_to:
+        params = urlencode({"linear": "connected"})
+        return RedirectResponse(f"{return_to}/settings?{params}")
+
+    # No return_to (legacy state or direct API call) — return JSON
     return {"status": "connected", "linear_user_id": linear_user_id}
 
 

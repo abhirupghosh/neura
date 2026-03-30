@@ -1,12 +1,45 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { OAuthSetupWizard } from "@/components/linear/oauth-setup-wizard";
 import { ConnectButton } from "@/components/linear/connect-button";
 
 export default function SettingsPage() {
+  const searchParams = useSearchParams();
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
+
+  useEffect(() => {
+    const linear = searchParams.get("linear");
+    if (linear === "connected") {
+      setToast({ type: "success", message: "Linear account connected successfully." });
+    } else if (linear === "error") {
+      const msg = searchParams.get("message") || "Connection failed";
+      setToast({ type: "error", message: msg });
+    }
+  }, [searchParams]);
+
   return (
     <div className="space-y-8">
       <h1 className="text-2xl font-bold">Settings</h1>
+
+      {toast && (
+        <div
+          className={`rounded-md p-4 text-sm ${
+            toast.type === "success"
+              ? "bg-green-50 text-green-800 border border-green-200"
+              : "bg-red-50 text-red-800 border border-red-200"
+          }`}
+        >
+          {toast.message}
+          <button
+            className="ml-4 underline text-xs"
+            onClick={() => setToast(null)}
+          >
+            dismiss
+          </button>
+        </div>
+      )}
 
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Linear Integration</h2>
