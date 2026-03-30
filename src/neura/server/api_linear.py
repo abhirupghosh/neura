@@ -605,7 +605,7 @@ async def save_admin_config(
         raise HTTPException(400, "client_secret is required for initial setup")
 
     if body.webhook_secret:
-        upsert_kwargs["webhook_secret"] = body.webhook_secret
+        upsert_kwargs["webhook_secret"] = encrypt_token(body.webhook_secret)
     else:
         upsert_kwargs["webhook_secret"] = existing.get("webhook_secret", "") if existing else ""
 
@@ -1032,24 +1032,24 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
     """Create a new Linear issue (write-through: API then cache)."""
     client = await _get_linear_client(request)
 
-    input_data: dict[str, Any] = {
-        "title": body.title,
-        "teamId": body.team_id,
-    }
-    if body.description:
-        input_data["description"] = body.description
-    if body.state_id:
-        input_data["stateId"] = body.state_id
-    if body.assignee_id:
-        input_data["assigneeId"] = body.assignee_id
-    if body.priority is not None:
-        input_data["priority"] = body.priority
-    if body.project_id:
-        input_data["projectId"] = body.project_id
-    if body.label_ids:
-        input_data["labelIds"] = body.label_ids
-
     try:
+        input_data: dict[str, Any] = {
+            "title": body.title,
+            "teamId": body.team_id,
+        }
+        if body.description:
+            input_data["description"] = body.description
+        if body.state_id:
+            input_data["stateId"] = body.state_id
+        if body.assignee_id:
+            input_data["assigneeId"] = body.assignee_id
+        if body.priority is not None:
+            input_data["priority"] = body.priority
+        if body.project_id:
+            input_data["projectId"] = body.project_id
+        if body.label_ids:
+            input_data["labelIds"] = body.label_ids
+
         result = await client.create_issue(input_data)
     finally:
         await client.close()
@@ -1113,21 +1113,21 @@ async def update_issue(
     """Update a Linear issue (write-through: API then cache)."""
     client = await _get_linear_client(request)
 
-    input_data: dict[str, Any] = {}
-    if body.title is not None:
-        input_data["title"] = body.title
-    if body.description is not None:
-        input_data["description"] = body.description
-    if body.state_id is not None and body.state_id != "":
-        input_data["stateId"] = body.state_id
-    if body.assignee_id is not None:
-        input_data["assigneeId"] = body.assignee_id or None
-    if body.priority is not None:
-        input_data["priority"] = body.priority
-    if body.label_ids is not None:
-        input_data["labelIds"] = body.label_ids
-
     try:
+        input_data: dict[str, Any] = {}
+        if body.title is not None:
+            input_data["title"] = body.title
+        if body.description is not None:
+            input_data["description"] = body.description
+        if body.state_id is not None and body.state_id != "":
+            input_data["stateId"] = body.state_id
+        if body.assignee_id is not None:
+            input_data["assigneeId"] = body.assignee_id or None
+        if body.priority is not None:
+            input_data["priority"] = body.priority
+        if body.label_ids is not None:
+            input_data["labelIds"] = body.label_ids
+
         result = await client.update_issue(issue_id, input_data)
     finally:
         await client.close()
@@ -1165,6 +1165,13 @@ async def update_issue(
         if updated_cache is None:
             logger.warning("linear.issue_cache_missing_on_update", issue_id=issue_id)
 
+    # Return the full issue from cache to avoid dropping fields
+    if issue_repo:
+        full_row = await issue_repo.get(issue_id)
+        if full_row and isinstance(full_row, dict):
+            return _issue_row_to_response(full_row)
+
+    # Fallback: sparse response from mutation result
     return LinearIssueResponse(
         id=issue.get("id", issue_id),
         identifier=issue.get("identifier", ""),
@@ -1187,11 +1194,11 @@ async def move_issue(
     """Move an issue to a different state (kanban drag)."""
     client = await _get_linear_client(request)
 
-    input_data: dict[str, Any] = {"stateId": body.state_id}
-    if body.sort_order is not None:
-        input_data["sortOrder"] = body.sort_order
-
     try:
+        input_data: dict[str, Any] = {"stateId": body.state_id}
+        if body.sort_order is not None:
+            input_data["sortOrder"] = body.sort_order
+
         result = await client.update_issue(issue_id, input_data)
     finally:
         await client.close()
@@ -1214,6 +1221,13 @@ async def move_issue(
         if updated_cache is None:
             logger.warning("linear.issue_cache_missing_on_move", issue_id=issue_id)
 
+    # Return the full issue from cache to avoid dropping fields
+    if issue_repo:
+        full_row = await issue_repo.get(issue_id)
+        if full_row and isinstance(full_row, dict):
+            return _issue_row_to_response(full_row)
+
+    # Fallback: sparse response from mutation result
     return LinearIssueResponse(
         id=issue.get("id", issue_id),
         identifier=issue.get("identifier", ""),

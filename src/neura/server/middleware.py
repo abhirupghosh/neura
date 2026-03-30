@@ -167,7 +167,13 @@ class HMACMiddleware(BaseHTTPMiddleware):
             return None
         try:
             config = await repo.get()
-            return config.get("webhook_secret") if config else None
+            encrypted = config.get("webhook_secret") if config else None
+            if not encrypted:
+                return None
+            # Decrypt — webhook_secret is encrypted at rest like client_secret
+            from neura.linear.crypto import decrypt_token
+
+            return decrypt_token(encrypted)
         except Exception:
             return None
 

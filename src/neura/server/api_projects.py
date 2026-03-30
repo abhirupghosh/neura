@@ -8,14 +8,14 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from neura.server.api_auth import rate_limit_dependency
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 logger = structlog.get_logger(__name__)
 
 project_router = APIRouter(
     prefix="/api/projects",
     tags=["projects"],
-    dependencies=[Depends(rate_limit_dependency)],
+    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
 )
 
 
