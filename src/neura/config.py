@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     # Claude CLI
     CLAUDE_CLI_PATH: str = "claude"
 
+    # Frontend
+    FRONTEND_URL: str = ""  # Full frontend origin (e.g. http://localhost:7891)
+
     # Server
     PORT: int = 7891
     BACKEND_PORT: int = 7892  # Backend API port (overridden per agent slot)

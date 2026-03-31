@@ -156,7 +156,8 @@ async def resolve_slack_user(slack_user_id: str) -> str | None:
         cached = _db_user_cache[slack_user_id]
         if cached is not None:
             return cached
-        # cached None means DB lookup was done but found nothing, fall through to static
+        # cached None means DB lookup was done but found nothing, skip to static map
+        return _user_map.get(slack_user_id)
 
     # 2. DB lookup if repos are configured
     if _user_slack_tokens_repo and _user_repo:
