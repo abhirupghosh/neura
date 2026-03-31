@@ -20,6 +20,7 @@ const pool = mysql.createPool(process.env.DATABASE_URL!);
 const trustedOrigins = [
   process.env.FRONTEND_URL || "http://localhost:7891",
   "https://*.railway.app",
+  "https://*.abhirupghosh.com",
   "http://localhost:3000",
   "http://localhost:7891",
 ];
