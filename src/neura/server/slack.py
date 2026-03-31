@@ -67,8 +67,11 @@ def create_slack_bolt_app(
     @bolt.event("message")
     async def handle_message(event: dict, say: object) -> None:
         """Handle DMs and thread replies where Neura previously participated."""
-        # Skip bot messages to prevent infinite loops
-        if event.get("bot_id") or event.get("subtype"):
+        # Skip bot messages and system subtypes to prevent infinite loops.
+        # Only block known bot/system subtypes — user subtypes like file_share
+        # and thread_broadcast are allowed through.
+        skip_subtypes = {"bot_message", "message_deleted", "channel_join", "channel_leave"}
+        if event.get("bot_id") or event.get("subtype") in skip_subtypes:
             return
 
         channel_type = event.get("channel_type", "")

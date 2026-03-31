@@ -66,7 +66,11 @@ def create_app() -> FastAPI:
     ctx = create_app_context(settings)
     application.state.ctx = ctx
 
-    # Conditionally enable Slack when configured
+    # Conditionally enable Slack when configured.
+    # NOTE: Bolt uses SLACK_SIGNING_SECRET from env for request verification.
+    # The signing_secret stored in slack_oauth_config (admin UI) is for the
+    # OAuth flow only — it does NOT replace Bolt's env-based verification.
+    # Both must be configured for full functionality.
     if settings.SLACK_BOT_TOKEN and settings.SLACK_SIGNING_SECRET:
         from neura.server.slack import create_slack_bolt_app, mount_slack, start_socket_mode
 

@@ -25,13 +25,15 @@ class SlackOAuthConfigRepository(BaseRepository):
         if not settings.SLACK_OAUTH_CLIENT_ID or not settings.SLACK_OAUTH_CLIENT_SECRET:
             return None
 
+        from neura.slack.oauth import _DEFAULT_BOT_SCOPES
+
         return {
             "id": _SINGLETON_ID,
             "client_id": settings.SLACK_OAUTH_CLIENT_ID,
             "client_secret": encrypt_token(settings.SLACK_OAUTH_CLIENT_SECRET),
             "signing_secret": "",
             "redirect_uri": settings.SLACK_OAUTH_REDIRECT_URI,
-            "bot_scopes": "",
+            "bot_scopes": _DEFAULT_BOT_SCOPES,
             "user_scopes": "",
         }
 

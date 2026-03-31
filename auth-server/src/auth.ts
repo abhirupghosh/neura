@@ -25,6 +25,9 @@ const trustedOrigins = [
 ];
 
 export const auth = betterAuth({
+  // baseURL is used for magic-link callback URLs in emails.
+  // When FRONTEND_URL is used, the frontend MUST proxy /api/auth/* to this
+  // auth server — otherwise magic-link emails will produce broken links.
   baseURL: process.env.BETTER_AUTH_URL
     ? `https://${process.env.BETTER_AUTH_URL}`
     : process.env.FRONTEND_URL || "http://localhost:7891",
