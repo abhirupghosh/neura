@@ -453,6 +453,12 @@ async def slack_oauth_confirm(
         user_scopes=payload.get("user_scopes", ""),
     )
 
+    # Clear any stale negative cache entry so the new connection is picked up
+    # immediately without waiting for a process restart.
+    from neura.slack.thread_store import invalidate_user_cache
+
+    invalidate_user_cache(payload["slack_user_id"])
+
     logger.info(
         "slack.oauth_connected",
         user_id=user_id,

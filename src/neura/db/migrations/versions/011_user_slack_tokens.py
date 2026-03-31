@@ -38,7 +38,7 @@ def upgrade() -> None:
         ),
     )
     op.create_index("idx_ust_user_id", "user_slack_tokens", ["user_id"], unique=True)
-    op.create_index("idx_ust_slack_user_id", "user_slack_tokens", ["slack_user_id"])
+    op.create_index("idx_ust_slack_user_id", "user_slack_tokens", ["slack_user_id"], unique=True)
     op.create_foreign_key(
         "fk_ust_user",
         "user_slack_tokens",
