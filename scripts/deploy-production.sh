@@ -68,7 +68,7 @@ uv sync --quiet
 
 if [[ -d "frontend" ]]; then
     echo "Installing frontend dependencies..."
-    (cd frontend && npm ci --silent)
+    (cd frontend && bun install --frozen-lockfile)
 fi
 
 # ---------------------------------------------------------------------------
@@ -94,7 +94,7 @@ uv run pytest tests/ -x -q --tb=short
 if [[ -d "frontend" ]]; then
     echo ""
     echo "Building frontend..."
-    (cd frontend && npm run build)
+    (cd frontend && bun run build)
 fi
 
 # ---------------------------------------------------------------------------

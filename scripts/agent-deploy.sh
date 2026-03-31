@@ -161,7 +161,7 @@ cmd_deploy() {
             # Check for dependency changes
             if [[ -n "$(cd "$worktree" && git diff --name-only HEAD~1 -- \
                 pyproject.toml uv.lock \
-                frontend/package.json frontend/package-lock.json 2>/dev/null)" ]]; then
+                frontend/package.json frontend/bun.lock 2>/dev/null)" ]]; then
                 needs_deps_install=true
             fi
 
@@ -179,7 +179,7 @@ cmd_deploy() {
         (cd "$worktree" && uv sync --quiet)
         if [[ -d "$worktree/frontend" ]]; then
             echo "Installing frontend dependencies..."
-            (cd "$worktree/frontend" && npm ci --silent)
+            (cd "$worktree/frontend" && bun install --frozen-lockfile)
         fi
     fi
 
@@ -194,7 +194,7 @@ cmd_deploy() {
     # 7. Build frontend if needed
     if $needs_frontend_build && [[ -d "$worktree/frontend" ]]; then
         echo "Building frontend..."
-        (cd "$worktree/frontend" && BACKEND_URL="http://127.0.0.1:$BE_PORT" npm run build)
+        (cd "$worktree/frontend" && BACKEND_URL="http://127.0.0.1:$BE_PORT" bun run build)
     fi
 
     # 8. Restart affected services via PM2

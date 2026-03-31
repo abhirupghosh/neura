@@ -12,12 +12,12 @@ fi
 cd "$FRONTEND_DIR"
 
 echo "=== Installing frontend dependencies ==="
-npm ci --prefer-offline 2>/dev/null || npm install
+bun install --frozen-lockfile
 
 echo "=== Running lint ==="
-npm run lint
+bun run lint
 
 echo "=== Running typecheck ==="
-npx tsc --noEmit
+bun x tsc --noEmit
 
 echo "=== Frontend tests passed ==="

@@ -1,0 +1,106 @@
+services:
+  mysql:
+    image: mysql:8
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: neura
+      MYSQL_USER: neura
+      MYSQL_PASSWORD: neura-dev
+    ports:
+      - "${DOCKER_MYSQL_PORT:-3307}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${DOCKER_REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  auth-server:
+    build:
+      context: ./auth-server
+    ports:
+      - "${DOCKER_AUTH_PORT:-4000}:4000"
+    env_file:
+      - ./auth-server/.env
+    environment:
+      DATABASE_URL: mysql://neura:neura-dev@mysql:3306/neura
+      FRONTEND_URL: http://localhost:${DOCKER_FRONTEND_PORT:-7891}
+      BETTER_AUTH_SECRET: dev-auth-secret
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${DOCKER_BACKEND_PORT:-7892}:7892"
+    env_file:
+      - .env
+    environment:
+      PORT: 7892
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: neura
+      MYSQL_PASSWORD: neura-dev
+      MYSQL_DATABASE: neura
+      REDIS_URL: redis://redis:6379
+      FRONTEND_URL: http://localhost:${DOCKER_FRONTEND_PORT:-7891}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      PORT: 8001
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: neura
+      MYSQL_PASSWORD: neura-dev
+      MYSQL_DATABASE: neura
+      REDIS_URL: redis://redis:6379
+    command: ["python", "-m", "neura.queue.run_worker"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:7892
+        AUTH_SERVER_URL: http://auth-server:4000
+    ports:
+      - "${DOCKER_FRONTEND_PORT:-7891}:3000"
+    environment:
+      BACKEND_URL: http://backend:7892
+      AUTH_SERVER_URL: http://auth-server:4000
+      NEXTAUTH_SECRET: dev-auth-secret
+    depends_on:
+      - backend
+      - auth-server
+
+volumes:
+  mysql_data:

@@ -190,8 +190,8 @@ module.exports = {
   apps: [
     {
       name: "agent-${slot}-frontend",
-      script: "npm",
-      args: "start",
+      script: "bun",
+      args: "run start",
       cwd: "${worktree}/frontend",
       instances: 1,
       autorestart: true,
@@ -321,7 +321,7 @@ cmd_up() {
     # Install frontend deps (if frontend exists)
     if [[ -d "$worktree/frontend" ]]; then
         log_info "Installing frontend dependencies..."
-        (cd "$worktree/frontend" && npm ci --silent 2>/dev/null || npm install --silent)
+        (cd "$worktree/frontend" && bun install --frozen-lockfile 2>/dev/null || bun install)
     fi
 
     # Create MySQL database
@@ -340,7 +340,7 @@ cmd_up() {
     # Build frontend (if exists)
     if [[ -d "$worktree/frontend" ]]; then
         log_info "Building frontend (BACKEND_URL=http://127.0.0.1:$be_port)..."
-        (cd "$worktree/frontend" && BACKEND_URL="http://127.0.0.1:$be_port" npm run build) \
+        (cd "$worktree/frontend" && BACKEND_URL="http://127.0.0.1:$be_port" bun run build) \
             2>/dev/null || log_info "Frontend build skipped"
     fi
 
@@ -466,8 +466,8 @@ cmd_rebuild() {
     if [[ "$service" == "frontend" || "$service" == "all" ]]; then
         if [[ -d "$worktree/frontend" ]]; then
             log_info "Rebuilding frontend..."
-            (cd "$worktree/frontend" && npm ci --silent 2>/dev/null || true)
-            (cd "$worktree/frontend" && BACKEND_URL="http://127.0.0.1:$be_port" npm run build)
+            (cd "$worktree/frontend" && bun install --frozen-lockfile 2>/dev/null || true)
+            (cd "$worktree/frontend" && BACKEND_URL="http://127.0.0.1:$be_port" bun run build)
             pm2 restart "agent-${slot}-frontend"
         fi
     fi

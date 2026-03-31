@@ -2,8 +2,8 @@ module.exports = {
   apps: [
     {
       name: "neura-frontend",
-      script: "npm",
-      args: "start",
+      script: "bun",
+      args: "run start",
       cwd: __dirname + "/frontend",
       instances: 1,
       autorestart: true,
