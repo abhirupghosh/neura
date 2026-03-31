@@ -38,6 +38,7 @@ def upgrade() -> None:
         ),
     )
     op.create_index("idx_ust_user_id", "user_slack_tokens", ["user_id"], unique=True)
+    op.create_index("idx_ust_slack_user_id", "user_slack_tokens", ["slack_user_id"])
     op.create_foreign_key(
         "fk_ust_user",
         "user_slack_tokens",
@@ -50,5 +51,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_constraint("fk_ust_user", "user_slack_tokens", type_="foreignkey")
+    op.drop_index("idx_ust_slack_user_id", "user_slack_tokens")
     op.drop_index("idx_ust_user_id", "user_slack_tokens")
     op.drop_table("user_slack_tokens")

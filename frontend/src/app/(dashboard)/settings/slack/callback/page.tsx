@@ -23,8 +23,22 @@ function CallbackHandler() {
       return;
     }
 
-    fetch(`/api/proxy/slack/oauth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`)
+    fetch(
+      `/api/proxy/slack/oauth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+      { redirect: "manual" }
+    )
       .then(async (res) => {
+        // Backend may return a redirect when return_to is set.
+        // With redirect: "manual", we handle it ourselves instead of
+        // auto-following (which would give us HTML instead of JSON).
+        if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+          const location = res.headers.get("Location") || "/settings";
+          // The redirect URL includes ?slack=confirm&oauth_code=... which
+          // the settings page handles via its own confirm flow.
+          router.replace(location);
+          return;
+        }
+
         if (!res.ok) {
           const body = await res.text().catch(() => "");
           throw new Error(body || res.statusText || `HTTP ${res.status}`);

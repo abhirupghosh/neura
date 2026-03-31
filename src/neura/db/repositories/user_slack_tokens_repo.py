@@ -59,16 +59,12 @@ class UserSlackTokensRepository(BaseRepository):
                 user_scopes,
             ),
         )
-        return {
-            "id": row_id,
+        # Return the actual DB row (handles both insert and ON DUPLICATE KEY UPDATE)
+        return await self.get_by_user(user_id) or {
             "user_id": user_id,
             "slack_user_id": slack_user_id,
             "slack_team_id": slack_team_id,
             "slack_team_name": slack_team_name,
-            "bot_access_token": bot_access_token,
-            "user_access_token": user_access_token,
-            "bot_scopes": bot_scopes,
-            "user_scopes": user_scopes,
         }
 
     async def get_by_slack_user_id(self, slack_user_id: str) -> dict | None:
