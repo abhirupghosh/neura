@@ -7,11 +7,19 @@
  * - Custom user fields: role, agentSlot, isActive
  * - trustedOrigins allows the Neura frontend to proxy auth requests
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins";
 import mysql from "mysql2/promise";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { Resend } from "resend";
+
+/**
+ * Per-request storage for the frontend origin derived from x-forwarded-* headers.
+ * Used by sendMagicLink to rewrite callback URLs so magic link emails route to
+ * the correct environment (production, PR preview, or local dev).
+ */
+export const frontendOriginStore = new AsyncLocalStorage<string>();
 
 const pool = mysql.createPool(process.env.DATABASE_URL!);
 
@@ -108,6 +116,17 @@ export const auth = betterAuth({
   plugins: [
     magicLink({
       sendMagicLink: async ({ email, url }) => {
+        // Rewrite the magic link URL to use the frontend origin from forwarded
+        // headers. This ensures emails route to the correct environment
+        // (production, PR preview, or local dev) instead of always using the
+        // static baseURL.
+        const frontendOrigin = frontendOriginStore.getStore();
+        if (frontendOrigin) {
+          const parsed = new URL(url);
+          url = `${frontendOrigin}${parsed.pathname}${parsed.search}`;
+          console.log(`[auth] Rewrote magic link to: ${frontendOrigin} (was ${parsed.origin})`);
+        }
+
         const resendKey = process.env.RESEND_API_KEY;
         if (!resendKey) {
           console.log(`[auth] No RESEND_API_KEY — magic link for ${email}: ${url}`);
