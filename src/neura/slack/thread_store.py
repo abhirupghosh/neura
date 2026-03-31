@@ -118,6 +118,20 @@ def configure_repos(
         logger.info("slack.thread_store.db_repos_configured")
 
 
+def invalidate_user_cache(slack_user_id: str) -> None:
+    """Remove a cached slack_user_id -> email entry.
+
+    Must be called when a user disconnects their Slack account so that
+    stale mappings are not served from the in-memory cache.
+    """
+    removed = _db_user_cache.pop(slack_user_id, None)
+    if removed is not None:
+        logger.info(
+            "slack.thread_store.cache_invalidated",
+            slack_user_id=slack_user_id,
+        )
+
+
 def resolve_email(email: str) -> str:
     """Normalize an email through the alias map.
 

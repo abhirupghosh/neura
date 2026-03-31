@@ -30,10 +30,30 @@ function CallbackHandler() {
           throw new Error(body || res.statusText || `HTTP ${res.status}`);
         }
         const data = await res.json();
-        setStatus("success");
-        setMessage(
-          `Connected! Slack workspace: ${data.slack_team_name || "unknown"}`
-        );
+
+        // The callback stores tokens in Redis under a confirmation code.
+        // We must call /confirm to persist them to the database.
+        if (data.oauth_code) {
+          const confirmRes = await fetch("/api/proxy/slack/oauth/confirm", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ oauth_code: data.oauth_code }),
+          });
+          if (!confirmRes.ok) {
+            const body = await confirmRes.text().catch(() => "");
+            throw new Error(body || `Confirm failed: HTTP ${confirmRes.status}`);
+          }
+          const confirmData = await confirmRes.json();
+          setStatus("success");
+          setMessage(
+            `Connected! Slack workspace: ${confirmData.slack_team_name || data.slack_team_name || "unknown"}`
+          );
+        } else {
+          setStatus("success");
+          setMessage(
+            `Connected! Slack workspace: ${data.slack_team_name || "unknown"}`
+          );
+        }
         setTimeout(() => router.push("/settings"), 2000);
       })
       .catch((err) => {

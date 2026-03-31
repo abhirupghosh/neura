@@ -132,7 +132,19 @@ def _get_slack_oauth_callback_uri(request: Request, config: dict[str, Any]) -> s
 
 
 def _get_frontend_origin(request: Request) -> str:
-    """Extract and validate the frontend origin from the request."""
+    """Determine the frontend origin for OAuth redirects.
+
+    Priority:
+    1. FRONTEND_URL from settings (works on any domain including custom ones)
+    2. Origin/Referer header with allowlist validation (fallback)
+    """
+    from neura.config import get_settings
+
+    frontend_url = getattr(get_settings(), "FRONTEND_URL", "") or ""
+    if frontend_url:
+        return frontend_url.rstrip("/")
+
+    # Fallback: extract from request headers
     candidate = ""
     origin = request.headers.get("origin") or ""
     if origin:
@@ -272,6 +284,7 @@ async def slack_oauth_callback(
     # --- 1. Validate CSRF state from Redis ---
     state_redirect_uri = ""
     return_to = ""
+    state_user_id = ""
     try:
         from redis.asyncio import Redis
 
@@ -289,6 +302,7 @@ async def slack_oauth_callback(
                     payload = json.loads(raw)
                     state_redirect_uri = payload.get("redirect_uri", "")
                     return_to = payload.get("return_to", "")
+                    state_user_id = payload.get("user_id", "")
                 except (json.JSONDecodeError, KeyError):
                     pass
             else:
@@ -350,6 +364,7 @@ async def slack_oauth_callback(
     confirm_code = secrets.token_urlsafe(32)
     confirm_payload = json.dumps(
         {
+            "state_user_id": state_user_id,
             "slack_user_id": slack_user_id,
             "slack_team_id": slack_team_id,
             "slack_team_name": slack_team_name,
@@ -417,6 +432,16 @@ async def slack_oauth_confirm(
 
     user_id = _get_user_id(request)
 
+    # Validate that the confirming user is the same user who initiated the OAuth flow
+    state_user_id = payload.get("state_user_id", "")
+    if state_user_id and state_user_id != user_id:
+        logger.warning(
+            "slack.oauth_confirm_user_mismatch",
+            state_user_id=state_user_id,
+            confirm_user_id=user_id,
+        )
+        raise HTTPException(403, "OAuth session was initiated by a different user")
+
     await token_repo.upsert(
         user_id=user_id,
         slack_user_id=payload["slack_user_id"],
@@ -451,7 +476,17 @@ async def slack_oauth_disconnect(request: Request) -> dict[str, str]:
         raise HTTPException(503, "Slack OAuth not available")
 
     user_id = _get_user_id(request)
+
+    # Retrieve the token row first to get the slack_user_id for cache invalidation
+    token_row = await token_repo.get_by_user(user_id)
     await token_repo.delete(user_id)
+
+    # Invalidate the in-memory user cache so stale mappings aren't served
+    if token_row:
+        from neura.slack.thread_store import invalidate_user_cache
+
+        invalidate_user_cache(token_row.get("slack_user_id", ""))
+
     logger.info("slack.oauth_disconnected", user_id=user_id)
     return {"status": "disconnected"}
 
