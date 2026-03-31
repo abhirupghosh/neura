@@ -88,6 +88,15 @@ class SlackMentionFlow(FlowDefinition):
         work_dir = Path(context.get("work_dir", _DEFAULT_WORK_DIR))
         work_dir.mkdir(parents=True, exist_ok=True)
 
+        # Resolve Slack user to Neura email once (used in both success/error paths)
+        neura_email = None
+        try:
+            from neura.slack.thread_store import resolve_slack_user
+
+            neura_email = await resolve_slack_user(slack_user_id)
+        except Exception:
+            pass
+
         try:
             agent_id, result = await lifecycle_manager.spawn_streaming(
                 _DEFAULT_AGENT, text, work_dir, renderer
@@ -100,15 +109,6 @@ class SlackMentionFlow(FlowDefinition):
                 duration=elapsed,
                 success=result.success,
             )
-
-            # Resolve Slack user to Neura email via OAuth connection
-            neura_email = None
-            try:
-                from neura.slack.thread_store import resolve_slack_user
-
-                neura_email = await resolve_slack_user(slack_user_id)
-            except Exception:
-                pass
 
             # Persist interaction to thread store
             try:
@@ -139,15 +139,6 @@ class SlackMentionFlow(FlowDefinition):
             logger.error("slack_mention.agent_failed", error=str(exc))
             with contextlib.suppress(Exception):
                 await renderer.on_error(f"Agent error: {exc}")
-
-            # Resolve Slack user to Neura email via OAuth connection
-            neura_email = None
-            try:
-                from neura.slack.thread_store import resolve_slack_user
-
-                neura_email = await resolve_slack_user(slack_user_id)
-            except Exception:
-                pass
 
             # Persist failed interaction to thread store
             try:
