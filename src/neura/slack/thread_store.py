@@ -65,7 +65,10 @@ _email_aliases: dict[str, str] = {}  # alias email -> canonical email
 _user_slack_tokens_repo: Any = None
 _user_repo: Any = None
 # In-memory cache: slack_user_id -> email (populated from DB lookups)
-_db_user_cache: dict[str, str | None] = {}
+# Positive-only cache with TTL. Negative misses always hit DB (cheap) so
+# multi-worker deployments don't serve stale None entries indefinitely.
+_db_user_cache: dict[str, tuple[str, float]] = {}  # slack_user_id -> (email, expires_at)
+_DB_USER_CACHE_TTL = 60.0  # seconds
 
 
 # ---------------------------------------------------------------------------
@@ -145,19 +148,21 @@ async def resolve_slack_user(slack_user_id: str) -> str | None:
     """Resolve a Slack user ID to a Neura email address.
 
     Resolution order:
-    1. In-memory DB cache (fast path for repeated lookups)
+    1. In-memory TTL cache (positive hits only, 60s TTL)
     2. DB lookup via user_slack_tokens + users tables (OAuth-based)
     3. Static SLACK_USER_MAP fallback (legacy env var)
 
     Returns the email or None if the user is unmapped.
     """
-    # 1. Check DB cache
+    import time
+
+    # 1. Check TTL cache (positive hits only)
     if slack_user_id in _db_user_cache:
-        cached = _db_user_cache[slack_user_id]
-        if cached is not None:
-            return cached
-        # cached None means DB lookup was done but found nothing, skip to static map
-        return _user_map.get(slack_user_id)
+        email, expires_at = _db_user_cache[slack_user_id]
+        if time.monotonic() < expires_at:
+            return email
+        # Expired — evict and re-query
+        del _db_user_cache[slack_user_id]
 
     # 2. DB lookup if repos are configured
     if _user_slack_tokens_repo and _user_repo:
@@ -168,15 +173,18 @@ async def resolve_slack_user(slack_user_id: str) -> str | None:
                 if user:
                     email = user.email if hasattr(user, "email") else user.get("email")
                     if email:
-                        _db_user_cache[slack_user_id] = email
+                        _db_user_cache[slack_user_id] = (
+                            email,
+                            time.monotonic() + _DB_USER_CACHE_TTL,
+                        )
                         logger.debug(
                             "slack.thread_store.user_resolved_from_db",
                             slack_user_id=slack_user_id,
                             email=email,
                         )
                         return email
-            # DB lookup found nothing, cache the miss
-            _db_user_cache[slack_user_id] = None
+            # No negative caching — DB miss is cheap and avoids stale None
+            # entries across multi-worker deployments.
         except Exception:
             logger.warning(
                 "slack.thread_store.db_lookup_failed",
