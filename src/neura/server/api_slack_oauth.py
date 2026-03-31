@@ -423,7 +423,11 @@ async def slack_oauth_confirm(
         logger.error("slack.oauth_confirm_redis_failed", exc_info=True)
         raise HTTPException(503, "Cannot validate confirmation code") from exc
 
-    payload = json.loads(raw.decode())
+    try:
+        payload = json.loads(raw.decode())
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        logger.error("slack.oauth_confirm_payload_malformed", exc_info=True)
+        raise HTTPException(400, "Corrupted confirmation data") from exc
 
     repos = _get_slack_repos(request)
     token_repo = repos["user_slack_tokens_repo"]

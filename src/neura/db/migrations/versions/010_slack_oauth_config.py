@@ -34,7 +34,7 @@ def upgrade() -> None:
             "user_scopes",
             sa.String(1000),
             nullable=False,
-            server_default="identity.basic,identity.email",
+            server_default="",
         ),
         sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.func.now()),
         sa.Column(

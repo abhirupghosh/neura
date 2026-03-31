@@ -5,10 +5,7 @@ import { useSearchParams } from "next/navigation";
 
 function CallbackHandler() {
   const searchParams = useSearchParams();
-  const [status, setStatus] = useState<"loading" | "success" | "error">(
-    "loading"
-  );
-  const [message, setMessage] = useState("Connecting to Slack...");
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const code = searchParams.get("code");
@@ -16,8 +13,7 @@ function CallbackHandler() {
 
     if (!code || !state) {
       queueMicrotask(() => {
-        setStatus("error");
-        setMessage("Missing authorization code or state parameter.");
+        setError("Missing authorization code or state parameter.");
       });
       return;
     }
@@ -35,16 +31,17 @@ function CallbackHandler() {
   return (
     <div className="flex min-h-[50vh] items-center justify-center">
       <div className="text-center space-y-4">
-        {status === "loading" && (
-          <div className="h-8 w-8 mx-auto animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        {error ? (
+          <>
+            <div className="text-red-600 text-lg font-medium">Error</div>
+            <p className="text-muted-foreground">{error}</p>
+          </>
+        ) : (
+          <>
+            <div className="h-8 w-8 mx-auto animate-spin rounded-full border-4 border-primary border-t-transparent" />
+            <p className="text-muted-foreground">Connecting to Slack...</p>
+          </>
         )}
-        {status === "success" && (
-          <div className="text-green-600 text-lg font-medium">Connected</div>
-        )}
-        {status === "error" && (
-          <div className="text-red-600 text-lg font-medium">Error</div>
-        )}
-        <p className="text-muted-foreground">{message}</p>
       </div>
     </div>
   );
