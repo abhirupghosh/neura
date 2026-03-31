@@ -17,7 +17,7 @@ _SLACK_TOKEN_URL = "https://slack.com/api/oauth.v2.access"
 _DEFAULT_BOT_SCOPES = (
     "channels:read,chat:write,reactions:write,users:read,users:read.email,im:write"
 )
-_DEFAULT_USER_SCOPES = "identity.basic,identity.email"
+_DEFAULT_USER_SCOPES = ""
 
 
 class SlackOAuth:
@@ -36,17 +36,18 @@ class SlackOAuth:
         self._client_secret = client_secret
         self._redirect_uri = redirect_uri
         self._bot_scopes = bot_scopes or _DEFAULT_BOT_SCOPES
-        self._user_scopes = user_scopes or _DEFAULT_USER_SCOPES
+        self._user_scopes = user_scopes if user_scopes is not None else _DEFAULT_USER_SCOPES
 
     def get_authorize_url(self, state: str) -> str:
         """Build the Slack OAuth V2 authorize URL."""
-        params = {
+        params: dict[str, str] = {
             "client_id": self._client_id,
             "redirect_uri": self._redirect_uri,
             "scope": self._bot_scopes,
-            "user_scope": self._user_scopes,
             "state": state,
         }
+        if self._user_scopes:
+            params["user_scope"] = self._user_scopes
         return f"{_SLACK_AUTH_URL}?{urlencode(params)}"
 
     async def exchange_code(self, code: str) -> dict[str, Any]:
