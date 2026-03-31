@@ -84,6 +84,10 @@ class AppContext:
     linear_team_repo: Any | None = None
     project_repo: Any | None = None
 
+    # Slack OAuth Integration
+    slack_oauth_config_repo: Any | None = None
+    user_slack_tokens_repo: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
@@ -132,6 +136,9 @@ def create_app_context(settings: Settings) -> AppContext:
             logger.info("bootstrap.slack_user_map_configured", count=len(user_map))
         except json.JSONDecodeError:
             logger.error("bootstrap.slack_user_map_invalid", raw=settings.SLACK_USER_MAP[:100])
+
+    # 3c. Configure DB-backed Slack user resolution (wired after repos are created below)
+    # This is deferred to after repo creation — see the configure_repos call near the end.
 
     # 4. GitHub client
     from neura.github.client import GitHubClient
@@ -224,6 +231,8 @@ def create_app_context(settings: Settings) -> AppContext:
     linear_workflow_state_repo = None
     linear_team_repo = None
     project_repo = None
+    slack_oauth_config_repo = None
+    user_slack_tokens_repo = None
 
     if settings.MYSQL_PASSWORD:
         try:
@@ -242,10 +251,16 @@ def create_app_context(settings: Settings) -> AppContext:
                 LinearWorkflowStateRepository,
             )
             from neura.db.repositories.project_repo import ProjectRepository
+            from neura.db.repositories.slack_oauth_config_repo import (
+                SlackOAuthConfigRepository,
+            )
             from neura.db.repositories.user_linear_tokens_repo import (
                 UserLinearTokensRepository,
             )
             from neura.db.repositories.user_repo import UserRepository
+            from neura.db.repositories.user_slack_tokens_repo import (
+                UserSlackTokensRepository,
+            )
 
             db_pool = DatabasePool(
                 host=settings.MYSQL_HOST,
@@ -266,9 +281,22 @@ def create_app_context(settings: Settings) -> AppContext:
             linear_workflow_state_repo = LinearWorkflowStateRepository(db_pool)
             linear_team_repo = LinearTeamRepository(db_pool)
             project_repo = ProjectRepository(db_pool)
+
+            # Slack OAuth repos
+            slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
+            user_slack_tokens_repo = UserSlackTokensRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
+
+    # Wire DB-backed Slack user resolution into the thread store
+    if user_slack_tokens_repo and user_repo:
+        from neura.slack.thread_store import configure_repos
+
+        configure_repos(
+            user_slack_tokens_repo=user_slack_tokens_repo,
+            user_repo=user_repo,
+        )
 
     logger.info("bootstrap.complete")
     return AppContext(
@@ -292,4 +320,6 @@ def create_app_context(settings: Settings) -> AppContext:
         linear_workflow_state_repo=linear_workflow_state_repo,
         linear_team_repo=linear_team_repo,
         project_repo=project_repo,
+        slack_oauth_config_repo=slack_oauth_config_repo,
+        user_slack_tokens_repo=user_slack_tokens_repo,
     )

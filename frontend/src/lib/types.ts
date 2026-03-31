@@ -292,3 +292,19 @@ export interface LinearAdminConfig {
   webhook_secret_configured: boolean;
   configured: boolean;
 }
+
+export interface SlackOAuthStatus {
+  connected: boolean;
+  slack_user_id: string;
+  slack_team_id: string;
+  slack_team_name: string;
+}
+
+export interface SlackAdminConfig {
+  client_id: string;
+  redirect_uri: string;
+  signing_secret_configured: boolean;
+  bot_scopes: string;
+  user_scopes: string;
+  configured: boolean;
+}

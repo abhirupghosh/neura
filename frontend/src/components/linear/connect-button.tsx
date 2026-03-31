@@ -10,7 +10,6 @@ import {
 
 export function ConnectButton() {
   const [connected, setConnected] = useState(false);
-  const [linearUserId, setLinearUserId] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -18,7 +17,6 @@ export function ConnectButton() {
     getLinearOAuthStatus()
       .then((status) => {
         setConnected(status.connected);
-        setLinearUserId(status.linear_user_id || "");
       })
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -39,14 +37,13 @@ export function ConnectButton() {
     try {
       await disconnectLinear();
       setConnected(false);
-      setLinearUserId("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to disconnect");
     }
   };
 
   if (loading) {
-    return <div className="text-sm text-muted-foreground">Checking...</div>;
+    return <div className="text-sm text-muted-foreground">Checking connection...</div>;
   }
 
   if (connected) {
@@ -54,9 +51,7 @@ export function ConnectButton() {
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2">
           <div className="h-2 w-2 rounded-full bg-green-500" />
-          <span className="text-sm">
-            Connected{linearUserId ? ` (${linearUserId})` : ""}
-          </span>
+          <span className="text-sm">Connected to Linear</span>
         </div>
         <Button variant="outline" size="sm" onClick={handleDisconnect}>
           Disconnect

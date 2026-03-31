@@ -66,14 +66,32 @@ def create_slack_bolt_app(
 
     @bolt.event("message")
     async def handle_message(event: dict, say: object) -> None:
-        """Handle messages in threads where Neura previously participated."""
-        # Skip bot messages to prevent infinite loops
-        if event.get("bot_id") or event.get("subtype"):
+        """Handle DMs and thread replies where Neura previously participated."""
+        # Skip bot messages and system subtypes to prevent infinite loops.
+        # Only block known bot/system subtypes — user subtypes like file_share
+        # and thread_broadcast are allowed through.
+        skip_subtypes = {"bot_message", "message_deleted", "channel_join", "channel_leave"}
+        if event.get("bot_id") or event.get("subtype") in skip_subtypes:
             return
 
-        # Only handle thread replies (not top-level messages)
+        channel_type = event.get("channel_type", "")
         thread_ts = event.get("thread_ts")
         ts = event.get("ts", "")
+
+        # DMs (im channel) — treat like a mention
+        if channel_type == "im":
+            normalized = parse_slack_event(event, is_dm=True)
+            logger.info(
+                "slack.direct_message",
+                channel=normalized.payload.get("channel"),
+                user=normalized.payload.get("user"),
+                text=normalized.payload.get("text", "")[:100],
+            )
+            if event_callback is not None:
+                await event_callback(normalized, {"say": say})  # type: ignore[misc]
+            return
+
+        # Only handle thread replies (not top-level channel messages)
         if not thread_ts or thread_ts == ts:
             return
 

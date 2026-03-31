@@ -167,3 +167,13 @@ def linear_oauth_confirm(code: str) -> str:
 def linear_cache_channel(project_id: str) -> str:
     """Key for Linear cache update pub/sub channel."""
     return _prefix(f"linear:cache:{project_id}")
+
+
+def slack_oauth_state(state: str) -> str:
+    """Key for Slack OAuth CSRF state token (TTL 10 min)."""
+    return _prefix(f"slack:oauth:state:{state}")
+
+
+def slack_oauth_confirm(code: str) -> str:
+    """Key for Slack OAuth confirmation code (TTL 5 min)."""
+    return _prefix(f"slack:oauth:confirm:{code}")

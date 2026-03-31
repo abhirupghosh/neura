@@ -77,6 +77,12 @@ class Settings(BaseSettings):
     LINEAR_OAUTH_CLIENT_ID: str = ""
     LINEAR_OAUTH_CLIENT_SECRET: str = ""
 
+    # Slack OAuth
+    SLACK_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Slack OAuth tokens
+    SLACK_OAUTH_REDIRECT_URI: str = ""  # OAuth callback URL
+    SLACK_OAUTH_CLIENT_ID: str = ""
+    SLACK_OAUTH_CLIENT_SECRET: str = ""
+
     # Sentry
     SENTRY_DSN: str = ""
     SENTRY_ORG: str = ""
@@ -101,6 +107,9 @@ class Settings(BaseSettings):
 
     # Claude CLI
     CLAUDE_CLI_PATH: str = "claude"
+
+    # Frontend
+    FRONTEND_URL: str = ""  # Full frontend origin (e.g. http://localhost:7891)
 
     # Server
     PORT: int = 7891

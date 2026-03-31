@@ -88,6 +88,15 @@ class SlackMentionFlow(FlowDefinition):
         work_dir = Path(context.get("work_dir", _DEFAULT_WORK_DIR))
         work_dir.mkdir(parents=True, exist_ok=True)
 
+        # Resolve Slack user to Neura email once (used in both success/error paths)
+        neura_email = None
+        try:
+            from neura.slack.thread_store import resolve_slack_user
+
+            neura_email = await resolve_slack_user(slack_user_id)
+        except Exception:
+            pass
+
         try:
             agent_id, result = await lifecycle_manager.spawn_streaming(
                 _DEFAULT_AGENT, text, work_dir, renderer
@@ -113,6 +122,7 @@ class SlackMentionFlow(FlowDefinition):
                     user_text=text,
                     neura_response=result.output,
                     success=result.success,
+                    neura_user_email=neura_email,
                 )
             except Exception as persist_exc:
                 logger.error("slack_mention.persist_failed", error=str(persist_exc))
@@ -142,6 +152,7 @@ class SlackMentionFlow(FlowDefinition):
                     user_text=text,
                     neura_response=str(exc),
                     success=False,
+                    neura_user_email=neura_email,
                 )
             except Exception as persist_exc:
                 logger.error("slack_mention.persist_failed", error=str(persist_exc))
