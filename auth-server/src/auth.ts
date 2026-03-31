@@ -27,7 +27,7 @@ const trustedOrigins = [
 export const auth = betterAuth({
   baseURL: process.env.BETTER_AUTH_URL
     ? `https://${process.env.BETTER_AUTH_URL}`
-    : "http://localhost:4000",
+    : process.env.FRONTEND_URL || "http://localhost:7891",
   secret: process.env.BETTER_AUTH_SECRET,
 
   database: pool,
