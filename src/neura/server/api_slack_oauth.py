@@ -442,16 +442,19 @@ async def slack_oauth_confirm(
         )
         raise HTTPException(403, "OAuth session was initiated by a different user")
 
-    await token_repo.upsert(
-        user_id=user_id,
-        slack_user_id=payload["slack_user_id"],
-        slack_team_id=payload["slack_team_id"],
-        slack_team_name=payload["slack_team_name"],
-        bot_access_token=payload["bot_access_token"],
-        user_access_token=payload.get("user_access_token", ""),
-        bot_scopes=payload.get("bot_scopes", ""),
-        user_scopes=payload.get("user_scopes", ""),
-    )
+    try:
+        await token_repo.upsert(
+            user_id=user_id,
+            slack_user_id=payload["slack_user_id"],
+            slack_team_id=payload["slack_team_id"],
+            slack_team_name=payload["slack_team_name"],
+            bot_access_token=payload["bot_access_token"],
+            user_access_token=payload.get("user_access_token", ""),
+            bot_scopes=payload.get("bot_scopes", ""),
+            user_scopes=payload.get("user_scopes", ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
     # Clear any stale negative cache entry so the new connection is picked up
     # immediately without waiting for a process restart.

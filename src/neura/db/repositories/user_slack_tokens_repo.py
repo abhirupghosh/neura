@@ -32,7 +32,21 @@ class UserSlackTokensRepository(BaseRepository):
         bot_scopes: str = "",
         user_scopes: str = "",
     ) -> dict:
-        """Insert or update tokens for a user (atomic via UNIQUE user_id)."""
+        """Insert or update tokens for a user.
+
+        Raises ValueError if the slack_user_id is already connected to a
+        different Neura user (prevents silent credential overwrite when
+        two unique indexes conflict on different columns).
+        """
+        # Guard: prevent slack_user_id from being silently stolen by a
+        # different user via ON DUPLICATE KEY UPDATE on the wrong index.
+        if slack_user_id:
+            existing = await self.get_by_slack_user_id(slack_user_id)
+            if existing and existing["user_id"] != user_id:
+                raise ValueError(
+                    f"Slack account {slack_user_id} is already connected to another user"
+                )
+
         row_id = str(uuid.uuid4())
         await self._execute(
             f"INSERT INTO {self.TABLE} "
