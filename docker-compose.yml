@@ -41,6 +41,12 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:4000/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   backend:
     build:
@@ -64,11 +70,18 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:7892/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
   worker:
     build:
       context: .
       dockerfile: Dockerfile
+    restart: on-failure
     env_file:
       - .env
     environment:
@@ -81,7 +94,7 @@ services:
       REDIS_URL: redis://redis:6379
     command: ["python", "-m", "neura.queue.run_worker"]
     depends_on:
-      mysql:
+      backend:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -99,8 +112,10 @@ services:
       AUTH_SERVER_URL: http://auth-server:4000
       NEXTAUTH_SECRET: dev-auth-secret
     depends_on:
-      - backend
-      - auth-server
+      backend:
+        condition: service_healthy
+      auth-server:
+        condition: service_healthy
 
 volumes:
   mysql_data:

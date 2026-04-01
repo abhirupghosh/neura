@@ -25,13 +25,30 @@ const pool = mysql.createPool(process.env.DATABASE_URL!);
 
 // Frontend origins that are allowed to call this auth server.
 // In production, the Next.js frontend reverse-proxies /api/auth/* here.
-const trustedOrigins = [
+export const trustedOrigins = [
   process.env.FRONTEND_URL || "http://localhost:7891",
   "https://*.railway.app",
   "https://*.abhirupghosh.com",
   "http://localhost:3000",
   "http://localhost:7891",
 ];
+
+/**
+ * Check if a candidate origin matches any trusted origin pattern.
+ * Supports wildcard subdomains (e.g. "https://*.railway.app").
+ */
+export function isTrustedOrigin(candidate: string, origins: string[]): boolean {
+  for (const pattern of origins) {
+    if (pattern.includes("*")) {
+      // Convert wildcard pattern to regex: "https://*.railway.app" → /^https:\/\/[^/]+\.railway\.app$/
+      const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace("\\*", "[^/]+");
+      if (new RegExp(`^${escaped}$`).test(candidate)) return true;
+    } else {
+      if (candidate === pattern) return true;
+    }
+  }
+  return false;
+}
 
 export const auth = betterAuth({
   // baseURL is used for magic-link callback URLs in emails.

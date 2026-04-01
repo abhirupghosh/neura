@@ -13,7 +13,7 @@ async function main() {
   console.log("[auth] BETTER_AUTH_URL:", process.env.BETTER_AUTH_URL || "(not set)");
   console.log("[auth] DATABASE_URL:", process.env.DATABASE_URL ? "(set)" : "(not set)");
 
-  const { auth, frontendOriginStore } = await import("./auth");
+  const { auth, frontendOriginStore, trustedOrigins, isTrustedOrigin } = await import("./auth");
 
   // Auto-create/update database tables on startup
   try {
@@ -60,11 +60,18 @@ async function main() {
       if (url.pathname.startsWith("/api/auth")) {
         // Derive the frontend origin from forwarded headers set by the
         // Next.js reverse proxy (see frontend/src/app/api/auth/[...nextauth]/route.ts).
-        // This is stored per-request so sendMagicLink can rewrite callback URLs
-        // to point to the correct environment (production, PR preview, local).
+        // Validate against trustedOrigins to prevent URL rewrite attacks.
         const proto = request.headers.get("x-forwarded-proto") || "http";
         const host = request.headers.get("x-forwarded-host");
-        const origin = host ? `${proto}://${host}` : "";
+        let origin = "";
+        if (host) {
+          const candidate = `${proto}://${host}`;
+          if (isTrustedOrigin(candidate, trustedOrigins)) {
+            origin = candidate;
+          } else {
+            console.warn(`[auth] Rejected untrusted x-forwarded-host: ${host}`);
+          }
+        }
 
         return frontendOriginStore.run(origin, () => auth.handler(request));
       }

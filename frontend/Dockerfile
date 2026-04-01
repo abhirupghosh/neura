@@ -12,7 +12,9 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-# Build-time env vars — also available at runtime via standalone server.js
+# Build-time env vars — IMPORTANT: next.config.ts rewrites() are evaluated at
+# build time and baked into the routes manifest. For Railway, BACKEND_URL and
+# AUTH_SERVER_URL MUST be set as build-time variables (not just deploy variables).
 ARG BACKEND_URL=http://localhost:7892
 ARG AUTH_SERVER_URL=http://localhost:4000
 
@@ -21,8 +23,8 @@ ENV AUTH_SERVER_URL=${AUTH_SERVER_URL}
 
 RUN bun run build
 
-# --- Production image ---
-FROM base AS runner
+# --- Production image (use node for Next.js standalone compatibility) ---
+FROM node:20-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -41,4 +43,5 @@ EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
-CMD ["bun", "server.js"]
+# Next.js standalone server.js is designed for Node.js runtime
+CMD ["node", "server.js"]
