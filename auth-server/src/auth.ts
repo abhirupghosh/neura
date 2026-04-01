@@ -27,6 +27,7 @@ const pool = mysql.createPool(process.env.DATABASE_URL!);
 // In production, the Next.js frontend reverse-proxies /api/auth/* here.
 export const trustedOrigins = [
   process.env.FRONTEND_URL || "http://localhost:7891",
+  "https://neura.abhirupghosh.com",
   "https://*.railway.app",
   "https://*.abhirupghosh.com",
   "http://localhost:3000",
