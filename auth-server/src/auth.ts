@@ -7,31 +7,57 @@
  * - Custom user fields: role, agentSlot, isActive
  * - trustedOrigins allows the Neura frontend to proxy auth requests
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins";
 import mysql from "mysql2/promise";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { Resend } from "resend";
 
+/**
+ * Per-request storage for the frontend origin derived from x-forwarded-* headers.
+ * Used by sendMagicLink to rewrite callback URLs so magic link emails route to
+ * the correct environment (production, PR preview, or local dev).
+ */
+export const frontendOriginStore = new AsyncLocalStorage<string>();
+
 const pool = mysql.createPool(process.env.DATABASE_URL!);
 
 // Frontend origins that are allowed to call this auth server.
 // In production, the Next.js frontend reverse-proxies /api/auth/* here.
-const trustedOrigins = [
+export const trustedOrigins = [
   process.env.FRONTEND_URL || "http://localhost:7891",
+  "https://neura.abhirupghosh.com",
   "https://*.railway.app",
   "https://*.abhirupghosh.com",
   "http://localhost:3000",
   "http://localhost:7891",
 ];
 
+/**
+ * Check if a candidate origin matches any trusted origin pattern.
+ * Supports wildcard subdomains (e.g. "https://*.railway.app").
+ */
+export function isTrustedOrigin(candidate: string, origins: string[]): boolean {
+  for (const pattern of origins) {
+    if (pattern.includes("*")) {
+      // Convert wildcard pattern to regex: "https://*.railway.app" → /^https:\/\/[^/]+\.railway\.app$/
+      const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\*", "[a-zA-Z0-9-]+");
+      if (new RegExp(`^${escaped}$`).test(candidate)) return true;
+    } else {
+      if (candidate === pattern) return true;
+    }
+  }
+  return false;
+}
+
 export const auth = betterAuth({
-  // baseURL is used for magic-link callback URLs in emails.
-  // When FRONTEND_URL is used, the frontend MUST proxy /api/auth/* to this
-  // auth server — otherwise magic-link emails will produce broken links.
-  baseURL: process.env.BETTER_AUTH_URL
-    ? `https://${process.env.BETTER_AUTH_URL}`
-    : process.env.FRONTEND_URL || "http://localhost:7891",
+  // baseURL must point to the FRONTEND (not the auth server) because the
+  // frontend reverse-proxies /api/auth/* to the auth server. Magic-link
+  // callback URLs, CSRF origin checks, and post-auth redirects all use this.
+  // NOTE: Better Auth also reads BETTER_AUTH_URL from env and overrides this.
+  // In Railway, set BETTER_AUTH_URL to the frontend domain (not the auth server).
+  baseURL: process.env.FRONTEND_URL || "http://localhost:7891",
   secret: process.env.BETTER_AUTH_SECRET,
 
   database: pool,
@@ -108,6 +134,17 @@ export const auth = betterAuth({
   plugins: [
     magicLink({
       sendMagicLink: async ({ email, url }) => {
+        // Rewrite the magic link URL to use the frontend origin from forwarded
+        // headers. This ensures emails route to the correct environment
+        // (production, PR preview, or local dev) instead of always using the
+        // static baseURL.
+        const frontendOrigin = frontendOriginStore.getStore();
+        if (frontendOrigin) {
+          const parsed = new URL(url);
+          url = `${frontendOrigin}${parsed.pathname}${parsed.search}`;
+          console.log(`[auth] Rewrote magic link to: ${frontendOrigin} (was ${parsed.origin})`);
+        }
+
         const resendKey = process.env.RESEND_API_KEY;
         if (!resendKey) {
           console.log(`[auth] No RESEND_API_KEY — magic link for ${email}: ${url}`);
@@ -116,7 +153,7 @@ export const auth = betterAuth({
 
         const resend = new Resend(resendKey);
         const { error } = await resend.emails.send({
-          from: process.env.EMAIL_FROM || "Neura <onboarding@resend.dev>",
+          from: process.env.EMAIL_FROM || "Neura <noreply@platform.abhirupghosh.com>",
           to: email,
           subject: "Your Neura sign-in link",
           html: `
