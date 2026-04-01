@@ -319,7 +319,7 @@ def _get_frontend_origin(request: Request) -> str:
     """
     from neura.config import get_settings
 
-    frontend_url = getattr(get_settings(), "FRONTEND_URL", "") or ""
+    frontend_url = get_settings().FRONTEND_URL or ""
     if frontend_url:
         return frontend_url.rstrip("/")
 

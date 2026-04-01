@@ -50,7 +50,10 @@ async function handler(
   // Preserve the frontend origin context for backend redirects and allowlists.
   headers["X-Forwarded-Host"] = forwardedHost;
   headers["X-Forwarded-Proto"] = forwardedProto;
-  headers["Origin"] = req.headers.get("origin") || forwardedOrigin;
+  const clientOrigin = req.headers.get("origin");
+  if (clientOrigin) {
+    headers["Origin"] = clientOrigin;
+  }
   const referer = req.headers.get("referer");
   if (referer) {
     headers["Referer"] = referer;
