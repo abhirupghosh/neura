@@ -52,12 +52,10 @@ export function isTrustedOrigin(candidate: string, origins: string[]): boolean {
 }
 
 export const auth = betterAuth({
-  // baseURL is used for magic-link callback URLs in emails.
-  // When FRONTEND_URL is used, the frontend MUST proxy /api/auth/* to this
-  // auth server — otherwise magic-link emails will produce broken links.
-  baseURL: process.env.BETTER_AUTH_URL
-    ? `https://${process.env.BETTER_AUTH_URL}`
-    : process.env.FRONTEND_URL || "http://localhost:7891",
+  // baseURL must point to the FRONTEND (not the auth server) because the
+  // frontend reverse-proxies /api/auth/* to the auth server. Magic-link
+  // callback URLs, CSRF origin checks, and post-auth redirects all use this.
+  baseURL: process.env.FRONTEND_URL || "http://localhost:7891",
   secret: process.env.BETTER_AUTH_SECRET,
 
   database: pool,
@@ -153,7 +151,7 @@ export const auth = betterAuth({
 
         const resend = new Resend(resendKey);
         const { error } = await resend.emails.send({
-          from: process.env.EMAIL_FROM || "Neura <onboarding@resend.dev>",
+          from: process.env.EMAIL_FROM || "Neura <noreply@platform.abhirupghosh.com>",
           to: email,
           subject: "Your Neura sign-in link",
           html: `
