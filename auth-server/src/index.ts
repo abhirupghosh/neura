@@ -15,31 +15,28 @@ async function main() {
 
   const { auth, frontendOriginStore, trustedOrigins, isTrustedOrigin } = await import("./auth");
 
-  // Auto-create/update database tables on startup
+  // Auto-create/update database tables on startup.
+  // Better Auth requires: user, session, account, verification tables.
+  // Our Alembic migrations handle user/session/account, but verification
+  // (used by magic link tokens) must be created here.
   try {
-    const mod = await import("better-auth/db");
-    const getMigrations = mod.getMigrations || mod.default?.getMigrations;
-    if (getMigrations) {
-      const { toBeCreated, toBeAdded, runMigrations } = await getMigrations(
-        auth.options
-      );
-      if (toBeCreated.length > 0 || toBeAdded.length > 0) {
-        console.log("[auth] Running migrations...", {
-          tables: toBeCreated.map(
-            (t: { table: string }) => t.table
-          ),
-          columns: toBeAdded.map(
-            (c: { table: string; fields: Record<string, unknown> }) =>
-              `${c.table}: ${Object.keys(c.fields).join(", ")}`
-          ),
-        });
-        await runMigrations();
-        console.log("[auth] Migrations complete.");
-      } else {
-        console.log("[auth] Database schema is up to date.");
-      }
-    } else {
-      console.log("[auth] getMigrations not available — run 'bun x auth@latest migrate' manually");
+    const mysql = await import("mysql2/promise");
+    const pool = mysql.createPool(process.env.DATABASE_URL!);
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS verification (
+          id VARCHAR(36) NOT NULL PRIMARY KEY,
+          identifier VARCHAR(255) NOT NULL,
+          value TEXT NOT NULL,
+          expiresAt DATETIME NOT NULL,
+          createdAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+          updatedAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_verification_identifier (identifier)
+        )
+      `);
+      console.log("[auth] Ensured verification table exists.");
+    } finally {
+      await pool.end();
     }
   } catch (err) {
     console.error("[auth] Migration warning (continuing anyway):", err);
@@ -73,7 +70,15 @@ async function main() {
           }
         }
 
-        return frontendOriginStore.run(origin, () => auth.handler(request));
+        try {
+          return await frontendOriginStore.run(origin, () => auth.handler(request));
+        } catch (err) {
+          console.error(`[auth] Handler error on ${url.pathname}:`, err);
+          return new Response(JSON.stringify({ error: "Internal auth error" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
       }
 
       return new Response("Not Found", { status: 404 });
