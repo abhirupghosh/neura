@@ -17,6 +17,10 @@ const AUTH_SERVER_URL =
 async function handler(req: NextRequest): Promise<NextResponse> {
   const url = new URL(req.url);
   const targetUrl = `${AUTH_SERVER_URL}${url.pathname}${url.search}`;
+  const forwardedHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || url.host;
+  const forwardedProto =
+    req.headers.get("x-forwarded-proto") || url.protocol.replace(":", "");
+  const forwardedOrigin = `${forwardedProto}://${forwardedHost}`;
 
   const headers = new Headers();
   // Forward essential headers
@@ -25,9 +29,9 @@ async function handler(req: NextRequest): Promise<NextResponse> {
     if (val) headers.set(key, val);
   }
   // Tell the auth server the real origin so it can set cookies correctly
-  headers.set("x-forwarded-host", url.host);
-  headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
-  headers.set("origin", url.origin);
+  headers.set("x-forwarded-host", forwardedHost);
+  headers.set("x-forwarded-proto", forwardedProto);
+  headers.set("origin", forwardedOrigin);
 
   let body: string | null = null;
   if (req.method !== "GET" && req.method !== "HEAD") {
