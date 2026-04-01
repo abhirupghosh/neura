@@ -22,19 +22,22 @@ async function main() {
   try {
     const mysql = await import("mysql2/promise");
     const pool = mysql.createPool(process.env.DATABASE_URL!);
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS verification (
-        id VARCHAR(36) NOT NULL PRIMARY KEY,
-        identifier VARCHAR(255) NOT NULL,
-        value TEXT NOT NULL,
-        expiresAt DATETIME NOT NULL,
-        createdAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
-        updatedAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        INDEX idx_verification_identifier (identifier)
-      )
-    `);
-    console.log("[auth] Ensured verification table exists.");
-    await pool.end();
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS verification (
+          id VARCHAR(36) NOT NULL PRIMARY KEY,
+          identifier VARCHAR(255) NOT NULL,
+          value TEXT NOT NULL,
+          expiresAt DATETIME NOT NULL,
+          createdAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+          updatedAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_verification_identifier (identifier)
+        )
+      `);
+      console.log("[auth] Ensured verification table exists.");
+    } finally {
+      await pool.end();
+    }
   } catch (err) {
     console.error("[auth] Migration warning (continuing anyway):", err);
   }
