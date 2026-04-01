@@ -28,8 +28,8 @@ async function main() {
         identifier VARCHAR(255) NOT NULL,
         value TEXT NOT NULL,
         expiresAt DATETIME NOT NULL,
-        createdAt DATETIME NOT NULL,
-        updatedAt DATETIME NOT NULL,
+        createdAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+        updatedAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         INDEX idx_verification_identifier (identifier)
       )
     `);

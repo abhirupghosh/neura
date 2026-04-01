@@ -6,9 +6,10 @@ const nextConfig: NextConfig = {
   output: "standalone",
   async rewrites() {
     return {
-      // beforeFiles runs before file-system routes (pages, API handlers).
-      // Put backend proxying here so that Next.js API routes (/api/auth/*,
-      // /api/proxy/*) take precedence as filesystem routes.
+      // beforeFiles runs before file-system routes. Only put non-API backend
+      // routes here (webhook, slack, health) — they have no Next.js route
+      // handlers so the rewrite is always safe. Do NOT add /api/* entries here;
+      // those belong in `fallback` to let filesystem route handlers win first.
       beforeFiles: [
         // Webhook routes → FastAPI
         { source: "/webhook/:path*", destination: `${BACKEND_URL}/webhook/:path*` },
