@@ -32,8 +32,6 @@ services:
       context: ./auth-server
     ports:
       - "${DOCKER_AUTH_PORT:-4000}:4000"
-    env_file:
-      - ./auth-server/.env
     environment:
       DATABASE_URL: mysql://neura:neura-dev@mysql:3306/neura
       FRONTEND_URL: http://localhost:${DOCKER_FRONTEND_PORT:-7891}

@@ -42,7 +42,7 @@ export function isTrustedOrigin(candidate: string, origins: string[]): boolean {
   for (const pattern of origins) {
     if (pattern.includes("*")) {
       // Convert wildcard pattern to regex: "https://*.railway.app" → /^https:\/\/[^/]+\.railway\.app$/
-      const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace("\\*", "[^/]+");
+      const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\*", "[^/]+");
       if (new RegExp(`^${escaped}$`).test(candidate)) return true;
     } else {
       if (candidate === pattern) return true;
