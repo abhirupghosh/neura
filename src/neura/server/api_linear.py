@@ -311,12 +311,19 @@ def _get_oauth_callback_uri(request: Request, config: dict[str, Any]) -> str:
 
 
 def _get_frontend_origin(request: Request) -> str:
-    """Extract and validate the frontend origin from the request.
+    """Determine the frontend origin for OAuth redirects.
 
-    Returns the origin only if it matches the configured allowlist
-    (Railway *.up.railway.app domains or localhost).  Unrecognized
-    origins are rejected to prevent redirect-based OAuth code theft.
+    Priority:
+    1. FRONTEND_URL from settings (works on any domain including custom ones)
+    2. Origin/Referer header with allowlist validation (fallback)
     """
+    from neura.config import get_settings
+
+    frontend_url = getattr(get_settings(), "FRONTEND_URL", "") or ""
+    if frontend_url:
+        return frontend_url.rstrip("/")
+
+    # Fallback: extract from request headers
     candidate = ""
     origin = request.headers.get("origin") or ""
     if origin:
@@ -337,7 +344,6 @@ def _get_frontend_origin(request: Request) -> str:
     parsed = urlparse(candidate)
     host = parsed.hostname or ""
 
-    # Allow Railway domains, localhost, and 127.0.0.1
     if (
         host.endswith(".up.railway.app")
         or host == "localhost"

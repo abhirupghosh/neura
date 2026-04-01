@@ -27,6 +27,12 @@ async function handler(
   const { path } = await params;
   const backendPath = `/api/${path.join("/")}`;
   const url = new URL(backendPath, BACKEND_URL);
+  const requestUrl = new URL(req.url);
+  const forwardedHost =
+    req.headers.get("x-forwarded-host") || req.headers.get("host") || requestUrl.host;
+  const forwardedProto =
+    req.headers.get("x-forwarded-proto") || requestUrl.protocol.replace(":", "");
+  const forwardedOrigin = `${forwardedProto}://${forwardedHost}`;
 
   // Forward query string
   req.nextUrl.searchParams.forEach((value, key) => {
@@ -39,6 +45,15 @@ async function handler(
 
   if (API_AUTH_TOKEN) {
     headers["Authorization"] = `Bearer ${API_AUTH_TOKEN}`;
+  }
+
+  // Preserve the frontend origin context for backend redirects and allowlists.
+  headers["X-Forwarded-Host"] = forwardedHost;
+  headers["X-Forwarded-Proto"] = forwardedProto;
+  headers["Origin"] = req.headers.get("origin") || forwardedOrigin;
+  const referer = req.headers.get("referer");
+  if (referer) {
+    headers["Referer"] = referer;
   }
 
   // Forward authenticated user ID from Better Auth session with HMAC signature

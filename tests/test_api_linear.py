@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from neura.config import Settings
 
@@ -162,6 +163,39 @@ class TestAdminConfig:
         data = response.json()
         assert data["client_id"] == "new-cid"
         mock_ctx.linear_oauth_config_repo.upsert.assert_called_once()
+
+
+class TestFrontendOrigin:
+    def _make_request(self, headers: dict[str, str]) -> Request:
+        raw_headers = [
+            (key.lower().encode("latin-1"), value.encode("latin-1"))
+            for key, value in headers.items()
+        ]
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/linear/oauth/authorize",
+            "headers": raw_headers,
+        }
+        return Request(scope)
+
+    def test_uses_frontend_url_setting_for_custom_domain(self) -> None:
+        from neura.server.api_linear import _get_frontend_origin
+
+        request = self._make_request({"origin": "https://ignored.example.com"})
+        settings = _make_settings(FRONTEND_URL="https://neura.abhirupghosh.com")
+
+        with patch("neura.config.get_settings", return_value=settings):
+            assert _get_frontend_origin(request) == "https://neura.abhirupghosh.com"
+
+    def test_allows_railway_origin_when_frontend_url_missing(self) -> None:
+        from neura.server.api_linear import _get_frontend_origin
+
+        request = self._make_request({"origin": "https://preview.up.railway.app"})
+        settings = _make_settings(FRONTEND_URL="")
+
+        with patch("neura.config.get_settings", return_value=settings):
+            assert _get_frontend_origin(request) == "https://preview.up.railway.app"
 
 
 class TestTeams:
