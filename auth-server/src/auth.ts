@@ -55,6 +55,8 @@ export const auth = betterAuth({
   // baseURL must point to the FRONTEND (not the auth server) because the
   // frontend reverse-proxies /api/auth/* to the auth server. Magic-link
   // callback URLs, CSRF origin checks, and post-auth redirects all use this.
+  // NOTE: Better Auth also reads BETTER_AUTH_URL from env and overrides this.
+  // In Railway, set BETTER_AUTH_URL to the frontend domain (not the auth server).
   baseURL: process.env.FRONTEND_URL || "http://localhost:7891",
   secret: process.env.BETTER_AUTH_SECRET,
 
