@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import time
-from unittest.mock import patch
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
+import aiomysql
 import pytest
 
-from neura.server.api_auth import RateLimiter, verify_api_token
+from neura.db.models.user import User
+from neura.server.api_auth import RateLimiter, _populate_user_from_proxy, verify_api_token
 
 
 class TestVerifyApiToken:
@@ -96,3 +100,187 @@ class TestRateLimiter:
         limiter.reset()
         assert limiter.is_allowed("a") is True
         assert limiter.is_allowed("b") is True
+
+
+class TestPopulateUserFromProxy:
+    @staticmethod
+    def _request(headers: dict[str, str], db_pool: object | None = object()) -> SimpleNamespace:
+        return SimpleNamespace(
+            headers=headers,
+            app=SimpleNamespace(state=SimpleNamespace(ctx=SimpleNamespace(db_pool=db_pool))),
+            state=SimpleNamespace(),
+        )
+
+    @staticmethod
+    def _user(user_id: str, email: str, name: str = "Abhirup Ghosh") -> User:
+        return User(
+            id=user_id,
+            email=email,
+            name=name,
+            password_hash=User.hash_password("placeholder-secret"),
+            api_token=None,
+            role="admin",
+            agent_slot=None,
+            is_active=True,
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
+
+    @pytest.mark.asyncio
+    async def test_reuses_existing_user_by_id(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        repo = AsyncMock()
+        repo.get_by_id.return_value = user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "legacy-id")
+
+        assert request.state.user == user
+        repo.get_by_email_any_status.assert_not_awaited()
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_reuses_existing_user_by_email_when_proxy_id_differs(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        legacy_user = self._user("a0000000-0000-0000-0000-000000000001", "abhirup.ghosh@abhirupghosh.com")
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = legacy_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == legacy_user
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_reactivates_soft_deleted_user_by_email(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        inactive_user.is_active = False
+        active_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = inactive_user
+        repo.reactivate.return_value = active_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == active_user
+        repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="admin")
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_creates_user_when_reactivation_row_disappears(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        inactive_user.is_active = False
+        created_user = self._user("better-auth-user-id", "abhirup.ghosh@abhirupghosh.com")
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = inactive_user
+        repo.reactivate.return_value = None
+        repo.create.return_value = created_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == created_user
+        repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="admin")
+        repo.create.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_creates_local_user_for_new_better_auth_identity(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "new.person@abhirupghosh.com",
+                "x-user-name": "New Person",
+                "x-user-role": "viewer",
+            }
+        )
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = None
+
+        created_user = self._user("better-auth-user-id", "new.person@abhirupghosh.com", "New Person")
+        repo.create.return_value = created_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == created_user
+        repo.create.assert_awaited_once()
+        inserted = repo.create.await_args.args[0]
+        assert inserted.id == "better-auth-user-id"
+        assert inserted.email == "new.person@abhirupghosh.com"
+        assert inserted.name == "New Person"
+        assert inserted.role == "viewer"
+
+    @pytest.mark.asyncio
+    async def test_recovers_when_concurrent_create_wins_race(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "new.person@abhirupghosh.com",
+                "x-user-name": "New Person",
+                "x-user-role": "viewer",
+            }
+        )
+        repo = AsyncMock()
+        repo.get_by_id.side_effect = [
+            None,
+            self._user("better-auth-user-id", "new.person@abhirupghosh.com", "New Person"),
+        ]
+        repo.get_by_email_any_status.return_value = None
+        repo.create.side_effect = aiomysql.IntegrityError(1062, "Duplicate entry")
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert getattr(request.state.user, "id") == "better-auth-user-id"
+        repo.create.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_sets_dict_user_when_no_db_pool(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "proxy@abhirupghosh.com",
+                "x-user-name": "Proxy User",
+                "x-user-role": "viewer",
+            },
+            db_pool=None,
+        )
+
+        await _populate_user_from_proxy(request, "proxy-uid")
+
+        assert request.state.user == {
+            "id": "proxy-uid",
+            "email": "proxy@abhirupghosh.com",
+            "name": "Proxy User",
+            "role": "viewer",
+        }

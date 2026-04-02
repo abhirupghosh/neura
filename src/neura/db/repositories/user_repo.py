@@ -38,6 +38,14 @@ class UserRepository(BaseRepository):
         )
         return User(**rows[0]) if rows else None
 
+    async def get_by_email_any_status(self, email: str) -> User | None:
+        """Fetch a user by email, including soft-deleted rows."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE email = %s",
+            (email,),
+        )
+        return User(**rows[0]) if rows else None
+
     async def get_by_api_token(self, token: str) -> User | None:
         """Fetch an active user by API token."""
         rows = await self._execute(
@@ -68,6 +76,16 @@ class UserRepository(BaseRepository):
             f"UPDATE {self.TABLE} SET is_active = FALSE WHERE agent_slot = %s",
             (slot,),
         )
+
+    async def reactivate(self, user_id: str, *, name: str, role: str) -> User | None:
+        """Reactivate a soft-deleted user row and refresh proxy-managed fields."""
+        await self._execute(
+            f"UPDATE {self.TABLE} "
+            "SET name = %s, role = %s, is_active = TRUE, updated_at = NOW() "
+            "WHERE id = %s",
+            (name, role, user_id),
+        )
+        return await self.get_by_id(user_id)
 
     async def list_active(self) -> list[dict]:
         """List all active users."""

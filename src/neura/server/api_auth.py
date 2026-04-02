@@ -9,10 +9,13 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import time
 from collections import defaultdict
+from datetime import UTC, datetime
 
+import aiomysql
 import structlog
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -80,12 +83,17 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     """Set request.state.user from a proxy-forwarded Better Auth user ID.
 
     Tries the Neura ``users`` table first (backward compat). If the ID is not
-    found there (i.e. it is a Better Auth-managed user), builds a minimal user
-    dict from the proxy-forwarded headers so downstream handlers still get a
-    valid user context.
+    found there, tries the forwarded email before falling back to creating a
+    local ``users`` row for the Better Auth identity. This keeps foreign-keyed
+    tables like ``user_linear_tokens`` and ``user_slack_tokens`` writable.
     """
     db_pool = _get_db_pool(request)
+    email = request.headers.get("x-user-email", "")
+    name = request.headers.get("x-user-name", "") or email or "Unknown User"
+    role = request.headers.get("x-user-role", "viewer")
+
     if db_pool:
+        from neura.db.models.user import User
         from neura.db.repositories.user_repo import UserRepository
 
         user_repo = UserRepository(db=db_pool)
@@ -94,13 +102,57 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
             request.state.user = user
             return
 
+        # Better Auth may use a different primary key from the legacy users
+        # table. Reuse the existing row for this email when present so
+        # downstream FK writes continue to target the canonical user ID.
+        if email:
+            existing = await user_repo.get_by_email_any_status(email)
+            if existing:
+                if not existing.is_active:
+                    existing = await user_repo.reactivate(existing.id, name=name, role=role)
+                if existing:
+                    request.state.user = existing
+                    return
+
+            password_hash = await asyncio.to_thread(User.hash_password, User.generate_id())
+
+            try:
+                created = await user_repo.create(
+                    User(
+                        id=user_id,
+                        email=email,
+                        name=name,
+                        password_hash=password_hash,
+                        api_token=None,
+                        role=role,
+                        agent_slot=None,
+                        is_active=True,
+                        created_at=datetime.now(UTC),
+                        updated_at=datetime.now(UTC),
+                    )
+                )
+                request.state.user = created
+                return
+            except aiomysql.IntegrityError:
+                # Another concurrent request won the first-login race. Reuse
+                # the canonical row instead of surfacing a 500.
+                existing = await user_repo.get_by_id(user_id)
+                if not existing:
+                    existing = await user_repo.get_by_email_any_status(email)
+                    if existing and not existing.is_active:
+                        existing = await user_repo.reactivate(existing.id, name=name, role=role)
+                if existing:
+                    request.state.user = existing
+                    return
+                raise
+
     # Better Auth user — proxy forwards identity headers alongside X-User-Id.
     # Build a minimal user dict so downstream code (e.g. _get_user_id) works.
     request.state.user = {
         "id": user_id,
-        "email": request.headers.get("x-user-email", ""),
-        "name": request.headers.get("x-user-name", ""),
-        "role": request.headers.get("x-user-role", "viewer"),
+        "email": email,
+        "name": name,
+        "role": role,
     }
 
 
