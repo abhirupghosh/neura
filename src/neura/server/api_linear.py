@@ -311,12 +311,42 @@ def _get_oauth_callback_uri(request: Request, config: dict[str, Any]) -> str:
 
 
 def _get_frontend_origin(request: Request) -> str:
-    """Extract and validate the frontend origin from the request.
+    """Determine the frontend origin for OAuth redirects.
 
-    Returns the origin only if it matches the configured allowlist
-    (Railway *.up.railway.app domains or localhost).  Unrecognized
-    origins are rejected to prevent redirect-based OAuth code theft.
+    Priority:
+    1. Explicit return_to query param
+    2. FRONTEND_URL from settings (works on any domain including custom ones)
+    3. Origin/Referer header with allowlist validation (fallback)
     """
+    from urllib.parse import urlparse
+
+    from neura.config import get_settings
+
+    def sanitize(candidate: str) -> str:
+        parsed = urlparse(candidate)
+        host = parsed.hostname or ""
+        if parsed.scheme not in {"http", "https"}:
+            return ""
+        if (
+            host.endswith(".up.railway.app")
+            or host.endswith(".abhirupghosh.com")
+            or host == "localhost"
+            or host == "127.0.0.1"
+        ):
+            return f"{parsed.scheme}://{parsed.netloc}"
+        return ""
+
+    explicit_return_to = request.query_params.get("return_to", "")
+    if explicit_return_to:
+        sanitized = sanitize(explicit_return_to)
+        if sanitized:
+            return sanitized
+
+    frontend_url = get_settings().FRONTEND_URL or ""
+    if frontend_url:
+        return frontend_url.rstrip("/")
+
+    # Fallback: extract from request headers
     candidate = ""
     origin = request.headers.get("origin") or ""
     if origin:
@@ -324,28 +354,13 @@ def _get_frontend_origin(request: Request) -> str:
     else:
         referer = request.headers.get("referer") or ""
         if referer:
-            from urllib.parse import urlparse
-
             parsed = urlparse(referer)
             candidate = f"{parsed.scheme}://{parsed.netloc}"
 
     if not candidate:
         return ""
 
-    from urllib.parse import urlparse
-
-    parsed = urlparse(candidate)
-    host = parsed.hostname or ""
-
-    # Allow Railway domains, localhost, and 127.0.0.1
-    if (
-        host.endswith(".up.railway.app")
-        or host == "localhost"
-        or host == "127.0.0.1"
-    ):
-        return candidate
-
-    return ""
+    return sanitize(candidate)
 
 
 @linear_router.get("/oauth/authorize", response_model=OAuthAuthorizeResponse)

@@ -27,7 +27,7 @@ export function SlackConnectButton() {
   const handleConnect = async () => {
     setError("");
     try {
-      const { authorize_url } = await getSlackOAuthUrl();
+      const { authorize_url } = await getSlackOAuthUrl(window.location.origin);
       window.location.href = authorize_url;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start OAuth flow");

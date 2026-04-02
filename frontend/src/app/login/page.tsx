@@ -25,7 +25,7 @@ export default function LoginPage() {
 
     const { error: err } = await authClient.signIn.magicLink({
       email,
-      callbackURL: "/memories",
+      callbackURL: new URL("/memories", window.location.origin).toString(),
     });
 
     setLoading(false);

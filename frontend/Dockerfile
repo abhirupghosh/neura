@@ -13,12 +13,15 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
 # Build-time env vars — IMPORTANT: next.config.ts rewrites() are evaluated at
-# build time and baked into the routes manifest. For Railway, BACKEND_URL and
-# AUTH_SERVER_URL MUST be set as build-time variables (not just deploy variables).
+# build time and baked into the routes manifest. For Railway, BACKEND_URL,
+# OAUTH_BACKEND_URL, and AUTH_SERVER_URL MUST be set as build-time variables
+# (not just deploy variables).
 ARG BACKEND_URL=http://localhost:7892
+ARG OAUTH_BACKEND_URL=http://localhost:7892
 ARG AUTH_SERVER_URL=http://localhost:4000
 
 ENV BACKEND_URL=${BACKEND_URL}
+ENV OAUTH_BACKEND_URL=${OAUTH_BACKEND_URL}
 ENV AUTH_SERVER_URL=${AUTH_SERVER_URL}
 
 RUN bun run build

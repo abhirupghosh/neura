@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/server";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
+const OAUTH_BACKEND_URL = process.env.OAUTH_BACKEND_URL || BACKEND_URL;
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
 
 /**
@@ -26,7 +27,18 @@ async function handler(
 ): Promise<NextResponse> {
   const { path } = await params;
   const backendPath = `/api/${path.join("/")}`;
-  const url = new URL(backendPath, BACKEND_URL);
+  const isOAuthProxy =
+    path.length >= 3 &&
+    ((path[0] === "linear" && path[1] === "oauth") ||
+      (path[0] === "slack" && path[1] === "oauth"));
+  const backendBaseUrl = isOAuthProxy ? OAUTH_BACKEND_URL : BACKEND_URL;
+  const url = new URL(backendPath, backendBaseUrl);
+  const requestUrl = new URL(req.url);
+  const forwardedHost =
+    req.headers.get("x-forwarded-host") || req.headers.get("host") || requestUrl.host;
+  const forwardedProto =
+    req.headers.get("x-forwarded-proto") || requestUrl.protocol.replace(":", "");
+  const forwardedOrigin = `${forwardedProto}://${forwardedHost}`;
 
   // Forward query string
   req.nextUrl.searchParams.forEach((value, key) => {
@@ -39,6 +51,18 @@ async function handler(
 
   if (API_AUTH_TOKEN) {
     headers["Authorization"] = `Bearer ${API_AUTH_TOKEN}`;
+  }
+
+  // Preserve the frontend origin context for backend redirects and allowlists.
+  headers["X-Forwarded-Host"] = forwardedHost;
+  headers["X-Forwarded-Proto"] = forwardedProto;
+  const clientOrigin = req.headers.get("origin");
+  if (clientOrigin) {
+    headers["Origin"] = clientOrigin;
+  }
+  const referer = req.headers.get("referer");
+  if (referer) {
+    headers["Referer"] = referer;
   }
 
   // Forward authenticated user ID from Better Auth session with HMAC signature
