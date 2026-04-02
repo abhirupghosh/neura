@@ -7,7 +7,7 @@ import { ConnectButton } from "@/components/linear/connect-button";
 import { SlackOAuthSetupWizard } from "@/components/slack/oauth-setup-wizard";
 import { SlackConnectButton } from "@/components/slack/connect-button";
 
-function LinearToast() {
+function LinearToast({ onConnected }: { onConnected?: () => void }) {
   const searchParams = useSearchParams();
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
@@ -24,6 +24,7 @@ function LinearToast() {
           .then(async (res) => {
             if (!res.ok) throw new Error(await res.text().catch(() => "Confirmation failed"));
             setToast({ type: "success", message: "Linear account connected successfully." });
+            onConnected?.();
           })
           .catch((err) => {
             setToast({ type: "error", message: err.message });
@@ -31,6 +32,7 @@ function LinearToast() {
       }
     } else if (linear === "connected") {
       setToast({ type: "success", message: "Linear account connected successfully." });
+      onConnected?.();
     } else if (linear === "error") {
       const msg = searchParams.get("message") || "Connection failed";
       setToast({ type: "error", message: msg });
@@ -58,7 +60,7 @@ function LinearToast() {
   );
 }
 
-function SlackToast() {
+function SlackToast({ onConnected }: { onConnected?: () => void }) {
   const searchParams = useSearchParams();
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
@@ -75,6 +77,7 @@ function SlackToast() {
           .then(async (res) => {
             if (!res.ok) throw new Error(await res.text().catch(() => "Confirmation failed"));
             setToast({ type: "success", message: "Slack workspace connected successfully." });
+            onConnected?.();
           })
           .catch((err) => {
             setToast({ type: "error", message: err.message });
@@ -82,6 +85,7 @@ function SlackToast() {
       }
     } else if (slack === "connected") {
       setToast({ type: "success", message: "Slack workspace connected successfully." });
+      onConnected?.();
     } else if (slack === "error") {
       const msg = searchParams.get("message") || "Connection failed";
       setToast({ type: "error", message: msg });
@@ -110,15 +114,18 @@ function SlackToast() {
 }
 
 export default function SettingsPage() {
+  const [linearKey, setLinearKey] = useState(0);
+  const [slackKey, setSlackKey] = useState(0);
+
   return (
     <div className="space-y-8">
       <h1 className="text-2xl font-bold">Settings</h1>
 
       <Suspense>
-        <LinearToast />
+        <LinearToast onConnected={() => setLinearKey((k) => k + 1)} />
       </Suspense>
       <Suspense>
-        <SlackToast />
+        <SlackToast onConnected={() => setSlackKey((k) => k + 1)} />
       </Suspense>
 
       <section className="space-y-4">
@@ -129,7 +136,7 @@ export default function SettingsPage() {
             <p className="mb-3 text-sm text-muted-foreground">
               Connect your Linear account to sync issues and track work.
             </p>
-            <ConnectButton />
+            <ConnectButton key={linearKey} />
           </div>
           <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
@@ -149,7 +156,7 @@ export default function SettingsPage() {
             <p className="mb-3 text-sm text-muted-foreground">
               Connect your Slack workspace so Neura can communicate with your team.
             </p>
-            <SlackConnectButton />
+            <SlackConnectButton key={slackKey} />
           </div>
           <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
