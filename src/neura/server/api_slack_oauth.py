@@ -102,19 +102,22 @@ def _get_user_id(request: Request) -> str:
 
 
 def _get_slack_oauth_callback_uri(request: Request, config: dict[str, Any]) -> str:
-    """Build the stable OAuth callback URI that Slack redirects to.
+    """Build the OAuth callback URI that Slack redirects the browser to.
+
+    The redirect must point to the **frontend** callback page, not the backend
+    API directly.  The frontend page at ``/settings/slack/callback`` receives
+    ``code`` + ``state`` from Slack and proxies them to the backend for token
+    exchange.  This keeps the registered redirect URI stable per frontend domain
+    and avoids exposing internal API hosts to Slack.
 
     Priority:
     1. Explicit redirect_uri from DB config (admin-set override)
     2. SLACK_OAUTH_REDIRECT_URI env var
-    3. Derived from RAILWAY_PUBLIC_DOMAIN
-    4. Derived from the Host header of the current request
+    3. Derived from the frontend origin (FRONTEND_URL / request headers)
     """
     stored = config.get("redirect_uri", "")
     if stored:
         return stored
-
-    import os
 
     from neura.config import get_settings
 
@@ -122,13 +125,20 @@ def _get_slack_oauth_callback_uri(request: Request, config: dict[str, Any]) -> s
     if env_uri:
         return env_uri
 
-    public_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
-    if public_domain:
-        return f"https://{public_domain}/api/slack/oauth/callback"
+    # Derive from the frontend origin so the redirect goes through the
+    # frontend callback page, which then proxies back to the backend.
+    frontend = _get_frontend_origin(request)
+    if frontend:
+        return f"{frontend}/settings/slack/callback"
 
-    host = request.headers.get("host", "localhost:7892")
+    # Last resort: derive from the proxy-forwarded headers (the proxy sets
+    # X-Forwarded-Host to the frontend host).
+    host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host", "localhost:7891")
+    )
     scheme = request.headers.get("x-forwarded-proto", "http")
-    return f"{scheme}://{host}/api/slack/oauth/callback"
+    return f"{scheme}://{host}/settings/slack/callback"
 
 
 def _get_frontend_origin(request: Request) -> str:
