@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import time
-from unittest.mock import patch
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from neura.server.api_auth import RateLimiter, verify_api_token
+from neura.db.models.user import User
+from neura.server.api_auth import RateLimiter, _populate_user_from_proxy, verify_api_token
 
 
 class TestVerifyApiToken:
@@ -96,3 +99,95 @@ class TestRateLimiter:
         limiter.reset()
         assert limiter.is_allowed("a") is True
         assert limiter.is_allowed("b") is True
+
+
+class TestPopulateUserFromProxy:
+    @staticmethod
+    def _request(headers: dict[str, str], db_pool: object | None = object()) -> SimpleNamespace:
+        return SimpleNamespace(
+            headers=headers,
+            app=SimpleNamespace(state=SimpleNamespace(ctx=SimpleNamespace(db_pool=db_pool))),
+            state=SimpleNamespace(),
+        )
+
+    @staticmethod
+    def _user(user_id: str, email: str, name: str = "Abhirup Ghosh") -> User:
+        return User(
+            id=user_id,
+            email=email,
+            name=name,
+            password_hash=User.hash_password("placeholder-secret"),
+            api_token=None,
+            role="admin",
+            agent_slot=None,
+            is_active=True,
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
+
+    @pytest.mark.asyncio
+    async def test_reuses_existing_user_by_id(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        repo = AsyncMock()
+        repo.get_by_id.return_value = user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "legacy-id")
+
+        assert request.state.user == user
+        repo.get_by_email.assert_not_awaited()
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_reuses_existing_user_by_email_when_proxy_id_differs(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        legacy_user = self._user("a0000000-0000-0000-0000-000000000001", "abhirup.ghosh@abhirupghosh.com")
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email.return_value = legacy_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == legacy_user
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_creates_local_user_for_new_better_auth_identity(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "new.person@abhirupghosh.com",
+                "x-user-name": "New Person",
+                "x-user-role": "viewer",
+            }
+        )
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email.return_value = None
+
+        created_user = self._user("better-auth-user-id", "new.person@abhirupghosh.com", "New Person")
+        repo.create.return_value = created_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == created_user
+        repo.create.assert_awaited_once()
+        inserted = repo.create.await_args.args[0]
+        assert inserted.id == "better-auth-user-id"
+        assert inserted.email == "new.person@abhirupghosh.com"
+        assert inserted.name == "New Person"
+        assert inserted.role == "viewer"
