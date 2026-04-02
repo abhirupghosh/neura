@@ -25,7 +25,7 @@ export function ConnectButton() {
   const handleConnect = async () => {
     setError("");
     try {
-      const { authorize_url } = await getLinearOAuthUrl();
+      const { authorize_url } = await getLinearOAuthUrl(window.location.origin);
       window.location.href = authorize_url;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start OAuth flow");

@@ -492,8 +492,11 @@ export async function getLinearOAuthStatus(): Promise<LinearOAuthStatus> {
   return apiFetch<LinearOAuthStatus>("/api/linear/oauth/status");
 }
 
-export async function getLinearOAuthUrl(): Promise<{ authorize_url: string }> {
-  return apiFetch<{ authorize_url: string }>("/api/linear/oauth/authorize");
+export async function getLinearOAuthUrl(
+  returnTo?: string
+): Promise<{ authorize_url: string }> {
+  const qs = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
+  return apiFetch<{ authorize_url: string }>(`/api/linear/oauth/authorize${qs}`);
 }
 
 export async function disconnectLinear(): Promise<void> {
@@ -629,8 +632,11 @@ export async function getSlackOAuthStatus(): Promise<SlackOAuthStatus> {
   return apiFetch<SlackOAuthStatus>("/api/slack/oauth/status");
 }
 
-export async function getSlackOAuthUrl(): Promise<{ authorize_url: string }> {
-  return apiFetch<{ authorize_url: string }>("/api/slack/oauth/authorize");
+export async function getSlackOAuthUrl(
+  returnTo?: string
+): Promise<{ authorize_url: string }> {
+  const qs = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
+  return apiFetch<{ authorize_url: string }>(`/api/slack/oauth/authorize${qs}`);
 }
 
 export async function disconnectSlack(): Promise<void> {

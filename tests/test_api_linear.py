@@ -175,6 +175,7 @@ class TestFrontendOrigin:
             "type": "http",
             "method": "GET",
             "path": "/api/linear/oauth/authorize",
+            "query_string": b"",
             "headers": raw_headers,
         }
         return Request(scope)
@@ -196,6 +197,45 @@ class TestFrontendOrigin:
 
         with patch("neura.config.get_settings", return_value=settings):
             assert _get_frontend_origin(request) == "https://preview.up.railway.app"
+
+    def test_prefers_explicit_return_to_over_frontend_url(self) -> None:
+        from neura.server.api_linear import _get_frontend_origin
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/linear/oauth/authorize",
+            "query_string": (
+                b"return_to=https%3A%2F%2Fneura-frontend-pr-41.up.railway.app"
+            ),
+            "headers": [],
+        }
+        request = Request(scope)
+        settings = _make_settings(FRONTEND_URL="https://neura.abhirupghosh.com")
+
+        with patch("neura.config.get_settings", return_value=settings):
+            assert (
+                _get_frontend_origin(request)
+                == "https://neura-frontend-pr-41.up.railway.app"
+            )
+
+    def test_rejects_non_http_return_to_scheme(self) -> None:
+        from neura.server.api_linear import _get_frontend_origin
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/linear/oauth/authorize",
+            "query_string": (
+                b"return_to=javascript%3A%2F%2Fneura-frontend-pr-41.up.railway.app"
+            ),
+            "headers": [],
+        }
+        request = Request(scope)
+        settings = _make_settings(FRONTEND_URL="https://neura.abhirupghosh.com")
+
+        with patch("neura.config.get_settings", return_value=settings):
+            assert _get_frontend_origin(request) == "https://neura.abhirupghosh.com"
 
 
 class TestTeams:

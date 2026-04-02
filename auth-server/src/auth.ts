@@ -13,6 +13,13 @@ import { magicLink } from "better-auth/plugins";
 import mysql from "mysql2/promise";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { Resend } from "resend";
+import {
+  getMagicLinkFrontendOrigin,
+  isTrustedOrigin,
+  trustedOrigins,
+} from "./origin";
+
+export { getMagicLinkFrontendOrigin, isTrustedOrigin, trustedOrigins } from "./origin";
 
 /**
  * Per-request storage for the frontend origin derived from x-forwarded-* headers.
@@ -22,34 +29,6 @@ import { Resend } from "resend";
 export const frontendOriginStore = new AsyncLocalStorage<string>();
 
 const pool = mysql.createPool(process.env.DATABASE_URL!);
-
-// Frontend origins that are allowed to call this auth server.
-// In production, the Next.js frontend reverse-proxies /api/auth/* here.
-export const trustedOrigins = [
-  process.env.FRONTEND_URL || "http://localhost:7891",
-  "https://neura.abhirupghosh.com",
-  "https://*.railway.app",
-  "https://*.abhirupghosh.com",
-  "http://localhost:3000",
-  "http://localhost:7891",
-];
-
-/**
- * Check if a candidate origin matches any trusted origin pattern.
- * Supports wildcard subdomains (e.g. "https://*.railway.app").
- */
-export function isTrustedOrigin(candidate: string, origins: string[]): boolean {
-  for (const pattern of origins) {
-    if (pattern.includes("*")) {
-      // Convert wildcard pattern to regex: "https://*.railway.app" → /^https:\/\/[^/]+\.railway\.app$/
-      const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\*", "[a-zA-Z0-9-]+");
-      if (new RegExp(`^${escaped}$`).test(candidate)) return true;
-    } else {
-      if (candidate === pattern) return true;
-    }
-  }
-  return false;
-}
 
 export const auth = betterAuth({
   // baseURL must point to the FRONTEND (not the auth server) because the
@@ -134,11 +113,13 @@ export const auth = betterAuth({
   plugins: [
     magicLink({
       sendMagicLink: async ({ email, url }) => {
-        // Rewrite the magic link URL to use the frontend origin from forwarded
-        // headers. This ensures emails route to the correct environment
-        // (production, PR preview, or local dev) instead of always using the
-        // static baseURL.
-        const frontendOrigin = frontendOriginStore.getStore();
+        // Prefer the explicit callbackURL origin, with forwarded headers as a
+        // fallback, so preview frontends can use shared auth infrastructure.
+        const frontendOrigin = getMagicLinkFrontendOrigin(
+          url,
+          frontendOriginStore.getStore() || "",
+          trustedOrigins
+        );
         if (frontendOrigin) {
           const parsed = new URL(url);
           url = `${frontendOrigin}${parsed.pathname}${parsed.search}`;

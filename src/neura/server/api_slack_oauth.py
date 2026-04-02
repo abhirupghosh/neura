@@ -135,10 +135,33 @@ def _get_frontend_origin(request: Request) -> str:
     """Determine the frontend origin for OAuth redirects.
 
     Priority:
-    1. FRONTEND_URL from settings (works on any domain including custom ones)
-    2. Origin/Referer header with allowlist validation (fallback)
+    1. Explicit return_to query param
+    2. FRONTEND_URL from settings (works on any domain including custom ones)
+    3. Origin/Referer header with allowlist validation (fallback)
     """
+    from urllib.parse import urlparse
+
     from neura.config import get_settings
+
+    def sanitize(candidate: str) -> str:
+        parsed = urlparse(candidate)
+        host = parsed.hostname or ""
+        if parsed.scheme not in {"http", "https"}:
+            return ""
+        if (
+            host.endswith(".up.railway.app")
+            or host.endswith(".abhirupghosh.com")
+            or host == "localhost"
+            or host == "127.0.0.1"
+        ):
+            return f"{parsed.scheme}://{parsed.netloc}"
+        return ""
+
+    explicit_return_to = request.query_params.get("return_to", "")
+    if explicit_return_to:
+        sanitized = sanitize(explicit_return_to)
+        if sanitized:
+            return sanitized
 
     frontend_url = getattr(get_settings(), "FRONTEND_URL", "") or ""
     if frontend_url:
@@ -152,23 +175,13 @@ def _get_frontend_origin(request: Request) -> str:
     else:
         referer = request.headers.get("referer") or ""
         if referer:
-            from urllib.parse import urlparse
-
             parsed = urlparse(referer)
             candidate = f"{parsed.scheme}://{parsed.netloc}"
 
     if not candidate:
         return ""
 
-    from urllib.parse import urlparse
-
-    parsed = urlparse(candidate)
-    host = parsed.hostname or ""
-
-    if host.endswith(".up.railway.app") or host == "localhost" or host == "127.0.0.1":
-        return candidate
-
-    return ""
+    return sanitize(candidate)
 
 
 def _require_admin(request: Request) -> None:
