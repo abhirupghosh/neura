@@ -88,8 +88,7 @@ async function handler(
   // OAuth callback routes return redirects that must reach the browser.
   // Without "manual", fetch follows the redirect server-side (no auth
   // cookies) and the user lands on a login page instead.
-  const isOAuthCallback =
-    isOAuthProxy && path.length >= 3 && path[path.length - 1] === "callback";
+  const isOAuthCallback = isOAuthProxy && path[path.length - 1] === "callback";
 
   try {
     const backendRes = await fetch(url.toString(), {
@@ -99,10 +98,15 @@ async function handler(
       redirect: isOAuthCallback ? "manual" : "follow",
     });
 
-    // Pass backend redirects through to the browser (OAuth callbacks)
-    if (backendRes.status >= 300 && backendRes.status < 400) {
+    // Pass backend redirects through to the browser (OAuth callbacks only).
+    // Validate the Location origin to prevent open redirects.
+    if (isOAuthCallback && backendRes.status >= 300 && backendRes.status < 400) {
       const location = backendRes.headers.get("location");
-      if (location) {
+      const allowedOrigins = [
+        process.env.NEXT_PUBLIC_APP_URL ?? "",
+        forwardedOrigin,
+      ].filter(Boolean);
+      if (location && allowedOrigins.some((o) => location.startsWith(o))) {
         return NextResponse.redirect(location, backendRes.status);
       }
     }
