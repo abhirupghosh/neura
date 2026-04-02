@@ -143,7 +143,7 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "legacy-id")
 
         assert request.state.user == user
-        repo.get_by_email.assert_not_awaited()
+        repo.get_by_email_any_status.assert_not_awaited()
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -189,6 +189,31 @@ class TestPopulateUserFromProxy:
         assert request.state.user == active_user
         repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="admin")
         repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_creates_user_when_reactivation_row_disappears(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        inactive_user.is_active = False
+        created_user = self._user("better-auth-user-id", "abhirup.ghosh@abhirupghosh.com")
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = inactive_user
+        repo.reactivate.return_value = None
+        repo.create.return_value = created_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == created_user
+        repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="admin")
+        repo.create.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_creates_local_user_for_new_better_auth_identity(self) -> None:

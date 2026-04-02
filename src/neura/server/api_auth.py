@@ -110,8 +110,9 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
             if existing:
                 if not existing.is_active:
                     existing = await user_repo.reactivate(existing.id, name=name, role=role)
-                request.state.user = existing
-                return
+                if existing:
+                    request.state.user = existing
+                    return
 
             password_hash = await asyncio.to_thread(User.hash_password, User.generate_id())
 

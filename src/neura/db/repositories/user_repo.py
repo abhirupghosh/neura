@@ -81,7 +81,7 @@ class UserRepository(BaseRepository):
         """Reactivate a soft-deleted user row and refresh proxy-managed fields."""
         await self._execute(
             f"UPDATE {self.TABLE} "
-            "SET name = %s, role = %s, is_active = TRUE "
+            "SET name = %s, role = %s, is_active = TRUE, updated_at = NOW() "
             "WHERE id = %s",
             (name, role, user_id),
         )
