@@ -9,11 +9,13 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
 
+import aiomysql
 import structlog
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -104,27 +106,44 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
         # table. Reuse the existing row for this email when present so
         # downstream FK writes continue to target the canonical user ID.
         if email:
-            existing = await user_repo.get_by_email(email)
+            existing = await user_repo.get_by_email_any_status(email)
             if existing:
+                if not existing.is_active:
+                    existing = await user_repo.reactivate(existing.id, name=name, role=role)
                 request.state.user = existing
                 return
 
-            created = await user_repo.create(
-                User(
-                    id=user_id,
-                    email=email,
-                    name=name,
-                    password_hash=User.hash_password(User.generate_id()),
-                    api_token=None,
-                    role=role,
-                    agent_slot=None,
-                    is_active=True,
-                    created_at=datetime.now(UTC),
-                    updated_at=datetime.now(UTC),
+            password_hash = await asyncio.to_thread(User.hash_password, User.generate_id())
+
+            try:
+                created = await user_repo.create(
+                    User(
+                        id=user_id,
+                        email=email,
+                        name=name,
+                        password_hash=password_hash,
+                        api_token=None,
+                        role=role,
+                        agent_slot=None,
+                        is_active=True,
+                        created_at=datetime.now(UTC),
+                        updated_at=datetime.now(UTC),
+                    )
                 )
-            )
-            request.state.user = created
-            return
+                request.state.user = created
+                return
+            except aiomysql.IntegrityError:
+                # Another concurrent request won the first-login race. Reuse
+                # the canonical row instead of surfacing a 500.
+                existing = await user_repo.get_by_id(user_id)
+                if not existing:
+                    existing = await user_repo.get_by_email_any_status(email)
+                    if existing and not existing.is_active:
+                        existing = await user_repo.reactivate(existing.id, name=name, role=role)
+                if existing:
+                    request.state.user = existing
+                    return
+                raise
 
     # Better Auth user — proxy forwards identity headers alongside X-User-Id.
     # Build a minimal user dict so downstream code (e.g. _get_user_id) works.
