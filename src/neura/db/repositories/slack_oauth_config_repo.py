@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from neura.db.repositories.base import BaseRepository
 
 _SINGLETON_ID = "slack-oauth-config"
@@ -35,6 +37,8 @@ class SlackOAuthConfigRepository(BaseRepository):
             "redirect_uri": settings.SLACK_OAUTH_REDIRECT_URI,
             "bot_scopes": _DEFAULT_BOT_SCOPES,
             "user_scopes": "",
+            "bot_access_token": "",
+            "app_token": "",
         }
 
     async def upsert(
@@ -46,6 +50,8 @@ class SlackOAuthConfigRepository(BaseRepository):
         redirect_uri: str = "",
         bot_scopes: str = "",
         user_scopes: str = "",
+        bot_access_token: str = "",
+        app_token: str = "",
     ) -> dict:
         """Insert or update the OAuth config singleton (atomic)."""
         existing = await self.get()
@@ -53,15 +59,18 @@ class SlackOAuthConfigRepository(BaseRepository):
 
         await self._execute(
             f"INSERT INTO {self.TABLE} "
-            "(id, client_id, client_secret, signing_secret, redirect_uri, bot_scopes, user_scopes)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+            "(id, client_id, client_secret, signing_secret, redirect_uri,"
+            " bot_scopes, user_scopes, bot_access_token, app_token)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
             " ON DUPLICATE KEY UPDATE"
             " client_id=VALUES(client_id),"
             " client_secret=VALUES(client_secret),"
             " signing_secret=VALUES(signing_secret),"
             " redirect_uri=VALUES(redirect_uri),"
             " bot_scopes=VALUES(bot_scopes),"
-            " user_scopes=VALUES(user_scopes)",
+            " user_scopes=VALUES(user_scopes),"
+            " bot_access_token=VALUES(bot_access_token),"
+            " app_token=VALUES(app_token)",
             (
                 row_id,
                 client_id,
@@ -70,6 +79,8 @@ class SlackOAuthConfigRepository(BaseRepository):
                 redirect_uri,
                 bot_scopes,
                 user_scopes,
+                bot_access_token,
+                app_token,
             ),
         )
         return {
@@ -80,4 +91,26 @@ class SlackOAuthConfigRepository(BaseRepository):
             "redirect_uri": redirect_uri,
             "bot_scopes": bot_scopes,
             "user_scopes": user_scopes,
+            "bot_access_token": bot_access_token,
+            "app_token": app_token,
         }
+
+    async def get_workspace_tokens(self) -> dict[str, str]:
+        """Return decrypted workspace-level tokens (bot, signing_secret, app).
+
+        Returns a dict with keys ``bot_access_token``, ``signing_secret``,
+        ``app_token``.  Missing or un-decryptable values are empty strings.
+        """
+        config = await self.get()
+        result = {"bot_access_token": "", "signing_secret": "", "app_token": ""}
+        if not config:
+            return result
+
+        from neura.slack.crypto import decrypt_token
+
+        for key in result:
+            encrypted = config.get(key, "")
+            if encrypted:
+                with contextlib.suppress(Exception):
+                    result[key] = decrypt_token(encrypted)
+        return result

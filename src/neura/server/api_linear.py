@@ -58,6 +58,7 @@ class AdminConfigRequest(BaseModel):
     client_secret: str = ""
     redirect_uri: str = ""
     webhook_secret: str = ""
+    workspace_api_key: str = ""
 
 
 class AdminConfigResponse(BaseModel):
@@ -66,6 +67,7 @@ class AdminConfigResponse(BaseModel):
     client_id: str = ""
     redirect_uri: str = ""
     webhook_secret_configured: bool = False
+    workspace_api_key_configured: bool = False
     configured: bool = False
 
 
@@ -674,6 +676,7 @@ async def get_admin_config(request: Request) -> AdminConfigResponse:
         client_id=config.get("client_id", ""),
         redirect_uri=config.get("redirect_uri", ""),
         webhook_secret_configured=bool(config.get("webhook_secret")),
+        workspace_api_key_configured=bool(config.get("workspace_api_key")),
         configured=True,
     )
 
@@ -710,13 +713,32 @@ async def save_admin_config(
     else:
         upsert_kwargs["webhook_secret"] = existing.get("webhook_secret", "") if existing else ""
 
+    if body.workspace_api_key:
+        upsert_kwargs["workspace_api_key"] = encrypt_token(body.workspace_api_key)
+    else:
+        upsert_kwargs["workspace_api_key"] = (
+            existing.get("workspace_api_key", "") if existing else ""
+        )
+
     await config_repo.upsert(**upsert_kwargs)
+
+    # Refresh MCP overrides so the new workspace key is used immediately
+    if body.workspace_api_key:
+        import contextlib
+
+        from neura.linear.crypto import decrypt_token as decrypt_linear
+        from neura.mcp.server_config import set_mcp_env_overrides
+
+        with contextlib.suppress(Exception):
+            key = decrypt_linear(upsert_kwargs["workspace_api_key"])
+            set_mcp_env_overrides({"LINEAR_API_KEY": key})
 
     logger.info("linear.admin_config_saved")
     return AdminConfigResponse(
         client_id=body.client_id,
         redirect_uri=body.redirect_uri,
         webhook_secret_configured=bool(upsert_kwargs["webhook_secret"]),
+        workspace_api_key_configured=bool(upsert_kwargs["workspace_api_key"]),
         configured=True,
     )
 

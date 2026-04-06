@@ -8,6 +8,9 @@ from fastapi import FastAPI
 
 from neura.server.api import api_router
 from neura.server.api_browser_tests import browser_test_router
+from neura.server.api_codex_oauth import codex_oauth_router
+from neura.server.api_devin import devin_router
+from neura.server.api_github_oauth import github_oauth_public_router, github_oauth_router
 from neura.server.api_linear import linear_public_router, linear_router
 from neura.server.api_projects import project_router
 from neura.server.api_slack_oauth import slack_oauth_public_router, slack_oauth_router
@@ -60,73 +63,123 @@ def create_app() -> FastAPI:
     application.include_router(linear_public_router)
     application.include_router(slack_oauth_router)
     application.include_router(slack_oauth_public_router)
+    application.include_router(codex_oauth_router)
+    application.include_router(devin_router)
+    application.include_router(github_oauth_router)
+    application.include_router(github_oauth_public_router)
     application.include_router(project_router)
 
     # Bootstrap all services
     ctx = create_app_context(settings)
     application.state.ctx = ctx
 
-    # Conditionally enable Slack when configured.
-    # NOTE: Bolt uses SLACK_SIGNING_SECRET from env for request verification.
-    # The signing_secret stored in slack_oauth_config (admin UI) is for the
-    # OAuth flow only — it does NOT replace Bolt's env-based verification.
-    # Both must be configured for full functionality.
-    if settings.SLACK_BOT_TOKEN and settings.SLACK_SIGNING_SECRET:
-        from neura.server.slack import create_slack_bolt_app, mount_slack, start_socket_mode
+    # Slack event callback — defined here so it captures the ``ctx`` closure.
+    # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the
+    # DB pool is connected and workspace tokens have been loaded.
+    async def _on_slack_event(event: object, context: dict) -> None:
+        """Route Slack events through the flow system."""
+        from neura.flows.base import NormalizedEvent
 
-        async def _on_slack_event(event: object, context: dict) -> None:
-            """Route Slack events through the flow system."""
-            from neura.flows.base import NormalizedEvent
+        if not isinstance(event, NormalizedEvent):
+            logger.warning("slack.unexpected_event_type", type=type(event).__name__)
+            return
 
-            if not isinstance(event, NormalizedEvent):
-                logger.warning("slack.unexpected_event_type", type=type(event).__name__)
-                return
+        flow = ctx.event_router.route(event)
+        if flow is None:
+            logger.info("slack.no_matching_flow", event_type=event.event_type)
+            return
 
-            flow = ctx.event_router.route(event)
-            if flow is None:
-                logger.info("slack.no_matching_flow", event_type=event.event_type)
-                return
+        flow_context: dict = {
+            "slack_client": ctx.slack_client,
+            "lifecycle_manager": ctx.lifecycle_manager,
+            "work_dir": str(settings.WORK_DIR),
+            "user_slack_tokens_repo": ctx.user_slack_tokens_repo,
+            "user_repo": ctx.user_repo,
+        }
 
-            flow_context: dict = {
-                "slack_client": ctx.slack_client,
-                "lifecycle_manager": ctx.lifecycle_manager,
-                "work_dir": str(settings.WORK_DIR),
-            }
+        # Wire Linear token manager when repos are available
+        if ctx.user_linear_tokens_repo and ctx.linear_oauth_config_repo:
+            from neura.linear.token_manager import TokenManager
 
-            result = await flow.execute(event, flow_context)
-            logger.info(
-                "slack.flow_executed",
-                flow=flow.name,
-                success=result.success,
-                duration=result.duration_seconds,
+            flow_context["linear_token_manager"] = TokenManager(
+                token_repo=ctx.user_linear_tokens_repo,
+                config_repo=ctx.linear_oauth_config_repo,
             )
 
-        bolt = create_slack_bolt_app(
-            bot_token=settings.SLACK_BOT_TOKEN,
-            signing_secret=settings.SLACK_SIGNING_SECRET,
-            event_callback=_on_slack_event,
+        result = await flow.execute(event, flow_context)
+        logger.info(
+            "slack.flow_executed",
+            flow=flow.name,
+            success=result.success,
+            duration=result.duration_seconds,
         )
-
-        # Always mount HTTP endpoint
-        mount_slack(application, bolt)
-
-        # Also start Socket Mode if app token is available
-        if settings.SLACK_APP_TOKEN:
-
-            @application.on_event("startup")
-            async def _start_slack_socket_mode() -> None:
-                await start_socket_mode(bolt, settings.SLACK_APP_TOKEN)
-
-            logger.info("slack.enabled", mode="socket+http")
-        else:
-            logger.info("slack.enabled", mode="http")
-    else:
-        logger.info("slack.disabled", reason="SLACK_BOT_TOKEN or SLACK_SIGNING_SECRET not set")
 
     @application.on_event("startup")
     async def _connect_db_pool() -> None:
         if ctx.db_pool:
             await ctx.db_pool.connect()
+
+    @application.on_event("startup")
+    async def _load_workspace_tokens() -> None:
+        """Load workspace-level tokens from DB into MCP overrides."""
+        from neura.mcp.server_config import set_mcp_env_overrides
+
+        # Linear workspace API key → MCP fallback
+        if ctx.linear_oauth_config_repo:
+            try:
+                api_key = await ctx.linear_oauth_config_repo.get_workspace_api_key()
+                if api_key:
+                    set_mcp_env_overrides({"LINEAR_API_KEY": api_key})
+                    logger.info("workspace_tokens.linear_api_key_loaded")
+            except Exception:
+                logger.warning("workspace_tokens.linear_load_failed", exc_info=True)
+
+        # Slack workspace tokens → stored for Bolt init
+        if ctx.slack_oauth_config_repo:
+            try:
+                tokens = await ctx.slack_oauth_config_repo.get_workspace_tokens()
+                ctx.workspace_tokens = tokens  # type: ignore[attr-defined]
+                logger.info(
+                    "workspace_tokens.slack_loaded",
+                    bot_configured=bool(tokens.get("bot_access_token")),
+                )
+            except Exception:
+                logger.warning("workspace_tokens.slack_load_failed", exc_info=True)
+
+    @application.on_event("startup")
+    async def _init_slack_bolt() -> None:
+        """Create and mount Slack Bolt app using DB tokens with env fallback."""
+        from neura.server.slack import create_slack_bolt_app, mount_slack, start_socket_mode
+
+        ws_tokens: dict[str, str] = getattr(ctx, "workspace_tokens", {})
+
+        bot_token = ws_tokens.get("bot_access_token") or settings.SLACK_BOT_TOKEN
+        signing_secret = ws_tokens.get("signing_secret") or settings.SLACK_SIGNING_SECRET
+        app_token = ws_tokens.get("app_token") or settings.SLACK_APP_TOKEN
+
+        if not bot_token or not signing_secret:
+            logger.info("slack.disabled", reason="no bot_token or signing_secret available")
+            return
+
+        # Replace bootstrap SlackClient if we got a DB-sourced bot token
+        if ws_tokens.get("bot_access_token"):
+            from neura.slack.client import SlackClient
+
+            ctx.slack_client = SlackClient(token=bot_token)
+
+        bolt = create_slack_bolt_app(
+            bot_token=bot_token,
+            signing_secret=signing_secret,
+            event_callback=_on_slack_event,
+        )
+
+        mount_slack(application, bolt)
+
+        if app_token:
+            await start_socket_mode(bolt, app_token)
+            logger.info("slack.enabled", mode="socket+http")
+        else:
+            logger.info("slack.enabled", mode="http")
 
     @application.on_event("shutdown")
     async def _disconnect_db_pool() -> None:

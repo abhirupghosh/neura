@@ -159,6 +159,36 @@ class GitHubClient:
         response = await self._request("GET", url)
         return response.json()
 
+    async def list_user_repos(
+        self,
+        *,
+        per_page: int = 100,
+        page: int = 1,
+        sort: str = "updated",
+    ) -> list[dict[str, Any]]:
+        """List repositories accessible to the authenticated user."""
+        response = await self._request(
+            "GET",
+            "/user/repos",
+            params={"per_page": per_page, "page": page, "sort": sort},
+        )
+        return response.json()
+
+    async def get_repo_contents(
+        self,
+        owner: str,
+        repo: str,
+        path: str = "",
+        ref: str = "",
+    ) -> dict[str, Any] | list[dict[str, Any]]:
+        """Get file or directory contents from a repository."""
+        url = f"/repos/{owner}/{repo}/contents"
+        if path:
+            url = f"/repos/{owner}/{repo}/contents/{path}"
+        params = {"ref": ref} if ref else {}
+        response = await self._request("GET", url, params=params)
+        return response.json()
+
     async def get_file_content(
         self,
         owner: str,

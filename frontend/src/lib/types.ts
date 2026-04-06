@@ -308,3 +308,16 @@ export interface SlackAdminConfig {
   user_scopes: string;
   configured: boolean;
 }
+
+export interface GitHubOAuthStatus {
+  connected: boolean;
+  github_user_id: string;
+  github_login: string;
+}
+
+export interface GitHubAdminConfig {
+  client_id: string;
+  redirect_uri: string;
+  scopes: string;
+  configured: boolean;
+}

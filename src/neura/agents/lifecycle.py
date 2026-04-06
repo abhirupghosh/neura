@@ -84,7 +84,7 @@ class AgentLifecycleManager:
         self._agents: dict[str, _AgentEntry] = {}
 
     async def spawn(
-        self, agent_name: str, prompt: str, working_dir: Path
+        self, agent_name: str, prompt: str, working_dir: Path, **extra: object
     ) -> tuple[str, AgentResult]:
         """Spawn an agent by name and run it to completion.
 
@@ -92,6 +92,7 @@ class AgentLifecycleManager:
             agent_name: Name of a registered agent definition.
             prompt: The prompt to send to the agent.
             working_dir: Working directory for the agent process.
+            **extra: Additional kwargs forwarded to the backend (e.g. ``linear_token``).
 
         Returns:
             A tuple of (agent_id, AgentResult).
@@ -119,7 +120,7 @@ class AgentLifecycleManager:
             backend=definition.backend,
         )
 
-        kwargs: dict[str, object] = {}
+        kwargs: dict[str, object] = {**extra}
         if definition.model:
             kwargs["model"] = definition.model
         if definition.system_prompt:
@@ -141,6 +142,7 @@ class AgentLifecycleManager:
         prompt: str,
         working_dir: Path,
         renderer: SlackMessageRenderer,
+        **extra: object,
     ) -> tuple[str, AgentResult]:
         """Spawn an agent with streaming output to a SlackMessageRenderer.
 
@@ -149,6 +151,7 @@ class AgentLifecycleManager:
             prompt: The prompt to send to the agent.
             working_dir: Working directory for the agent process.
             renderer: Slack renderer that receives streaming callbacks.
+            **extra: Additional kwargs forwarded to the backend (e.g. ``linear_token``).
 
         Returns:
             A tuple of (agent_id, AgentResult).
@@ -179,7 +182,7 @@ class AgentLifecycleManager:
             backend=definition.backend,
         )
 
-        kwargs: dict[str, object] = {}
+        kwargs: dict[str, object] = {**extra}
         if definition.model:
             kwargs["model"] = definition.model
         if definition.system_prompt:

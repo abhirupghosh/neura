@@ -123,8 +123,14 @@ class ClaudeAgentSDKBackend(AgentBackend):
         return self._status
 
     @staticmethod
-    def _build_mcp_servers() -> dict[str, Any]:
-        """Load MCP server configs from YAML and convert to SDK format."""
+    def _build_mcp_servers(*, linear_token: str | None = None) -> dict[str, Any]:
+        """Load MCP server configs from YAML and convert to SDK format.
+
+        Args:
+            linear_token: When provided, the ``Authorization`` header for the
+                ``linear`` MCP server is overridden with this user-level token.
+                This enables per-session user token injection.
+        """
         configs = load_mcp_configs(_MCP_SERVERS_DIR)
         servers: dict[str, Any] = {}
         for cfg in configs:
@@ -140,6 +146,11 @@ class ClaudeAgentSDKBackend(AgentBackend):
                 if not url:
                     continue
                 headers = cfg.resolve_headers()
+
+                # Inject per-user Linear token when available
+                if cfg.name == "linear" and linear_token:
+                    headers["Authorization"] = f"Bearer {linear_token}"
+
                 # Skip servers with empty auth tokens (not yet configured)
                 if any(
                     v.strip() == "" or v.endswith("Bearer ") or v == "Bearer "
@@ -199,7 +210,10 @@ class ClaudeAgentSDKBackend(AgentBackend):
             if len(self._stderr_lines) < self._STDERR_MAX_LINES:
                 self._stderr_lines.append(stripped)
 
-        mcp_servers = self._build_mcp_servers()
+        linear_token = kwargs.get("linear_token")
+        mcp_servers = self._build_mcp_servers(
+            linear_token=str(linear_token) if linear_token else None,
+        )
 
         # Route through local proxy to rewrite tool results for OpenRouter
         proxy = await self._ensure_proxy()

@@ -57,6 +57,8 @@ import type {
   LinearAdminConfig,
   SlackOAuthStatus,
   SlackAdminConfig,
+  GitHubOAuthStatus,
+  GitHubAdminConfig,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -663,6 +665,46 @@ export async function saveSlackAdminConfig(data: {
   user_scopes?: string;
 }): Promise<SlackAdminConfig> {
   return apiFetch<SlackAdminConfig>("/api/slack/admin/config", {
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+}
+
+// ---------- GitHub ----------
+
+export async function getGitHubOAuthStatus(): Promise<GitHubOAuthStatus> {
+  return apiFetch<GitHubOAuthStatus>("/api/github/oauth/status");
+}
+
+export async function getGitHubOAuthUrl(
+  returnTo?: string
+): Promise<{ authorize_url: string }> {
+  const qs = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
+  return apiFetch<{ authorize_url: string }>(`/api/github/oauth/authorize${qs}`);
+}
+
+export async function disconnectGitHub(): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}${proxyPath("/api/github/oauth/disconnect")}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+}
+
+export async function getGitHubAdminConfig(): Promise<GitHubAdminConfig> {
+  return apiFetch<GitHubAdminConfig>("/api/github/admin/config");
+}
+
+export async function saveGitHubAdminConfig(data: {
+  client_id: string;
+  client_secret: string;
+  redirect_uri?: string;
+  scopes?: string;
+}): Promise<GitHubAdminConfig> {
+  return apiFetch<GitHubAdminConfig>("/api/github/admin/config", {
     method: "PUT",
     body: JSON.stringify(data),
   });

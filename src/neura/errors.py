@@ -54,3 +54,11 @@ class BrowserTestError(NeuraError):
 
 class CredentialDecryptionError(NeuraError):
     """Failed to decrypt stored credentials."""
+
+
+class CodexAuthError(NeuraError):
+    """Error from Codex/ChatGPT authentication."""
+
+
+class CodexTokenRefreshTimeout(NeuraError):
+    """Token refresh request timed out waiting for the client."""

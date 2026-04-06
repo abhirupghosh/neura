@@ -97,9 +97,24 @@ class SlackMentionFlow(FlowDefinition):
         except Exception:
             pass
 
+        # Resolve the triggering user's Linear OAuth token for MCP injection
+        linear_token: str | None = None
+        try:
+            from neura.auth.resolve_user import resolve_neura_user_id
+
+            user_id = await resolve_neura_user_id(
+                slack_user_id=slack_user_id,
+                user_slack_tokens_repo=context.get("user_slack_tokens_repo"),
+            )
+            token_mgr = context.get("linear_token_manager")
+            if user_id and token_mgr:
+                linear_token = await token_mgr.get_valid_token(user_id)
+        except Exception:
+            pass  # Fall back to workspace/env token
+
         try:
             agent_id, result = await lifecycle_manager.spawn_streaming(
-                _DEFAULT_AGENT, text, work_dir, renderer
+                _DEFAULT_AGENT, text, work_dir, renderer, linear_token=linear_token
             )
 
             elapsed = time.monotonic() - start

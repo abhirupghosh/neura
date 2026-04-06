@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     SLACK_OAUTH_CLIENT_ID: str = ""
     SLACK_OAUTH_CLIENT_SECRET: str = ""
 
+    # GitHub OAuth
+    GITHUB_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting GitHub OAuth tokens
+    GITHUB_OAUTH_REDIRECT_URI: str = ""  # OAuth callback URL
+    GITHUB_OAUTH_CLIENT_ID: str = ""
+    GITHUB_OAUTH_CLIENT_SECRET: str = ""
+
     # Sentry
     SENTRY_DSN: str = ""
     SENTRY_ORG: str = ""
@@ -94,8 +100,12 @@ class Settings(BaseSettings):
     # Figma
     FIGMA_ACCESS_TOKEN: str = ""
 
-    # Codex
+    # Codex / ChatGPT subscription
     CODEX_API_KEY: str = ""
+    CODEX_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting ChatGPT JWTs
+
+    # Devin
+    DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys
 
     # Repository
     REPO_OWNER: str = "abhirupghosh"

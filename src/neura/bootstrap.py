@@ -88,6 +88,16 @@ class AppContext:
     slack_oauth_config_repo: Any | None = None
     user_slack_tokens_repo: Any | None = None
 
+    # Devin Integration
+    user_devin_tokens_repo: Any | None = None
+
+    # Codex / ChatGPT Integration
+    user_chatgpt_tokens_repo: Any | None = None
+
+    # GitHub OAuth Integration
+    github_oauth_config_repo: Any | None = None
+    user_github_tokens_repo: Any | None = None
+
 
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
@@ -219,6 +229,18 @@ def create_app_context(settings: Settings) -> AppContext:
             )
         logger.info("bootstrap.browser_test_encryption_key_valid")
 
+    # 10b. Validate Codex token encryption key at startup
+    if settings.CODEX_TOKEN_ENCRYPTION_KEY:
+        from neura.codex.crypto import validate_encryption_key as validate_codex_key
+
+        if not validate_codex_key(settings.CODEX_TOKEN_ENCRYPTION_KEY):
+            raise ValueError(
+                "CODEX_TOKEN_ENCRYPTION_KEY is configured but invalid. "
+                "Generate a valid Fernet key with: python -c "
+                "'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
+            )
+        logger.info("bootstrap.codex_encryption_key_valid")
+
     # 11. Browser test DB repositories (when MySQL is configured)
     browser_test_repo = None
     browser_test_run_repo = None
@@ -233,6 +255,10 @@ def create_app_context(settings: Settings) -> AppContext:
     project_repo = None
     slack_oauth_config_repo = None
     user_slack_tokens_repo = None
+    user_devin_tokens_repo = None
+    user_chatgpt_tokens_repo = None
+    github_oauth_config_repo = None
+    user_github_tokens_repo = None
 
     if settings.MYSQL_PASSWORD:
         try:
@@ -242,6 +268,9 @@ def create_app_context(settings: Settings) -> AppContext:
             )
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.browser_tests import BrowserTestRepository
+            from neura.db.repositories.github_oauth_config_repo import (
+                GitHubOAuthConfigRepository,
+            )
             from neura.db.repositories.linear_issue_repo import LinearIssueRepository
             from neura.db.repositories.linear_oauth_config_repo import (
                 LinearOAuthConfigRepository,
@@ -253,6 +282,15 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.project_repo import ProjectRepository
             from neura.db.repositories.slack_oauth_config_repo import (
                 SlackOAuthConfigRepository,
+            )
+            from neura.db.repositories.user_chatgpt_tokens_repo import (
+                UserChatGPTTokensRepository,
+            )
+            from neura.db.repositories.user_devin_tokens_repo import (
+                UserDevinTokensRepository,
+            )
+            from neura.db.repositories.user_github_tokens_repo import (
+                UserGitHubTokensRepository,
             )
             from neura.db.repositories.user_linear_tokens_repo import (
                 UserLinearTokensRepository,
@@ -285,6 +323,16 @@ def create_app_context(settings: Settings) -> AppContext:
             # Slack OAuth repos
             slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
             user_slack_tokens_repo = UserSlackTokensRepository(db_pool)
+
+            # Devin integration repo
+            user_devin_tokens_repo = UserDevinTokensRepository(db_pool)
+
+            # Codex / ChatGPT integration repo
+            user_chatgpt_tokens_repo = UserChatGPTTokensRepository(db_pool)
+
+            # GitHub OAuth repos
+            github_oauth_config_repo = GitHubOAuthConfigRepository(db_pool)
+            user_github_tokens_repo = UserGitHubTokensRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -322,4 +370,8 @@ def create_app_context(settings: Settings) -> AppContext:
         project_repo=project_repo,
         slack_oauth_config_repo=slack_oauth_config_repo,
         user_slack_tokens_repo=user_slack_tokens_repo,
+        user_devin_tokens_repo=user_devin_tokens_repo,
+        user_chatgpt_tokens_repo=user_chatgpt_tokens_repo,
+        github_oauth_config_repo=github_oauth_config_repo,
+        user_github_tokens_repo=user_github_tokens_repo,
     )

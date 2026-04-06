@@ -11,6 +11,21 @@ from pydantic import BaseModel, Field
 
 _ENV_VAR_RE = re.compile(r"\$\{([^}]+)\}")
 
+# Module-level overrides — checked before os.environ when resolving ${VAR}
+# references.  Populated at startup with workspace-level tokens from the DB
+# so that MCP configs pick up DB-stored keys as a fallback.
+_overrides: dict[str, str] = {}
+
+
+def set_mcp_env_overrides(overrides: dict[str, str]) -> None:
+    """Set module-level env overrides (checked before os.environ)."""
+    _overrides.update(overrides)
+
+
+def clear_mcp_env_overrides() -> None:
+    """Remove all module-level env overrides."""
+    _overrides.clear()
+
 
 def _resolve_value(val: str) -> str:
     """Resolve all ${VAR} and ${VAR:-default} references in a string."""
@@ -19,8 +34,8 @@ def _resolve_value(val: str) -> str:
         ref = m.group(1)
         if ":-" in ref:
             env_name, default = ref.split(":-", 1)
-            return os.environ.get(env_name, default)
-        return os.environ.get(ref, "")
+            return _overrides.get(env_name, os.environ.get(env_name, default))
+        return _overrides.get(ref, os.environ.get(ref, ""))
 
     return _ENV_VAR_RE.sub(_replace, val)
 

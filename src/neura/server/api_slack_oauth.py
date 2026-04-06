@@ -60,6 +60,8 @@ class SlackAdminConfigRequest(BaseModel):
     redirect_uri: str = ""
     bot_scopes: str = ""
     user_scopes: str = ""
+    bot_access_token: str = ""
+    app_token: str = ""
 
 
 class SlackAdminConfigResponse(BaseModel):
@@ -68,6 +70,8 @@ class SlackAdminConfigResponse(BaseModel):
     client_id: str = ""
     redirect_uri: str = ""
     signing_secret_configured: bool = False
+    bot_access_token_configured: bool = False
+    app_token_configured: bool = False
     bot_scopes: str = ""
     user_scopes: str = ""
     configured: bool = False
@@ -483,6 +487,27 @@ async def slack_oauth_confirm(
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
+    # Auto-promote: if the workspace config has no bot_access_token yet, store
+    # the first user's bot token as the workspace-level token so Bolt can start.
+    try:
+        config_repo = repos.get("slack_oauth_config_repo")
+        if config_repo:
+            config = await config_repo.get()
+            if config and not config.get("bot_access_token"):
+                await config_repo.upsert(
+                    client_id=config.get("client_id", ""),
+                    client_secret=config.get("client_secret", ""),
+                    signing_secret=config.get("signing_secret", ""),
+                    redirect_uri=config.get("redirect_uri", ""),
+                    bot_scopes=config.get("bot_scopes", ""),
+                    user_scopes=config.get("user_scopes", ""),
+                    bot_access_token=payload["bot_access_token"],
+                    app_token=config.get("app_token", ""),
+                )
+                logger.info("slack.bot_token_auto_promoted", user_id=user_id)
+    except Exception:
+        logger.warning("slack.bot_token_auto_promote_failed", exc_info=True)
+
     # Clear any stale negative cache entry so the new connection is picked up
     # immediately without waiting for a process restart.
     from neura.slack.thread_store import invalidate_user_cache
@@ -549,6 +574,8 @@ async def get_slack_admin_config(request: Request) -> SlackAdminConfigResponse:
         client_id=config.get("client_id", ""),
         redirect_uri=config.get("redirect_uri", ""),
         signing_secret_configured=bool(config.get("signing_secret")),
+        bot_access_token_configured=bool(config.get("bot_access_token")),
+        app_token_configured=bool(config.get("app_token")),
         bot_scopes=config.get("bot_scopes", ""),
         user_scopes=config.get("user_scopes", ""),
         configured=True,
@@ -588,6 +615,18 @@ async def save_slack_admin_config(
     else:
         upsert_kwargs["signing_secret"] = existing.get("signing_secret", "") if existing else ""
 
+    if body.bot_access_token:
+        upsert_kwargs["bot_access_token"] = encrypt_token(body.bot_access_token)
+    else:
+        upsert_kwargs["bot_access_token"] = (
+            existing.get("bot_access_token", "") if existing else ""
+        )
+
+    if body.app_token:
+        upsert_kwargs["app_token"] = encrypt_token(body.app_token)
+    else:
+        upsert_kwargs["app_token"] = existing.get("app_token", "") if existing else ""
+
     await config_repo.upsert(**upsert_kwargs)
 
     logger.info("slack.admin_config_saved")
@@ -595,6 +634,8 @@ async def save_slack_admin_config(
         client_id=body.client_id,
         redirect_uri=body.redirect_uri,
         signing_secret_configured=bool(upsert_kwargs["signing_secret"]),
+        bot_access_token_configured=bool(upsert_kwargs["bot_access_token"]),
+        app_token_configured=bool(upsert_kwargs["app_token"]),
         bot_scopes=body.bot_scopes,
         user_scopes=body.user_scopes,
         configured=True,

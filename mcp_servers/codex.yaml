@@ -1,0 +1,11 @@
+name: codex
+description: "OpenAI Codex coding agent (API key mode — for ChatGPT subscription, use per-session bridge)"
+transport: stdio
+command: "codex"
+args:
+  - "app-server"
+env:
+  CODEX_API_KEY: "${CODEX_API_KEY}"
+categories:
+  - coding
+  - code-review

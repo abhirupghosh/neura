@@ -177,3 +177,23 @@ def slack_oauth_state(state: str) -> str:
 def slack_oauth_confirm(code: str) -> str:
     """Key for Slack OAuth confirmation code (TTL 5 min)."""
     return _prefix(f"slack:oauth:confirm:{code}")
+
+
+def github_oauth_state(state: str) -> str:
+    """Key for GitHub OAuth CSRF state token (TTL 10 min)."""
+    return _prefix(f"github:oauth:state:{state}")
+
+
+def github_oauth_confirm(code: str) -> str:
+    """Key for GitHub OAuth confirmation code (TTL 5 min)."""
+    return _prefix(f"github:oauth:confirm:{code}")
+
+
+def codex_oauth_state(state: str) -> str:
+    """Key for Codex/ChatGPT OAuth CSRF state token (TTL 10 min)."""
+    return _prefix(f"codex:oauth:state:{state}")
+
+
+def codex_token_refresh_response(user_id: str) -> str:
+    """Key for Codex token refresh response (BLPOP with 10s timeout)."""
+    return _prefix(f"codex:refresh:resp:{user_id}")

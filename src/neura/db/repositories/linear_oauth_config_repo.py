@@ -37,6 +37,7 @@ class LinearOAuthConfigRepository(BaseRepository):
                 else ""
             ),
             "redirect_uri": settings.LINEAR_OAUTH_REDIRECT_URI,
+            "workspace_api_key": "",
         }
 
     async def upsert(
@@ -46,6 +47,7 @@ class LinearOAuthConfigRepository(BaseRepository):
         client_secret: str,
         webhook_secret: str = "",
         redirect_uri: str = "",
+        workspace_api_key: str = "",
     ) -> dict:
         """Insert or update the OAuth config singleton (atomic)."""
         # If a row already exists with a legacy UUID id, update it directly.
@@ -54,14 +56,15 @@ class LinearOAuthConfigRepository(BaseRepository):
 
         await self._execute(
             f"INSERT INTO {self.TABLE} "
-            "(id, client_id, client_secret, webhook_secret, redirect_uri)"
-            " VALUES (%s, %s, %s, %s, %s)"
+            "(id, client_id, client_secret, webhook_secret, redirect_uri, workspace_api_key)"
+            " VALUES (%s, %s, %s, %s, %s, %s)"
             " ON DUPLICATE KEY UPDATE"
             " client_id=VALUES(client_id),"
             " client_secret=VALUES(client_secret),"
             " webhook_secret=VALUES(webhook_secret),"
-            " redirect_uri=VALUES(redirect_uri)",
-            (row_id, client_id, client_secret, webhook_secret, redirect_uri),
+            " redirect_uri=VALUES(redirect_uri),"
+            " workspace_api_key=VALUES(workspace_api_key)",
+            (row_id, client_id, client_secret, webhook_secret, redirect_uri, workspace_api_key),
         )
         return {
             "id": row_id,
@@ -69,4 +72,20 @@ class LinearOAuthConfigRepository(BaseRepository):
             "client_secret": client_secret,
             "webhook_secret": webhook_secret,
             "redirect_uri": redirect_uri,
+            "workspace_api_key": workspace_api_key,
         }
+
+    async def get_workspace_api_key(self) -> str | None:
+        """Return the decrypted workspace API key, or None if not set."""
+        config = await self.get()
+        if not config:
+            return None
+        encrypted = config.get("workspace_api_key", "")
+        if not encrypted:
+            return None
+        from neura.linear.crypto import decrypt_token
+
+        try:
+            return decrypt_token(encrypted)
+        except Exception:
+            return None

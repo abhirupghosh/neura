@@ -248,6 +248,23 @@ class CodingTaskFlow(FlowDefinition):
                 memory_context = memory.to_prompt_context()
                 prompt = f"{prompt}\n\n## Project Context\n{memory_context}"
 
+            # Resolve the triggering user's Linear token for MCP injection
+            linear_token: str | None = None
+            slack_user_id = event.payload.get("user", "")
+            if slack_user_id:
+                try:
+                    from neura.auth.resolve_user import resolve_neura_user_id
+
+                    neura_user_id = await resolve_neura_user_id(
+                        slack_user_id=slack_user_id,
+                        user_slack_tokens_repo=context.get("user_slack_tokens_repo"),
+                    )
+                    token_mgr = context.get("linear_token_manager")
+                    if neura_user_id and token_mgr:
+                        linear_token = await token_mgr.get_valid_token(neura_user_id)
+                except Exception:
+                    pass  # Fall back to workspace/env token
+
             agent_result = None
             if lifecycle:
                 working_dir = worktree_path or context.get("working_dir")
@@ -256,6 +273,7 @@ class CodingTaskFlow(FlowDefinition):
                         self._agent_name,
                         prompt,
                         working_dir,
+                        linear_token=linear_token,
                     )
                     logger.info(
                         "coding_task.agent_done",

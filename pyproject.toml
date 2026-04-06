@@ -2,7 +2,7 @@
 name = "neura"
 version = "0.1.0"
 description = "Neura: Multi-Source Agent Platform"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
@@ -23,6 +23,7 @@ dependencies = [
     "pymysql>=1.1.0",
     "cryptography>=41.0",
     "bcrypt>=5.0.0",
+    "codex-app-server-sdk>=0.2.0",
 ]
 
 [project.optional-dependencies]
@@ -49,7 +50,7 @@ asyncio_mode = "auto"
 addopts = "--cov=src/neura --cov-report=term-missing"
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 src = ["src", "tests"]
 line-length = 100
 
