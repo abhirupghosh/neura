@@ -7,6 +7,11 @@
     "greptile": {
       "type": "url",
       "url": "https://mcp.greptile.com/sse"
+    },
+    "gitnexus": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "gitnexus@1.5.3", "mcp"]
     }
   }
 }
