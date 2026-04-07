@@ -59,6 +59,7 @@ import type {
   SlackAdminConfig,
   GitHubOAuthStatus,
   GitHubAdminConfig,
+  DevinConnectionStatus,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -708,4 +709,28 @@ export async function saveGitHubAdminConfig(data: {
     method: "PUT",
     body: JSON.stringify(data),
   });
+}
+
+// ---------- Devin ----------
+
+export async function getDevinStatus(): Promise<DevinConnectionStatus> {
+  return apiFetch<DevinConnectionStatus>("/api/devin/status");
+}
+
+export async function connectDevin(apiKey: string): Promise<{ status: string; devin_org_id: string; devin_principal_name: string }> {
+  return apiFetch<{ status: string; devin_org_id: string; devin_principal_name: string }>("/api/devin/connect", {
+    method: "POST",
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+}
+
+export async function disconnectDevin(): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}${proxyPath("/api/devin/disconnect")}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
 }
