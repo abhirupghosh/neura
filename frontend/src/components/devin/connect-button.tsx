@@ -81,7 +81,7 @@ export function DevinConnectButton() {
           placeholder="Devin API key"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleConnect()}
+          onKeyDown={(e) => e.key === "Enter" && !submitting && handleConnect()}
           className="max-w-xs"
         />
         <Button size="sm" onClick={handleConnect} disabled={submitting}>
