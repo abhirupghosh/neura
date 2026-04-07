@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from neura.projects.integrations import merge_integration_config, parse_integration_config
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 logger = structlog.get_logger(__name__)
@@ -24,30 +26,62 @@ project_router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
+class IntegrationResponse(BaseModel):
+    """A project integration (Linear, GitHub, etc.)."""
+
+    id: str
+    integration_type: str
+    config: dict[str, Any] = {}
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
 class ProjectResponse(BaseModel):
     """A project."""
 
     project_id: str
     project_slug: str = ""
-    linear_project_id: str = ""
-    linear_team_id: str = ""
-    notion_root_page_id: str = ""
+    name: str = ""
+    description: str = ""
+    linear_project_id: str = ""  # kept for backward compat
+    linear_team_id: str = ""  # kept for backward compat
     workspace_root: str = ""
     branch_name: str = ""
+    integrations: list[IntegrationResponse] = []
     created_at: str | None = None
     updated_at: str | None = None
+
+
+class AddIntegrationRequest(BaseModel):
+    """Request body for adding an integration. Uses discriminated union validation."""
+
+    type: Literal["linear", "github"]
+    # Linear fields (required when type=linear)
+    linear_project_id: str = ""
+    linear_team_id: str = ""
+    # GitHub fields (required when type=github)
+    repo_full_name: str = ""
+    repo_id: int = 0
+    default_branch: str = "main"
 
 
 class ProjectCreateRequest(BaseModel):
     """Request to create a project."""
 
     project_slug: str
-    linear_binding_mode: Literal["none", "attach", "create"] = "none"
+    name: str = ""
+    description: str = ""
+    # Linear binding (required)
+    linear_binding_mode: Literal["attach", "create"] = "create"
     linear_project_id: str = ""
     linear_project_name: str = ""
     linear_project_description: str = ""
     linear_team_id: str = ""
-    notion_root_page_id: str = ""
+    # GitHub binding (required)
+    github_repo_full_name: str
+    github_repo_id: int
+    github_default_branch: str = "main"
+    # Optional
     workspace_root: str = ""
     branch_name: str = ""
 
@@ -56,18 +90,19 @@ class ProjectUpdateRequest(BaseModel):
     """Request to update a project."""
 
     project_slug: str | None = None
-    linear_binding_mode: Literal["none", "attach", "create"] | None = None
+    name: str | None = None
+    description: str | None = None
+    linear_binding_mode: Literal["attach", "create"] | None = None
     linear_project_id: str | None = None
     linear_project_name: str | None = None
     linear_project_description: str | None = None
     linear_team_id: str | None = None
-    notion_root_page_id: str | None = None
     workspace_root: str | None = None
     branch_name: str | None = None
 
 
 # ---------------------------------------------------------------------------
-# Helper
+# Helpers
 # ---------------------------------------------------------------------------
 
 
@@ -77,6 +112,15 @@ def _get_project_repo(request: Request) -> Any:
     repo = getattr(ctx, "project_repo", None) if ctx else None
     if not repo:
         raise HTTPException(503, "Project repository not available")
+    return repo
+
+
+def _get_integration_repo(request: Request) -> Any:
+    """Extract the project integration repo from app context."""
+    ctx = getattr(request.app.state, "ctx", None)
+    repo = getattr(ctx, "project_integration_repo", None) if ctx else None
+    if not repo:
+        raise HTTPException(503, "Project integration repository not available")
     return repo
 
 
@@ -121,16 +165,13 @@ def _extract_team_ids(project: dict[str, Any]) -> list[str]:
 async def _resolve_linear_binding(
     request: Request,
     *,
-    binding_mode: Literal["none", "attach", "create"],
+    binding_mode: Literal["attach", "create"],
     linear_team_id: str,
     linear_project_id: str,
     linear_project_name: str,
     linear_project_description: str,
 ) -> tuple[str, str]:
     """Resolve the desired Linear binding, creating or validating a project as needed."""
-    if binding_mode == "none":
-        return "", ""
-
     if not linear_team_id:
         raise HTTPException(400, "linear_team_id is required when binding a Linear project")
 
@@ -166,43 +207,83 @@ async def _resolve_linear_binding(
         await client.close()
 
 
-def _row_to_response(row: dict) -> ProjectResponse:
+def _integration_row_to_response(row: dict) -> IntegrationResponse:
+    """Convert a project_integrations DB row to an IntegrationResponse."""
+    config = row.get("config", {})
+    if isinstance(config, str):
+        try:
+            config = json.loads(config)
+        except (json.JSONDecodeError, TypeError):
+            config = {}
     created = row.get("created_at")
     updated = row.get("updated_at")
+    return IntegrationResponse(
+        id=row.get("id", ""),
+        integration_type=row.get("integration_type", ""),
+        config=config if isinstance(config, dict) else {},
+        created_at=str(created) if created else None,
+        updated_at=str(updated) if updated else None,
+    )
+
+
+def _row_to_response(
+    row: dict,
+    integrations: list[dict] | None = None,
+) -> ProjectResponse:
+    """Convert a projects DB row + optional integration rows to a ProjectResponse."""
+    created = row.get("created_at")
+    updated = row.get("updated_at")
+    int_responses = [_integration_row_to_response(i) for i in (integrations or [])]
     return ProjectResponse(
         project_id=row.get("project_id", ""),
         project_slug=row.get("project_slug", ""),
+        name=row.get("name", ""),
+        description=row.get("description", ""),
         linear_project_id=row.get("linear_project_id", ""),
         linear_team_id=row.get("linear_team_id", ""),
-        notion_root_page_id=row.get("notion_root_page_id", ""),
         workspace_root=row.get("workspace_root", ""),
         branch_name=row.get("branch_name", ""),
+        integrations=int_responses,
         created_at=str(created) if created else None,
         updated_at=str(updated) if updated else None,
     )
 
 
 # ---------------------------------------------------------------------------
-# Endpoints
+# Project CRUD endpoints
 # ---------------------------------------------------------------------------
 
 
 @project_router.get("/", response_model=list[ProjectResponse])
 async def list_projects(request: Request) -> list[ProjectResponse]:
-    """List all projects."""
+    """List all projects with their integrations."""
     repo = _get_project_repo(request)
+    int_repo = _get_integration_repo(request)
     rows = await repo.list_all()
-    return [_row_to_response(r) for r in rows]
+    if not rows:
+        return []
+
+    project_ids = [r["project_id"] for r in rows]
+    all_integrations = await int_repo.get_by_project_ids(project_ids)
+
+    # Group integrations by project_id
+    int_map: dict[str, list[dict]] = {}
+    for i in all_integrations:
+        int_map.setdefault(i["project_id"], []).append(i)
+
+    return [_row_to_response(r, int_map.get(r["project_id"], [])) for r in rows]
 
 
 @project_router.get("/{project_id}", response_model=ProjectResponse)
 async def get_project(project_id: str, request: Request) -> ProjectResponse:
-    """Get a single project by ID."""
+    """Get a single project by ID with its integrations."""
     repo = _get_project_repo(request)
+    int_repo = _get_integration_repo(request)
     row = await repo.get(project_id)
     if not row:
         raise HTTPException(404, "Project not found")
-    return _row_to_response(row)
+    integrations = await int_repo.get_by_project(project_id)
+    return _row_to_response(row, integrations)
 
 
 @project_router.post("/", response_model=ProjectResponse, status_code=201)
@@ -210,41 +291,102 @@ async def create_project(
     body: ProjectCreateRequest,
     request: Request,
 ) -> ProjectResponse:
-    """Create a new project."""
+    """Create a new project with Linear + GitHub integrations."""
+    import uuid
+
     repo = _get_project_repo(request)
 
     existing = await repo.get_by_slug(body.project_slug)
     if existing:
         raise HTTPException(409, "Project slug already exists")
 
-    linear_project_id = body.linear_project_id
-    linear_team_id = body.linear_team_id
-    if body.linear_binding_mode != "none":
-        linear_project_name = body.linear_project_name.strip() or body.project_slug
-        linear_project_id, linear_team_id = await _resolve_linear_binding(
-            request,
-            binding_mode=body.linear_binding_mode,
-            linear_team_id=body.linear_team_id,
-            linear_project_id=body.linear_project_id,
-            linear_project_name=linear_project_name,
-            linear_project_description=body.linear_project_description,
+    if not body.linear_team_id:
+        raise HTTPException(400, "linear_team_id is required")
+
+    # Resolve Linear binding (runs before DB transaction — if Linear API creates
+    # a project and the subsequent DB transaction fails, the Linear project is
+    # orphaned. Acceptable for V1; saga/compensation is a V2 concern.)
+    linear_project_name = body.linear_project_name.strip() or body.project_slug
+    linear_project_id, linear_team_id = await _resolve_linear_binding(
+        request,
+        binding_mode=body.linear_binding_mode,
+        linear_team_id=body.linear_team_id,
+        linear_project_id=body.linear_project_id,
+        linear_project_name=linear_project_name,
+        linear_project_description=body.linear_project_description,
+    )
+
+    # Build integration configs
+    linear_config = json.dumps(
+        {
+            "type": "linear",
+            "linear_project_id": linear_project_id,
+            "linear_team_id": linear_team_id,
+        }
+    )
+    github_config = json.dumps(
+        {
+            "type": "github",
+            "repo_full_name": body.github_repo_full_name,
+            "repo_id": body.github_repo_id,
+            "default_branch": body.github_default_branch,
+        }
+    )
+
+    project_id = str(uuid.uuid4())
+    project_name = body.name or body.project_slug
+
+    # Atomic insert: project + both integrations
+    async with repo._transaction() as (_conn, cur):
+        await cur.execute(
+            "INSERT INTO projects "
+            "(project_id, project_slug, name, description, "
+            "linear_project_id, linear_team_id, "
+            "notion_root_page_id, workspace_root, branch_name) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                project_id,
+                body.project_slug,
+                project_name,
+                body.description,
+                linear_project_id,
+                linear_team_id,
+                "",  # notion_root_page_id
+                body.workspace_root,
+                body.branch_name,
+            ),
         )
 
-    row = await repo.create(
-        project_slug=body.project_slug,
-        linear_project_id=linear_project_id,
-        linear_team_id=linear_team_id,
-        notion_root_page_id=body.notion_root_page_id,
-        workspace_root=body.workspace_root,
-        branch_name=body.branch_name,
-    )
+        linear_integration_id = str(uuid.uuid4())
+        await cur.execute(
+            "INSERT INTO project_integrations "
+            "(id, project_id, integration_type, config) "
+            "VALUES (%s, %s, %s, %s)",
+            (linear_integration_id, project_id, "linear", linear_config),
+        )
+
+        github_integration_id = str(uuid.uuid4())
+        await cur.execute(
+            "INSERT INTO project_integrations "
+            "(id, project_id, integration_type, config) "
+            "VALUES (%s, %s, %s, %s)",
+            (github_integration_id, project_id, "github", github_config),
+        )
+
+    # Re-read from DB to get timestamps
+    int_repo = _get_integration_repo(request)
+    row = await repo.get(project_id)
+    integrations = await int_repo.get_by_project(project_id)
+
     logger.info(
         "project.created",
         slug=body.project_slug,
+        project_id=project_id,
         linear_binding_mode=body.linear_binding_mode,
         linear_project_id=linear_project_id,
+        github_repo=body.github_repo_full_name,
     )
-    return _row_to_response(row)
+    return _row_to_response(row or {"project_id": project_id}, integrations)
 
 
 @project_router.patch("/{project_id}", response_model=ProjectResponse)
@@ -255,6 +397,7 @@ async def update_project(
 ) -> ProjectResponse:
     """Update a project (bind Linear project/team, etc.)."""
     repo = _get_project_repo(request)
+    int_repo = _get_integration_repo(request)
     existing = await repo.get(project_id)
     if not existing:
         raise HTTPException(404, "Project not found")
@@ -279,18 +422,14 @@ async def update_project(
         and body.linear_team_id != current_linear_team_id
     ):
         raise HTTPException(400, "Linear team binding is immutable after initial bind")
-    if (
-        existing.get("notion_root_page_id")
-        and body.notion_root_page_id is not None
-        and body.notion_root_page_id != existing.get("notion_root_page_id")
-    ):
-        raise HTTPException(400, "notion_root_page_id is immutable after initial bind")
 
     fields: dict[str, Any] = {}
     if body.project_slug is not None:
         fields["project_slug"] = body.project_slug
-    if body.notion_root_page_id is not None:
-        fields["notion_root_page_id"] = body.notion_root_page_id
+    if body.name is not None:
+        fields["name"] = body.name
+    if body.description is not None:
+        fields["description"] = body.description
     if body.workspace_root is not None:
         fields["workspace_root"] = body.workspace_root
     if body.branch_name is not None:
@@ -319,5 +458,289 @@ async def update_project(
             fields["linear_team_id"] = body.linear_team_id
 
     row = await repo.update(project_id, **fields)
+    integrations = await int_repo.get_by_project(project_id)
     logger.info("project.updated", project_id=project_id)
-    return _row_to_response(row or existing)
+    return _row_to_response(row or existing, integrations)
+
+
+# ---------------------------------------------------------------------------
+# Integration CRUD endpoints (nested under project)
+# ---------------------------------------------------------------------------
+
+
+@project_router.get(
+    "/{project_id}/integrations",
+    response_model=list[IntegrationResponse],
+)
+async def list_integrations(
+    project_id: str,
+    request: Request,
+) -> list[IntegrationResponse]:
+    """List all integrations for a project."""
+    repo = _get_project_repo(request)
+    int_repo = _get_integration_repo(request)
+
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    rows = await int_repo.get_by_project(project_id)
+    return [_integration_row_to_response(r) for r in rows]
+
+
+@project_router.post(
+    "/{project_id}/integrations",
+    response_model=IntegrationResponse,
+    status_code=201,
+)
+async def add_integration(
+    project_id: str,
+    body: AddIntegrationRequest,
+    request: Request,
+) -> IntegrationResponse:
+    """Add a new integration to a project.
+
+    The request body must include a ``type`` field (e.g. ``"linear"`` or
+    ``"github"``) and all fields required by the corresponding config model.
+    """
+    repo = _get_project_repo(request)
+    int_repo = _get_integration_repo(request)
+
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    # Validate the config through the discriminated union
+    try:
+        parsed = parse_integration_config(body.model_dump())
+    except Exception as exc:
+        raise HTTPException(422, f"Invalid integration config: {exc}") from exc
+
+    integration_type = parsed.type
+
+    # V1: only one integration per type per project (UNIQUE constraint)
+    existing = await int_repo.get_by_type(project_id, integration_type)
+    if existing:
+        raise HTTPException(
+            409,
+            f"Project already has a {integration_type} integration. Use PATCH to update it.",
+        )
+
+    config_str = json.dumps(parsed.model_dump())
+    row = await int_repo.create(
+        project_id=project_id,
+        integration_type=integration_type,
+        config=config_str,
+    )
+    logger.info(
+        "project.integration_added",
+        project_id=project_id,
+        integration_type=integration_type,
+    )
+    return _integration_row_to_response(row)
+
+
+@project_router.patch(
+    "/{project_id}/integrations/{integration_id}",
+    response_model=IntegrationResponse,
+)
+async def update_integration(
+    project_id: str,
+    integration_id: str,
+    body: dict[str, Any],
+    request: Request,
+) -> IntegrationResponse:
+    """Update an existing integration's config.
+
+    Merges the provided fields into the existing config using the
+    type-specific merge logic (immutability rules are enforced).
+    """
+    repo = _get_project_repo(request)
+    int_repo = _get_integration_repo(request)
+
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    existing = await int_repo.get_by_id(integration_id)
+    if not existing or existing.get("project_id") != project_id:
+        raise HTTPException(404, "Integration not found")
+
+    # Parse existing config
+    existing_config = existing.get("config", {})
+    if isinstance(existing_config, str):
+        try:
+            existing_config = json.loads(existing_config)
+        except (json.JSONDecodeError, TypeError):
+            existing_config = {}
+
+    # Merge and validate
+    try:
+        merged = merge_integration_config(existing_config, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(422, f"Invalid integration config: {exc}") from exc
+
+    config_str = json.dumps(merged)
+    row = await int_repo.update(integration_id, config=config_str)
+    if not row:
+        raise HTTPException(500, "Failed to update integration")
+
+    logger.info(
+        "project.integration_updated",
+        project_id=project_id,
+        integration_id=integration_id,
+    )
+    return _integration_row_to_response(row)
+
+
+@project_router.delete(
+    "/{project_id}/integrations/{integration_id}",
+    status_code=204,
+)
+async def delete_integration(
+    project_id: str,
+    integration_id: str,
+    request: Request,
+) -> None:
+    """Delete an integration from a project.
+
+    Blocks deletion of the last Linear or GitHub integration (V1 requires
+    both to be present).
+    """
+    repo = _get_project_repo(request)
+    int_repo = _get_integration_repo(request)
+
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    existing = await int_repo.get_by_id(integration_id)
+    if not existing or existing.get("project_id") != project_id:
+        raise HTTPException(404, "Integration not found")
+
+    integration_type = existing.get("integration_type", "")
+
+    # Block deletion of last linear or github integration
+    if integration_type in ("linear", "github"):
+        all_integrations = await int_repo.get_by_project(project_id)
+        same_type = [i for i in all_integrations if i.get("integration_type") == integration_type]
+        if len(same_type) <= 1:
+            raise HTTPException(
+                400,
+                f"Cannot delete the last {integration_type} integration. "
+                "Projects require at least one Linear and one GitHub integration.",
+            )
+
+    await int_repo.delete(integration_id)
+    logger.info(
+        "project.integration_deleted",
+        project_id=project_id,
+        integration_id=integration_id,
+        integration_type=integration_type,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Project-scoped query endpoints
+# ---------------------------------------------------------------------------
+
+
+@project_router.get("/{project_id}/sessions")
+async def list_project_sessions(
+    project_id: str,
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=50, ge=1, le=100),
+    status: str = Query(default=""),
+) -> dict[str, Any]:
+    """List agent sessions scoped to a project with pagination."""
+    repo = _get_project_repo(request)
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    ctx = getattr(request.app.state, "ctx", None)
+    db_pool = getattr(ctx, "db_pool", None) if ctx else None
+    if not db_pool:
+        raise HTTPException(503, "Database not available")
+
+    offset = (page - 1) * per_page
+
+    # Build query with optional status filter
+    where_clauses = ["project_id = %s"]
+    params: list[Any] = [project_id]
+    if status:
+        where_clauses.append("status = %s")
+        params.append(status)
+
+    where_sql = " AND ".join(where_clauses)
+
+    count_rows = await db_pool.execute(
+        f"SELECT COUNT(*) AS total FROM agent_sessions WHERE {where_sql}",
+        tuple(params),
+    )
+    total = count_rows[0]["total"] if count_rows else 0
+
+    rows = await db_pool.execute(
+        f"SELECT * FROM agent_sessions WHERE {where_sql} "
+        f"ORDER BY created_at DESC LIMIT %s OFFSET %s",
+        (*params, per_page, offset),
+    )
+
+    return {
+        "items": rows,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    }
+
+
+@project_router.get("/{project_id}/tasks")
+async def list_project_tasks(
+    project_id: str,
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=50, ge=1, le=100),
+    status: str = Query(default=""),
+) -> dict[str, Any]:
+    """List tasks scoped to a project with pagination."""
+    repo = _get_project_repo(request)
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    ctx = getattr(request.app.state, "ctx", None)
+    db_pool = getattr(ctx, "db_pool", None) if ctx else None
+    if not db_pool:
+        raise HTTPException(503, "Database not available")
+
+    offset = (page - 1) * per_page
+
+    # Build query with optional status filter
+    where_clauses = ["project_id = %s"]
+    params: list[Any] = [project_id]
+    if status:
+        where_clauses.append("status = %s")
+        params.append(status)
+
+    where_sql = " AND ".join(where_clauses)
+
+    count_rows = await db_pool.execute(
+        f"SELECT COUNT(*) AS total FROM tasks WHERE {where_sql}",
+        tuple(params),
+    )
+    total = count_rows[0]["total"] if count_rows else 0
+
+    rows = await db_pool.execute(
+        f"SELECT * FROM tasks WHERE {where_sql} ORDER BY created_at DESC LIMIT %s OFFSET %s",
+        (*params, per_page, offset),
+    )
+
+    return {
+        "items": rows,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    }

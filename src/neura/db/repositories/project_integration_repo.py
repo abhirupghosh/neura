@@ -1,0 +1,112 @@
+"""Repository for the project_integrations table."""
+
+from __future__ import annotations
+
+import uuid
+
+import structlog
+
+from neura.db.repositories.base import BaseRepository
+
+log = structlog.get_logger(__name__)
+
+
+class ProjectIntegrationRepository(BaseRepository):
+    """CRUD operations for the project_integrations table."""
+
+    TABLE = "project_integrations"
+
+    async def get_by_id(self, integration_id: str) -> dict | None:
+        """Fetch a single integration by ID."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE id = %s",
+            (integration_id,),
+        )
+        return rows[0] if rows else None
+
+    async def get_by_project(self, project_id: str) -> list[dict]:
+        """Fetch all integrations for a project."""
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE project_id = %s "
+            "ORDER BY created_at",
+            (project_id,),
+        )
+
+    async def get_by_type(
+        self,
+        project_id: str,
+        integration_type: str,
+    ) -> dict | None:
+        """Fetch a single integration by project + type (unique pair)."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE project_id = %s AND integration_type = %s",
+            (project_id, integration_type),
+        )
+        return rows[0] if rows else None
+
+    async def get_by_project_ids(
+        self,
+        project_ids: list[str],
+    ) -> list[dict]:
+        """Batch-load integrations for multiple projects (N+1 fix)."""
+        if not project_ids:
+            return []
+        placeholders = ", ".join(["%s"] * len(project_ids))
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            f"WHERE project_id IN ({placeholders}) "
+            "ORDER BY project_id, created_at",
+            tuple(project_ids),
+        )
+
+    async def create(
+        self,
+        project_id: str,
+        integration_type: str,
+        config: str,
+    ) -> dict:
+        """Create a new integration. ``config`` is a JSON string."""
+        integration_id = str(uuid.uuid4())
+        await self._execute(
+            f"INSERT INTO {self.TABLE} "
+            "(id, project_id, integration_type, config) "
+            "VALUES (%s, %s, %s, %s)",
+            (integration_id, project_id, integration_type, config),
+        )
+        created = await self.get_by_id(integration_id)
+        return created or {
+            "id": integration_id,
+            "project_id": project_id,
+            "integration_type": integration_type,
+            "config": config,
+        }
+
+    async def update(
+        self,
+        integration_id: str,
+        config: str,
+    ) -> dict | None:
+        """Update an integration's config. Returns updated row or None."""
+        existing = await self.get_by_id(integration_id)
+        if not existing:
+            return None
+        await self._execute(
+            f"UPDATE {self.TABLE} SET config = %s WHERE id = %s",
+            (config, integration_id),
+        )
+        return await self.get_by_id(integration_id)
+
+    async def delete(self, integration_id: str) -> None:
+        """Delete a single integration by ID."""
+        await self._execute(
+            f"DELETE FROM {self.TABLE} WHERE id = %s",
+            (integration_id,),
+        )
+
+    async def delete_by_project(self, project_id: str) -> None:
+        """Delete all integrations for a project."""
+        await self._execute(
+            f"DELETE FROM {self.TABLE} WHERE project_id = %s",
+            (project_id,),
+        )

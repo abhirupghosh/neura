@@ -46,6 +46,8 @@ import type {
   BrowserTestRun,
   BrowserTestCredential,
   Project,
+  ProjectIntegration,
+  GitHubRepo,
   LinearTeam,
   LinearProject,
   LinearUser,
@@ -487,6 +489,50 @@ export async function updateProject(
     method: "PATCH",
     body: JSON.stringify(data),
   });
+}
+
+// ---------- Project Integrations & Scoped Queries ----------
+
+export async function listIntegrations(
+  projectId: string
+): Promise<ProjectIntegration[]> {
+  return apiFetch<ProjectIntegration[]>(
+    `/api/projects/${projectId}/integrations`
+  );
+}
+
+export async function listProjectSessions(
+  projectId: string,
+  params?: { page?: number; per_page?: number; status?: string }
+): Promise<CLISessionResponse[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.page) searchParams.set("page", String(params.page));
+  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.status) searchParams.set("status", params.status);
+  const qs = searchParams.toString();
+  const res = await apiFetch<{ items: CLISessionResponse[]; total: number }>(
+    `/api/projects/${projectId}/sessions${qs ? `?${qs}` : ""}`
+  );
+  return res.items;
+}
+
+export async function listProjectTasks(
+  projectId: string,
+  params?: { page?: number; per_page?: number; status?: string }
+): Promise<TaskResponse[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.page) searchParams.set("page", String(params.page));
+  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.status) searchParams.set("status", params.status);
+  const qs = searchParams.toString();
+  const res = await apiFetch<{ items: TaskResponse[]; total: number }>(
+    `/api/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`
+  );
+  return res.items;
+}
+
+export async function listGitHubRepos(): Promise<GitHubRepo[]> {
+  return apiFetch<GitHubRepo[]>("/api/github/repos");
 }
 
 // ---------- Linear ----------

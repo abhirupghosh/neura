@@ -1,20 +1,17 @@
-"""ProjectContext dataclass and loader for NEURA-332.
+"""ProjectContext dataclass and loader.
 
-Loads project configuration from both the database and the on-disk manifest,
-validates consistency between the two sources (drift detection), and returns
-a frozen, immutable ProjectContext dataclass.
+Loads project configuration from the database (projects + project_integrations
+tables). The manifest-based loader has been replaced by DB-only loading as part
+of the Projects as Resource Hub feature.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import structlog
-
-from neura.projects.manifest import ManifestError, read_manifest
 
 log = structlog.get_logger(__name__)
 
@@ -34,109 +31,130 @@ class RepoBinding:
 
 @dataclass(frozen=True)
 class ProjectContext:
-    """Immutable project context loaded from DB + manifest.
+    """Immutable project context loaded from DB.
 
     Uses frozenset and tuple (not set/list) because the dataclass is frozen.
     """
 
     project_id: str
-    notion_root_page_id: str
     linear_project_id: str
-    allowed_notion_page_ids: frozenset[str]
+    linear_team_id: str
+    github_repo_full_name: str
+    github_default_branch: str
     repo_bindings: tuple[RepoBinding, ...]
-    page_registry: tuple[tuple[str, str], ...] = ()
+    # Legacy fields kept for backward compat with gate.py Notion checks
+    notion_root_page_id: str = ""
+    allowed_notion_page_ids: frozenset[str] = frozenset()
+
+    def get_github_owner_repo(self) -> tuple[str, str]:
+        """Split github_repo_full_name into (owner, repo)."""
+        if "/" in self.github_repo_full_name:
+            owner, repo = self.github_repo_full_name.split("/", 1)
+            return owner, repo
+        return "", self.github_repo_full_name
 
     def get_page_id(self, name: str) -> str | None:
-        """Look up a Notion page ID by name from the page registry."""
-        for page_name, page_id in self.page_registry:
-            if page_name == name:
-                return page_id
+        """Look up a Notion page ID by name. Returns None (Notion is V2)."""
         return None
 
 
 async def load_project_context(
     project_id: str,
     db_pool: Any,
-    workspace_path: Path,
+    workspace_path: Any = None,
 ) -> ProjectContext:
-    """Load and validate project context from DB and manifest.
-
-    1. Load project record from DB
-    2. Load manifest from workspace
-    3. Validate both sources agree on immutable fields
-    4. Return frozen ProjectContext
+    """Load project context from DB (projects + project_integrations).
 
     Args:
         project_id: The project UUID.
         db_pool: Database pool (has execute method returning list[dict]).
-        workspace_path: Root path of the project workspace.
+        workspace_path: Ignored (kept for backward compat with existing callers).
 
     Returns:
         Frozen ProjectContext.
 
     Raises:
-        ProjectContextError: If project not found, manifest missing,
-            or drift detected.
+        ProjectContextError: If project not found or missing required integrations.
     """
-    # 1. Load from DB
+    # 1. Load project record
     try:
         rows = await db_pool.execute(
             "SELECT * FROM projects WHERE project_id = %s",
             (project_id,),
         )
     except Exception as exc:
-        raise ProjectContextError(f"DB query failed for project '{project_id}': {exc}") from exc
+        raise ProjectContextError(
+            f"DB query failed for project '{project_id}': {exc}"
+        ) from exc
 
     if not rows:
         raise ProjectContextError(f"Project '{project_id}' not found in database")
 
     db_record = rows[0]
 
-    # 2. Load from manifest
+    # 2. Load integrations
     try:
-        manifest = read_manifest(workspace_path)
-    except ManifestError as exc:
+        integrations = await db_pool.execute(
+            "SELECT * FROM project_integrations WHERE project_id = %s",
+            (project_id,),
+        )
+    except Exception as exc:
         raise ProjectContextError(
-            f"Failed to load manifest for project '{project_id}': {exc}"
+            f"Failed to load integrations for project '{project_id}': {exc}"
         ) from exc
 
-    # 3. Validate consistency (drift detection)
-    if db_record["linear_project_id"] != manifest.linear_project_id:
-        raise ProjectContextError(
-            f"Drift detected: DB linear_project_id="
-            f"'{db_record['linear_project_id']}' "
-            f"!= manifest linear_project_id="
-            f"'{manifest.linear_project_id}'"
-        )
-    if db_record["notion_root_page_id"] != manifest.notion_root_page_id:
-        raise ProjectContextError(
-            f"Drift detected: DB notion_root_page_id="
-            f"'{db_record['notion_root_page_id']}' "
-            f"!= manifest notion_root_page_id="
-            f"'{manifest.notion_root_page_id}'"
-        )
+    # 3. Extract typed configs from integrations
+    linear_project_id = ""
+    linear_team_id = ""
+    github_repo_full_name = ""
+    github_default_branch = "main"
 
-    # 4. Build frozen context
-    # Parse allowed_notion_page_ids from DB (stored as JSON string)
-    raw_allowed = db_record.get("allowed_notion_page_ids", "[]")
-    allowed = json.loads(raw_allowed) if isinstance(raw_allowed, str) else raw_allowed or []
+    for integration in integrations:
+        config = integration.get("config", {})
+        if isinstance(config, str):
+            try:
+                config = json.loads(config)
+            except (json.JSONDecodeError, TypeError):
+                log.warning(
+                    "project_context.malformed_config",
+                    project_id=project_id,
+                    integration_id=integration.get("id"),
+                )
+                config = {}
 
-    repo_bindings = tuple(
-        RepoBinding(name=r.name, path=r.path, branch=r.branch) for r in manifest.repos
-    )
+        itype = integration.get("integration_type", "")
+        if itype == "linear":
+            linear_project_id = config.get("linear_project_id", "")
+            linear_team_id = config.get("linear_team_id", "")
+        elif itype == "github":
+            github_repo_full_name = config.get("repo_full_name", "")
+            github_default_branch = config.get("default_branch", "main")
+
+    # 4. Build repo binding from GitHub integration
+    repo_bindings: tuple[RepoBinding, ...] = ()
+    workspace_root = db_record.get("workspace_root", "")
+    if github_repo_full_name and workspace_root:
+        repo_bindings = (
+            RepoBinding(
+                name=github_repo_full_name,
+                path=workspace_root,
+                branch=github_default_branch,
+            ),
+        )
 
     ctx = ProjectContext(
         project_id=project_id,
-        notion_root_page_id=manifest.notion_root_page_id,
-        linear_project_id=manifest.linear_project_id,
-        allowed_notion_page_ids=frozenset(allowed),
+        linear_project_id=linear_project_id,
+        linear_team_id=linear_team_id,
+        github_repo_full_name=github_repo_full_name,
+        github_default_branch=github_default_branch,
         repo_bindings=repo_bindings,
     )
 
     log.info(
         "project_context_loaded",
         project_id=project_id,
-        repos=len(repo_bindings),
-        allowed_pages=len(allowed),
+        linear=linear_project_id,
+        github=github_repo_full_name,
     )
     return ctx

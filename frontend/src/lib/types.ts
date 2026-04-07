@@ -196,19 +196,58 @@ export interface CLIOutputEvent {
   timestamp: number;
 }
 
-// ---------- Linear Integration ----------
+// ---------- Project Integrations ----------
+
+export interface IntegrationConfig {
+  type: "linear" | "github";
+}
+
+export interface LinearIntegrationConfig extends IntegrationConfig {
+  type: "linear";
+  linear_project_id: string;
+  linear_team_id: string;
+}
+
+export interface GitHubIntegrationConfig extends IntegrationConfig {
+  type: "github";
+  repo_full_name: string;
+  repo_id: number;
+  default_branch: string;
+}
+
+export interface ProjectIntegration {
+  id: string;
+  integration_type: string;
+  config: LinearIntegrationConfig | GitHubIntegrationConfig;
+  created_at: string | null;
+  updated_at: string | null;
+}
 
 export interface Project {
   project_id: string;
   project_slug: string;
+  name: string;
+  description: string;
   linear_project_id: string;
   linear_team_id: string;
-  notion_root_page_id: string;
   workspace_root: string;
   branch_name: string;
+  integrations: ProjectIntegration[];
   created_at: string | null;
   updated_at: string | null;
 }
+
+export interface GitHubRepo {
+  id: number;
+  full_name: string;
+  name: string;
+  description: string | null;
+  default_branch: string;
+  private: boolean;
+  html_url: string;
+}
+
+// ---------- Linear Integration ----------
 
 export interface LinearTeam {
   id: string;
@@ -320,11 +359,4 @@ export interface GitHubAdminConfig {
   redirect_uri: string;
   scopes: string;
   configured: boolean;
-}
-
-export interface DevinConnectionStatus {
-  connected: boolean;
-  devin_org_id: string;
-  devin_principal_name: string;
-  devin_principal_type: string;
 }
