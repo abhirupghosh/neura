@@ -725,12 +725,7 @@ export async function connectDevin(apiKey: string): Promise<{ status: string; de
 }
 
 export async function disconnectDevin(): Promise<void> {
-  const res = await fetch(
-    `${API_BASE}${proxyPath("/api/devin/disconnect")}`,
-    { method: "DELETE", headers: { "Content-Type": "application/json" } }
-  );
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
+  await apiFetch<Record<string, never>>("/api/devin/disconnect", {
+    method: "DELETE",
+  });
 }
