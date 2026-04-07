@@ -292,8 +292,6 @@ async def create_project(
     request: Request,
 ) -> ProjectResponse:
     """Create a new project with Linear + GitHub integrations."""
-    import uuid
-
     repo = _get_project_repo(request)
 
     existing = await repo.get_by_slug(body.project_slug)
@@ -333,45 +331,20 @@ async def create_project(
         }
     )
 
-    project_id = str(uuid.uuid4())
-    project_name = body.name or body.project_slug
-
-    # Atomic insert: project + both integrations
-    async with repo._transaction() as (_conn, cur):
-        await cur.execute(
-            "INSERT INTO projects "
-            "(project_id, project_slug, name, description, "
-            "linear_project_id, linear_team_id, "
-            "notion_root_page_id, workspace_root, branch_name) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (
-                project_id,
-                body.project_slug,
-                project_name,
-                body.description,
-                linear_project_id,
-                linear_team_id,
-                "",  # notion_root_page_id
-                body.workspace_root,
-                body.branch_name,
-            ),
-        )
-
-        linear_integration_id = str(uuid.uuid4())
-        await cur.execute(
-            "INSERT INTO project_integrations "
-            "(id, project_id, integration_type, config) "
-            "VALUES (%s, %s, %s, %s)",
-            (linear_integration_id, project_id, "linear", linear_config),
-        )
-
-        github_integration_id = str(uuid.uuid4())
-        await cur.execute(
-            "INSERT INTO project_integrations "
-            "(id, project_id, integration_type, config) "
-            "VALUES (%s, %s, %s, %s)",
-            (github_integration_id, project_id, "github", github_config),
-        )
+    # Atomic insert: project + both integrations (via repository layer)
+    project_id = await repo.create_with_integrations(
+        project_slug=body.project_slug,
+        name=body.name,
+        description=body.description,
+        linear_project_id=linear_project_id,
+        linear_team_id=linear_team_id,
+        workspace_root=body.workspace_root,
+        branch_name=body.branch_name,
+        integrations=[
+            ("linear", linear_config),
+            ("github", github_config),
+        ],
+    )
 
     # Re-read from DB to get timestamps
     int_repo = _get_integration_repo(request)

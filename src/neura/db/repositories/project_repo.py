@@ -72,6 +72,56 @@ class ProjectRepository(BaseRepository):
             "linear_team_id": linear_team_id,
         }
 
+    async def create_with_integrations(
+        self,
+        *,
+        project_slug: str,
+        name: str = "",
+        description: str = "",
+        linear_project_id: str = "",
+        linear_team_id: str = "",
+        workspace_root: str = "",
+        branch_name: str = "",
+        integrations: list[tuple[str, str]],
+    ) -> str:
+        """Atomically create a project and its integrations.
+
+        Args:
+            integrations: List of (integration_type, config_json) tuples.
+
+        Returns:
+            The new project_id.
+        """
+        project_id = str(uuid.uuid4())
+        async with self._transaction() as (_conn, cur):
+            await cur.execute(
+                f"INSERT INTO {self.TABLE} "
+                "(project_id, project_slug, name, description, "
+                "linear_project_id, linear_team_id, "
+                "notion_root_page_id, workspace_root, branch_name) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    project_id,
+                    project_slug,
+                    name or project_slug,
+                    description,
+                    linear_project_id,
+                    linear_team_id,
+                    "",
+                    workspace_root,
+                    branch_name,
+                ),
+            )
+            for itype, config_json in integrations:
+                integration_id = str(uuid.uuid4())
+                await cur.execute(
+                    "INSERT INTO project_integrations "
+                    "(id, project_id, integration_type, config) "
+                    "VALUES (%s, %s, %s, %s)",
+                    (integration_id, project_id, itype, config_json),
+                )
+        return project_id
+
     async def update(self, project_id: str, **fields: object) -> dict | None:
         """Update a project. Returns updated row or None if not found."""
         _validate_column_names(fields.keys())
