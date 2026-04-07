@@ -34,16 +34,17 @@ mcp_servers/            # YAML configs for MCP servers (Linear, Greptile, Sentry
 
 ## CI/CD
 
-**GitHub Actions** — `.github/workflows/ci.yml` *(planned — not yet added to the repo)*
+**GitHub Actions** — `.github/workflows/ci.yml`
 
-Triggers on push/PR to `main` and `develop`. Two jobs:
+Triggers on push/PR to `main` and `develop`. Three jobs:
 
-| Job    | What it does                              | Blocking? |
-|--------|-------------------------------------------|-----------|
-| `lint` | `ruff check` + `ruff format --check`      | Yes       |
-| `test` | `pytest` with coverage                    | Yes       |
+| Job                | What it does                                              | Blocking? |
+|--------------------|-----------------------------------------------------------|-----------|
+| `lint`             | `ruff check` + `ruff format --check`                      | Yes       |
+| `test`             | `pytest` with Node.js 22 + GitNexus graph build           | Yes       |
+| `gitnexus-impact`  | PR-only: GitNexus `detect_changes` in step summary        | No        |
 
-The `test` job sets `GITHUB_WEBHOOK_SECRET=ci-test-secret` (required by Settings model).
+The `test` job sets `GITHUB_WEBHOOK_SECRET=ci-test-secret` (required by Settings model) and installs GitNexus v1.5.3 to build the knowledge graph before running tests.
 
 ## Testing
 
