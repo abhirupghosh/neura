@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 
 class LinearIntegrationConfig(BaseModel):
@@ -40,6 +40,13 @@ class GitHubIntegrationConfig(BaseModel):
     repo_full_name: str  # "owner/repo"
     repo_id: int  # GitHub numeric repo ID
     default_branch: str = "main"
+
+    @field_validator("repo_full_name")
+    @classmethod
+    def validate_repo_full_name(cls, v: str) -> str:
+        if "/" not in v or v.startswith("/") or v.endswith("/"):
+            raise ValueError("repo_full_name must be in 'owner/repo' format")
+        return v
 
     @classmethod
     def merge_config(
