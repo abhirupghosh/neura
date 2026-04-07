@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import aiomysql
@@ -43,3 +44,24 @@ class BaseRepository:
             await cur.execute("SELECT LAST_INSERT_ID() as id")
             row = await cur.fetchone()
             return row["id"] if row else 0
+
+    @asynccontextmanager
+    async def _transaction(
+        self,
+    ) -> AsyncIterator[tuple[aiomysql.Connection, aiomysql.DictCursor]]:
+        """Yield (conn, cursor) inside a transaction.
+
+        Auto-commits on success, rolls back on error.  Use this for
+        multi-table atomic operations that must succeed or fail together.
+        """
+        if not self._db.pool:
+            raise RuntimeError("Database pool not connected")
+        async with self._db.pool.acquire() as conn:
+            await conn.begin()
+            try:
+                async with conn.cursor(aiomysql.DictCursor) as cur:
+                    yield conn, cur
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
