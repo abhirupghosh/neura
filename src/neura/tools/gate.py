@@ -1,9 +1,8 @@
-"""ProjectToolGate — enforces project scope boundaries on tool invocations (NEURA-334).
+"""ProjectToolGate — deny-by-default scope enforcement for tool invocations.
 
-Checks:
-- Notion tools: page_id must be root, descendant, or in allowlist
-- Linear tools: project_id must match context's linear_project_id
-- File/repo tools: path must be within repo_bindings, no ../ traversal
+Only tools whose integration type is bound to the current project are accessible.
+Tools are classified into integration categories (linear, github, notion, repo).
+Unrecognized tools are denied unless explicitly in the SAFE_TOOLS allowlist.
 """
 
 from __future__ import annotations
@@ -30,36 +29,21 @@ class GateResult:
 
 
 class ProjectToolGate:
-    """Enforces project scope boundaries on tool invocations.
+    """Deny-by-default scope enforcement for tool invocations.
 
-    Validates that each tool call targets resources belonging to the
-    project described by the given ``ProjectContext``.  Three categories
-    of tools are scope-checked:
+    Every tool must belong to a recognized category. Tools in a category
+    are only allowed if the project has the corresponding integration bound.
+    Unrecognized tools are denied unless in the SAFE_TOOLS allowlist.
 
-    * **Notion** — ``page_id`` / ``block_id`` must match the root page or
-      appear in the explicit allowlist.
-    * **Linear** — ``project`` / ``projectId`` must match the context's
-      ``linear_project_id``.
-    * **Repo / file** — ``path`` / ``file_path`` must fall within one of
-      the context's ``repo_bindings`` and must not contain ``..`` traversal.
-
-    Tools that do not belong to any of these categories are allowed by
-    default.
+    Categories:
+    * **Linear** — requires a ``linear`` integration on the project.
+    * **GitHub** — requires a ``github`` integration on the project.
+    * **Notion** — requires a ``notion`` integration (V2).
+    * **Repo / file** — requires repo_bindings in the project context.
+    * **Safe** — always allowed (generic utilities, chat, memory).
     """
 
-    # Tools that require Notion scope checking
-    NOTION_TOOLS: frozenset[str] = frozenset(
-        {
-            "get_page",
-            "create_page",
-            "append_block_children",
-            "get_block_children",
-            "search",
-            "update_page",
-        }
-    )
-
-    # Tools that require Linear scope checking
+    # Tools that require a Linear integration
     LINEAR_TOOLS: frozenset[str] = frozenset(
         {
             "save_issue",
@@ -69,6 +53,34 @@ class ProjectToolGate:
             "list_comments",
             "get_project",
             "save_project",
+        }
+    )
+
+    # Tools that require a GitHub integration
+    GITHUB_TOOLS: frozenset[str] = frozenset(
+        {
+            "create_pull_request",
+            "get_pr_diff",
+            "get_pr_files",
+            "merge_pull_request",
+            "post_review_comment",
+            "post_issue_comment",
+            "get_pr_status",
+            "get_pr_reviews",
+            "get_combined_status",
+            "reply_to_review_comment",
+        }
+    )
+
+    # Tools that require Notion integration (V2)
+    NOTION_TOOLS: frozenset[str] = frozenset(
+        {
+            "get_page",
+            "create_page",
+            "append_block_children",
+            "get_block_children",
+            "search",
+            "update_page",
         }
     )
 
@@ -83,32 +95,76 @@ class ProjectToolGate:
         }
     )
 
+    # Tools always allowed regardless of project integrations
+    SAFE_TOOLS: frozenset[str] = frozenset(
+        {
+            "chat",
+            "send_message",
+            "get_memory",
+            "set_memory",
+            "search_memory",
+            "list_skills",
+            "execute_skill",
+        }
+    )
+
     def __init__(self, project_context: ProjectContext) -> None:
         self._ctx = project_context
+        # Pre-compute which integration types are bound
+        self._has_linear = bool(self._ctx.linear_project_id)
+        self._has_github = bool(self._ctx.github_repo_full_name)
+        self._has_notion = bool(self._ctx.notion_root_page_id)
+        self._has_repos = bool(self._ctx.repo_bindings)
 
     def check(self, tool_name: str, tool_args: dict[str, Any]) -> GateResult:
         """Check if a tool invocation is within project scope.
 
-        Args:
-            tool_name: Name of the tool being invoked.
-            tool_args: Arguments to the tool.
-
-        Returns:
-            GateResult indicating whether the invocation is allowed.
+        Deny-by-default: only tools in recognized categories with a
+        matching integration are allowed.
         """
-        if tool_name in self.NOTION_TOOLS:
-            return self._check_notion_scope(tool_name, tool_args)
+        if tool_name in self.SAFE_TOOLS:
+            return GateResult(allowed=True, reason="safe tool", tool_name=tool_name)
 
         if tool_name in self.LINEAR_TOOLS:
+            if not self._has_linear:
+                return GateResult(
+                    allowed=False,
+                    reason="no Linear integration bound to this project",
+                    tool_name=tool_name,
+                )
             return self._check_linear_scope(tool_name, tool_args)
 
+        if tool_name in self.GITHUB_TOOLS:
+            if not self._has_github:
+                return GateResult(
+                    allowed=False,
+                    reason="no GitHub integration bound to this project",
+                    tool_name=tool_name,
+                )
+            return self._check_github_scope(tool_name, tool_args)
+
+        if tool_name in self.NOTION_TOOLS:
+            if not self._has_notion:
+                return GateResult(
+                    allowed=False,
+                    reason="no Notion integration bound to this project",
+                    tool_name=tool_name,
+                )
+            return self._check_notion_scope(tool_name, tool_args)
+
         if tool_name in self.REPO_TOOLS:
+            if not self._has_repos:
+                return GateResult(
+                    allowed=False,
+                    reason="no repo bindings in this project",
+                    tool_name=tool_name,
+                )
             return self._check_repo_scope(tool_name, tool_args)
 
-        # Tools not in any scope list are allowed by default
+        # Deny-by-default: unrecognized tools are blocked
         return GateResult(
-            allowed=True,
-            reason="not scope-restricted",
+            allowed=False,
+            reason=f"tool '{tool_name}' not in any recognized category",
             tool_name=tool_name,
         )
 
@@ -174,6 +230,28 @@ class ProjectToolGate:
                 tool_name=tool_name,
             )
 
+        return GateResult(
+            allowed=True,
+            reason="in project scope",
+            tool_name=tool_name,
+        )
+
+    def _check_github_scope(self, tool_name: str, tool_args: dict[str, Any]) -> GateResult:
+        """Check GitHub tool arguments target the project's bound repo."""
+        owner = tool_args.get("owner", "")
+        repo = tool_args.get("repo", "")
+        if owner and repo:
+            full_name = f"{owner}/{repo}"
+            if full_name != self._ctx.github_repo_full_name:
+                return GateResult(
+                    allowed=False,
+                    reason=(
+                        f"GitHub repo '{full_name}' does not match "
+                        f"project scope '{self._ctx.github_repo_full_name}'. "
+                        "Cross-project access denied."
+                    ),
+                    tool_name=tool_name,
+                )
         return GateResult(
             allowed=True,
             reason="in project scope",
