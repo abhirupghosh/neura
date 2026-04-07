@@ -49,9 +49,7 @@ def upgrade() -> None:
             "updated_at",
             sa.DateTime,
             nullable=False,
-            server_default=sa.text(
-                "CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
-            ),
+            server_default=sa.text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"),
         ),
     )
     op.create_index(
@@ -76,9 +74,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint(
-        "fk_pi_project", "project_integrations", type_="foreignkey"
-    )
+    op.drop_constraint("fk_pi_project", "project_integrations", type_="foreignkey")
     op.drop_index("idx_pi_project_type", table_name="project_integrations")
     op.drop_index("idx_pi_project_id", table_name="project_integrations")
     op.drop_table("project_integrations")

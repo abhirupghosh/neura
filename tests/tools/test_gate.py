@@ -177,9 +177,7 @@ class TestGitHubScope:
         assert "missing owner/repo" in result.reason
 
     def test_only_owner_denied(self, gate: ProjectToolGate) -> None:
-        result = gate.check(
-            "get_pr_diff", {"owner": "abhirupghosh"}
-        )
+        result = gate.check("get_pr_diff", {"owner": "abhirupghosh"})
         assert result.allowed is False
         assert "missing owner/repo" in result.reason
 

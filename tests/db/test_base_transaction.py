@@ -55,9 +55,7 @@ class TestTransaction:
         mock_conn.begin.assert_awaited_once()
         mock_conn.commit.assert_awaited_once()
         mock_conn.rollback.assert_not_awaited()
-        mock_cursor.execute.assert_awaited_once_with(
-            "INSERT INTO t VALUES (%s)", ("v",)
-        )
+        mock_cursor.execute.assert_awaited_once_with("INSERT INTO t VALUES (%s)", ("v",))
 
     @pytest.mark.asyncio
     async def test_exception_rolls_back(self) -> None:

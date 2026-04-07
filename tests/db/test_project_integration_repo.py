@@ -74,10 +74,12 @@ class TestGetByProject:
     async def test_returns_all_for_project(
         self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
     ) -> None:
-        db.set_rows([
-            _sample_integration_row(id="int-1", integration_type="linear"),
-            _sample_integration_row(id="int-2", integration_type="github"),
-        ])
+        db.set_rows(
+            [
+                _sample_integration_row(id="int-1", integration_type="linear"),
+                _sample_integration_row(id="int-2", integration_type="github"),
+            ]
+        )
         result = await repo.get_by_project("proj-1")
         assert len(result) == 2
         assert "WHERE project_id = %s" in db.last_query
@@ -117,10 +119,12 @@ class TestGetByProjectIds:
     async def test_batch_load(
         self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
     ) -> None:
-        db.set_rows([
-            _sample_integration_row(id="int-1", project_id="proj-1"),
-            _sample_integration_row(id="int-2", project_id="proj-2"),
-        ])
+        db.set_rows(
+            [
+                _sample_integration_row(id="int-1", project_id="proj-1"),
+                _sample_integration_row(id="int-2", project_id="proj-2"),
+            ]
+        )
         result = await repo.get_by_project_ids(["proj-1", "proj-2"])
         assert len(result) == 2
         assert "WHERE project_id IN (%s, %s)" in db.last_query
@@ -167,7 +171,7 @@ class TestUpdate:
         self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
     ) -> None:
         db.set_rows([])
-        result = await repo.update("nonexistent", config='{}')
+        result = await repo.update("nonexistent", config="{}")
         assert result is None
 
 

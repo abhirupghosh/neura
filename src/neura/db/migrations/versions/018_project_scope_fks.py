@@ -22,9 +22,7 @@ def upgrade() -> None:
         "agent_sessions",
         sa.Column("project_id", sa.String(36), nullable=True),
     )
-    op.create_index(
-        "idx_as_project_id", "agent_sessions", ["project_id"]
-    )
+    op.create_index("idx_as_project_id", "agent_sessions", ["project_id"])
     op.create_foreign_key(
         "fk_as_project",
         "agent_sessions",
@@ -58,9 +56,7 @@ def downgrade() -> None:
     # Restore deprecated columns on projects
     op.add_column(
         "projects",
-        sa.Column(
-            "repo_bindings", sa.Text, nullable=False, server_default="[]"
-        ),
+        sa.Column("repo_bindings", sa.Text, nullable=False, server_default="[]"),
     )
     op.add_column(
         "projects",
@@ -78,8 +74,6 @@ def downgrade() -> None:
     op.drop_column("tasks", "project_id")
 
     # Remove project_id from agent_sessions
-    op.drop_constraint(
-        "fk_as_project", "agent_sessions", type_="foreignkey"
-    )
+    op.drop_constraint("fk_as_project", "agent_sessions", type_="foreignkey")
     op.drop_index("idx_as_project_id", table_name="agent_sessions")
     op.drop_column("agent_sessions", "project_id")

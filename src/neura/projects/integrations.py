@@ -26,10 +26,7 @@ class LinearIntegrationConfig(BaseModel):
     ) -> LinearIntegrationConfig:
         """Shallow merge with immutability enforcement on key fields."""
         for immutable in ("linear_project_id", "linear_team_id"):
-            if (
-                immutable in updates
-                and updates[immutable] != getattr(existing, immutable)
-            ):
+            if immutable in updates and updates[immutable] != getattr(existing, immutable):
                 raise ValueError(f"{immutable} is immutable after creation")
         merged = existing.model_dump()
         merged.update({k: v for k, v in updates.items() if k != "type"})
@@ -61,9 +58,9 @@ IntegrationConfig = Annotated[
     Field(discriminator="type"),
 ]
 
-_integration_adapter: TypeAdapter[
-    LinearIntegrationConfig | GitHubIntegrationConfig
-] = TypeAdapter(IntegrationConfig)
+_integration_adapter: TypeAdapter[LinearIntegrationConfig | GitHubIntegrationConfig] = TypeAdapter(
+    IntegrationConfig
+)
 
 
 def parse_integration_config(
@@ -84,7 +81,5 @@ def merge_integration_config(
     elif isinstance(parsed, GitHubIntegrationConfig):
         merged = GitHubIntegrationConfig.merge_config(parsed, updates)
     else:
-        raise ValueError(
-            f"Unknown integration type: {existing_config.get('type')}"
-        )
+        raise ValueError(f"Unknown integration type: {existing_config.get('type')}")
     return merged.model_dump()
