@@ -14,7 +14,7 @@ from neura.agents.providers.base import (
     SessionStatus,
 )
 from neura.agents.providers.codex_provider import CodexProvider, _CodexSession, _make_id
-from neura.errors import CodexAuthError, CodexTokenRefreshTimeout, ProviderError
+from neura.errors import CodexAuthError, CodexTokenRefreshTimeoutError, ProviderError
 
 # ---------------------------------------------------------------------------
 # Factories and helpers
@@ -674,7 +674,7 @@ class TestHandleTokenRefresh:
         """Token refresh timeout sets session to FAILED."""
         broker = AsyncMock()
         broker.request_refresh = AsyncMock(
-            side_effect=CodexTokenRefreshTimeout("timeout")
+            side_effect=CodexTokenRefreshTimeoutError("timeout")
         )
         provider = _make_provider(refresh_broker=broker)
 

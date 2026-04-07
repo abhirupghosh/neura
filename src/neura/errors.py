@@ -60,5 +60,5 @@ class CodexAuthError(NeuraError):
     """Error from Codex/ChatGPT authentication."""
 
 
-class CodexTokenRefreshTimeout(NeuraError):
+class CodexTokenRefreshTimeoutError(NeuraError):
     """Token refresh request timed out waiting for the client."""

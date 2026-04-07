@@ -28,7 +28,7 @@ from neura.agents.providers.base import (
     SessionHandle,
     SessionStatus,
 )
-from neura.errors import CodexAuthError, CodexTokenRefreshTimeout, ProviderError
+from neura.errors import CodexAuthError, CodexTokenRefreshTimeoutError, ProviderError
 
 if TYPE_CHECKING:
     from neura.codex.token_manager import ChatGPTTokenManager
@@ -474,7 +474,7 @@ class CodexProvider(CodingAgentProvider):
             session.status = SessionStatus.RUNNING
             logger.info("codex.token_refresh_completed", session_id=session.session_id)
 
-        except CodexTokenRefreshTimeout:
+        except CodexTokenRefreshTimeoutError:
             logger.warning("codex.token_refresh_timeout", session_id=session.session_id)
             session.status = SessionStatus.FAILED
 
