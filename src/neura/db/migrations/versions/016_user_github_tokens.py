@@ -22,13 +22,9 @@ def upgrade() -> None:
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("user_id", sa.String(36), nullable=False),
         sa.Column("github_user_id", sa.String(100), nullable=True),
-        sa.Column(
-            "github_login", sa.String(100), nullable=False, server_default=""
-        ),
+        sa.Column("github_login", sa.String(100), nullable=False, server_default=""),
         sa.Column("access_token", sa.Text, nullable=False),
-        sa.Column(
-            "scopes", sa.String(500), nullable=False, server_default=""
-        ),
+        sa.Column("scopes", sa.String(500), nullable=False, server_default=""),
         sa.Column(
             "created_at",
             sa.DateTime,
@@ -42,9 +38,7 @@ def upgrade() -> None:
             server_default=sa.text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"),
         ),
     )
-    op.create_index(
-        "idx_ugt_user_id", "user_github_tokens", ["user_id"], unique=True
-    )
+    op.create_index("idx_ugt_user_id", "user_github_tokens", ["user_id"], unique=True)
     # Non-unique index on github_user_id — unique constraint enforced at app
     # level to avoid collisions when github_user_id is NULL (API call failed).
     op.create_index(

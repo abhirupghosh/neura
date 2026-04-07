@@ -274,9 +274,7 @@ class LinearGraphQLClient:
         if project_id:
             variables["projectId"] = project_id
 
-        query = build_issues_query(
-            team_id=bool(team_id), project_id=bool(project_id)
-        )
+        query = build_issues_query(team_id=bool(team_id), project_id=bool(project_id))
         data = await self.query(query, variables)
         return data.get("issues", {}).get("nodes", [])
 

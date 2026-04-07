@@ -405,11 +405,13 @@ async def oauth_authorize(request: Request) -> OAuthAuthorizeResponse:
         settings = get_settings()
         redis = Redis.from_url(settings.REDIS_URL)
         try:
-            state_payload = json.dumps({
-                "user_id": _get_user_id(request),
-                "redirect_uri": redirect_uri,
-                "return_to": _get_frontend_origin(request),
-            })
+            state_payload = json.dumps(
+                {
+                    "user_id": _get_user_id(request),
+                    "redirect_uri": redirect_uri,
+                    "return_to": _get_frontend_origin(request),
+                }
+            )
             await redis.setex(linear_oauth_state(state), 600, state_payload)
         finally:
             await redis.aclose()
@@ -477,9 +479,7 @@ async def oauth_callback(
         raise
     except Exception as exc:
         logger.warning("linear.oauth_state_redis_check_failed", exc_info=True)
-        raise HTTPException(
-            503, "Cannot validate OAuth state — Redis unavailable"
-        ) from exc
+        raise HTTPException(503, "Cannot validate OAuth state — Redis unavailable") from exc
 
     repos = _get_repos(request)
     config_repo = repos["linear_oauth_config_repo"]
@@ -494,10 +494,7 @@ async def oauth_callback(
     from neura.linear.oauth import LinearOAuth
 
     # Use the same redirect_uri that was in the authorize URL
-    redirect_uri = (
-        state_redirect_uri
-        or _get_oauth_callback_uri(request, config)
-    )
+    redirect_uri = state_redirect_uri or _get_oauth_callback_uri(request, config)
 
     oauth = LinearOAuth(
         client_id=config["client_id"],
@@ -540,13 +537,15 @@ async def oauth_callback(
     # The code is short-lived (5 min) and consumed by POST /oauth/confirm,
     # which uses the authenticated user's ID — not the state payload's.
     confirm_code = secrets.token_urlsafe(32)
-    confirm_payload = json.dumps({
-        "linear_user_id": linear_user_id,
-        "access_token": encrypt_token(access_token),
-        "refresh_token": encrypt_token(refresh_token) if refresh_token else "",
-        "token_expires_at": expires_at_str,
-        "scopes": scopes,
-    })
+    confirm_payload = json.dumps(
+        {
+            "linear_user_id": linear_user_id,
+            "access_token": encrypt_token(access_token),
+            "refresh_token": encrypt_token(refresh_token) if refresh_token else "",
+            "token_expires_at": expires_at_str,
+            "scopes": scopes,
+        }
+    )
 
     try:
         redis = Redis.from_url(get_settings().REDIS_URL)
@@ -1107,8 +1106,10 @@ async def get_issue(issue_id: str, request: Request) -> LinearIssueResponse:
     project = issue_data.get("project", {}) or {}
     labels_nodes = (issue_data.get("labels") or {}).get("nodes") or []
     labels_json = json.dumps(
-        [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
-         for lb in labels_nodes]
+        [
+            {"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+            for lb in labels_nodes
+        ]
     )
 
     # Populate cache so subsequent reads are fast
@@ -1182,8 +1183,10 @@ async def create_issue(body: IssueCreateRequest, request: Request) -> LinearIssu
     assignee = issue.get("assignee", {}) or {}
     labels_nodes = (issue.get("labels") or {}).get("nodes") or []
     labels_json = json.dumps(
-        [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
-         for lb in labels_nodes]
+        [
+            {"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+            for lb in labels_nodes
+        ]
     )
 
     # Cache the new issue
@@ -1279,8 +1282,10 @@ async def update_issue(
     if body.label_ids is not None:
         labels_nodes = (issue.get("labels") or {}).get("nodes") or []
         cache_fields["labels_json"] = json.dumps(
-            [{"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
-             for lb in labels_nodes]
+            [
+                {"id": lb.get("id", ""), "name": lb.get("name", ""), "color": lb.get("color", "")}
+                for lb in labels_nodes
+            ]
         )
 
     if issue_repo and cache_fields:

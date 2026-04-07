@@ -45,11 +45,14 @@ _PROJECT_FIELDS = """
       }
 """
 
-PROJECTS_QUERY = """
+PROJECTS_QUERY = (
+    """
 query Projects($first: Int, $after: String) {
   projects(first: $first, after: $after) {
     nodes {
-""" + _PROJECT_FIELDS + """
+"""
+    + _PROJECT_FIELDS
+    + """
     }
     pageInfo {
       hasNextPage
@@ -58,14 +61,19 @@ query Projects($first: Int, $after: String) {
   }
 }
 """
+)
 
-PROJECT_DETAIL_QUERY = """
+PROJECT_DETAIL_QUERY = (
+    """
 query ProjectDetail($projectId: String!) {
   project(id: $projectId) {
-""" + _PROJECT_FIELDS + """
+"""
+    + _PROJECT_FIELDS
+    + """
   }
 }
 """
+)
 
 WORKFLOW_STATES_QUERY = """
 query WorkflowStates($teamId: ID!) {
@@ -129,9 +137,7 @@ _ISSUES_FIELDS = """
     }"""
 
 
-def build_issues_query(
-    *, team_id: bool = False, project_id: bool = False
-) -> str:
+def build_issues_query(*, team_id: bool = False, project_id: bool = False) -> str:
     """Build an issues query with only the filters that are actually needed.
 
     Linear's GraphQL API treats ``eq: null`` as "match NULL", not "skip filter".
@@ -148,9 +154,7 @@ def build_issues_query(
         filters.append("project: { id: { eq: $projectId } }")
 
     params_str = ", ".join(params)
-    filter_block = (
-        f"filter: {{ {' '.join(filters)} }}\n    " if filters else ""
-    )
+    filter_block = f"filter: {{ {' '.join(filters)} }}\n    " if filters else ""
 
     return f"""
 query Issues({params_str}) {{
@@ -311,13 +315,17 @@ mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
 }
 """
 
-PROJECT_CREATE_MUTATION = """
+PROJECT_CREATE_MUTATION = (
+    """
 mutation ProjectCreate($input: ProjectCreateInput!) {
   projectCreate(input: $input) {
     success
     project {
-""" + _PROJECT_FIELDS + """
+"""
+    + _PROJECT_FIELDS
+    + """
     }
   }
 }
 """
+)

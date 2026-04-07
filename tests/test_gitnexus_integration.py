@@ -77,9 +77,7 @@ class TestClaudeSettings:
         edit_hooks = [h for h in post_hooks if h.get("matcher") == "Edit|MultiEdit|Write"]
         assert edit_hooks, "No PostToolUse hook for Edit|MultiEdit|Write"
 
-        hook_commands = [
-            hook["command"] for hook in edit_hooks[0]["hooks"]
-        ]
+        hook_commands = [hook["command"] for hook in edit_hooks[0]["hooks"]]
         reindex_hooks = [c for c in hook_commands if "post-edit-reindex.sh" in c]
         assert reindex_hooks, "post-edit-reindex.sh not found in PostToolUse hooks"
 

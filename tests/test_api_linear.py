@@ -323,9 +323,7 @@ class TestLinearMetadata:
 
     def test_list_linear_labels(self, client: TestClient) -> None:
         mock_linear_client = AsyncMock()
-        mock_linear_client.get_labels.return_value = [
-            {"id": "l1", "name": "Bug", "color": "#f00"}
-        ]
+        mock_linear_client.get_labels.return_value = [{"id": "l1", "name": "Bug", "color": "#f00"}]
 
         with patch("neura.server.api_linear._get_linear_client", return_value=mock_linear_client):
             response = client.get("/api/linear/labels/t1")

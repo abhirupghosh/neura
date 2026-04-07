@@ -137,10 +137,7 @@ def _get_slack_oauth_callback_uri(request: Request, config: dict[str, Any]) -> s
 
     # Last resort: derive from the proxy-forwarded headers (the proxy sets
     # X-Forwarded-Host to the frontend host).
-    host = (
-        request.headers.get("x-forwarded-host")
-        or request.headers.get("host", "localhost:7891")
-    )
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "localhost:7891")
     scheme = request.headers.get("x-forwarded-proto", "http")
     return f"{scheme}://{host}/settings/slack/callback"
 
@@ -618,9 +615,7 @@ async def save_slack_admin_config(
     if body.bot_access_token:
         upsert_kwargs["bot_access_token"] = encrypt_token(body.bot_access_token)
     else:
-        upsert_kwargs["bot_access_token"] = (
-            existing.get("bot_access_token", "") if existing else ""
-        )
+        upsert_kwargs["bot_access_token"] = existing.get("bot_access_token", "") if existing else ""
 
     if body.app_token:
         upsert_kwargs["app_token"] = encrypt_token(body.app_token)

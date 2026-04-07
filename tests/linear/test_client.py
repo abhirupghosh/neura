@@ -222,11 +222,7 @@ class TestConvenienceMethods:
             return_value=httpx.Response(
                 200,
                 json={
-                    "data": {
-                        "users": {
-                            "nodes": [{"id": "u1", "name": "Alice", "active": True}]
-                        }
-                    }
+                    "data": {"users": {"nodes": [{"id": "u1", "name": "Alice", "active": True}]}}
                 },
             )
         )
@@ -241,9 +237,7 @@ class TestConvenienceMethods:
                 200,
                 json={
                     "data": {
-                        "issueLabels": {
-                            "nodes": [{"id": "l1", "name": "Bug", "color": "#f00"}]
-                        }
+                        "issueLabels": {"nodes": [{"id": "l1", "name": "Bug", "color": "#f00"}]}
                     }
                 },
             )

@@ -262,9 +262,7 @@ class TestCodexProviderStartSession:
             patch.object(provider, "_authenticate", new_callable=AsyncMock),
             patch.object(provider, "_read_loop", new_callable=AsyncMock),
         ):
-            handle = await provider.start_session(
-                _make_task(task_id=""), "/tmp/work"
-            )
+            handle = await provider.start_session(_make_task(task_id=""), "/tmp/work")
 
         # UUID is 36 chars (8-4-4-4-12)
         assert len(handle.session_id) == 36
@@ -284,9 +282,7 @@ class TestCodexProviderStartSession:
             patch.object(provider, "_authenticate", new_callable=AsyncMock),
             patch.object(provider, "_read_loop", new_callable=AsyncMock),
         ):
-            handle = await provider.start_session(
-                _make_task(labels=["user-42"]), "/tmp/work"
-            )
+            handle = await provider.start_session(_make_task(labels=["user-42"]), "/tmp/work")
 
         assert handle.metadata["user_id"] == "user-42"
 
@@ -537,9 +533,7 @@ class TestHandleNotification:
         provider = _make_provider()
         session = _CodexSession(session_id="s-1", user_id="u-1")
 
-        await provider._handle_notification(
-            session, "turn/completed", {"status": "completed"}, {}
-        )
+        await provider._handle_notification(session, "turn/completed", {"status": "completed"}, {})
 
         assert session.status == SessionStatus.RUNNING
 
@@ -548,9 +542,7 @@ class TestHandleNotification:
         provider = _make_provider()
         session = _CodexSession(session_id="s-1", user_id="u-1")
 
-        await provider._handle_notification(
-            session, "turn/completed", {"status": "failed"}, {}
-        )
+        await provider._handle_notification(session, "turn/completed", {"status": "failed"}, {})
 
         assert session.status == SessionStatus.FAILED
 
@@ -673,9 +665,7 @@ class TestHandleTokenRefresh:
     async def test_refresh_timeout_sets_failed(self) -> None:
         """Token refresh timeout sets session to FAILED."""
         broker = AsyncMock()
-        broker.request_refresh = AsyncMock(
-            side_effect=CodexTokenRefreshTimeoutError("timeout")
-        )
+        broker.request_refresh = AsyncMock(side_effect=CodexTokenRefreshTimeoutError("timeout"))
         provider = _make_provider(refresh_broker=broker)
 
         session = _CodexSession(session_id="s-1", user_id="u-1")
@@ -758,9 +748,7 @@ class TestSendRequest:
 
         mock_proc.stdin.drain = resolve_future
 
-        result = await provider._send_request(
-            session, "test/method", {"key": "val"}, timeout=5.0
-        )
+        result = await provider._send_request(session, "test/method", {"key": "val"}, timeout=5.0)
 
         assert result == {"ok": True}
         mock_proc.stdin.write.assert_called_once()
@@ -780,9 +768,7 @@ class TestSendRequest:
             await asyncio.sleep(0)
             for req_id, future in list(session.pending_requests.items()):
                 if not future.done():
-                    future.set_result(
-                        {"id": req_id, "error": {"message": "Something broke"}}
-                    )
+                    future.set_result({"id": req_id, "error": {"message": "Something broke"}})
 
         mock_proc.stdin.drain = resolve_with_error
 

@@ -63,18 +63,14 @@ class TestCodexMCPBridgeStartForUser:
                 "neura.codex.mcp_wrapper.asyncio.create_subprocess_exec",
                 return_value=_make_mock_process(),
             ),
-            patch.object(
-                _CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}
-            ),
+            patch.object(_CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}),
             patch.object(
                 _CodexMCPInstance,
                 "authenticate_chatgpt",
                 new_callable=AsyncMock,
                 return_value={},
             ),
-            patch.object(
-                _CodexMCPInstance, "_read_loop", new_callable=AsyncMock
-            ),
+            patch.object(_CodexMCPInstance, "_read_loop", new_callable=AsyncMock),
         ):
             config = await bridge.start_for_user("user-1", "/tmp/work")
 
@@ -96,17 +92,13 @@ class TestCodexMCPBridgeStartForUser:
                 "neura.codex.mcp_wrapper.asyncio.create_subprocess_exec",
                 return_value=_make_mock_process(),
             ),
-            patch.object(
-                _CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}
-            ),
+            patch.object(_CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}),
             patch.object(
                 _CodexMCPInstance,
                 "authenticate_chatgpt",
                 mock_auth,
             ),
-            patch.object(
-                _CodexMCPInstance, "_read_loop", new_callable=AsyncMock
-            ),
+            patch.object(_CodexMCPInstance, "_read_loop", new_callable=AsyncMock),
         ):
             await bridge.start_for_user("user-1", "/tmp/work")
 
@@ -127,9 +119,7 @@ class TestCodexMCPBridgeStartForUser:
                 "neura.codex.mcp_wrapper.asyncio.create_subprocess_exec",
                 return_value=_make_mock_process(),
             ),
-            patch.object(
-                _CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}
-            ),
+            patch.object(_CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}),
             patch.object(
                 _CodexMCPInstance,
                 "authenticate_chatgpt",
@@ -141,9 +131,7 @@ class TestCodexMCPBridgeStartForUser:
                 "authenticate_apikey",
                 mock_auth_key,
             ),
-            patch.object(
-                _CodexMCPInstance, "_read_loop", new_callable=AsyncMock
-            ),
+            patch.object(_CodexMCPInstance, "_read_loop", new_callable=AsyncMock),
         ):
             config = await bridge.start_for_user("user-1", "/tmp/work")
 
@@ -160,12 +148,8 @@ class TestCodexMCPBridgeStartForUser:
                 "neura.codex.mcp_wrapper.asyncio.create_subprocess_exec",
                 return_value=_make_mock_process(),
             ),
-            patch.object(
-                _CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}
-            ),
-            patch.object(
-                _CodexMCPInstance, "_read_loop", new_callable=AsyncMock
-            ),
+            patch.object(_CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}),
+            patch.object(_CodexMCPInstance, "_read_loop", new_callable=AsyncMock),
             pytest.raises(CodexAuthError),
         ):
             await bridge.start_for_user("user-1", "/tmp/work")
@@ -179,18 +163,14 @@ class TestCodexMCPBridgeStartForUser:
                 "neura.codex.mcp_wrapper.asyncio.create_subprocess_exec",
                 return_value=_make_mock_process(),
             ),
-            patch.object(
-                _CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}
-            ),
+            patch.object(_CodexMCPInstance, "initialize", new_callable=AsyncMock, return_value={}),
             patch.object(
                 _CodexMCPInstance,
                 "authenticate_chatgpt",
                 new_callable=AsyncMock,
                 return_value={},
             ),
-            patch.object(
-                _CodexMCPInstance, "_read_loop", new_callable=AsyncMock
-            ),
+            patch.object(_CodexMCPInstance, "_read_loop", new_callable=AsyncMock),
         ):
             await bridge.start_for_user("user-1", "/tmp/work")
 
@@ -205,9 +185,7 @@ class TestCodexMCPBridgeStartForUser:
 
 
 class TestCodexMCPBridgeStop:
-    async def test_stop_removes_instance(
-        self, bridge: CodexMCPBridge
-    ) -> None:
+    async def test_stop_removes_instance(self, bridge: CodexMCPBridge) -> None:
         """stop() removes the instance from _instances and calls instance.stop()."""
         mock_instance = AsyncMock()
         bridge._instances["inst-1"] = mock_instance
@@ -279,15 +257,13 @@ class TestCodexMCPBridgeListInstances:
 
 
 class TestCodexMCPBridgeExecuteTask:
-    async def test_execute_task_sends_thread_and_turn(
-        self, bridge: CodexMCPBridge
-    ) -> None:
+    async def test_execute_task_sends_thread_and_turn(self, bridge: CodexMCPBridge) -> None:
         """execute_task starts a thread and sends a turn with the prompt."""
         mock_instance = AsyncMock()
         mock_instance.send_request = AsyncMock(
             side_effect=[
                 {"threadId": "th-1"},  # thread/start
-                {"output": "done"},    # turn/start
+                {"output": "done"},  # turn/start
             ]
         )
         bridge._instances["inst-1"] = mock_instance
@@ -298,9 +274,7 @@ class TestCodexMCPBridgeExecuteTask:
         assert result["instance_id"] == "inst-1"
         assert mock_instance.send_request.call_count == 2
 
-    async def test_execute_task_raises_for_unknown_instance(
-        self, bridge: CodexMCPBridge
-    ) -> None:
+    async def test_execute_task_raises_for_unknown_instance(self, bridge: CodexMCPBridge) -> None:
         """execute_task raises ProviderError for unknown instance."""
         with pytest.raises(ProviderError, match="not found"):
             await bridge.execute_task("unknown", "prompt")
@@ -312,9 +286,7 @@ class TestCodexMCPBridgeExecuteTask:
 
 
 class TestCodexMCPBridgeReviewCode:
-    async def test_review_code_sends_request(
-        self, bridge: CodexMCPBridge
-    ) -> None:
+    async def test_review_code_sends_request(self, bridge: CodexMCPBridge) -> None:
         """review_code sends review/start with the correct params."""
         mock_instance = AsyncMock()
         mock_instance.send_request = AsyncMock(return_value={"review": "clean"})
@@ -329,9 +301,7 @@ class TestCodexMCPBridgeReviewCode:
         assert params["target"]["type"] == "uncommittedChanges"
         assert result == {"review": "clean"}
 
-    async def test_review_code_with_base_branch(
-        self, bridge: CodexMCPBridge
-    ) -> None:
+    async def test_review_code_with_base_branch(self, bridge: CodexMCPBridge) -> None:
         """review_code passes baseBranch when target is baseBranch."""
         mock_instance = AsyncMock()
         mock_instance.send_request = AsyncMock(return_value={})
@@ -343,9 +313,7 @@ class TestCodexMCPBridgeReviewCode:
         assert params["target"]["type"] == "baseBranch"
         assert params["target"]["baseBranch"] == "main"
 
-    async def test_review_code_raises_for_unknown_instance(
-        self, bridge: CodexMCPBridge
-    ) -> None:
+    async def test_review_code_raises_for_unknown_instance(self, bridge: CodexMCPBridge) -> None:
         """review_code raises ProviderError for unknown instance."""
         with pytest.raises(ProviderError, match="not found"):
             await bridge.review_code("unknown")
@@ -359,9 +327,7 @@ class TestCodexMCPBridgeReviewCode:
 class TestCodexMCPInstance:
     def test_init(self) -> None:
         """Instance stores its fields."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         assert inst.instance_id == "i-1"
         assert inst.user_id == "u-1"
         assert inst.working_dir == "/tmp/test"
@@ -373,9 +339,7 @@ class TestCodexMCPInstance:
 class TestCodexMCPInstanceStart:
     async def test_spawns_codex_app_server(self) -> None:
         """start() spawns 'codex app-server' subprocess."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
 
         with patch(
@@ -400,9 +364,7 @@ class TestCodexMCPInstanceStart:
 class TestCodexMCPInstanceStop:
     async def test_stop_terminates_process(self) -> None:
         """stop() cancels reader and terminates the process."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process(returncode=None)
         inst._process = mock_proc
 
@@ -420,9 +382,7 @@ class TestCodexMCPInstanceStop:
 
     async def test_stop_kills_on_timeout(self) -> None:
         """stop() kills the process if terminate + wait times out."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process(returncode=None)
         mock_proc.wait = AsyncMock(side_effect=TimeoutError)
         inst._process = mock_proc
@@ -436,9 +396,7 @@ class TestCodexMCPInstanceStop:
 class TestCodexMCPInstanceSendRequest:
     async def test_writes_json_rpc_and_returns_result(self) -> None:
         """send_request writes JSON-RPC to stdin and returns result."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 
@@ -462,18 +420,14 @@ class TestCodexMCPInstanceSendRequest:
 
     async def test_raises_when_no_process(self) -> None:
         """send_request raises ProviderError if process is None."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
 
         with pytest.raises(ProviderError, match="not running"):
             await inst.send_request("test/method")
 
     async def test_raises_on_error_response(self) -> None:
         """send_request raises ProviderError on error response."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 
@@ -481,9 +435,7 @@ class TestCodexMCPInstanceSendRequest:
             await asyncio.sleep(0)
             for req_id, future in list(inst._pending.items()):
                 if not future.done():
-                    future.set_result(
-                        {"id": req_id, "error": {"message": "bad request"}}
-                    )
+                    future.set_result({"id": req_id, "error": {"message": "bad request"}})
 
         mock_proc.stdin.drain = resolve_error
 
@@ -494,9 +446,7 @@ class TestCodexMCPInstanceSendRequest:
 class TestCodexMCPInstanceSendNotification:
     def test_writes_json_without_id(self) -> None:
         """_send_notification writes JSON-RPC without id field."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 
@@ -510,17 +460,13 @@ class TestCodexMCPInstanceSendNotification:
 
     def test_no_op_when_no_process(self) -> None:
         """_send_notification is a no-op when process is None."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         # Should not raise
         inst._send_notification("test/notify", {})
 
     def test_no_op_when_no_stdin(self) -> None:
         """_send_notification is a no-op when stdin is None."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         mock_proc.stdin = None
         inst._process = mock_proc
@@ -532,9 +478,7 @@ class TestCodexMCPInstanceSendNotification:
 class TestCodexMCPInstanceInitialize:
     async def test_sends_initialize_and_initialized(self) -> None:
         """initialize() sends initialize request and initialized notification."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
 
         with (
             patch.object(
@@ -555,9 +499,7 @@ class TestCodexMCPInstanceInitialize:
 class TestCodexMCPInstanceAuthenticate:
     async def test_authenticate_chatgpt(self) -> None:
         """authenticate_chatgpt sends account/login/start with chatgptAuthTokens."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
 
         with patch.object(
             inst, "send_request", new_callable=AsyncMock, return_value={"type": "ok"}
@@ -572,9 +514,7 @@ class TestCodexMCPInstanceAuthenticate:
 
     async def test_authenticate_apikey(self) -> None:
         """authenticate_apikey sends account/login/start with apiKey."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
 
         with patch.object(
             inst, "send_request", new_callable=AsyncMock, return_value={"type": "ok"}
@@ -595,16 +535,12 @@ class TestCodexMCPInstanceAuthenticate:
 class TestCodexMCPInstanceReadLoop:
     async def test_resolves_pending_request(self) -> None:
         """_read_loop resolves a pending future when a matching response arrives."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 
         response = json.dumps({"id": 1, "result": {"foo": "bar"}}).encode() + b"\n"
-        mock_proc.stdout.readline = AsyncMock(
-            side_effect=[response, b""]
-        )
+        mock_proc.stdout.readline = AsyncMock(side_effect=[response, b""])
 
         future = asyncio.get_event_loop().create_future()
         inst._pending[1] = future
@@ -616,19 +552,20 @@ class TestCodexMCPInstanceReadLoop:
 
     async def test_auto_approves_command_execution(self) -> None:
         """_read_loop auto-approves commandExecution/requestApproval."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 
-        notification = json.dumps({
-            "method": "item/commandExecution/requestApproval",
-            "params": {"id": "cmd-99"},
-        }).encode() + b"\n"
-        mock_proc.stdout.readline = AsyncMock(
-            side_effect=[notification, b""]
+        notification = (
+            json.dumps(
+                {
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {"id": "cmd-99"},
+                }
+            ).encode()
+            + b"\n"
         )
+        mock_proc.stdout.readline = AsyncMock(side_effect=[notification, b""])
 
         with patch.object(inst, "_send_notification") as mock_notify:
             await inst._read_loop()
@@ -640,19 +577,20 @@ class TestCodexMCPInstanceReadLoop:
 
     async def test_auto_approves_file_change(self) -> None:
         """_read_loop auto-approves fileChange/requestApproval."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 
-        notification = json.dumps({
-            "method": "item/fileChange/requestApproval",
-            "params": {"id": "fc-5"},
-        }).encode() + b"\n"
-        mock_proc.stdout.readline = AsyncMock(
-            side_effect=[notification, b""]
+        notification = (
+            json.dumps(
+                {
+                    "method": "item/fileChange/requestApproval",
+                    "params": {"id": "fc-5"},
+                }
+            ).encode()
+            + b"\n"
         )
+        mock_proc.stdout.readline = AsyncMock(side_effect=[notification, b""])
 
         with patch.object(inst, "_send_notification") as mock_notify:
             await inst._read_loop()
@@ -664,24 +602,18 @@ class TestCodexMCPInstanceReadLoop:
 
     async def test_skips_invalid_json(self) -> None:
         """_read_loop skips lines that aren't valid JSON."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 
-        mock_proc.stdout.readline = AsyncMock(
-            side_effect=[b"not valid json\n", b""]
-        )
+        mock_proc.stdout.readline = AsyncMock(side_effect=[b"not valid json\n", b""])
 
         # Should not raise
         await inst._read_loop()
 
     async def test_exits_on_empty_line(self) -> None:
         """_read_loop exits when readline returns empty bytes (process exit)."""
-        inst = _CodexMCPInstance(
-            instance_id="i-1", user_id="u-1", working_dir="/tmp/test"
-        )
+        inst = _CodexMCPInstance(instance_id="i-1", user_id="u-1", working_dir="/tmp/test")
         mock_proc = _make_mock_process()
         inst._process = mock_proc
 

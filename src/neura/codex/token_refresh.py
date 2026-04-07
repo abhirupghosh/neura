@@ -52,9 +52,7 @@ class TokenRefreshBroker:
         finally:
             await redis.aclose()
 
-    async def supply_tokens(
-        self, user_id: str, id_token: str, access_token: str
-    ) -> None:
+    async def supply_tokens(self, user_id: str, id_token: str, access_token: str) -> None:
         """Called by the API endpoint when the frontend supplies fresh tokens.
 
         Pushes tokens to the Redis list so the waiting ``request_refresh``
