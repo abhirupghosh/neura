@@ -445,8 +445,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                   <p className="font-medium">GitHub not connected</p>
                   <p className="mt-1">
-                    Connect your GitHub account in Global Settings first. You
-                    can skip this step and add a repository later.
+                    Connect your GitHub account in Global Settings first.
+                    A repository is required to create a project.
                   </p>
                 </div>
               ) : (
