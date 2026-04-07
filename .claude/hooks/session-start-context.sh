@@ -33,6 +33,29 @@ if echo "$BRANCH" | grep -qE '(SAI|ENG|DEV)-[0-9]+'; then
   CONTEXT="$CONTEXT\n## Active Ticket\n- **Linear ID**: $TICKET_ID\n- Remember to update this ticket's status and implementation notes as you work\n"
 fi
 
+# GitNexus graph freshness check and context loading
+if command -v gitnexus &> /dev/null && [ -d ".gitnexus" ]; then
+  GRAPH_AGE=$(find .gitnexus -name "*.db" -mmin +60 2>/dev/null | head -1)
+  if [ -n "$GRAPH_AGE" ]; then
+    CONTEXT="$CONTEXT\n## GitNexus\n- Graph is stale (>1 hour). Rebuilding in background...\n"
+    gitnexus analyze --skip-agents-md > /dev/null 2>&1 &
+  else
+    CONTEXT="$CONTEXT\n## GitNexus\n- Graph is fresh. MCP tools available: query, context, impact, detect_changes, rename, cypher\n"
+  fi
+
+  # Load context for primary changed file on current branch
+  CHANGED_FILES=$(git diff --name-only origin/main...HEAD 2>/dev/null || true)
+  if [ -n "$CHANGED_FILES" ]; then
+    PRIMARY_FILE=$(echo "$CHANGED_FILES" | head -1)
+    GN_CONTEXT=$(timeout 2 gitnexus context "$PRIMARY_FILE" 2>/dev/null | jq -r '.symbol.name // empty' 2>/dev/null || true)
+    if [ -n "$GN_CONTEXT" ]; then
+      CONTEXT="$CONTEXT- Primary changed file context: $PRIMARY_FILE ($GN_CONTEXT)\n"
+    fi
+  fi
+elif command -v gitnexus &> /dev/null; then
+  CONTEXT="$CONTEXT\n## GitNexus\n- No index found. Run \`gitnexus analyze\` to build the knowledge graph.\n"
+fi
+
 if [ -n "$CONTEXT" ]; then
   echo "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"$CONTEXT\"}}"
 fi
