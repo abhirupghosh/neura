@@ -46,6 +46,8 @@ import type {
   BrowserTestRun,
   BrowserTestCredential,
   Project,
+  ProjectIntegration,
+  GitHubRepo,
   LinearTeam,
   LinearProject,
   LinearUser,
@@ -462,11 +464,16 @@ export async function getProject(id: string): Promise<Project> {
 
 export async function createProject(data: {
   project_slug: string;
+  name?: string;
+  description?: string;
   linear_binding_mode?: "none" | "attach" | "create";
   linear_project_id?: string;
   linear_project_name?: string;
   linear_project_description?: string;
   linear_team_id?: string;
+  github_repo_full_name?: string;
+  github_repo_id?: number;
+  github_default_branch?: string;
 }): Promise<Project> {
   return apiFetch<Project>("/api/projects/", {
     method: "POST",
@@ -486,6 +493,48 @@ export async function updateProject(
     method: "PATCH",
     body: JSON.stringify(data),
   });
+}
+
+export async function listIntegrations(
+  projectId: string
+): Promise<ProjectIntegration[]> {
+  return apiFetch<ProjectIntegration[]>(
+    `/api/projects/${projectId}/integrations`
+  );
+}
+
+export async function listProjectSessions(
+  projectId: string,
+  params?: { page?: number; per_page?: number; status?: string }
+): Promise<CLISessionResponse[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.page) searchParams.set("page", String(params.page));
+  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.status) searchParams.set("status", params.status);
+  const qs = searchParams.toString();
+  const res = await apiFetch<{ sessions: CLISessionResponse[]; count: number }>(
+    `/api/projects/${projectId}/sessions${qs ? `?${qs}` : ""}`
+  );
+  return res.sessions;
+}
+
+export async function listProjectTasks(
+  projectId: string,
+  params?: { page?: number; per_page?: number; status?: string }
+): Promise<TaskResponse[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.page) searchParams.set("page", String(params.page));
+  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.status) searchParams.set("status", params.status);
+  const qs = searchParams.toString();
+  const res = await apiFetch<{ tasks: TaskResponse[]; count: number }>(
+    `/api/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`
+  );
+  return res.tasks;
+}
+
+export async function listGitHubRepos(): Promise<GitHubRepo[]> {
+  return apiFetch<GitHubRepo[]>("/api/github/repos");
 }
 
 // ---------- Linear ----------

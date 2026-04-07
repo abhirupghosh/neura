@@ -7,6 +7,10 @@ import { cn } from "@/lib/utils";
 const TABS = [
   { label: "Board", href: "board" },
   { label: "Issues", href: "issues" },
+  { label: "Tasks", href: "tasks" },
+  { label: "Sessions", href: "sessions" },
+  { label: "Chat", href: "chat" },
+  { label: "Memories", href: "memories" },
   { label: "Settings", href: "settings" },
 ];
 
