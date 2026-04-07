@@ -87,7 +87,7 @@ jobs:
       - name: Detect changes
         continue-on-error: true
         run: |
-          gitnexus detect_changes --json > /tmp/gitnexus-changes.json 2>&1 || true
+          gitnexus detect_changes --json > /tmp/gitnexus-changes.json 2>/dev/null || true
           echo "## GitNexus Impact Analysis" >> $GITHUB_STEP_SUMMARY
           echo '```json' >> $GITHUB_STEP_SUMMARY
           cat /tmp/gitnexus-changes.json >> $GITHUB_STEP_SUMMARY
