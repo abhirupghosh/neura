@@ -155,7 +155,9 @@ class TestPopulateUserFromProxy:
                 "x-user-role": "admin",
             }
         )
-        legacy_user = self._user("a0000000-0000-0000-0000-000000000001", "abhirup.ghosh@abhirupghosh.com")
+        legacy_user = self._user(
+            "a0000000-0000-0000-0000-000000000001", "abhirup.ghosh@abhirupghosh.com"
+        )
         repo = AsyncMock()
         repo.get_by_id.return_value = None
         repo.get_by_email_any_status.return_value = legacy_user
@@ -262,7 +264,7 @@ class TestPopulateUserFromProxy:
         with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
-        assert getattr(request.state.user, "id") == "better-auth-user-id"
+        assert request.state.user.id == "better-auth-user-id"
         repo.create.assert_awaited_once()
 
     @pytest.mark.asyncio
