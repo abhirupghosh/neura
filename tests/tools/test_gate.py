@@ -19,10 +19,13 @@ from neura.tools.gate import (
 def project_context() -> ProjectContext:
     return ProjectContext(
         project_id="proj-123",
-        notion_root_page_id="notion-root-abc",
         linear_project_id="lin-proj-456",
-        allowed_notion_page_ids=frozenset({"notion-allowed-1", "notion-allowed-2"}),
+        linear_team_id="team-789",
+        github_repo_full_name="abhirupghosh/neura",
+        github_default_branch="main",
         repo_bindings=(RepoBinding(name="main-repo", path="repos/main-repo", branch="main"),),
+        notion_root_page_id="notion-root-abc",
+        allowed_notion_page_ids=frozenset({"notion-allowed-1", "notion-allowed-2"}),
     )
 
 
@@ -144,6 +147,41 @@ class TestLinearScope:
     def test_create_comment_no_project(self, gate: ProjectToolGate) -> None:
         result = gate.check("create_comment", {"body": "hello"})
         assert result.allowed is True
+
+
+# ------------------------------------------------------------------
+# GitHub scope
+# ------------------------------------------------------------------
+
+
+class TestGitHubScope:
+    def test_in_scope_repo_allowed(self, gate: ProjectToolGate) -> None:
+        result = gate.check(
+            "create_pull_request",
+            {"owner": "abhirupghosh", "repo": "neura", "title": "PR"},
+        )
+        assert result.allowed is True
+        assert "in project scope" in result.reason
+
+    def test_cross_repo_denied(self, gate: ProjectToolGate) -> None:
+        result = gate.check(
+            "create_pull_request",
+            {"owner": "OtherOrg", "repo": "other-repo", "title": "PR"},
+        )
+        assert result.allowed is False
+        assert "Cross-project" in result.reason
+
+    def test_missing_owner_repo_denied(self, gate: ProjectToolGate) -> None:
+        result = gate.check("create_pull_request", {"title": "PR"})
+        assert result.allowed is False
+        assert "missing owner/repo" in result.reason
+
+    def test_only_owner_denied(self, gate: ProjectToolGate) -> None:
+        result = gate.check(
+            "get_pr_diff", {"owner": "abhirupghosh"}
+        )
+        assert result.allowed is False
+        assert "missing owner/repo" in result.reason
 
 
 # ------------------------------------------------------------------
