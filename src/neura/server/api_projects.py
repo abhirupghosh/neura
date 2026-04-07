@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from neura.projects.integrations import merge_integration_config, parse_integration_config
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
@@ -63,6 +63,14 @@ class AddIntegrationRequest(BaseModel):
     repo_full_name: str = ""
     repo_id: int = 0
     default_branch: str = "main"
+
+    @model_validator(mode="after")
+    def validate_type_fields(self) -> AddIntegrationRequest:
+        if self.type == "linear" and (not self.linear_project_id or not self.linear_team_id):
+            raise ValueError("linear_project_id and linear_team_id are required for type='linear'")
+        if self.type == "github" and (not self.repo_full_name or not self.repo_id):
+            raise ValueError("repo_full_name and repo_id are required for type='github'")
+        return self
 
 
 class ProjectCreateRequest(BaseModel):
