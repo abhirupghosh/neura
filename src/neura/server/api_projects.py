@@ -9,7 +9,12 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, model_validator
 
-from neura.projects.integrations import merge_integration_config, parse_integration_config
+from neura.projects.integrations import (
+    GitHubIntegrationConfig,
+    LinearIntegrationConfig,
+    merge_integration_config,
+    parse_integration_config,
+)
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 logger = structlog.get_logger(__name__)
@@ -322,22 +327,22 @@ async def create_project(
         linear_project_description=body.linear_project_description,
     )
 
-    # Build integration configs
-    linear_config = json.dumps(
-        {
-            "type": "linear",
-            "linear_project_id": linear_project_id,
-            "linear_team_id": linear_team_id,
-        }
-    )
-    github_config = json.dumps(
-        {
-            "type": "github",
-            "repo_full_name": body.github_repo_full_name,
-            "repo_id": body.github_repo_id,
-            "default_branch": body.github_default_branch,
-        }
-    )
+    # Build integration configs via Pydantic models (enforces field validators)
+    try:
+        linear_cfg = LinearIntegrationConfig(
+            linear_project_id=linear_project_id,
+            linear_team_id=linear_team_id,
+        )
+        github_cfg = GitHubIntegrationConfig(
+            repo_full_name=body.github_repo_full_name,
+            repo_id=body.github_repo_id,
+            default_branch=body.github_default_branch,
+        )
+    except Exception as exc:
+        raise HTTPException(422, f"Invalid integration config: {exc}") from exc
+
+    linear_config = json.dumps(linear_cfg.model_dump())
+    github_config = json.dumps(github_cfg.model_dump())
 
     # Atomic insert: project + both integrations (via repository layer)
     project_id = await repo.create_with_integrations(
