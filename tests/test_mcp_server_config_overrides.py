@@ -26,9 +26,7 @@ class TestMCPEnvOverrides:
         set_mcp_env_overrides({"MY_TOKEN": "from-db"})
         assert _resolve_value("${MY_TOKEN}") == "from-db"
 
-    def test_overrides_take_priority_over_environ(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_overrides_take_priority_over_environ(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Module overrides are checked before os.environ."""
         monkeypatch.setenv("MY_TOKEN", "from-env")
         set_mcp_env_overrides({"MY_TOKEN": "from-db"})
@@ -39,9 +37,7 @@ class TestMCPEnvOverrides:
         set_mcp_env_overrides({"MY_TOKEN": "from-db"})
         assert _resolve_value("${MY_TOKEN:-fallback}") == "from-db"
 
-    def test_clear_overrides_restores_environ(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_clear_overrides_restores_environ(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """After clear, resolution falls back to os.environ."""
         monkeypatch.setenv("MY_TOKEN", "from-env")
         set_mcp_env_overrides({"MY_TOKEN": "from-db"})

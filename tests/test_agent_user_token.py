@@ -45,27 +45,19 @@ class TestBuildMCPServersWithToken:
         monkeypatch.setenv("LINEAR_API_KEY", "env-key")
         monkeypatch.setenv("GREPTILE_API_KEY", "greptile-key")
 
-        with patch(
-            "neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir
-        ):
-            servers = ClaudeAgentSDKBackend._build_mcp_servers(
-                linear_token="user-token-123"
-            )
+        with patch("neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir):
+            servers = ClaudeAgentSDKBackend._build_mcp_servers(linear_token="user-token-123")
 
         assert servers["linear"]["headers"]["Authorization"] == "Bearer user-token-123"
         # Greptile should NOT be affected
         assert servers["greptile"]["headers"]["Authorization"] == "Bearer greptile-key"
 
-    def test_no_token_uses_env(
-        self, mcp_dir: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_token_uses_env(self, mcp_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """When no linear_token, falls back to env var resolution."""
         monkeypatch.setenv("LINEAR_API_KEY", "env-key")
         monkeypatch.setenv("GREPTILE_API_KEY", "greptile-key")
 
-        with patch(
-            "neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir
-        ):
+        with patch("neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir):
             servers = ClaudeAgentSDKBackend._build_mcp_servers(linear_token=None)
 
         assert "linear" in servers
@@ -78,25 +70,17 @@ class TestBuildMCPServersWithToken:
         monkeypatch.setenv("LINEAR_API_KEY", "env-key")
         monkeypatch.setenv("GREPTILE_API_KEY", "greptile-key")
 
-        with patch(
-            "neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir
-        ):
-            servers = ClaudeAgentSDKBackend._build_mcp_servers(
-                linear_token="user-oauth-tok"
-            )
+        with patch("neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir):
+            servers = ClaudeAgentSDKBackend._build_mcp_servers(linear_token="user-oauth-tok")
 
         assert servers["linear"]["headers"]["Authorization"] == "Bearer user-oauth-tok"
 
-    def test_empty_env_skips_server(
-        self, mcp_dir: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_empty_env_skips_server(self, mcp_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Servers with empty auth tokens are skipped when no token provided."""
         monkeypatch.delenv("LINEAR_API_KEY", raising=False)
         monkeypatch.setenv("GREPTILE_API_KEY", "greptile-key")
 
-        with patch(
-            "neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir
-        ):
+        with patch("neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir):
             servers = ClaudeAgentSDKBackend._build_mcp_servers(linear_token=None)
 
         assert "linear" not in servers
@@ -109,12 +93,8 @@ class TestBuildMCPServersWithToken:
         monkeypatch.delenv("LINEAR_API_KEY", raising=False)
         monkeypatch.setenv("GREPTILE_API_KEY", "greptile-key")
 
-        with patch(
-            "neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir
-        ):
-            servers = ClaudeAgentSDKBackend._build_mcp_servers(
-                linear_token="user-tok"
-            )
+        with patch("neura.agents.claude_agent_sdk_backend._MCP_SERVERS_DIR", mcp_dir):
+            servers = ClaudeAgentSDKBackend._build_mcp_servers(linear_token="user-tok")
 
         assert "linear" in servers
         assert servers["linear"]["headers"]["Authorization"] == "Bearer user-tok"
@@ -146,9 +126,7 @@ class TestFlowPassesToken:
         token_mgr.get_valid_token = AsyncMock(return_value="user-linear-token")
 
         user_slack_repo = AsyncMock()
-        user_slack_repo.get_by_slack_user_id = AsyncMock(
-            return_value={"user_id": "u1"}
-        )
+        user_slack_repo.get_by_slack_user_id = AsyncMock(return_value={"user_id": "u1"})
 
         flow = SlackMentionFlow()
         await flow.execute(

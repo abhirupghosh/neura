@@ -144,10 +144,7 @@ def _get_github_oauth_callback_uri(request: Request, config: dict[str, Any]) -> 
     if frontend:
         return f"{frontend}/settings/github/callback"
 
-    host = (
-        request.headers.get("x-forwarded-host")
-        or request.headers.get("host", "localhost:7891")
-    )
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "localhost:7891")
     scheme = request.headers.get("x-forwarded-proto", "http")
     return f"{scheme}://{host}/settings/github/callback"
 
@@ -273,11 +270,13 @@ async def github_oauth_authorize(request: Request) -> GitHubOAuthAuthorizeRespon
         settings = get_settings()
         redis = Redis.from_url(settings.REDIS_URL)
         try:
-            state_payload = json.dumps({
-                "user_id": _get_user_id(request),
-                "redirect_uri": redirect_uri,
-                "return_to": _get_frontend_origin(request),
-            })
+            state_payload = json.dumps(
+                {
+                    "user_id": _get_user_id(request),
+                    "redirect_uri": redirect_uri,
+                    "return_to": _get_frontend_origin(request),
+                }
+            )
             await redis.setex(github_oauth_state(state), 600, state_payload)
         finally:
             await redis.aclose()
@@ -341,9 +340,7 @@ async def github_oauth_callback(
         raise
     except Exception as exc:
         logger.warning("github.oauth_state_redis_check_failed", exc_info=True)
-        raise HTTPException(
-            503, "Cannot validate OAuth state — Redis unavailable"
-        ) from exc
+        raise HTTPException(503, "Cannot validate OAuth state — Redis unavailable") from exc
 
     repos = _get_github_repos(request)
     config_repo = repos["github_oauth_config_repo"]
@@ -403,13 +400,15 @@ async def github_oauth_callback(
     from neura.redis_keys import github_oauth_confirm
 
     confirm_code = secrets.token_urlsafe(32)
-    confirm_payload = json.dumps({
-        "state_user_id": state_user_id,
-        "github_user_id": github_user_id,
-        "github_login": github_login,
-        "access_token": encrypt_token(access_token),
-        "scopes": scopes,
-    })
+    confirm_payload = json.dumps(
+        {
+            "state_user_id": state_user_id,
+            "github_user_id": github_user_id,
+            "github_login": github_login,
+            "access_token": encrypt_token(access_token),
+            "scopes": scopes,
+        }
+    )
 
     try:
         from redis.asyncio import Redis

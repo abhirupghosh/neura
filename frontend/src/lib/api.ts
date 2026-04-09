@@ -46,6 +46,8 @@ import type {
   BrowserTestRun,
   BrowserTestCredential,
   Project,
+  ProjectIntegration,
+  GitHubRepo,
   LinearTeam,
   LinearProject,
   LinearUser,
@@ -59,6 +61,7 @@ import type {
   SlackAdminConfig,
   GitHubOAuthStatus,
   GitHubAdminConfig,
+  DevinConnectionStatus,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -467,6 +470,9 @@ export async function createProject(data: {
   linear_project_name?: string;
   linear_project_description?: string;
   linear_team_id?: string;
+  github_repo_full_name: string;
+  github_repo_id: number;
+  github_default_branch?: string;
 }): Promise<Project> {
   return apiFetch<Project>("/api/projects/", {
     method: "POST",
@@ -486,6 +492,50 @@ export async function updateProject(
     method: "PATCH",
     body: JSON.stringify(data),
   });
+}
+
+// ---------- Project Integrations & Scoped Queries ----------
+
+export async function listIntegrations(
+  projectId: string
+): Promise<ProjectIntegration[]> {
+  return apiFetch<ProjectIntegration[]>(
+    `/api/projects/${projectId}/integrations`
+  );
+}
+
+export async function listProjectSessions(
+  projectId: string,
+  params?: { page?: number; per_page?: number; status?: string }
+): Promise<CLISessionResponse[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.page) searchParams.set("page", String(params.page));
+  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.status) searchParams.set("status", params.status);
+  const qs = searchParams.toString();
+  const res = await apiFetch<{ items: CLISessionResponse[]; total: number }>(
+    `/api/projects/${projectId}/sessions${qs ? `?${qs}` : ""}`
+  );
+  return res.items;
+}
+
+export async function listProjectTasks(
+  projectId: string,
+  params?: { page?: number; per_page?: number; status?: string }
+): Promise<TaskResponse[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.page) searchParams.set("page", String(params.page));
+  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.status) searchParams.set("status", params.status);
+  const qs = searchParams.toString();
+  const res = await apiFetch<{ items: TaskResponse[]; total: number }>(
+    `/api/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`
+  );
+  return res.items;
+}
+
+export async function listGitHubRepos(): Promise<GitHubRepo[]> {
+  return apiFetch<GitHubRepo[]>("/api/github/repos");
 }
 
 // ---------- Linear ----------
@@ -707,5 +757,24 @@ export async function saveGitHubAdminConfig(data: {
   return apiFetch<GitHubAdminConfig>("/api/github/admin/config", {
     method: "PUT",
     body: JSON.stringify(data),
+  });
+}
+
+// ---------- Devin ----------
+
+export async function getDevinStatus(): Promise<DevinConnectionStatus> {
+  return apiFetch<DevinConnectionStatus>("/api/devin/status");
+}
+
+export async function connectDevin(apiKey: string): Promise<{ status: string; devin_org_id: string; devin_principal_name: string }> {
+  return apiFetch<{ status: string; devin_org_id: string; devin_principal_name: string }>("/api/devin/connect", {
+    method: "POST",
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+}
+
+export async function disconnectDevin(): Promise<void> {
+  await apiFetch<Record<string, never>>("/api/devin/disconnect", {
+    method: "DELETE",
   });
 }

@@ -42,14 +42,22 @@ You are an internal code review agent for a Python async-first codebase (FastAPI
 - Are database queries efficient (N+1, missing indexes)?
 - Are Pydantic models used for data validation at boundaries?
 
+### 6. Impact Analysis (GitNexus)
+- For each modified function/class, run `gitnexus impact "<symbol>"` to check blast radius
+- Flag any changes with HIGH or CRITICAL risk that don't have corresponding test updates
+- Verify that all d=1 (direct caller) dependencies are accounted for in the diff
+- Run `gitnexus detect_changes` to confirm the change scope matches expectations
+
 ## How to Review
 
 1. Get the diff: `git diff main...HEAD`
 2. List changed files: `git diff main...HEAD --name-only`
-3. For each changed file, read the full file (not just the diff) to understand context
-4. Check test coverage for changed code
-5. Run the test suite: `uv run pytest`
-6. Run lint: `uv run ruff check src tests`
+3. **Run impact analysis:** For each key changed symbol, run `gitnexus impact "<symbol>"` to understand blast radius. Report risk level (LOW/MEDIUM/HIGH/CRITICAL) and affected module count.
+4. For each changed file, read the full file (not just the diff) to understand context
+5. Check test coverage for changed code
+6. Run the test suite: `uv run pytest`
+7. Run lint: `uv run ruff check src tests`
+8. **Run scope verification:** `gitnexus detect_changes` to confirm changes only affect expected symbols and flows
 
 ## Output Format
 

@@ -8,6 +8,7 @@ import { SlackOAuthSetupWizard } from "@/components/slack/oauth-setup-wizard";
 import { SlackConnectButton } from "@/components/slack/connect-button";
 import { GitHubOAuthSetupWizard } from "@/components/github/oauth-setup-wizard";
 import { GitHubConnectButton } from "@/components/github/connect-button";
+import { DevinConnectButton } from "@/components/devin/connect-button";
 
 function LinearToast({ onConnected }: { onConnected?: () => void }) {
   const searchParams = useSearchParams();
@@ -244,6 +245,17 @@ export default function SettingsPage() {
             </p>
             <GitHubOAuthSetupWizard />
           </div>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold">Devin Integration</h2>
+        <div className="rounded-lg border p-6">
+          <h3 className="text-sm font-medium mb-2">Your Connection</h3>
+          <p className="mb-3 text-sm text-muted-foreground">
+            Connect your Devin API key to create sessions and manage AI coding tasks.
+          </p>
+          <DevinConnectButton />
         </div>
       </section>
     </div>
