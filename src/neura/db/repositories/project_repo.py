@@ -36,32 +36,32 @@ class ProjectRepository(BaseRepository):
         self,
         *,
         project_slug: str,
+        name: str = "",
+        description: str = "",
         linear_project_id: str = "",
         linear_team_id: str = "",
         notion_root_page_id: str = "",
         workspace_root: str = "",
         branch_name: str = "",
-        allowed_notion_page_ids: str = "[]",
-        repo_bindings: str = "[]",
     ) -> dict:
         """Create a new project."""
         project_id = str(uuid.uuid4())
         await self._execute(
             f"INSERT INTO {self.TABLE} "
-            "(project_id, project_slug, linear_project_id, linear_team_id, "
-            "notion_root_page_id, workspace_root, branch_name, "
-            "allowed_notion_page_ids, repo_bindings) "
+            "(project_id, project_slug, name, description, "
+            "linear_project_id, linear_team_id, "
+            "notion_root_page_id, workspace_root, branch_name) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 project_id,
                 project_slug,
+                name or project_slug,
+                description,
                 linear_project_id,
                 linear_team_id,
                 notion_root_page_id,
                 workspace_root,
                 branch_name,
-                allowed_notion_page_ids,
-                repo_bindings,
             ),
         )
         created = await self.get(project_id)
