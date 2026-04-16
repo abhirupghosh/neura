@@ -463,7 +463,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                     />
                   </div>
 
-                  <ScrollArea className="h-48 rounded-md border">
+                  <ScrollArea className="h-48 overflow-hidden rounded-md border">
                     {filteredRepos.length === 0 ? (
                       <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
                         {repoSearch
