@@ -62,6 +62,7 @@ import type {
   GitHubOAuthStatus,
   GitHubAdminConfig,
   DevinConnectionStatus,
+  SlackChannel,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -720,6 +721,10 @@ export async function saveSlackAdminConfig(data: {
     method: "PUT",
     body: JSON.stringify(data),
   });
+}
+
+export async function getSlackChannels(): Promise<SlackChannel[]> {
+  return apiFetch<SlackChannel[]>("/api/slack/channels");
 }
 
 // ---------- GitHub ----------

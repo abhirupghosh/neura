@@ -9,6 +9,11 @@ import { SlackConnectButton } from "@/components/slack/connect-button";
 import { GitHubOAuthSetupWizard } from "@/components/github/oauth-setup-wizard";
 import { GitHubConnectButton } from "@/components/github/connect-button";
 import { DevinConnectButton } from "@/components/devin/connect-button";
+import {
+  LinearTeamsList,
+  GitHubReposList,
+  SlackChannelsList,
+} from "@/components/settings/integration-resources";
 
 function LinearToast({ onConnected }: { onConnected?: () => void }) {
   const searchParams = useSearchParams();
@@ -199,6 +204,10 @@ export default function SettingsPage() {
             <ConnectButton key={linearKey} />
           </div>
           <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Available Teams</h3>
+            <LinearTeamsList />
+          </div>
+          <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
             <p className="mb-3 text-sm text-muted-foreground">
               OAuth app credentials for this Neura instance.
@@ -219,6 +228,10 @@ export default function SettingsPage() {
             <SlackConnectButton key={slackKey} />
           </div>
           <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Available Channels</h3>
+            <SlackChannelsList />
+          </div>
+          <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
             <p className="mb-3 text-sm text-muted-foreground">
               OAuth app credentials for this Neura instance.
@@ -237,6 +250,10 @@ export default function SettingsPage() {
               Connect your GitHub account to access repository contents.
             </p>
             <GitHubConnectButton key={githubKey} />
+          </div>
+          <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Available Repositories</h3>
+            <GitHubReposList />
           </div>
           <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
