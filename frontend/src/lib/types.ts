@@ -360,3 +360,10 @@ export interface GitHubAdminConfig {
   scopes: string;
   configured: boolean;
 }
+
+export interface DevinConnectionStatus {
+  connected: boolean;
+  devin_org_id: string;
+  devin_principal_name: string;
+  devin_principal_type?: string;
+}

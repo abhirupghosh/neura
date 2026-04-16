@@ -465,6 +465,8 @@ export async function getProject(id: string): Promise<Project> {
 
 export async function createProject(data: {
   project_slug: string;
+  name?: string;
+  description?: string;
   linear_binding_mode?: "none" | "attach" | "create";
   linear_project_id?: string;
   linear_project_name?: string;
