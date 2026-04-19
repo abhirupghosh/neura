@@ -44,9 +44,7 @@ def _github_integration(
 ) -> dict:
     return {
         "integration_type": "github",
-        "config": json.dumps(
-            {"repo_full_name": repo_full_name, "default_branch": default_branch}
-        ),
+        "config": json.dumps({"repo_full_name": repo_full_name, "default_branch": default_branch}),
     }
 
 
