@@ -13,6 +13,11 @@ from neura.config import Settings
 @pytest.fixture
 def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     """Provide test settings with env vars overridden for isolation."""
+    # Clear DB URLs first — CI exports DATABASE_URL for the services step, but
+    # the validator would otherwise parse it and override the per-field values
+    # we set below (tests that assume MYSQL_HOST=localhost would fail).
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("MYSQL_URL", raising=False)
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379")
     monkeypatch.setenv("REPO_OWNER", "test-owner")

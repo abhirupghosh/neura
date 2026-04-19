@@ -36,6 +36,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       redis:
         image: redis:7
@@ -76,8 +77,19 @@ jobs:
       - name: Build GitNexus graph
         run: gitnexus analyze --skip-agents-md
 
+      - name: Remove committed .env to prevent test pollution
+        run: rm -f .env
+
       - name: Run tests
-        run: uv run pytest --tb=short -q
+        env:
+          DATABASE_URL: mysql+pymysql://root:test@127.0.0.1:3306/neura_test
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: "3306"
+          MYSQL_USER: root
+          MYSQL_PASSWORD: test
+          MYSQL_DATABASE: neura_test
+          REDIS_URL: redis://localhost:6379
+        run: uv run pytest --tb=short -v --timeout=60 --timeout-method=signal
 
   gitnexus-impact:
     name: GitNexus Impact Analysis

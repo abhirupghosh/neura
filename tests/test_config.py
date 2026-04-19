@@ -83,7 +83,17 @@ class TestSettings:
     def test_mysql_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """MySQL settings have sensible defaults."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-        settings = Settings()
+        for var in (
+            "DATABASE_URL",
+            "MYSQL_URL",
+            "MYSQL_HOST",
+            "MYSQL_PORT",
+            "MYSQL_USER",
+            "MYSQL_PASSWORD",
+            "MYSQL_DATABASE",
+        ):
+            monkeypatch.delenv(var, raising=False)
+        settings = Settings(_env_file=None)
         assert settings.MYSQL_HOST == "localhost"
         assert settings.MYSQL_PORT == 3306
         assert settings.MYSQL_USER == "neura"
@@ -93,12 +103,14 @@ class TestSettings:
     def test_mysql_settings_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """MySQL settings can be overridden via environment variables."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
         monkeypatch.setenv("MYSQL_HOST", "db.example.com")
         monkeypatch.setenv("MYSQL_PORT", "3307")
         monkeypatch.setenv("MYSQL_USER", "app_user")
         monkeypatch.setenv("MYSQL_PASSWORD", "secret-pass")
         monkeypatch.setenv("MYSQL_DATABASE", "production")
-        settings = Settings()
+        settings = Settings(_env_file=None)
         assert settings.MYSQL_HOST == "db.example.com"
         assert settings.MYSQL_PORT == 3307
         assert settings.MYSQL_USER == "app_user"
@@ -157,6 +169,7 @@ class TestSettings:
     def test_mysql_url_alias(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """MYSQL_URL (Railway's name) works the same as DATABASE_URL."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
         monkeypatch.setenv("MYSQL_URL", "mysql://railuser:railpass@railway.host:5432/railway")
         settings = Settings(_env_file=None)
         assert settings.MYSQL_HOST == "railway.host"
@@ -181,6 +194,8 @@ class TestSettings:
     def test_database_url_sqlalchemy_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """database_url_sqlalchemy property builds a valid pymysql URL."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
         monkeypatch.setenv("MYSQL_HOST", "myhost")
         monkeypatch.setenv("MYSQL_PORT", "3306")
         monkeypatch.setenv("MYSQL_USER", "myuser")
@@ -194,6 +209,8 @@ class TestSettings:
     ) -> None:
         """database_url_sqlalchemy percent-encodes special characters in credentials."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
         monkeypatch.setenv("MYSQL_HOST", "host")
         monkeypatch.setenv("MYSQL_PORT", "3306")
         monkeypatch.setenv("MYSQL_USER", "user@corp")
