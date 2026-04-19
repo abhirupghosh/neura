@@ -18,17 +18,23 @@ from neura.slack.client import SlackClient
 
 @pytest.fixture
 def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("MYSQL_URL", raising=False)
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-token")
     monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-signing-secret")
-    return Settings()
+    monkeypatch.setenv("MYSQL_PASSWORD", "")
+    return Settings(_env_file=None)
 
 
 @pytest.fixture
 def settings_no_slack(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("MYSQL_URL", raising=False)
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "")
-    return Settings()
+    monkeypatch.setenv("MYSQL_PASSWORD", "")
+    return Settings(_env_file=None)
 
 
 @pytest.fixture(autouse=True)
