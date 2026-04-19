@@ -38,10 +38,10 @@ class ProjectContext:
 
     project_id: str
     linear_project_id: str
-    linear_team_id: str
-    github_repo_full_name: str
-    github_default_branch: str
-    repo_bindings: tuple[RepoBinding, ...]
+    repo_bindings: tuple[RepoBinding, ...] = ()
+    linear_team_id: str = ""
+    github_repo_full_name: str = ""
+    github_default_branch: str = ""
     # Legacy fields kept for backward compat with gate.py Notion checks
     notion_root_page_id: str = ""
     allowed_notion_page_ids: frozenset[str] = frozenset()
