@@ -143,31 +143,42 @@ class TestLinearWebhookEndpoint:
     def test_linear_issue_create(self) -> None:
         from neura.main import app
 
-        client = TestClient(app)
-        payload = {
-            "action": "create",
-            "type": "Issue",
-            "organizationId": "org-1",
-            "data": {
-                "id": "issue-1",
-                "title": "Test issue",
-                "team": {"id": "t-1", "key": "ENG"},
-            },
-        }
-        body = json.dumps(payload).encode()
-        resp = client.post(
-            "/webhook/linear",
-            content=body,
-            headers={
-                "content-type": "application/json",
-                "linear-signature": _sign_linear(body),
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "accepted"
-        assert data["event_type"] == "issue"
-        assert data["action"] == "create"
+        # Null the linear_issue_repo on app.state so the webhook handler
+        # skips the background DB write — this test only exercises the HTTP
+        # contract (HMAC verify + response shape), not the cache update path.
+        ctx = getattr(app.state, "ctx", None)
+        original_repo = getattr(ctx, "linear_issue_repo", None) if ctx else None
+        if ctx is not None:
+            ctx.linear_issue_repo = None
+        try:
+            client = TestClient(app)
+            payload = {
+                "action": "create",
+                "type": "Issue",
+                "organizationId": "org-1",
+                "data": {
+                    "id": "issue-1",
+                    "title": "Test issue",
+                    "team": {"id": "t-1", "key": "ENG"},
+                },
+            }
+            body = json.dumps(payload).encode()
+            resp = client.post(
+                "/webhook/linear",
+                content=body,
+                headers={
+                    "content-type": "application/json",
+                    "linear-signature": _sign_linear(body),
+                },
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["status"] == "accepted"
+            assert data["event_type"] == "issue"
+            assert data["action"] == "create"
+        finally:
+            if ctx is not None:
+                ctx.linear_issue_repo = original_repo
 
     def test_linear_comment_create(self) -> None:
         from neura.main import app
