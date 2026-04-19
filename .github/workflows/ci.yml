@@ -77,7 +77,15 @@ jobs:
         run: gitnexus analyze --skip-agents-md
 
       - name: Run tests
-        run: uv run pytest --tb=short -q
+        env:
+          DATABASE_URL: mysql+pymysql://root:test@127.0.0.1:3306/neura_test
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: "3306"
+          MYSQL_USER: root
+          MYSQL_PASSWORD: test
+          MYSQL_DATABASE: neura_test
+          REDIS_URL: redis://localhost:6379
+        run: uv run pytest --tb=short -q --timeout=60
 
   gitnexus-impact:
     name: GitNexus Impact Analysis
