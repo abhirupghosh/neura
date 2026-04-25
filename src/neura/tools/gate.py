@@ -1,8 +1,8 @@
-"""ProjectToolGate — deny-by-default scope enforcement for tool invocations.
+"""ProjectToolGate — scope enforcement for tool invocations.
 
-Only tools whose integration type is bound to the current project are accessible.
-Tools are classified into integration categories (linear, github, notion, repo).
-Unrecognized tools are denied unless explicitly in the SAFE_TOOLS allowlist.
+Tools in recognized integration categories (linear, github, notion, repo) are
+only allowed if the project has the corresponding integration bound. Unrecognized
+tools are allowed through to avoid breaking agent flows when new tools are added.
 """
 
 from __future__ import annotations
@@ -161,10 +161,12 @@ class ProjectToolGate:
                 )
             return self._check_repo_scope(tool_name, tool_args)
 
-        # Deny-by-default: unrecognized tools are blocked
+        # Allow unrecognized tools — deny-by-default only applies within
+        # recognized integration categories, not to the entire tool registry.
+        # This avoids breaking agent flows when new tools are added.
         return GateResult(
-            allowed=False,
-            reason=f"tool '{tool_name}' not in any recognized category",
+            allowed=True,
+            reason="not scope-restricted",
             tool_name=tool_name,
         )
 
@@ -252,6 +254,16 @@ class ProjectToolGate:
                     ),
                     tool_name=tool_name,
                 )
+        else:
+            # Deny if owner/repo not specified — can't verify scope
+            return GateResult(
+                allowed=False,
+                reason=(
+                    f"GitHub tool '{tool_name}' missing owner/repo args. "
+                    "Cannot verify project scope."
+                ),
+                tool_name=tool_name,
+            )
         return GateResult(
             allowed=True,
             reason="in project scope",

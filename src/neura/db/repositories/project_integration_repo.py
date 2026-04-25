@@ -27,8 +27,7 @@ class ProjectIntegrationRepository(BaseRepository):
     async def get_by_project(self, project_id: str) -> list[dict]:
         """Fetch all integrations for a project."""
         return await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE project_id = %s "
-            "ORDER BY created_at",
+            f"SELECT * FROM {self.TABLE} WHERE project_id = %s ORDER BY created_at",
             (project_id,),
         )
 
@@ -39,8 +38,7 @@ class ProjectIntegrationRepository(BaseRepository):
     ) -> dict | None:
         """Fetch a single integration by project + type (unique pair)."""
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} "
-            "WHERE project_id = %s AND integration_type = %s",
+            f"SELECT * FROM {self.TABLE} WHERE project_id = %s AND integration_type = %s",
             (project_id, integration_type),
         )
         return rows[0] if rows else None

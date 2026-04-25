@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,10 +14,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.config import Settings
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture(autouse=True)
 def _clear_settings_cache():
@@ -115,6 +115,7 @@ def client(app: FastAPI) -> TestClient:
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _project_row(**overrides: Any) -> dict:
     defaults: dict[str, Any] = {
         "project_id": "p-1",
@@ -137,11 +138,13 @@ def _integration_row(**overrides: Any) -> dict:
         "id": "int-1",
         "project_id": "p-1",
         "integration_type": "linear",
-        "config": json.dumps({
-            "type": "linear",
-            "linear_project_id": "lp-1",
-            "linear_team_id": "lt-1",
-        }),
+        "config": json.dumps(
+            {
+                "type": "linear",
+                "linear_project_id": "lp-1",
+                "linear_team_id": "lt-1",
+            }
+        ),
         "created_at": "2026-01-01T00:00:00",
         "updated_at": "2026-01-01T00:00:00",
     }
@@ -154,12 +157,14 @@ def _github_integration_row(**overrides: Any) -> dict:
         "id": "int-2",
         "project_id": "p-1",
         "integration_type": "github",
-        "config": json.dumps({
-            "type": "github",
-            "repo_full_name": "owner/repo",
-            "repo_id": 42,
-            "default_branch": "main",
-        }),
+        "config": json.dumps(
+            {
+                "type": "github",
+                "repo_full_name": "owner/repo",
+                "repo_id": 42,
+                "default_branch": "main",
+            }
+        ),
         "created_at": "2026-01-01T00:00:00",
         "updated_at": "2026-01-01T00:00:00",
     }
@@ -246,9 +251,7 @@ class TestCreateProject:
         )
         assert response.status_code == 400
 
-    def test_duplicate_slug_returns_409(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_duplicate_slug_returns_409(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Duplicate project_slug returns 409."""
         mock_ctx.project_repo.get_by_slug.return_value = _project_row()
         response = client.post(
@@ -269,9 +272,7 @@ class TestCreateProject:
 
 
 class TestListProjects:
-    def test_list_with_integrations(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_list_with_integrations(self, client: TestClient, mock_ctx: MockContext) -> None:
         """List returns projects with batch-loaded integrations."""
         mock_ctx.project_repo.list_all.return_value = [_project_row()]
         mock_ctx.project_integration_repo.get_by_project_ids.return_value = [
@@ -298,9 +299,7 @@ class TestListProjects:
 
 
 class TestGetProject:
-    def test_with_integrations(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_with_integrations(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Returns project with its integrations."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_project.return_value = [
@@ -312,9 +311,7 @@ class TestGetProject:
         assert data["project_id"] == "p-1"
         assert len(data["integrations"]) == 1
 
-    def test_not_found_returns_404(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Missing project returns 404."""
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent")
@@ -327,9 +324,7 @@ class TestGetProject:
 
 
 class TestListIntegrations:
-    def test_returns_list(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_returns_list(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Returns integrations for a project."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_project.return_value = [
@@ -350,9 +345,7 @@ class TestListIntegrations:
 
 
 class TestAddIntegration:
-    def test_valid_returns_201(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_valid_returns_201(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Valid new integration returns 201."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_type.return_value = None
@@ -370,9 +363,7 @@ class TestAddIntegration:
         data = response.json()
         assert data["integration_type"] == "github"
 
-    def test_duplicate_type_returns_409(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_duplicate_type_returns_409(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Adding a duplicate integration type returns 409."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_type.return_value = _integration_row()
@@ -387,9 +378,7 @@ class TestAddIntegration:
         )
         assert response.status_code == 409
 
-    def test_project_not_found_returns_404(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_project_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Adding integration to nonexistent project returns 404."""
         mock_ctx.project_repo.get.return_value = None
         response = client.post(
@@ -409,22 +398,20 @@ class TestAddIntegration:
 
 
 class TestUpdateIntegration:
-    def test_valid_merge_returns_200(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_valid_merge_returns_200(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Valid merge of mutable GitHub field returns 200."""
         mock_ctx.project_repo.get.return_value = _project_row()
-        mock_ctx.project_integration_repo.get_by_id.return_value = (
-            _github_integration_row()
+        mock_ctx.project_integration_repo.get_by_id.return_value = _github_integration_row()
+        updated_config = json.dumps(
+            {
+                "type": "github",
+                "repo_full_name": "owner/repo",
+                "repo_id": 42,
+                "default_branch": "develop",
+            }
         )
-        updated_config = json.dumps({
-            "type": "github",
-            "repo_full_name": "owner/repo",
-            "repo_id": 42,
-            "default_branch": "develop",
-        })
-        mock_ctx.project_integration_repo.update.return_value = (
-            _github_integration_row(config=updated_config)
+        mock_ctx.project_integration_repo.update.return_value = _github_integration_row(
+            config=updated_config
         )
 
         response = client.patch(
@@ -436,9 +423,7 @@ class TestUpdateIntegration:
         config = data["config"]
         assert config["default_branch"] == "develop"
 
-    def test_immutable_field_returns_400(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_immutable_field_returns_400(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Changing an immutable Linear field returns 400."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = _integration_row()
@@ -449,9 +434,7 @@ class TestUpdateIntegration:
         )
         assert response.status_code == 400
 
-    def test_not_found_returns_404(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Patching a nonexistent integration returns 404."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = None
@@ -462,13 +445,11 @@ class TestUpdateIntegration:
         )
         assert response.status_code == 404
 
-    def test_wrong_project_returns_404(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_wrong_project_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Integration belonging to a different project returns 404."""
         mock_ctx.project_repo.get.return_value = _project_row()
-        mock_ctx.project_integration_repo.get_by_id.return_value = (
-            _github_integration_row(project_id="p-other")
+        mock_ctx.project_integration_repo.get_by_id.return_value = _github_integration_row(
+            project_id="p-other"
         )
 
         response = client.patch(
@@ -484,9 +465,7 @@ class TestUpdateIntegration:
 
 
 class TestDeleteIntegration:
-    def test_valid_delete_returns_204(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_valid_delete_returns_204(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Deleting when other integrations of same type exist returns 204."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = _integration_row()
@@ -499,9 +478,7 @@ class TestDeleteIntegration:
         assert response.status_code == 204
         mock_ctx.project_integration_repo.delete.assert_called_once_with("int-1")
 
-    def test_last_linear_returns_400(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_last_linear_returns_400(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Cannot delete the last linear integration."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = _integration_row()
@@ -514,14 +491,10 @@ class TestDeleteIntegration:
         assert response.status_code == 400
         assert "last" in response.json()["detail"].lower()
 
-    def test_last_github_returns_400(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_last_github_returns_400(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Cannot delete the last github integration."""
         mock_ctx.project_repo.get.return_value = _project_row()
-        mock_ctx.project_integration_repo.get_by_id.return_value = (
-            _github_integration_row()
-        )
+        mock_ctx.project_integration_repo.get_by_id.return_value = _github_integration_row()
         mock_ctx.project_integration_repo.get_by_project.return_value = [
             _integration_row(id="int-1"),
             _github_integration_row(id="int-2"),
@@ -529,9 +502,7 @@ class TestDeleteIntegration:
         response = client.delete("/api/projects/p-1/integrations/int-2")
         assert response.status_code == 400
 
-    def test_not_found_returns_404(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Deleting a nonexistent integration returns 404."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = None
@@ -559,9 +530,7 @@ class TestListProjectSessions:
         assert data["page"] == 1
         assert len(data["items"]) == 1
 
-    def test_empty_returns_empty_items(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_empty_returns_empty_items(self, client: TestClient, mock_ctx: MockContext) -> None:
         """No sessions returns empty items list."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.db_pool.execute.side_effect = [
@@ -574,9 +543,7 @@ class TestListProjectSessions:
         assert data["items"] == []
         assert data["total"] == 0
 
-    def test_project_not_found_returns_404(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_project_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Sessions for a missing project returns 404."""
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent/sessions")
@@ -605,9 +572,7 @@ class TestListProjectTasks:
         assert data["total"] == 2
         assert len(data["items"]) == 2
 
-    def test_project_not_found_returns_404(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_project_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Tasks for a missing project returns 404."""
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent/tasks")

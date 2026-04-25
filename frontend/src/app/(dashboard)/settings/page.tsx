@@ -8,6 +8,12 @@ import { SlackOAuthSetupWizard } from "@/components/slack/oauth-setup-wizard";
 import { SlackConnectButton } from "@/components/slack/connect-button";
 import { GitHubOAuthSetupWizard } from "@/components/github/oauth-setup-wizard";
 import { GitHubConnectButton } from "@/components/github/connect-button";
+import { DevinConnectButton } from "@/components/devin/connect-button";
+import {
+  LinearTeamsList,
+  GitHubReposList,
+  SlackChannelsList,
+} from "@/components/settings/integration-resources";
 
 function LinearToast({ onConnected }: { onConnected?: () => void }) {
   const searchParams = useSearchParams();
@@ -198,6 +204,10 @@ export default function SettingsPage() {
             <ConnectButton key={linearKey} />
           </div>
           <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Available Teams</h3>
+            <LinearTeamsList />
+          </div>
+          <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
             <p className="mb-3 text-sm text-muted-foreground">
               OAuth app credentials for this Neura instance.
@@ -216,6 +226,10 @@ export default function SettingsPage() {
               Connect your Slack workspace so Neura can communicate with your team.
             </p>
             <SlackConnectButton key={slackKey} />
+          </div>
+          <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Available Channels</h3>
+            <SlackChannelsList />
           </div>
           <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
@@ -238,12 +252,27 @@ export default function SettingsPage() {
             <GitHubConnectButton key={githubKey} />
           </div>
           <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Available Repositories</h3>
+            <GitHubReposList />
+          </div>
+          <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
             <p className="mb-3 text-sm text-muted-foreground">
               GitHub OAuth App credentials for this Neura instance.
             </p>
             <GitHubOAuthSetupWizard />
           </div>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold">Devin Integration</h2>
+        <div className="rounded-lg border p-6">
+          <h3 className="text-sm font-medium mb-2">Your Connection</h3>
+          <p className="mb-3 text-sm text-muted-foreground">
+            Connect your Devin API key to create sessions and manage AI coding tasks.
+          </p>
+          <DevinConnectButton />
         </div>
       </section>
     </div>

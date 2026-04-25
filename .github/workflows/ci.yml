@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  GITHUB_WEBHOOK_SECRET: ci-test-secret
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Ruff check
+        run: uv run ruff check src tests
+
+      - name: Ruff format check
+        run: uv run ruff format --check src tests
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: neura_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Install GitNexus
+        run: npm install -g gitnexus@1.5.3
+
+      - name: Build GitNexus graph
+        run: gitnexus analyze --skip-agents-md
+
+      - name: Remove committed .env to prevent test pollution
+        run: rm -f .env
+
+      - name: Run tests
+        env:
+          DATABASE_URL: mysql+pymysql://root:test@127.0.0.1:3306/neura_test
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: "3306"
+          MYSQL_USER: root
+          MYSQL_PASSWORD: test
+          MYSQL_DATABASE: neura_test
+          REDIS_URL: redis://localhost:6379
+        run: uv run pytest --tb=short -v --timeout=60 --timeout-method=signal
+
+  gitnexus-impact:
+    name: GitNexus Impact Analysis
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install GitNexus
+        run: npm install -g gitnexus@1.5.3
+
+      - name: Build GitNexus graph
+        run: gitnexus analyze --skip-agents-md
+
+      - name: Detect changes
+        continue-on-error: true
+        run: |
+          gitnexus detect_changes --json > /tmp/gitnexus-changes.json 2>/dev/null || true
+          echo "## GitNexus Impact Analysis" >> $GITHUB_STEP_SUMMARY
+          echo '```json' >> $GITHUB_STEP_SUMMARY
+          cat /tmp/gitnexus-changes.json >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY

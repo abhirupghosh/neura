@@ -38,10 +38,10 @@ class ProjectContext:
 
     project_id: str
     linear_project_id: str
-    linear_team_id: str
-    github_repo_full_name: str
-    github_default_branch: str
-    repo_bindings: tuple[RepoBinding, ...]
+    repo_bindings: tuple[RepoBinding, ...] = ()
+    linear_team_id: str = ""
+    github_repo_full_name: str = ""
+    github_default_branch: str = ""
     # Legacy fields kept for backward compat with gate.py Notion checks
     notion_root_page_id: str = ""
     allowed_notion_page_ids: frozenset[str] = frozenset()
@@ -53,16 +53,22 @@ class ProjectContext:
             return owner, repo
         return "", self.github_repo_full_name
 
+    def get_page_id(self, name: str) -> str | None:
+        """Look up a Notion page ID by name. Returns None (Notion is V2)."""
+        return None
+
 
 async def load_project_context(
     project_id: str,
     db_pool: Any,
+    workspace_path: Any = None,
 ) -> ProjectContext:
     """Load project context from DB (projects + project_integrations).
 
     Args:
         project_id: The project UUID.
         db_pool: Database pool (has execute method returning list[dict]).
+        workspace_path: Ignored (kept for backward compat with existing callers).
 
     Returns:
         Frozen ProjectContext.
@@ -106,7 +112,15 @@ async def load_project_context(
     for integration in integrations:
         config = integration.get("config", {})
         if isinstance(config, str):
-            config = json.loads(config)
+            try:
+                config = json.loads(config)
+            except (json.JSONDecodeError, TypeError):
+                log.warning(
+                    "project_context.malformed_config",
+                    project_id=project_id,
+                    integration_id=integration.get("id"),
+                )
+                config = {}
 
         itype = integration.get("integration_type", "")
         if itype == "linear":

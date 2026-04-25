@@ -147,7 +147,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
   const isStep3Valid = selectedRepo !== null;
 
   const canProceed = step === 0 ? isStep1Valid : step === 1 ? isStep2Valid : true;
-  const canSubmit = isStep1Valid && isStep2Valid;
+  const canSubmit = isStep1Valid && isStep2Valid && isStep3Valid;
 
   const resetForm = () => {
     setStep(0);
@@ -445,8 +445,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                   <p className="font-medium">GitHub not connected</p>
                   <p className="mt-1">
-                    Connect your GitHub account in Global Settings first. You
-                    can skip this step and add a repository later.
+                    Connect your GitHub account in Global Settings first.
+                    A repository is required to create a project.
                   </p>
                 </div>
               ) : (
@@ -463,7 +463,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                     />
                   </div>
 
-                  <ScrollArea className="h-48 rounded-md border">
+                  <ScrollArea className="h-48 overflow-hidden rounded-md border">
                     {filteredRepos.length === 0 ? (
                       <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
                         {repoSearch

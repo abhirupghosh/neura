@@ -27,7 +27,9 @@ class TestLinearOAuthConfigRepo:
     async def test_get_empty(self, mock_db: AsyncMock) -> None:
         repo = LinearOAuthConfigRepository(mock_db)
         mock_db.execute.return_value = []
-        result = await repo.get()
+        empty_settings = Settings(_env_file=None, GITHUB_WEBHOOK_SECRET="test-secret")
+        with patch("neura.config.get_settings", return_value=empty_settings):
+            result = await repo.get()
         assert result is None
 
     async def test_get_existing(self, mock_db: AsyncMock) -> None:
@@ -57,7 +59,7 @@ class TestLinearOAuthConfigRepo:
         assert result is not None
         assert result["client_id"] == "cid"
         assert result["client_secret"] == "encrypted-secret"
-        assert result["webhook_secret"] == "whsec"
+        assert result["webhook_secret"] == "encrypted-secret"
 
     async def test_upsert_new(self, mock_db: AsyncMock) -> None:
         repo = LinearOAuthConfigRepository(mock_db)

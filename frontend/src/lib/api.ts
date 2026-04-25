@@ -61,6 +61,8 @@ import type {
   SlackAdminConfig,
   GitHubOAuthStatus,
   GitHubAdminConfig,
+  DevinConnectionStatus,
+  SlackChannel,
 } from "./types";
 
 export async function listTasks(status?: string): Promise<TaskResponse[]> {
@@ -471,8 +473,8 @@ export async function createProject(data: {
   linear_project_name?: string;
   linear_project_description?: string;
   linear_team_id?: string;
-  github_repo_full_name?: string;
-  github_repo_id?: number;
+  github_repo_full_name: string;
+  github_repo_id: number;
   github_default_branch?: string;
 }): Promise<Project> {
   return apiFetch<Project>("/api/projects/", {
@@ -495,6 +497,8 @@ export async function updateProject(
   });
 }
 
+// ---------- Project Integrations & Scoped Queries ----------
+
 export async function listIntegrations(
   projectId: string
 ): Promise<ProjectIntegration[]> {
@@ -512,10 +516,10 @@ export async function listProjectSessions(
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
   if (params?.status) searchParams.set("status", params.status);
   const qs = searchParams.toString();
-  const res = await apiFetch<{ sessions: CLISessionResponse[]; count: number }>(
+  const res = await apiFetch<{ items: CLISessionResponse[]; total: number }>(
     `/api/projects/${projectId}/sessions${qs ? `?${qs}` : ""}`
   );
-  return res.sessions;
+  return res.items;
 }
 
 export async function listProjectTasks(
@@ -527,10 +531,10 @@ export async function listProjectTasks(
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
   if (params?.status) searchParams.set("status", params.status);
   const qs = searchParams.toString();
-  const res = await apiFetch<{ tasks: TaskResponse[]; count: number }>(
+  const res = await apiFetch<{ items: TaskResponse[]; total: number }>(
     `/api/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`
   );
-  return res.tasks;
+  return res.items;
 }
 
 export async function listGitHubRepos(): Promise<GitHubRepo[]> {
@@ -719,6 +723,10 @@ export async function saveSlackAdminConfig(data: {
   });
 }
 
+export async function getSlackChannels(): Promise<SlackChannel[]> {
+  return apiFetch<SlackChannel[]>("/api/slack/channels");
+}
+
 // ---------- GitHub ----------
 
 export async function getGitHubOAuthStatus(): Promise<GitHubOAuthStatus> {
@@ -756,5 +764,24 @@ export async function saveGitHubAdminConfig(data: {
   return apiFetch<GitHubAdminConfig>("/api/github/admin/config", {
     method: "PUT",
     body: JSON.stringify(data),
+  });
+}
+
+// ---------- Devin ----------
+
+export async function getDevinStatus(): Promise<DevinConnectionStatus> {
+  return apiFetch<DevinConnectionStatus>("/api/devin/status");
+}
+
+export async function connectDevin(apiKey: string): Promise<{ status: string; devin_org_id: string; devin_principal_name: string }> {
+  return apiFetch<{ status: string; devin_org_id: string; devin_principal_name: string }>("/api/devin/connect", {
+    method: "POST",
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+}
+
+export async function disconnectDevin(): Promise<void> {
+  await apiFetch<Record<string, never>>("/api/devin/disconnect", {
+    method: "DELETE",
   });
 }

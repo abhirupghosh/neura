@@ -12,7 +12,7 @@ import json
 
 import structlog
 
-from neura.errors import CodexTokenRefreshTimeout
+from neura.errors import CodexTokenRefreshTimeoutError
 from neura.redis_keys import codex_token_refresh_response
 
 logger = structlog.get_logger(__name__)
@@ -33,7 +33,7 @@ class TokenRefreshBroker:
             (id_token, access_token) plaintext.
 
         Raises:
-            CodexTokenRefreshTimeout: If no tokens arrive within the deadline.
+            CodexTokenRefreshTimeoutError: If no tokens arrive within the deadline.
         """
         from redis.asyncio import Redis
 
@@ -42,7 +42,7 @@ class TokenRefreshBroker:
             key = codex_token_refresh_response(user_id)
             result = await redis.blpop(key, timeout=_REFRESH_TIMEOUT_SECONDS)
             if result is None:
-                raise CodexTokenRefreshTimeout(
+                raise CodexTokenRefreshTimeoutError(
                     f"Token refresh timed out after {_REFRESH_TIMEOUT_SECONDS}s for user {user_id}"
                 )
             _, raw = result
@@ -52,9 +52,7 @@ class TokenRefreshBroker:
         finally:
             await redis.aclose()
 
-    async def supply_tokens(
-        self, user_id: str, id_token: str, access_token: str
-    ) -> None:
+    async def supply_tokens(self, user_id: str, id_token: str, access_token: str) -> None:
         """Called by the API endpoint when the frontend supplies fresh tokens.
 
         Pushes tokens to the Redis list so the waiting ``request_refresh``

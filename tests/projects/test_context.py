@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,41 +13,46 @@ from neura.projects.context import (
     RepoBinding,
     load_project_context,
 )
-from neura.projects.manifest import ProjectManifest, write_manifest
-from neura.projects.manifest import RepoBinding as ManifestRepoBinding
 
 
-def _make_db_row(
+def _project_row(
     project_id: str = "proj-123",
-    linear_project_id: str = "lin-456",
-    notion_root_page_id: str = "notion-789",
-    allowed_notion_page_ids: str = "[]",
+    workspace_root: str = "",
 ) -> dict:
     return {
         "project_id": project_id,
         "project_slug": "test-project",
-        "linear_project_id": linear_project_id,
-        "notion_root_page_id": notion_root_page_id,
-        "allowed_notion_page_ids": allowed_notion_page_ids,
-        "repo_bindings": "[]",
-        "workspace_root": "",
-        "branch_name": "",
+        "workspace_root": workspace_root,
     }
 
 
-def _write_test_manifest(
-    workspace_path: Path,
-    project_id: str = "proj-123",
+def _linear_integration(
     linear_project_id: str = "lin-456",
-    notion_root_page_id: str = "notion-789",
-) -> None:
-    manifest = ProjectManifest(
-        project_id=project_id,
-        linear_project_id=linear_project_id,
-        notion_root_page_id=notion_root_page_id,
-        repos=[ManifestRepoBinding(name="repo1", path="repos/repo1", branch="main")],
-    )
-    write_manifest(workspace_path, manifest)
+    linear_team_id: str = "team-1",
+) -> dict:
+    return {
+        "integration_type": "linear",
+        "config": json.dumps(
+            {"linear_project_id": linear_project_id, "linear_team_id": linear_team_id}
+        ),
+    }
+
+
+def _github_integration(
+    repo_full_name: str = "org/repo1",
+    default_branch: str = "main",
+) -> dict:
+    return {
+        "integration_type": "github",
+        "config": json.dumps({"repo_full_name": repo_full_name, "default_branch": default_branch}),
+    }
+
+
+def _pool_with_rows(project_rows: list[dict], integration_rows: list[dict]) -> AsyncMock:
+    """Build an AsyncMock db_pool that returns project rows then integration rows."""
+    db_pool = AsyncMock()
+    db_pool.execute = AsyncMock(side_effect=[project_rows, integration_rows])
+    return db_pool
 
 
 class TestProjectContext:
@@ -69,96 +73,78 @@ class TestProjectContext:
             rb.name = "changed"  # type: ignore[misc]
 
     @pytest.mark.asyncio
-    async def test_loads_from_db_and_manifest(self, tmp_path: Path) -> None:
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(return_value=[_make_db_row()])
-        _write_test_manifest(tmp_path)
+    async def test_loads_project_with_integrations(self) -> None:
+        db_pool = _pool_with_rows(
+            [_project_row(workspace_root="/work/proj")],
+            [_linear_integration(), _github_integration()],
+        )
 
-        ctx = await load_project_context("proj-123", db_pool, tmp_path)
+        ctx = await load_project_context("proj-123", db_pool)
         assert ctx.project_id == "proj-123"
         assert ctx.linear_project_id == "lin-456"
-        assert ctx.notion_root_page_id == "notion-789"
+        assert ctx.linear_team_id == "team-1"
+        assert ctx.github_repo_full_name == "org/repo1"
+        assert ctx.github_default_branch == "main"
         assert len(ctx.repo_bindings) == 1
-        assert ctx.repo_bindings[0].name == "repo1"
+        assert ctx.repo_bindings[0].name == "org/repo1"
+        assert ctx.repo_bindings[0].path == "/work/proj"
 
     @pytest.mark.asyncio
-    async def test_drift_linear_project_id_raises(self, tmp_path: Path) -> None:
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(return_value=[_make_db_row(linear_project_id="lin-DIFFERENT")])
-        _write_test_manifest(tmp_path)
-
-        with pytest.raises(ProjectContextError, match="Drift detected"):
-            await load_project_context("proj-123", db_pool, tmp_path)
-
-    @pytest.mark.asyncio
-    async def test_drift_notion_root_page_id_raises(self, tmp_path: Path) -> None:
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(
-            return_value=[_make_db_row(notion_root_page_id="notion-DIFFERENT")]
+    async def test_no_repo_binding_without_workspace_root(self) -> None:
+        db_pool = _pool_with_rows(
+            [_project_row(workspace_root="")],
+            [_github_integration()],
         )
-        _write_test_manifest(tmp_path)
 
-        with pytest.raises(ProjectContextError, match="Drift detected"):
-            await load_project_context("proj-123", db_pool, tmp_path)
+        ctx = await load_project_context("proj-123", db_pool)
+        assert ctx.github_repo_full_name == "org/repo1"
+        assert ctx.repo_bindings == ()
 
     @pytest.mark.asyncio
-    async def test_missing_project_in_db_raises(self, tmp_path: Path) -> None:
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(return_value=[])
-        _write_test_manifest(tmp_path)
+    async def test_missing_project_in_db_raises(self) -> None:
+        db_pool = _pool_with_rows([], [])
 
         with pytest.raises(ProjectContextError, match="not found"):
-            await load_project_context("proj-123", db_pool, tmp_path)
+            await load_project_context("proj-123", db_pool)
 
     @pytest.mark.asyncio
-    async def test_missing_manifest_raises(self, tmp_path: Path) -> None:
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(return_value=[_make_db_row()])
-        # Don't write manifest
+    async def test_missing_integrations_returns_empty_strings(self) -> None:
+        db_pool = _pool_with_rows([_project_row()], [])
 
-        with pytest.raises(ProjectContextError, match="manifest"):
-            await load_project_context("proj-123", db_pool, tmp_path)
+        ctx = await load_project_context("proj-123", db_pool)
+        assert ctx.linear_project_id == ""
+        assert ctx.github_repo_full_name == ""
 
     @pytest.mark.asyncio
-    async def test_allowed_notion_page_ids_loaded(self, tmp_path: Path) -> None:
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(
-            return_value=[_make_db_row(allowed_notion_page_ids=json.dumps(["page-a", "page-b"]))]
+    async def test_malformed_integration_config_is_ignored(self) -> None:
+        db_pool = _pool_with_rows(
+            [_project_row()],
+            [{"integration_type": "linear", "config": "not-json"}],
         )
-        _write_test_manifest(tmp_path)
 
-        ctx = await load_project_context("proj-123", db_pool, tmp_path)
-        assert ctx.allowed_notion_page_ids == frozenset({"page-a", "page-b"})
+        ctx = await load_project_context("proj-123", db_pool)
+        assert ctx.linear_project_id == ""
 
     @pytest.mark.asyncio
-    async def test_db_query_failure_raises(self, tmp_path: Path) -> None:
+    async def test_db_query_failure_raises(self) -> None:
         db_pool = AsyncMock()
         db_pool.execute = AsyncMock(side_effect=RuntimeError("connection lost"))
-        _write_test_manifest(tmp_path)
 
         with pytest.raises(ProjectContextError, match="DB query failed"):
-            await load_project_context("proj-123", db_pool, tmp_path)
+            await load_project_context("proj-123", db_pool)
 
     @pytest.mark.asyncio
-    async def test_allowed_notion_page_ids_as_list(self, tmp_path: Path) -> None:
-        """When DB returns allowed_notion_page_ids as a list (not JSON string)."""
-        row = _make_db_row()
-        row["allowed_notion_page_ids"] = ["page-x", "page-y"]
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(return_value=[row])
-        _write_test_manifest(tmp_path)
+    async def test_integration_config_as_dict(self) -> None:
+        """Some DB adapters return JSON columns pre-parsed as dicts."""
+        db_pool = _pool_with_rows(
+            [_project_row()],
+            [
+                {
+                    "integration_type": "linear",
+                    "config": {"linear_project_id": "lin-dict", "linear_team_id": "t"},
+                }
+            ],
+        )
 
-        ctx = await load_project_context("proj-123", db_pool, tmp_path)
-        assert ctx.allowed_notion_page_ids == frozenset({"page-x", "page-y"})
-
-    @pytest.mark.asyncio
-    async def test_allowed_notion_page_ids_none(self, tmp_path: Path) -> None:
-        """When DB returns allowed_notion_page_ids as None."""
-        row = _make_db_row()
-        row["allowed_notion_page_ids"] = None
-        db_pool = AsyncMock()
-        db_pool.execute = AsyncMock(return_value=[row])
-        _write_test_manifest(tmp_path)
-
-        ctx = await load_project_context("proj-123", db_pool, tmp_path)
-        assert ctx.allowed_notion_page_ids == frozenset()
+        ctx = await load_project_context("proj-123", db_pool)
+        assert ctx.linear_project_id == "lin-dict"

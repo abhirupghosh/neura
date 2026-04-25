@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 
 class LinearIntegrationConfig(BaseModel):
@@ -26,10 +26,7 @@ class LinearIntegrationConfig(BaseModel):
     ) -> LinearIntegrationConfig:
         """Shallow merge with immutability enforcement on key fields."""
         for immutable in ("linear_project_id", "linear_team_id"):
-            if (
-                immutable in updates
-                and updates[immutable] != getattr(existing, immutable)
-            ):
+            if immutable in updates and updates[immutable] != getattr(existing, immutable):
                 raise ValueError(f"{immutable} is immutable after creation")
         merged = existing.model_dump()
         merged.update({k: v for k, v in updates.items() if k != "type"})
@@ -43,6 +40,13 @@ class GitHubIntegrationConfig(BaseModel):
     repo_full_name: str  # "owner/repo"
     repo_id: int  # GitHub numeric repo ID
     default_branch: str = "main"
+
+    @field_validator("repo_full_name")
+    @classmethod
+    def validate_repo_full_name(cls, v: str) -> str:
+        if "/" not in v or v.startswith("/") or v.endswith("/"):
+            raise ValueError("repo_full_name must be in 'owner/repo' format")
+        return v
 
     @classmethod
     def merge_config(
@@ -61,9 +65,9 @@ IntegrationConfig = Annotated[
     Field(discriminator="type"),
 ]
 
-_integration_adapter: TypeAdapter[
-    LinearIntegrationConfig | GitHubIntegrationConfig
-] = TypeAdapter(IntegrationConfig)
+_integration_adapter: TypeAdapter[LinearIntegrationConfig | GitHubIntegrationConfig] = TypeAdapter(
+    IntegrationConfig
+)
 
 
 def parse_integration_config(
@@ -84,7 +88,5 @@ def merge_integration_config(
     elif isinstance(parsed, GitHubIntegrationConfig):
         merged = GitHubIntegrationConfig.merge_config(parsed, updates)
     else:
-        raise ValueError(
-            f"Unknown integration type: {existing_config.get('type')}"
-        )
+        raise ValueError(f"Unknown integration type: {existing_config.get('type')}")
     return merged.model_dump()

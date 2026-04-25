@@ -32,9 +32,7 @@ class TestLinearIntegrationConfig:
             linear_project_id="lp-1",
             linear_team_id="lt-1",
         )
-        merged = LinearIntegrationConfig.merge_config(
-            existing, {"linear_project_id": "lp-1"}
-        )
+        merged = LinearIntegrationConfig.merge_config(existing, {"linear_project_id": "lp-1"})
         assert merged.linear_project_id == "lp-1"
 
     def test_merge_config_changed_immutable_project_id_raises(self) -> None:
@@ -44,9 +42,7 @@ class TestLinearIntegrationConfig:
             linear_team_id="lt-1",
         )
         with pytest.raises(ValueError, match="linear_project_id is immutable"):
-            LinearIntegrationConfig.merge_config(
-                existing, {"linear_project_id": "lp-999"}
-            )
+            LinearIntegrationConfig.merge_config(existing, {"linear_project_id": "lp-999"})
 
     def test_merge_config_changed_immutable_team_id_raises(self) -> None:
         """Changing linear_team_id raises ValueError."""
@@ -55,9 +51,7 @@ class TestLinearIntegrationConfig:
             linear_team_id="lt-1",
         )
         with pytest.raises(ValueError, match="linear_team_id is immutable"):
-            LinearIntegrationConfig.merge_config(
-                existing, {"linear_team_id": "lt-999"}
-            )
+            LinearIntegrationConfig.merge_config(existing, {"linear_team_id": "lt-999"})
 
 
 class TestGitHubIntegrationConfig:
@@ -90,9 +84,7 @@ class TestGitHubIntegrationConfig:
             repo_id=12345,
             default_branch="main",
         )
-        merged = GitHubIntegrationConfig.merge_config(
-            existing, {"default_branch": "develop"}
-        )
+        merged = GitHubIntegrationConfig.merge_config(existing, {"default_branch": "develop"})
         assert merged.default_branch == "develop"
         assert merged.repo_full_name == "owner/repo"
         assert merged.repo_id == 12345

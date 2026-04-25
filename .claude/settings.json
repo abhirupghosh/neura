@@ -20,6 +20,11 @@
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/post-edit-lint.sh",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/post-edit-reindex.sh",
+            "timeout": 10
           }
         ]
       },
@@ -89,7 +94,10 @@
       "mcp__greptile__*",
       "mcp__claude_ai_Linear__*",
       "mcp__claude_ai_Sentry__*",
-      "mcp__plugin_greptile_greptile__*"
+      "mcp__plugin_greptile_greptile__*",
+      "Bash(npx gitnexus*)",
+      "Bash(gitnexus *)",
+      "mcp__gitnexus__*"
     ],
     "deny": [
       "Bash(git push * main)",

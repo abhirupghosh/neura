@@ -232,9 +232,7 @@ class TestCodexOAuthConnect:
         )
         assert response.status_code == 503
 
-    def test_handles_jwt_without_exp(
-        self, client: TestClient, token_repo: AsyncMock
-    ) -> None:
+    def test_handles_jwt_without_exp(self, client: TestClient, token_repo: AsyncMock) -> None:
         """Handles tokens that don't have an exp claim."""
         id_token = _make_jwt({"sub": "chatgpt-99"})
         access_token = _make_jwt({"sub": "chatgpt-99"})
@@ -314,9 +312,7 @@ class TestCodexOAuthRefresh:
 
 
 class TestCodexOAuthDisconnect:
-    def test_deletes_tokens(
-        self, client: TestClient, token_repo: AsyncMock
-    ) -> None:
+    def test_deletes_tokens(self, client: TestClient, token_repo: AsyncMock) -> None:
         """Deletes user tokens and returns disconnected status."""
         response = client.delete("/api/codex/oauth/disconnect")
 

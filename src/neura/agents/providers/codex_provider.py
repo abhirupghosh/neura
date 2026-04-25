@@ -28,7 +28,7 @@ from neura.agents.providers.base import (
     SessionHandle,
     SessionStatus,
 )
-from neura.errors import CodexAuthError, CodexTokenRefreshTimeout, ProviderError
+from neura.errors import CodexAuthError, CodexTokenRefreshTimeoutError, ProviderError
 
 if TYPE_CHECKING:
     from neura.codex.token_manager import ChatGPTTokenManager
@@ -297,9 +297,7 @@ class CodexProvider(CodingAgentProvider):
             logger.info("codex.auth_apikey", session_id=session.session_id)
             return
 
-        raise CodexAuthError(
-            "No authentication available. Connect ChatGPT or set CODEX_API_KEY."
-        )
+        raise CodexAuthError("No authentication available. Connect ChatGPT or set CODEX_API_KEY.")
 
     async def _send_request(
         self,
@@ -436,9 +434,7 @@ class CodexProvider(CodingAgentProvider):
         # Store all events for debugging
         session.events.append({"method": method, "params": params})
 
-    async def _handle_token_refresh(
-        self, session: _CodexSession, raw_msg: dict[str, Any]
-    ) -> None:
+    async def _handle_token_refresh(self, session: _CodexSession, raw_msg: dict[str, Any]) -> None:
         """Handle token refresh request from Codex app-server.
 
         The app-server sends this when it gets a 401 from OpenAI.
@@ -456,9 +452,7 @@ class CodexProvider(CodingAgentProvider):
 
             # Also update stored tokens via token manager
             if self._token_manager:
-                await self._token_manager.store_tokens(
-                    session.user_id, id_token, access_token
-                )
+                await self._token_manager.store_tokens(session.user_id, id_token, access_token)
 
             # Re-authenticate with fresh tokens (use request, not notification,
             # so we know if re-auth fails)
@@ -474,7 +468,7 @@ class CodexProvider(CodingAgentProvider):
             session.status = SessionStatus.RUNNING
             logger.info("codex.token_refresh_completed", session_id=session.session_id)
 
-        except CodexTokenRefreshTimeout:
+        except CodexTokenRefreshTimeoutError:
             logger.warning("codex.token_refresh_timeout", session_id=session.session_id)
             session.status = SessionStatus.FAILED
 

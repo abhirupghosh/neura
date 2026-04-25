@@ -77,6 +77,15 @@ class SlackAdminConfigResponse(BaseModel):
     configured: bool = False
 
 
+class SlackChannelResponse(BaseModel):
+    """A Slack channel returned by the channels list endpoint."""
+
+    id: str
+    name: str
+    is_private: bool = False
+    num_members: int = 0
+
+
 # ---------------------------------------------------------------------------
 # Helper: get repos from app context
 # ---------------------------------------------------------------------------
@@ -137,10 +146,7 @@ def _get_slack_oauth_callback_uri(request: Request, config: dict[str, Any]) -> s
 
     # Last resort: derive from the proxy-forwarded headers (the proxy sets
     # X-Forwarded-Host to the frontend host).
-    host = (
-        request.headers.get("x-forwarded-host")
-        or request.headers.get("host", "localhost:7891")
-    )
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "localhost:7891")
     scheme = request.headers.get("x-forwarded-proto", "http")
     return f"{scheme}://{host}/settings/slack/callback"
 
@@ -618,9 +624,7 @@ async def save_slack_admin_config(
     if body.bot_access_token:
         upsert_kwargs["bot_access_token"] = encrypt_token(body.bot_access_token)
     else:
-        upsert_kwargs["bot_access_token"] = (
-            existing.get("bot_access_token", "") if existing else ""
-        )
+        upsert_kwargs["bot_access_token"] = existing.get("bot_access_token", "") if existing else ""
 
     if body.app_token:
         upsert_kwargs["app_token"] = encrypt_token(body.app_token)
@@ -640,3 +644,76 @@ async def save_slack_admin_config(
         user_scopes=body.user_scopes,
         configured=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Channel listing
+# ---------------------------------------------------------------------------
+
+
+@slack_oauth_router.get("/channels", response_model=list[SlackChannelResponse])
+async def list_slack_channels(request: Request) -> list[SlackChannelResponse]:
+    """List available Slack channels using the workspace bot token."""
+    repos = _get_slack_repos(request)
+    config_repo = repos["slack_oauth_config_repo"]
+    if not config_repo:
+        raise HTTPException(503, "Slack OAuth not configured")
+
+    config = await config_repo.get()
+    if not config:
+        raise HTTPException(503, "Slack workspace is not configured")
+
+    encrypted_token = config.get("bot_access_token", "")
+    if not encrypted_token:
+        raise HTTPException(401, "No bot access token configured for this workspace")
+
+    from slack_sdk.web.async_client import AsyncWebClient
+
+    from neura.slack.crypto import decrypt_token
+
+    try:
+        bot_token = decrypt_token(encrypted_token)
+    except Exception as exc:
+        logger.error("slack.channels_decrypt_failed", exc_info=True)
+        raise HTTPException(500, "Failed to decrypt bot token") from exc
+
+    client = AsyncWebClient(token=bot_token)
+
+    channels: list[SlackChannelResponse] = []
+    cursor: str | None = None
+
+    try:
+        while True:
+            kwargs: dict[str, Any] = {
+                "types": "public_channel,private_channel",
+                "exclude_archived": True,
+                "limit": 1000,
+            }
+            if cursor:
+                kwargs["cursor"] = cursor
+
+            response = await client.conversations_list(**kwargs)
+
+            for ch in response.get("channels", []):
+                channels.append(
+                    SlackChannelResponse(
+                        id=ch.get("id", ""),
+                        name=ch.get("name", ""),
+                        is_private=ch.get("is_private", False),
+                        num_members=ch.get("num_members", 0),
+                    )
+                )
+
+            next_cursor = response.get("response_metadata", {}).get("next_cursor", "")
+            if not next_cursor:
+                break
+            cursor = next_cursor
+
+    except Exception as exc:
+        logger.error("slack.channels_list_failed", exc_info=True)
+        raise HTTPException(502, "Failed to fetch channels from Slack") from exc
+
+    channels.sort(key=lambda c: c.name)
+
+    logger.info("slack.channels_listed", count=len(channels))
+    return channels

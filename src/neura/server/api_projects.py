@@ -7,9 +7,14 @@ from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
-from neura.projects.integrations import merge_integration_config, parse_integration_config
+from neura.projects.integrations import (
+    GitHubIntegrationConfig,
+    LinearIntegrationConfig,
+    merge_integration_config,
+    parse_integration_config,
+)
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 logger = structlog.get_logger(__name__)
@@ -50,6 +55,27 @@ class ProjectResponse(BaseModel):
     integrations: list[IntegrationResponse] = []
     created_at: str | None = None
     updated_at: str | None = None
+
+
+class AddIntegrationRequest(BaseModel):
+    """Request body for adding an integration. Uses discriminated union validation."""
+
+    type: Literal["linear", "github"]
+    # Linear fields (required when type=linear)
+    linear_project_id: str = ""
+    linear_team_id: str = ""
+    # GitHub fields (required when type=github)
+    repo_full_name: str = ""
+    repo_id: int = 0
+    default_branch: str = "main"
+
+    @model_validator(mode="after")
+    def validate_type_fields(self) -> AddIntegrationRequest:
+        if self.type == "linear" and (not self.linear_project_id or not self.linear_team_id):
+            raise ValueError("linear_project_id and linear_team_id are required for type='linear'")
+        if self.type == "github" and (not self.repo_full_name or not self.repo_id):
+            raise ValueError("repo_full_name and repo_id are required for type='github'")
+        return self
 
 
 class ProjectCreateRequest(BaseModel):
@@ -279,8 +305,6 @@ async def create_project(
     request: Request,
 ) -> ProjectResponse:
     """Create a new project with Linear + GitHub integrations."""
-    import uuid
-
     repo = _get_project_repo(request)
 
     existing = await repo.get_by_slug(body.project_slug)
@@ -290,7 +314,9 @@ async def create_project(
     if not body.linear_team_id:
         raise HTTPException(400, "linear_team_id is required")
 
-    # Resolve Linear binding
+    # Resolve Linear binding (runs before DB transaction — if Linear API creates
+    # a project and the subsequent DB transaction fails, the Linear project is
+    # orphaned. Acceptable for V1; saga/compensation is a V2 concern.)
     linear_project_name = body.linear_project_name.strip() or body.project_slug
     linear_project_id, linear_team_id = await _resolve_linear_binding(
         request,
@@ -301,62 +327,37 @@ async def create_project(
         linear_project_description=body.linear_project_description,
     )
 
-    # Build integration configs
-    linear_config = json.dumps(
-        {
-            "type": "linear",
-            "linear_project_id": linear_project_id,
-            "linear_team_id": linear_team_id,
-        }
+    # Build integration configs via Pydantic models (enforces field validators)
+    try:
+        linear_cfg = LinearIntegrationConfig(
+            linear_project_id=linear_project_id,
+            linear_team_id=linear_team_id,
+        )
+        github_cfg = GitHubIntegrationConfig(
+            repo_full_name=body.github_repo_full_name,
+            repo_id=body.github_repo_id,
+            default_branch=body.github_default_branch,
+        )
+    except Exception as exc:
+        raise HTTPException(422, f"Invalid integration config: {exc}") from exc
+
+    linear_config = json.dumps(linear_cfg.model_dump())
+    github_config = json.dumps(github_cfg.model_dump())
+
+    # Atomic insert: project + both integrations (via repository layer)
+    project_id = await repo.create_with_integrations(
+        project_slug=body.project_slug,
+        name=body.name,
+        description=body.description,
+        linear_project_id=linear_project_id,
+        linear_team_id=linear_team_id,
+        workspace_root=body.workspace_root,
+        branch_name=body.branch_name,
+        integrations=[
+            ("linear", linear_config),
+            ("github", github_config),
+        ],
     )
-    github_config = json.dumps(
-        {
-            "type": "github",
-            "repo_full_name": body.github_repo_full_name,
-            "repo_id": body.github_repo_id,
-            "default_branch": body.github_default_branch,
-        }
-    )
-
-    project_id = str(uuid.uuid4())
-    project_name = body.name or body.project_slug
-
-    # Atomic insert: project + both integrations
-    async with repo._transaction() as (_conn, cur):
-        await cur.execute(
-            "INSERT INTO projects "
-            "(project_id, project_slug, name, description, "
-            "linear_project_id, linear_team_id, "
-            "notion_root_page_id, workspace_root, branch_name) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (
-                project_id,
-                body.project_slug,
-                project_name,
-                body.description,
-                linear_project_id,
-                linear_team_id,
-                "",  # notion_root_page_id
-                body.workspace_root,
-                body.branch_name,
-            ),
-        )
-
-        linear_integration_id = str(uuid.uuid4())
-        await cur.execute(
-            "INSERT INTO project_integrations "
-            "(id, project_id, integration_type, config) "
-            "VALUES (%s, %s, %s, %s)",
-            (linear_integration_id, project_id, "linear", linear_config),
-        )
-
-        github_integration_id = str(uuid.uuid4())
-        await cur.execute(
-            "INSERT INTO project_integrations "
-            "(id, project_id, integration_type, config) "
-            "VALUES (%s, %s, %s, %s)",
-            (github_integration_id, project_id, "github", github_config),
-        )
 
     # Re-read from DB to get timestamps
     int_repo = _get_integration_repo(request)
@@ -480,7 +481,7 @@ async def list_integrations(
 )
 async def add_integration(
     project_id: str,
-    body: dict[str, Any],
+    body: AddIntegrationRequest,
     request: Request,
 ) -> IntegrationResponse:
     """Add a new integration to a project.
@@ -497,7 +498,7 @@ async def add_integration(
 
     # Validate the config through the discriminated union
     try:
-        parsed = parse_integration_config(body)
+        parsed = parse_integration_config(body.model_dump())
     except Exception as exc:
         raise HTTPException(422, f"Invalid integration config: {exc}") from exc
 

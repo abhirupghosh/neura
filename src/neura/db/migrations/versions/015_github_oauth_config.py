@@ -22,9 +22,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("client_id", sa.String(255), nullable=False),
         sa.Column("client_secret", sa.Text, nullable=False),
-        sa.Column(
-            "redirect_uri", sa.String(500), nullable=False, server_default=""
-        ),
+        sa.Column("redirect_uri", sa.String(500), nullable=False, server_default=""),
         sa.Column(
             "scopes",
             sa.String(500),
