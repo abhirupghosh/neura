@@ -83,7 +83,9 @@ async def load_project_context(
             (project_id,),
         )
     except Exception as exc:
-        raise ProjectContextError(f"DB query failed for project '{project_id}': {exc}") from exc
+        raise ProjectContextError(
+            f"DB query failed for project '{project_id}': {exc}"
+        ) from exc
 
     if not rows:
         raise ProjectContextError(f"Project '{project_id}' not found in database")
