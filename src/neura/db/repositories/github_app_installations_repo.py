@@ -1,0 +1,98 @@
+"""Repository for the github_app_installations table."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any
+
+from neura.db.repositories.base import BaseRepository
+
+
+class GitHubAppInstallationsRepo(BaseRepository):
+    """CRUD operations for the github_app_installations table."""
+
+    TABLE = "github_app_installations"
+
+    async def get(self, installation_id: int) -> dict[str, Any] | None:
+        """Fetch a single installation row by GitHub installation ID, or None."""
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE installation_id = %s",
+            (installation_id,),
+        )
+        return rows[0] if rows else None
+
+    async def upsert(
+        self,
+        *,
+        installation_id: int,
+        account_login: str,
+        account_type: str,
+        account_id: int,
+        repository_selection: str,
+        permissions: dict[str, Any],
+        suspended_at: datetime | None = None,
+    ) -> None:
+        """Insert or update an installation row by ``installation_id`` (atomic).
+
+        ``permissions`` is a dict and is JSON-serialized inside this method.
+        """
+        permissions_json = json.dumps(permissions)
+        await self._execute(
+            f"INSERT INTO {self.TABLE} "
+            "(installation_id, account_login, account_type, account_id,"
+            " repository_selection, permissions, suspended_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+            " ON DUPLICATE KEY UPDATE"
+            " account_login=VALUES(account_login),"
+            " account_type=VALUES(account_type),"
+            " account_id=VALUES(account_id),"
+            " repository_selection=VALUES(repository_selection),"
+            " permissions=VALUES(permissions),"
+            " suspended_at=VALUES(suspended_at)",
+            (
+                installation_id,
+                account_login,
+                account_type,
+                account_id,
+                repository_selection,
+                permissions_json,
+                suspended_at,
+            ),
+        )
+
+    async def delete(self, installation_id: int) -> None:
+        """Delete the installation row for a given GitHub installation ID."""
+        await self._execute(
+            f"DELETE FROM {self.TABLE} WHERE installation_id = %s",
+            (installation_id,),
+        )
+
+    async def list_by_account(
+        self,
+        account_type: str,
+        account_id: int,
+    ) -> list[dict[str, Any]]:
+        """Return all installations for a given GitHub account."""
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE account_type = %s AND account_id = %s "
+            "ORDER BY created_at",
+            (account_type, account_id),
+        )
+
+    async def find_by_account_login(self, account_login: str) -> dict[str, Any] | None:
+        """Return the most relevant installation for a GitHub account login.
+
+        Active (non-suspended) rows win over suspended ones; ties broken by
+        most-recently-created. Used by the lazy github_client resolver to wire
+        webhook-driven flows where the only repo identifier in the payload is
+        ``repository.owner.login``.
+        """
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE}"
+            " WHERE account_login = %s"
+            " ORDER BY (suspended_at IS NULL) DESC, created_at DESC",
+            (account_login,),
+        )
+        return rows[0] if rows else None

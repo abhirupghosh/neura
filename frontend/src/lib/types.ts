@@ -348,17 +348,39 @@ export interface SlackAdminConfig {
   configured: boolean;
 }
 
-export interface GitHubOAuthStatus {
-  connected: boolean;
-  github_user_id: string;
-  github_login: string;
+export interface GitHubAppAdminConfig {
+  configured: boolean;
+  app_id: string;
+  app_name: string;
+  app_slug: string;
+  client_id: string;
 }
 
-export interface GitHubAdminConfig {
-  client_id: string;
-  redirect_uri: string;
-  scopes: string;
-  configured: boolean;
+export interface GitHubAppInstallation {
+  id: string;
+  user_id: string;
+  installation_id: number;
+  account_login: string;
+  account_type: string;
+  account_id: number;
+  repository_selection: string;
+  is_primary: boolean;
+  suspended_at: string | null;
+  created_at: string;
+}
+
+export interface GitHubContent {
+  type: "file" | "dir" | "symlink" | "submodule";
+  name: string;
+  path: string;
+  sha: string;
+  size: number;
+  url: string;
+  html_url: string | null;
+  git_url: string | null;
+  download_url: string | null;
+  content?: string | null;
+  encoding?: string | null;
 }
 
 export interface DevinConnectionStatus {

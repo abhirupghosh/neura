@@ -48,6 +48,7 @@ import type {
   Project,
   ProjectIntegration,
   GitHubRepo,
+  GitHubContent,
   LinearTeam,
   LinearProject,
   LinearUser,
@@ -59,8 +60,8 @@ import type {
   LinearAdminConfig,
   SlackOAuthStatus,
   SlackAdminConfig,
-  GitHubOAuthStatus,
-  GitHubAdminConfig,
+  GitHubAppAdminConfig,
+  GitHubAppInstallation,
   DevinConnectionStatus,
   SlackChannel,
 } from "./types";
@@ -537,8 +538,21 @@ export async function listProjectTasks(
   return res.items;
 }
 
-export async function listGitHubRepos(): Promise<GitHubRepo[]> {
-  return apiFetch<GitHubRepo[]>("/api/github/repos");
+export async function listGitHubRepos(opts?: {
+  installationId?: number;
+  page?: number;
+  perPage?: number;
+}): Promise<GitHubRepo[]> {
+  const params = new URLSearchParams();
+  if (opts?.installationId !== undefined) {
+    params.set("installation_id", String(opts.installationId));
+  }
+  if (opts?.page !== undefined) params.set("page", String(opts.page));
+  if (opts?.perPage !== undefined) params.set("per_page", String(opts.perPage));
+  const qs = params.toString();
+  return apiFetch<GitHubRepo[]>(
+    `/api/github-app/repos${qs ? `?${qs}` : ""}`
+  );
 }
 
 // ---------- Linear ----------
@@ -727,22 +741,50 @@ export async function getSlackChannels(): Promise<SlackChannel[]> {
   return apiFetch<SlackChannel[]>("/api/slack/channels");
 }
 
-// ---------- GitHub ----------
+// ---------- GitHub App ----------
 
-export async function getGitHubOAuthStatus(): Promise<GitHubOAuthStatus> {
-  return apiFetch<GitHubOAuthStatus>("/api/github/oauth/status");
+export async function getGitHubAppAdminConfig(): Promise<GitHubAppAdminConfig> {
+  return apiFetch<GitHubAppAdminConfig>("/api/github-app/admin/config");
 }
 
-export async function getGitHubOAuthUrl(
-  returnTo?: string
-): Promise<{ authorize_url: string }> {
-  const qs = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
-  return apiFetch<{ authorize_url: string }>(`/api/github/oauth/authorize${qs}`);
+export async function createGitHubAppManifest(body: {
+  name: string;
+  url: string;
+  redirect_url: string;
+}): Promise<{ manifest: Record<string, unknown>; state: string }> {
+  return apiFetch<{ manifest: Record<string, unknown>; state: string }>(
+    "/api/github-app/admin/manifest",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    }
+  );
 }
 
-export async function disconnectGitHub(): Promise<void> {
+export async function getGitHubAppInstallUrl(): Promise<{ install_url: string }> {
+  return apiFetch<{ install_url: string }>("/api/github-app/install");
+}
+
+export async function listGitHubAppInstallations(): Promise<
+  GitHubAppInstallation[]
+> {
+  return apiFetch<GitHubAppInstallation[]>("/api/github-app/installations");
+}
+
+export async function setPrimaryGitHubAppInstallation(
+  installationId: number
+): Promise<void> {
+  await apiFetch<Record<string, unknown>>(
+    `/api/github-app/installations/${installationId}/primary`,
+    { method: "POST" }
+  );
+}
+
+export async function unlinkGitHubAppInstallation(
+  installationId: number
+): Promise<void> {
   const res = await fetch(
-    `${API_BASE}${proxyPath("/api/github/oauth/disconnect")}`,
+    `${API_BASE}${proxyPath(`/api/github-app/installations/${installationId}`)}`,
     { method: "DELETE", headers: { "Content-Type": "application/json" } }
   );
   if (!res.ok) {
@@ -751,20 +793,30 @@ export async function disconnectGitHub(): Promise<void> {
   }
 }
 
-export async function getGitHubAdminConfig(): Promise<GitHubAdminConfig> {
-  return apiFetch<GitHubAdminConfig>("/api/github/admin/config");
+export async function listGitHubAppRepos(
+  installationId?: number
+): Promise<GitHubRepo[]> {
+  const qs = installationId ? `?installation_id=${installationId}` : "";
+  return apiFetch<GitHubRepo[]>(`/api/github-app/repos${qs}`);
 }
 
-export async function saveGitHubAdminConfig(data: {
-  client_id: string;
-  client_secret: string;
-  redirect_uri?: string;
-  scopes?: string;
-}): Promise<GitHubAdminConfig> {
-  return apiFetch<GitHubAdminConfig>("/api/github/admin/config", {
-    method: "PUT",
-    body: JSON.stringify(data),
-  });
+export async function getGitHubAppRepoContents(
+  owner: string,
+  repo: string,
+  path: string,
+  opts?: { installation_id?: number; ref?: string }
+): Promise<GitHubContent[] | GitHubContent> {
+  const qs = new URLSearchParams();
+  if (opts?.installation_id) {
+    qs.set("installation_id", String(opts.installation_id));
+  }
+  if (opts?.ref) {
+    qs.set("ref", opts.ref);
+  }
+  const query = qs.toString() ? `?${qs}` : "";
+  return apiFetch<GitHubContent[] | GitHubContent>(
+    `/api/github-app/repos/${owner}/${repo}/contents/${path}${query}`
+  );
 }
 
 // ---------- Devin ----------

@@ -19,7 +19,7 @@ import {
   getLinearOAuthStatus,
   getLinearProjects,
   getLinearTeams,
-  getGitHubOAuthStatus,
+  listGitHubAppInstallations,
   listGitHubRepos,
 } from "@/lib/api";
 import type {
@@ -27,7 +27,6 @@ import type {
   LinearProject,
   LinearTeam,
   Project,
-  GitHubOAuthStatus,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -111,13 +110,11 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
 
     setGithubLoading(true);
     Promise.all([
-      getGitHubOAuthStatus().catch(
-        () => ({ connected: false, github_login: "" }) as GitHubOAuthStatus
-      ),
+      listGitHubAppInstallations().catch(() => []),
       listGitHubRepos().catch(() => []),
     ])
-      .then(([status, repos]) => {
-        setGithubConnected(Boolean(status.connected));
+      .then(([installations, repos]) => {
+        setGithubConnected(installations.length > 0);
         setGithubRepos(repos);
       })
       .finally(() => setGithubLoading(false));

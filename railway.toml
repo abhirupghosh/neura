@@ -1,6 +1,8 @@
 [build]
 builder = "dockerfile"
-dockerfilePath = "Dockerfile"
+# dockerfilePath intentionally omitted: Railway resolves it via per-service
+# settings instead. neura-api / neura-worker have dockerfilePath="Dockerfile"
+# (root python Dockerfile); neura-frontend has dockerfilePath="frontend/Dockerfile".
 
 [deploy]
 healthcheckPath = "/health"

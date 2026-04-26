@@ -9,8 +9,6 @@ from typing import Any
 import httpx
 import structlog
 
-from neura.config import get_settings
-
 logger = structlog.get_logger(__name__)
 
 _DEFAULT_BASE_URL = "https://api.github.com"
@@ -28,25 +26,55 @@ class GitHubAPIError(Exception):
 
 
 class GitHubClient:
-    """Async client for interacting with the GitHub REST API."""
+    """Async client for interacting with the GitHub REST API.
+
+    Authenticates either with an explicit token (PAT, installation token, or
+    OAuth user token passed in by the caller) or by lazily resolving an
+    installation token from a GitHub App installation_id on first request.
+    """
 
     def __init__(
         self,
+        *,
         token: str | None = None,
+        installation_id: int | None = None,
         base_url: str = _DEFAULT_BASE_URL,
         timeout: float = _DEFAULT_TIMEOUT,
     ) -> None:
-        self._token = token or get_settings().GITHUB_TOKEN
+        if token is not None and installation_id is not None:
+            raise ValueError("Pass either token= or installation_id=, not both")
+        if token is None and installation_id is None:
+            raise ValueError("GitHubClient requires token= or installation_id=")
+
+        self._token: str | None = token
+        self._installation_id: int | None = installation_id
         self._base_url = base_url.rstrip("/")
+
+        # Build the underlying client without an Authorization header when in
+        # installation_id mode — _request injects the resolved token per call.
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
+            headers=headers,
             timeout=timeout,
         )
+
+    @classmethod
+    def from_installation(
+        cls,
+        installation_id: int,
+        *,
+        base_url: str = _DEFAULT_BASE_URL,
+        timeout: float = _DEFAULT_TIMEOUT,
+    ) -> GitHubClient:
+        """Build a client that resolves its token from a GitHub App installation."""
+        return cls(installation_id=installation_id, base_url=base_url, timeout=timeout)
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -58,12 +86,34 @@ class GitHubClient:
     async def __aexit__(self, *exc: object) -> None:
         await self.close()
 
+    async def _resolve_token(self) -> str:
+        """Return the auth token. Always re-resolves in installation mode.
+
+        Memoizing the installation token on the instance would outlive the
+        GitHub-issued 60-minute lifetime for any long-running flow that holds
+        the same client across calls (e.g. ``review_response`` posting before
+        and after a multi-minute agent run). ``get_installation_token`` is
+        already Redis-cached for ~45 min, so per-call resolution is cheap and
+        always returns a token with at least 15 min of remaining validity.
+        """
+        if self._installation_id is not None:
+            # Imported locally to avoid a circular import.
+            from neura.github.app_auth import get_installation_token
+
+            return await get_installation_token(self._installation_id)
+        assert self._token is not None  # guaranteed by __init__
+        return self._token
+
     async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         """Make an HTTP request with retry logic for rate limits."""
+        token = await self._resolve_token()
+        headers = kwargs.pop("headers", None) or {}
+        headers = {**headers, "Authorization": f"Bearer {token}"}
+
         last_exc: Exception | None = None
         for attempt in range(_MAX_RETRIES):
             try:
-                response = await self._client.request(method, url, **kwargs)
+                response = await self._client.request(method, url, headers=headers, **kwargs)
                 if response.status_code == 403 and "rate limit" in response.text.lower():
                     retry_after = int(response.headers.get("Retry-After", "60"))
                     wait = min(retry_after, 120)
@@ -137,15 +187,11 @@ class GitHubClient:
     ) -> str:
         """Get the diff for a pull request."""
         url = f"/repos/{owner}/{repo}/pulls/{pr_number}"
-        response = await self._client.get(
+        response = await self._request(
+            "GET",
             url,
-            headers={
-                **self._client.headers,
-                "Accept": "application/vnd.github.diff",
-            },
+            headers={"Accept": "application/vnd.github.diff"},
         )
-        if response.status_code >= 400:
-            raise GitHubAPIError(response.status_code, response.text)
         return response.text
 
     async def get_pr_files(

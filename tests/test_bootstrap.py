@@ -147,9 +147,12 @@ class TestCreateAppContext:
         ctx = create_app_context(settings)
         assert ctx.pr_tracker is not None
 
-    def test_github_client_created(
+    def test_github_client_not_singleton(
         self,
         settings: Settings,
     ) -> None:
+        # NEURA-485: under the GitHub App architecture, every API call must use
+        # an installation token. There is no app-wide GitHubClient singleton —
+        # callers build a client per-request via GitHubClient.from_installation.
         ctx = create_app_context(settings)
-        assert ctx.github_client is not None
+        assert ctx.github_client is None

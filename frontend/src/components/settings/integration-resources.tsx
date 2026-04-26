@@ -41,7 +41,7 @@ export function LinearTeamsList() {
 }
 
 export function GitHubReposList() {
-  const { data: repos, isLoading } = useSWR("github-repos", listGitHubRepos);
+  const { data: repos, isLoading } = useSWR("github-repos", () => listGitHubRepos());
 
   if (isLoading) {
     return (

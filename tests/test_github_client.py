@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -260,3 +261,57 @@ class TestReplyToReviewComment:
         )
         assert result["id"] == 200
         assert route.called
+
+
+# -----------------------------------------------------------------
+# NEURA-485 phase 4: GitHub App installation_id mode
+# -----------------------------------------------------------------
+
+
+class TestFromInstallation:
+    @respx.mock
+    async def test_resolves_token_via_app_auth(self) -> None:
+        route = respx.get("https://api.github.com/repos/o/r/pulls/1/files").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        with patch(
+            "neura.github.app_auth.get_installation_token",
+            new=AsyncMock(return_value="ghs_resolved_token"),
+        ) as mock_get_token:
+            async with GitHubClient.from_installation(installation_id=42) as client:
+                await client.get_pr_files(owner="o", repo="r", pr_number=1)
+
+        mock_get_token.assert_awaited_once_with(42)
+        assert route.called
+        sent = route.calls.last.request
+        assert sent.headers["Authorization"] == "Bearer ghs_resolved_token"
+
+    def test_rejects_token_and_installation_id_together(self) -> None:
+        with pytest.raises(ValueError, match="not both"):
+            GitHubClient(token="x", installation_id=1)
+
+    def test_rejects_neither_token_nor_installation_id(self) -> None:
+        with pytest.raises(ValueError, match="requires token= or installation_id="):
+            GitHubClient()
+
+    @respx.mock
+    async def test_resolves_token_per_request_not_cached_on_instance(self) -> None:
+        """Long-running clients must not memoize the installation token.
+
+        GitHub installation tokens expire after 60 min; if a client cached
+        ``self._token`` indefinitely, a flow that spans the lifetime would
+        start hitting 401s. The lower-level Redis cache (45 min TTL) handles
+        the efficiency story, so per-request resolution is the right default.
+        """
+        respx.get("https://api.github.com/repos/o/r/pulls/1/files").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        with patch(
+            "neura.github.app_auth.get_installation_token",
+            new=AsyncMock(side_effect=["token-A", "token-B"]),
+        ) as mock_get_token:
+            async with GitHubClient.from_installation(installation_id=42) as client:
+                await client.get_pr_files(owner="o", repo="r", pr_number=1)
+                await client.get_pr_files(owner="o", repo="r", pr_number=1)
+
+        assert mock_get_token.await_count == 2

@@ -24,6 +24,7 @@ dependencies = [
     "cryptography>=41.0",
     "bcrypt>=5.0.0",
     "codex-app-server-sdk>=0.2.0",
+    "PyJWT[crypto]>=2.8.0",
 ]
 
 [project.optional-dependencies]

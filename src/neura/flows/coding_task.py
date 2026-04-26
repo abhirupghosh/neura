@@ -137,6 +137,11 @@ class CodingTaskFlow(FlowDefinition):
         repo_name = event.repo_name or context.get("repo_name", "")
         repo_full = f"{owner}/{repo_name}"
 
+        if github is None and owner:
+            from neura.github.app_auth import resolve_github_client_for_repo
+
+            github = await resolve_github_client_for_repo(owner)
+
         task_description = _extract_task_description(event)
         task_id = event.payload.get("task_id", uuid.uuid4().hex[:12])
         branch_name = _generate_branch_name(task_id)

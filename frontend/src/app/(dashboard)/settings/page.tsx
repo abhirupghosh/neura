@@ -6,7 +6,7 @@ import { OAuthSetupWizard } from "@/components/linear/oauth-setup-wizard";
 import { ConnectButton } from "@/components/linear/connect-button";
 import { SlackOAuthSetupWizard } from "@/components/slack/oauth-setup-wizard";
 import { SlackConnectButton } from "@/components/slack/connect-button";
-import { GitHubOAuthSetupWizard } from "@/components/github/oauth-setup-wizard";
+import { GitHubAppSetupWizard } from "@/components/github/app-setup-wizard";
 import { GitHubConnectButton } from "@/components/github/connect-button";
 import { DevinConnectButton } from "@/components/devin/connect-button";
 import {
@@ -68,37 +68,41 @@ function LinearToast({ onConnected }: { onConnected?: () => void }) {
   );
 }
 
-function GitHubToast({ onConnected }: { onConnected?: () => void }) {
+function GitHubAppToast({ onConnected }: { onConnected?: () => void }) {
   const searchParams = useSearchParams();
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   useEffect(() => {
-    const github = searchParams.get("github");
-    if (github === "confirm") {
-      const oauthCode = searchParams.get("oauth_code");
-      if (oauthCode) {
-        fetch("/api/proxy/github/oauth/confirm", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ oauth_code: oauthCode }),
-        })
-          .then(async (res) => {
-            if (!res.ok) throw new Error(await res.text().catch(() => "Confirmation failed"));
-            setToast({ type: "success", message: "GitHub account connected successfully." });
-            onConnected?.();
-          })
-          .catch((err) => {
-            setToast({ type: "error", message: err.message });
-          });
-      }
-    } else if (github === "connected") {
-      setToast({ type: "success", message: "GitHub account connected successfully." });
+    const status = searchParams.get("github_app");
+    if (status === "registered") {
+      setToast({
+        type: "success",
+        message: "GitHub App registered successfully.",
+      });
       onConnected?.();
-    } else if (github === "error") {
-      const msg = searchParams.get("message") || "Connection failed";
+    } else if (status === "installed") {
+      const account = searchParams.get("account_login");
+      setToast({
+        type: "success",
+        message: account
+          ? `GitHub App installed on ${account}.`
+          : "GitHub App installed successfully.",
+      });
+      onConnected?.();
+    } else if (status === "error") {
+      const msg = searchParams.get("message") || "GitHub App setup failed";
       setToast({ type: "error", message: msg });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  // Auto-dismiss after 5s on success
+  useEffect(() => {
+    if (toast?.type === "success") {
+      const t = setTimeout(() => setToast(null), 5000);
+      return () => clearTimeout(t);
+    }
+  }, [toast]);
 
   if (!toast) return null;
 
@@ -190,7 +194,7 @@ export default function SettingsPage() {
         <SlackToast onConnected={() => setSlackKey((k) => k + 1)} />
       </Suspense>
       <Suspense>
-        <GitHubToast onConnected={() => setGithubKey((k) => k + 1)} />
+        <GitHubAppToast onConnected={() => setGithubKey((k) => k + 1)} />
       </Suspense>
 
       <section className="space-y-4">
@@ -258,9 +262,9 @@ export default function SettingsPage() {
           <div className="border-t pt-4">
             <h3 className="text-sm font-medium mb-2">Admin Configuration</h3>
             <p className="mb-3 text-sm text-muted-foreground">
-              GitHub OAuth App credentials for this Neura instance.
+              GitHub App registration for this Neura instance.
             </p>
-            <GitHubOAuthSetupWizard />
+            <GitHubAppSetupWizard />
           </div>
         </div>
       </section>

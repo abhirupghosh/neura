@@ -95,9 +95,10 @@ class AppContext:
     # Codex / ChatGPT Integration
     user_chatgpt_tokens_repo: Any | None = None
 
-    # GitHub OAuth Integration
-    github_oauth_config_repo: Any | None = None
-    user_github_tokens_repo: Any | None = None
+    # GitHub App Integration (NEURA-485)
+    github_app_config_repo: Any | None = None
+    github_app_installations_repo: Any | None = None
+    user_github_installations_repo: Any | None = None
 
 
 def create_app_context(settings: Settings) -> AppContext:
@@ -152,9 +153,12 @@ def create_app_context(settings: Settings) -> AppContext:
     # This is deferred to after repo creation — see the configure_repos call near the end.
 
     # 4. GitHub client
-    from neura.github.client import GitHubClient
-
-    github_client = GitHubClient(token=settings.GITHUB_TOKEN)
+    # Under the GitHub App architecture (NEURA-485), every API call must be made
+    # against a specific installation token. There is no app-wide token, so we
+    # do not construct a singleton here. Webhook fanout / per-request callers
+    # build a client via `GitHubClient.from_installation(installation_id)` once
+    # the relevant installation has been resolved.
+    github_client: Any | None = None
 
     # 5. PR tracker
     pr_tracker = PRTracker(slack_client=slack_client)
@@ -259,8 +263,9 @@ def create_app_context(settings: Settings) -> AppContext:
     user_slack_tokens_repo = None
     user_devin_tokens_repo = None
     user_chatgpt_tokens_repo = None
-    github_oauth_config_repo = None
-    user_github_tokens_repo = None
+    github_app_config_repo = None
+    github_app_installations_repo = None
+    user_github_installations_repo = None
 
     if settings.MYSQL_PASSWORD:
         try:
@@ -270,8 +275,11 @@ def create_app_context(settings: Settings) -> AppContext:
             )
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.browser_tests import BrowserTestRepository
-            from neura.db.repositories.github_oauth_config_repo import (
-                GitHubOAuthConfigRepository,
+            from neura.db.repositories.github_app_config_repo import (
+                GitHubAppConfigRepo,
+            )
+            from neura.db.repositories.github_app_installations_repo import (
+                GitHubAppInstallationsRepo,
             )
             from neura.db.repositories.linear_issue_repo import LinearIssueRepository
             from neura.db.repositories.linear_oauth_config_repo import (
@@ -294,8 +302,8 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.user_devin_tokens_repo import (
                 UserDevinTokensRepository,
             )
-            from neura.db.repositories.user_github_tokens_repo import (
-                UserGitHubTokensRepository,
+            from neura.db.repositories.user_github_installations_repo import (
+                UserGithubInstallationsRepo,
             )
             from neura.db.repositories.user_linear_tokens_repo import (
                 UserLinearTokensRepository,
@@ -336,9 +344,10 @@ def create_app_context(settings: Settings) -> AppContext:
             # Codex / ChatGPT integration repo
             user_chatgpt_tokens_repo = UserChatGPTTokensRepository(db_pool)
 
-            # GitHub OAuth repos
-            github_oauth_config_repo = GitHubOAuthConfigRepository(db_pool)
-            user_github_tokens_repo = UserGitHubTokensRepository(db_pool)
+            # GitHub App repos (NEURA-485)
+            github_app_config_repo = GitHubAppConfigRepo(db_pool)
+            github_app_installations_repo = GitHubAppInstallationsRepo(db_pool)
+            user_github_installations_repo = UserGithubInstallationsRepo(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -351,6 +360,22 @@ def create_app_context(settings: Settings) -> AppContext:
             user_slack_tokens_repo=user_slack_tokens_repo,
             user_repo=user_repo,
         )
+
+    # Wire DB-backed GitHub App credentials so manifest-stored app_id/private_key
+    # take precedence over env-var fallback in app_auth.load_app_credentials.
+    if github_app_config_repo is not None:
+        from neura.github.app_auth import set_config_repo_getter
+
+        _resolved_app_config_repo = github_app_config_repo
+        set_config_repo_getter(lambda: _resolved_app_config_repo)
+
+    # Wire DB-backed installations repo so webhook flows can resolve a
+    # GitHubClient lazily from the event's repo owner login.
+    if github_app_installations_repo is not None:
+        from neura.github.app_auth import set_installations_repo_getter
+
+        _resolved_installations_repo = github_app_installations_repo
+        set_installations_repo_getter(lambda: _resolved_installations_repo)
 
     logger.info("bootstrap.complete")
     return AppContext(
@@ -379,6 +404,7 @@ def create_app_context(settings: Settings) -> AppContext:
         user_slack_tokens_repo=user_slack_tokens_repo,
         user_devin_tokens_repo=user_devin_tokens_repo,
         user_chatgpt_tokens_repo=user_chatgpt_tokens_repo,
-        github_oauth_config_repo=github_oauth_config_repo,
-        user_github_tokens_repo=user_github_tokens_repo,
+        github_app_config_repo=github_app_config_repo,
+        github_app_installations_repo=github_app_installations_repo,
+        user_github_installations_repo=user_github_installations_repo,
     )

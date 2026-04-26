@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     GITHUB_WEBHOOK_SECRET: str
     GITHUB_APP_ID: str = ""
     GITHUB_APP_PRIVATE_KEY: str = ""
-    GITHUB_TOKEN: str = ""
+    GITHUB_APP_CLIENT_ID: str = ""
+    GITHUB_APP_WEBHOOK_SECRET: str = ""
 
     # Slack
     SLACK_BOT_TOKEN: str = ""
@@ -83,11 +84,8 @@ class Settings(BaseSettings):
     SLACK_OAUTH_CLIENT_ID: str = ""
     SLACK_OAUTH_CLIENT_SECRET: str = ""
 
-    # GitHub OAuth
-    GITHUB_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting GitHub OAuth tokens
-    GITHUB_OAUTH_REDIRECT_URI: str = ""  # OAuth callback URL
-    GITHUB_OAUTH_CLIENT_ID: str = ""
-    GITHUB_OAUTH_CLIENT_SECRET: str = ""
+    # GitHub App secrets encryption (Fernet, used for client_secret/private_key/webhook_secret)
+    GITHUB_TOKEN_ENCRYPTION_KEY: str = ""
 
     # Sentry
     SENTRY_DSN: str = ""

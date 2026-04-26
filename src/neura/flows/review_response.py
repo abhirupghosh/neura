@@ -166,6 +166,11 @@ class ReviewResponseFlow(FlowDefinition):
         repo_name = event.repo_name
         repo_full = f"{owner}/{repo_name}"
 
+        if github is None and owner:
+            from neura.github.app_auth import resolve_github_client_for_repo
+
+            github = await resolve_github_client_for_repo(owner)
+
         pr_number = self._extract_pr_number(event)
         if pr_number is None:
             return FlowResult(

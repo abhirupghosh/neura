@@ -66,6 +66,24 @@ async def github_webhook(
         linear_secret=settings.LINEAR_WEBHOOK_SECRET,
     )
 
+    if getattr(request.state, "hmac_verified", False):
+        ctx = getattr(request.app.state, "ctx", None)
+        if ctx is not None:
+            if x_github_event == "installation":
+                installations_repo = getattr(ctx, "github_app_installations_repo", None)
+                if installations_repo is not None:
+                    from neura.github.installation_webhook import process_installation_event
+
+                    background_tasks.add_task(
+                        process_installation_event, payload, installations_repo
+                    )
+            elif x_github_event == "installation_repositories":
+                from neura.github.installation_webhook import (
+                    process_installation_repositories_event,
+                )
+
+                background_tasks.add_task(process_installation_repositories_event, payload)
+
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
 

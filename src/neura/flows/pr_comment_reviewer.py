@@ -114,6 +114,11 @@ class PRCommentReviewerFlow(FlowDefinition):
         repo_mgr = self._repo or context.get("repo_manager")
         lifecycle = self._lifecycle or context.get("lifecycle_manager")
 
+        if github is None and event.repo_owner:
+            from neura.github.app_auth import resolve_github_client_for_repo
+
+            github = await resolve_github_client_for_repo(event.repo_owner)
+
         if not github:
             return FlowResult(
                 success=False,

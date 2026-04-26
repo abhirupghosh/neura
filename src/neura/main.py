@@ -10,7 +10,7 @@ from neura.server.api import api_router
 from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_codex_oauth import codex_oauth_router
 from neura.server.api_devin import devin_router
-from neura.server.api_github_oauth import github_oauth_public_router, github_oauth_router
+from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_linear import linear_public_router, linear_router
 from neura.server.api_projects import project_router
 from neura.server.api_slack_oauth import slack_oauth_public_router, slack_oauth_router
@@ -65,8 +65,8 @@ def create_app() -> FastAPI:
     application.include_router(slack_oauth_public_router)
     application.include_router(codex_oauth_router)
     application.include_router(devin_router)
-    application.include_router(github_oauth_router)
-    application.include_router(github_oauth_public_router)
+    application.include_router(github_app_router)
+    application.include_router(github_app_public_router)
     application.include_router(project_router)
 
     # Bootstrap all services

@@ -179,14 +179,19 @@ def slack_oauth_confirm(code: str) -> str:
     return _prefix(f"slack:oauth:confirm:{code}")
 
 
-def github_oauth_state(state: str) -> str:
-    """Key for GitHub OAuth CSRF state token (TTL 10 min)."""
-    return _prefix(f"github:oauth:state:{state}")
+def github_app_install_token(installation_id: int) -> str:
+    """Key for cached GitHub App installation access token (TTL 45 min)."""
+    return _prefix(f"github:app:install_token:{installation_id}")
 
 
-def github_oauth_confirm(code: str) -> str:
-    """Key for GitHub OAuth confirmation code (TTL 5 min)."""
-    return _prefix(f"github:oauth:confirm:{code}")
+def github_app_manifest_state(state: str) -> str:
+    """Key for GitHub App manifest CSRF state token (TTL 10 min)."""
+    return _prefix(f"github:app:manifest:state:{state}")
+
+
+def github_app_install_state(state: str) -> str:
+    """Key for GitHub App install CSRF state token (TTL 10 min)."""
+    return _prefix(f"github:app:install:state:{state}")
 
 
 def codex_oauth_state(state: str) -> str:
