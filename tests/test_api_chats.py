@@ -52,11 +52,15 @@ class FakeRepo:
 
 
 class UserMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app, user_id: str = "u1") -> None:
+        super().__init__(app)
+        self.user_id = user_id
+
     async def dispatch(self, request: Request, call_next: Callable):
         request.state.user = User(
-            id="u1",
-            email="u1@example.com",
-            name="User One",
+            id=self.user_id,
+            email=f"{self.user_id}@example.com",
+            name=f"User {self.user_id}",
             password_hash="x",
             api_token=None,
             role="agent",
@@ -68,10 +72,10 @@ class UserMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-def _client(repo: FakeRepo) -> TestClient:
+def _client(repo: FakeRepo, user_id: str = "u1") -> TestClient:
     app = FastAPI()
     app.state.ctx = type("Ctx", (), {"conversation_repo": repo})()
-    app.add_middleware(UserMiddleware)
+    app.add_middleware(UserMiddleware, user_id=user_id)
     app.include_router(chat_router)
     return TestClient(app)
 
@@ -100,3 +104,36 @@ def test_patch_and_delete_conversation() -> None:
     assert patched.status_code == 200
     assert patched.json()["title"] == "Renamed"
     assert deleted.status_code == 204
+
+
+def test_project_conversation_list_filters_to_current_user() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": "p1", "title": "Mine"}
+    repo.conversations[2] = {"id": 2, "user_id": "u2", "project_id": "p1", "title": "Theirs"}
+    client = _client(repo, user_id="u1")
+
+    listed = client.get("/api/chats?project_id=p1")
+
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [1]
+
+
+def test_project_conversation_access_requires_creator() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u2", "project_id": "p1", "title": "Theirs"}
+    client = _client(repo, user_id="u1")
+
+    response = client.get("/api/chats/1")
+
+    assert response.status_code == 403
+
+
+def test_patch_can_unset_project_id() -> None:
+    repo = FakeRepo()
+    client = _client(repo)
+    created = client.post("/api/chats", json={"title": "Plan", "project_id": "p1"}).json()
+
+    patched = client.patch(f"/api/chats/{created['id']}", json={"project_id": None})
+
+    assert patched.status_code == 200
+    assert patched.json()["project_id"] is None

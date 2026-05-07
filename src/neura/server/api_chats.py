@@ -85,7 +85,7 @@ async def _require_access(request: Request, conversation_id: int) -> dict:
     if not conversation:
         raise HTTPException(404, "Conversation not found")
     user_id = _user_id(request)
-    if conversation.get("project_id") is None and conversation.get("user_id") != user_id:
+    if conversation.get("user_id") != user_id:
         raise HTTPException(403, "Conversation not accessible")
     return conversation
 
@@ -111,11 +111,12 @@ async def list_conversations(
     limit: Annotated[int, Query(le=100)] = 50,
 ) -> list[ConversationResponse]:
     repo = _repo(request)
-    rows = (
-        await repo.list_for_project(project_id, cursor=cursor, limit=limit)
-        if project_id
-        else await repo.list_for_user(_user_id(request), cursor=cursor, limit=limit)
-    )
+    user_id = _user_id(request)
+    if project_id:
+        rows = await repo.list_for_project(project_id, cursor=cursor, limit=limit)
+        rows = [row for row in rows if row.get("user_id") == user_id]
+    else:
+        rows = await repo.list_for_user(user_id, cursor=cursor, limit=limit)
     return [ConversationResponse.model_validate(row) for row in rows]
 
 
@@ -178,7 +179,7 @@ async def patch_conversation(
     repo = _repo(request)
     if body.title is not None:
         await repo.update_title(conversation_id, body.title)
-    if body.project_id is not None:
+    if "project_id" in body.model_fields_set:
         await repo.update_project_id(conversation_id, body.project_id)
     updated = await repo.get(conversation_id)
     return ConversationResponse.model_validate(updated)

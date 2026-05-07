@@ -53,12 +53,25 @@ export default function ProjectChatPage() {
   );
 
   useEffect(() => {
+    if (isSending) {
+      return;
+    }
     if (activeId) {
-      getConversationMessages(activeId).then(setMessages).catch(console.error);
+      let cancelled = false;
+      getConversationMessages(activeId)
+        .then((loaded) => {
+          if (!cancelled) {
+            setMessages(loaded);
+          }
+        })
+        .catch(console.error);
+      return () => {
+        cancelled = true;
+      };
     } else {
       setMessages([]);
     }
-  }, [activeId]);
+  }, [activeId, isSending]);
 
   useEffect(() => {
     function focusComposer(event: KeyboardEvent) {
@@ -88,17 +101,17 @@ export default function ProjectChatPage() {
     setError(null);
     setIsSending(true);
 
-    const conversation = activeConversation || (await startConversation());
-    const optimisticUser: ConversationMessage = {
-      id: Date.now(),
-      conversation_id: conversation.id,
-      role: "user",
-      content: text,
-      status: "complete",
-    };
-    setMessages((current) => [...current, optimisticUser]);
-
     try {
+      const conversation = activeConversation || (await startConversation());
+      const optimisticUser: ConversationMessage = {
+        id: Date.now(),
+        conversation_id: conversation.id,
+        role: "user",
+        content: text,
+        status: "complete",
+      };
+      setMessages((current) => [...current, optimisticUser]);
+
       const response = await sendConversationMessage(conversation.id, {
         message: text,
         model: "anthropic/claude-sonnet-4.5",
@@ -160,6 +173,7 @@ export default function ProjectChatPage() {
         }
       }
     } catch (err) {
+      setInput(text);
       setError({ type: "bad_request", message: String(err) });
     } finally {
       setIsSending(false);
