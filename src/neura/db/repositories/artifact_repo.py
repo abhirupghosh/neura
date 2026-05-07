@@ -135,7 +135,7 @@ class ArtifactRepository(BaseRepository):
         rows = await self._execute(
             "SELECT DISTINCT conversation_id FROM conversation_messages "
             "WHERE attachments IS NOT NULL "
-            "AND JSON_CONTAINS(attachments, JSON_OBJECT('artifact_id', %s), '$')",
+            "AND JSON_CONTAINS(JSON_EXTRACT(attachments, '$[*].artifact_id'), CAST(%s AS JSON))",
             (artifact_id,),
         )
         return [int(row["conversation_id"]) for row in rows]
