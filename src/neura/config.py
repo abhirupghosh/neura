@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     # OpenRouter
     OPENROUTER_API_KEY: str = ""
     DEFAULT_AGENT_MODEL: str = "minimax/minimax-m2.5"
+    chat_max_tool_calls: int = Field(default=6)
+    chat_title_model: str = Field(default="openai/gpt-5.4-nano")
 
     # Linear
     LINEAR_API_KEY: str = ""
