@@ -197,22 +197,28 @@ async def stream_completion(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
     reasoning_effort: ReasoningEffort = "medium",
-    max_tool_calls: int = 6,
+    max_tool_calls: int | None = None,
 ) -> AsyncIterator[ChatEvent]:
     """Stream a single OpenRouter chat completion as typed chat events."""
     message_id = str(uuid4())
     created = False
     tool_call_count = 0
     tool_calls: dict[int, _ToolCallBuffer] = {}
+    effective_max_tool_calls = (
+        max_tool_calls if max_tool_calls is not None else get_settings().chat_max_tool_calls
+    )
 
     try:
-        stream = await _client().chat.completions.create(
-            model=model,
-            messages=messages,
-            tools=tools,
-            stream=True,
-            extra_body=_reasoning_extra_body(model, reasoning_effort),
-        )
+        create_kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+            "extra_body": _reasoning_extra_body(model, reasoning_effort),
+        }
+        if tools is not None:
+            create_kwargs["tools"] = tools
+
+        stream = await _client().chat.completions.create(**create_kwargs)
         async for chunk in stream:
             if not created:
                 created = True
@@ -236,10 +242,10 @@ async def stream_completion(
                 )
                 if existing is None:
                     tool_call_count += 1
-                    if tool_call_count > max_tool_calls:
+                    if tool_call_count > effective_max_tool_calls:
                         yield ErrorEvent(
                             error_type="tool_budget_exceeded",
-                            message=f"Tool call budget exceeded: max {max_tool_calls}",
+                            message=f"Tool call budget exceeded: max {effective_max_tool_calls}",
                             http_status=None,
                         )
                         return
@@ -265,10 +271,23 @@ async def stream_completion(
                         tool_name=call.tool_name,
                         arguments=_tool_arguments_json(call.arguments),
                     )
-                    yield ToolResultEvent(call_id=call.call_id, result=None, error=None)
                     call.emitted = True
             elif finish_reason == "stop":
                 yield DoneEvent(message_id=message_id, model=response_model, title_updated=None)
+                return
+            elif finish_reason == "length":
+                yield ErrorEvent(
+                    error_type="context_length_exceeded",
+                    message="OpenRouter response was truncated before completion",
+                    http_status=None,
+                )
+                return
+            elif finish_reason == "content_filter":
+                yield ErrorEvent(
+                    error_type="content_filter",
+                    message="OpenRouter response was blocked by the content filter",
+                    http_status=None,
+                )
                 return
 
         if not created:

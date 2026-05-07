@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 from typing import Annotated, Any
 
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -16,6 +17,7 @@ from neura.server.dependencies import require_project_role_for_request
 
 DEFAULT_CHAT_MODEL = "anthropic/claude-sonnet-4.5"
 DEFAULT_REASONING_EFFORT = "medium"
+log = structlog.get_logger(__name__)
 
 chat_router = APIRouter(
     prefix="/api/chats",
@@ -65,6 +67,11 @@ class ConversationMessageRequest(BaseModel):
     reasoning_effort: str | None = None
 
 
+class ChatDefaultsResponse(BaseModel):
+    default_model: str
+    default_reasoning_effort: str
+
+
 def _ctx(request: Request) -> Any:
     return getattr(request.app.state, "ctx", None)
 
@@ -94,7 +101,12 @@ async def _resolve_model_reasoning(
     body: ConversationMessageRequest,
 ) -> tuple[str, str]:
     repo = _user_repo(request)
-    prefs = await repo.get_model_reasoning_prefs(user_id) if repo else {}
+    prefs: dict[str, Any] = {}
+    if repo:
+        try:
+            prefs = await repo.get_model_reasoning_prefs(user_id)
+        except Exception:
+            log.warning("chat.model_reasoning_prefs_load_failed", user_id=user_id, exc_info=True)
     reasoning_by_model = prefs.get("reasoning_by_model", {})
     if not isinstance(reasoning_by_model, dict):
         reasoning_by_model = {}
@@ -106,14 +118,17 @@ async def _resolve_model_reasoning(
 
     if repo and (body.model is not None or body.reasoning_effort is not None):
         reasoning_by_model[model] = reasoning_effort
-        await repo.set_model_reasoning_prefs(
-            user_id,
-            {
-                **prefs,
-                "default_model": model,
-                "reasoning_by_model": reasoning_by_model,
-            },
-        )
+        try:
+            await repo.set_model_reasoning_prefs(
+                user_id,
+                {
+                    **prefs,
+                    "default_model": model,
+                    "reasoning_by_model": reasoning_by_model,
+                },
+            )
+        except Exception:
+            log.warning("chat.model_reasoning_prefs_save_failed", user_id=user_id, exc_info=True)
 
     return str(model), str(reasoning_effort)
 
@@ -193,6 +208,14 @@ async def list_conversations(
     return [ConversationResponse.model_validate(row) for row in rows]
 
 
+@chat_router.get("/defaults", response_model=ChatDefaultsResponse)
+async def get_chat_defaults() -> ChatDefaultsResponse:
+    return ChatDefaultsResponse(
+        default_model=DEFAULT_CHAT_MODEL,
+        default_reasoning_effort=DEFAULT_REASONING_EFFORT,
+    )
+
+
 @chat_router.get("/{conversation_id}", response_model=ConversationResponse)
 async def get_conversation(request: Request, conversation_id: int) -> ConversationResponse:
     return ConversationResponse.model_validate(await _require_access(request, conversation_id))
@@ -263,7 +286,7 @@ async def patch_conversation(
     repo = _repo(request)
     if body.title is not None:
         await repo.update_title(conversation_id, body.title)
-    if body.project_id is not None:
+    if "project_id" in body.model_fields_set:
         await repo.update_project_id(conversation_id, body.project_id)
     updated = await repo.get(conversation_id)
     return ConversationResponse.model_validate(updated)

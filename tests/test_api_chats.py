@@ -53,16 +53,28 @@ class FakeRepo:
 
 
 class FakeUserRepo:
-    def __init__(self, prefs: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        prefs: dict[str, Any] | None = None,
+        *,
+        fail_get: bool = False,
+        fail_set: bool = False,
+    ) -> None:
         self.prefs = prefs or {}
         self.saved: dict[str, Any] | None = None
+        self.fail_get = fail_get
+        self.fail_set = fail_set
 
     async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
         assert user_id == "u1"
+        if self.fail_get:
+            raise RuntimeError("preference read failed")
         return dict(self.prefs)
 
     async def set_model_reasoning_prefs(self, user_id: str, prefs: dict[str, Any]) -> None:
         assert user_id == "u1"
+        if self.fail_set:
+            raise RuntimeError("preference write failed")
         self.saved = prefs
 
 
@@ -77,11 +89,15 @@ class FakeMemberRepo:
 
 
 class UserMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app, user_id: str = "u1") -> None:
+        super().__init__(app)
+        self.user_id = user_id
+
     async def dispatch(self, request: Request, call_next: Callable):
         request.state.user = User(
-            id="u1",
-            email="u1@example.com",
-            name="User One",
+            id=self.user_id,
+            email=f"{self.user_id}@example.com",
+            name=f"User {self.user_id}",
             password_hash="x",
             api_token=None,
             role="agent",
@@ -97,6 +113,7 @@ def _client(
     repo: FakeRepo,
     user_repo: FakeUserRepo | None = None,
     member_repo: FakeMemberRepo | None = None,
+    user_id: str = "u1",
 ) -> TestClient:
     app = FastAPI()
     app.state.ctx = type(
@@ -108,7 +125,7 @@ def _client(
             "project_member_repo": member_repo or FakeMemberRepo(),
         },
     )()
-    app.add_middleware(UserMiddleware)
+    app.add_middleware(UserMiddleware, user_id=user_id)
     app.include_router(api_chats.chat_router)
     return TestClient(app)
 
@@ -164,6 +181,17 @@ def test_project_viewer_cannot_send_message(monkeypatch) -> None:
     response = client.post("/api/chats/1/messages", json={"message": "hello"})
 
     assert response.status_code == 404
+
+def test_chat_defaults_returns_backend_defaults() -> None:
+    client = _client(FakeRepo())
+
+    response = client.get("/api/chats/defaults")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default_model": api_chats.DEFAULT_CHAT_MODEL,
+        "default_reasoning_effort": api_chats.DEFAULT_REASONING_EFFORT,
+    }
 
 
 def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:
@@ -241,3 +269,94 @@ def test_send_message_uses_sticky_model_reasoning(monkeypatch) -> None:
     assert calls[0]["model"] == "openai/gpt-5.4-mini"
     assert calls[0]["reasoning_effort"] == "low"
     assert user_repo.saved is None
+
+
+def test_send_message_continues_when_pref_load_fails(monkeypatch) -> None:
+    repo = FakeRepo()
+    user_repo = FakeUserRepo(fail_get=True)
+    client = _client(repo, user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={"message": "Use defaults"},
+    )
+
+    assert response.status_code == 200
+    assert calls[0]["model"] == api_chats.DEFAULT_CHAT_MODEL
+    assert calls[0]["reasoning_effort"] == api_chats.DEFAULT_REASONING_EFFORT
+
+
+def test_send_message_continues_when_pref_save_fails(monkeypatch) -> None:
+    repo = FakeRepo()
+    user_repo = FakeUserRepo(fail_set=True)
+    client = _client(repo, user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={
+            "message": "Use selected model",
+            "model": "openai/gpt-5.5",
+            "reasoning_effort": "high",
+        },
+    )
+
+    assert response.status_code == 200
+    assert calls[0]["model"] == "openai/gpt-5.5"
+    assert calls[0]["reasoning_effort"] == "high"
+
+
+def test_project_conversation_list_includes_project_member_conversations() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": "p1", "title": "Mine"}
+    repo.conversations[2] = {"id": 2, "user_id": "u2", "project_id": "p1", "title": "Theirs"}
+    client = _client(repo, user_id="u1")
+
+    listed = client.get("/api/chats?project_id=p1")
+
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [1, 2]
+
+
+def test_project_conversation_access_allows_project_member() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u2", "project_id": "p1", "title": "Theirs"}
+    client = _client(repo, user_id="u1")
+
+    response = client.get("/api/chats/1")
+
+    assert response.status_code == 200
+
+
+def test_patch_can_unset_project_id() -> None:
+    repo = FakeRepo()
+    client = _client(repo)
+    created = client.post("/api/chats", json={"title": "Plan", "project_id": "p1"}).json()
+
+    patched = client.patch(f"/api/chats/{created['id']}", json={"project_id": None})
+
+    assert patched.status_code == 200
+    assert patched.json()["project_id"] is None

@@ -128,10 +128,13 @@ class UserRepository(BaseRepository):
 
     async def search_active(self, query: str = "", limit: int = 20) -> list[dict]:
         """Search active users by name or email for membership autocomplete."""
-        like = f"%{query.strip()}%"
+        stripped = query.strip()
+        escaped = stripped.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{escaped}%"
         return await self._execute(
             f"SELECT id, email, name, role FROM {self.TABLE} "
-            "WHERE is_active = TRUE AND (%s = '' OR email LIKE %s OR name LIKE %s) "
+            "WHERE is_active = TRUE "
+            "AND (%s = '' OR email LIKE %s ESCAPE '\\\\' OR name LIKE %s ESCAPE '\\\\') "
             "ORDER BY name, email LIMIT %s",
-            (query.strip(), like, like, limit),
+            (stripped, like, like, limit),
         )
