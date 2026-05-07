@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from neura.agents.chat_agent import ChatAgent
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.dependencies import require_project_role_for_request
 
 DEFAULT_CHAT_MODEL = "anthropic/claude-sonnet-4.5"
 DEFAULT_REASONING_EFFORT = "medium"
@@ -137,9 +138,31 @@ async def _require_access(request: Request, conversation_id: int) -> dict:
     if not conversation:
         raise HTTPException(404, "Conversation not found")
     user_id = _user_id(request)
-    if conversation.get("user_id") != user_id:
+    if conversation.get("project_id") is None and conversation.get("user_id") != user_id:
         raise HTTPException(403, "Conversation not accessible")
+    if conversation.get("project_id") is not None:
+        await require_project_role_for_request(
+            request,
+            str(conversation["project_id"]),
+            "viewer",
+            not_found_on_denied=True,
+        )
     return conversation
+
+
+async def _require_conversation_role(
+    request: Request,
+    conversation: dict,
+    min_role: str,
+) -> None:
+    project_id = conversation.get("project_id")
+    if project_id is not None:
+        await require_project_role_for_request(
+            request,
+            str(project_id),
+            min_role,  # type: ignore[arg-type]
+            not_found_on_denied=True,
+        )
 
 
 @chat_router.post("", response_model=ConversationResponse, status_code=201)
@@ -147,6 +170,13 @@ async def create_conversation(
     request: Request,
     body: ConversationCreateRequest,
 ) -> ConversationResponse:
+    if body.project_id:
+        await require_project_role_for_request(
+            request,
+            body.project_id,
+            "editor",
+            not_found_on_denied=True,
+        )
     created = await _repo(request).create(
         user_id=_user_id(request),
         project_id=body.project_id,
@@ -163,12 +193,18 @@ async def list_conversations(
     limit: Annotated[int, Query(le=100)] = 50,
 ) -> list[ConversationResponse]:
     repo = _repo(request)
-    user_id = _user_id(request)
     if project_id:
-        rows = await repo.list_for_project(project_id, cursor=cursor, limit=limit)
-        rows = [row for row in rows if row.get("user_id") == user_id]
-    else:
-        rows = await repo.list_for_user(user_id, cursor=cursor, limit=limit)
+        await require_project_role_for_request(
+            request,
+            project_id,
+            "viewer",
+            not_found_on_denied=True,
+        )
+    rows = (
+        await repo.list_for_project(project_id, cursor=cursor, limit=limit)
+        if project_id
+        else await repo.list_for_user(_user_id(request), cursor=cursor, limit=limit)
+    )
     return [ConversationResponse.model_validate(row) for row in rows]
 
 
@@ -223,7 +259,8 @@ async def send_conversation_message(
     conversation_id: int,
     body: ConversationMessageRequest,
 ) -> StreamingResponse:
-    await _require_access(request, conversation_id)
+    conversation = await _require_access(request, conversation_id)
+    await _require_conversation_role(request, conversation, "editor")
     ctx = _ctx(request)
     user_id = _user_id(request)
     model, reasoning_effort = await _resolve_model_reasoning(request, user_id, body)
@@ -257,7 +294,15 @@ async def patch_conversation(
     conversation_id: int,
     body: ConversationPatchRequest,
 ) -> ConversationResponse:
-    await _require_access(request, conversation_id)
+    conversation = await _require_access(request, conversation_id)
+    await _require_conversation_role(request, conversation, "editor")
+    if body.project_id is not None:
+        await require_project_role_for_request(
+            request,
+            body.project_id,
+            "editor",
+            not_found_on_denied=True,
+        )
     repo = _repo(request)
     if body.title is not None:
         await repo.update_title(conversation_id, body.title)
@@ -271,5 +316,13 @@ async def patch_conversation(
 async def delete_conversation(request: Request, conversation_id: int) -> None:
     conversation = await _require_access(request, conversation_id)
     if conversation.get("user_id") != _user_id(request):
-        raise HTTPException(403, "Only the creator can delete this conversation")
+        project_id = conversation.get("project_id")
+        if project_id is None:
+            raise HTTPException(403, "Only the creator can delete this conversation")
+        await require_project_role_for_request(
+            request,
+            str(project_id),
+            "owner",
+            not_found_on_denied=True,
+        )
     await _repo(request).delete(conversation_id)

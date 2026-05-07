@@ -16,6 +16,10 @@ from neura.projects.integrations import (
     parse_integration_config,
 )
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.dependencies import (
+    get_current_user_id,
+    require_project_role_for_request,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -135,6 +139,12 @@ def _get_integration_repo(request: Request) -> Any:
     if not repo:
         raise HTTPException(503, "Project integration repository not available")
     return repo
+
+
+def _get_member_repo(request: Request) -> Any | None:
+    """Extract the project member repo from app context when available."""
+    ctx = getattr(request.app.state, "ctx", None)
+    return getattr(ctx, "project_member_repo", None) if ctx else None
 
 
 async def _get_linear_client(request: Request) -> Any:
@@ -272,7 +282,11 @@ async def list_projects(request: Request) -> list[ProjectResponse]:
     """List all projects with their integrations."""
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
-    rows = await repo.list_all()
+    member_repo = _get_member_repo(request)
+    if member_repo:
+        rows = await repo.list_for_user(get_current_user_id(request))
+    else:
+        rows = await repo.list_all()
     if not rows:
         return []
 
@@ -290,6 +304,7 @@ async def list_projects(request: Request) -> list[ProjectResponse]:
 @project_router.get("/{project_id}", response_model=ProjectResponse)
 async def get_project(project_id: str, request: Request) -> ProjectResponse:
     """Get a single project by ID with its integrations."""
+    await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
     row = await repo.get(project_id)
@@ -306,6 +321,7 @@ async def create_project(
 ) -> ProjectResponse:
     """Create a new project with Linear + GitHub integrations."""
     repo = _get_project_repo(request)
+    user_id = get_current_user_id(request)
 
     existing = await repo.get_by_slug(body.project_slug)
     if existing:
@@ -357,6 +373,7 @@ async def create_project(
             ("linear", linear_config),
             ("github", github_config),
         ],
+        owner_user_id=user_id,
     )
 
     # Re-read from DB to get timestamps
@@ -382,6 +399,7 @@ async def update_project(
     request: Request,
 ) -> ProjectResponse:
     """Update a project (bind Linear project/team, etc.)."""
+    await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
     existing = await repo.get(project_id)
@@ -463,6 +481,7 @@ async def list_integrations(
     request: Request,
 ) -> list[IntegrationResponse]:
     """List all integrations for a project."""
+    await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
 
@@ -489,6 +508,7 @@ async def add_integration(
     The request body must include a ``type`` field (e.g. ``"linear"`` or
     ``"github"``) and all fields required by the corresponding config model.
     """
+    await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
 
@@ -541,6 +561,7 @@ async def update_integration(
     Merges the provided fields into the existing config using the
     type-specific merge logic (immutability rules are enforced).
     """
+    await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
 
@@ -595,6 +616,7 @@ async def delete_integration(
     Blocks deletion of the last Linear or GitHub integration (V1 requires
     both to be present).
     """
+    await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
 
@@ -642,6 +664,7 @@ async def list_project_sessions(
     status: str = Query(default=""),
 ) -> dict[str, Any]:
     """List agent sessions scoped to a project with pagination."""
+    await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
     repo = _get_project_repo(request)
     project = await repo.get(project_id)
     if not project:
@@ -692,6 +715,7 @@ async def list_project_tasks(
     status: str = Query(default=""),
 ) -> dict[str, Any]:
     """List tasks scoped to a project with pagination."""
+    await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
     repo = _get_project_repo(request)
     project = await repo.get(project_id)
     if not project:

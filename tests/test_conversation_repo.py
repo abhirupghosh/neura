@@ -57,14 +57,14 @@ async def test_create_personal_conversation() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_for_user_does_not_reference_project_members_until_pr3a() -> None:
+async def test_list_for_user_includes_project_member_chats() -> None:
     repo = RecordingConversationRepository()
 
     await repo.list_for_user("u1")
 
     query = repo.queries[0][0]
-    assert "project_members" not in query
-    assert repo.queries[0][1] == ("u1", None, None, 50)
+    assert "project_members" in query
+    assert repo.queries[0][1] == ("u1", "u1", None, None, 50)
 
 
 @pytest.mark.asyncio

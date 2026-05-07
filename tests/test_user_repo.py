@@ -166,3 +166,25 @@ class TestUserRepositoryListActive:
         result = await repo.list_active()
         assert len(result) == 1
         assert "WHERE is_active = TRUE" in db.last_query
+
+
+class TestUserRepositorySearchActive:
+    @pytest.mark.asyncio
+    async def test_escapes_like_metacharacters(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        db._rows = [_sample_user_row()]
+
+        result = await repo.search_active(r" a%_\b ", limit=5)
+
+        assert len(result) == 1
+        assert "ESCAPE '\\\\'" in db.last_query
+        assert db.last_args == (r"a%_\b", r"%a\%\_\\b%", r"%a\%\_\\b%", 5)
+
+    @pytest.mark.asyncio
+    async def test_blank_search_keeps_empty_guard(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        await repo.search_active("   ")
+
+        assert db.last_args == ("", "%%", "%%", 20)

@@ -78,6 +78,16 @@ class FakeUserRepo:
         self.saved = prefs
 
 
+class FakeMemberRepo:
+    def __init__(self, role: str | None = "owner") -> None:
+        self.role = role
+
+    async def get_role(self, project_id: str, user_id: str) -> str | None:
+        assert project_id == "p1"
+        assert user_id == "u1"
+        return self.role
+
+
 class UserMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, user_id: str = "u1") -> None:
         super().__init__(app)
@@ -102,10 +112,19 @@ class UserMiddleware(BaseHTTPMiddleware):
 def _client(
     repo: FakeRepo,
     user_repo: FakeUserRepo | None = None,
+    member_repo: FakeMemberRepo | None = None,
     user_id: str = "u1",
 ) -> TestClient:
     app = FastAPI()
-    app.state.ctx = type("Ctx", (), {"conversation_repo": repo, "user_repo": user_repo})()
+    app.state.ctx = type(
+        "Ctx",
+        (),
+        {
+            "conversation_repo": repo,
+            "user_repo": user_repo,
+            "project_member_repo": member_repo or FakeMemberRepo(),
+        },
+    )()
     app.add_middleware(UserMiddleware, user_id=user_id)
     app.include_router(api_chats.chat_router)
     return TestClient(app)
@@ -136,6 +155,32 @@ def test_patch_and_delete_conversation() -> None:
     assert patched.json()["title"] == "Renamed"
     assert deleted.status_code == 204
 
+
+def test_project_viewer_cannot_send_message(monkeypatch) -> None:
+    repo = FakeRepo()
+    client = _client(repo, member_repo=FakeMemberRepo(role="viewer"))
+    created = client.post("/api/chats", json={"title": "Plan", "project_id": "p1"})
+
+    assert created.status_code == 404
+
+    repo.conversations[1] = {
+        "id": 1,
+        "user_id": "u2",
+        "project_id": "p1",
+        "title": "Project chat",
+    }
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **_: Any):
+            yield DoneEvent(message_id="m1", model="openai/gpt-5.5")
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+    response = client.post("/api/chats/1/messages", json={"message": "hello"})
+
+    assert response.status_code == 404
 
 def test_chat_defaults_returns_backend_defaults() -> None:
     client = _client(FakeRepo())
@@ -317,7 +362,7 @@ def test_send_message_continues_when_pref_save_fails(monkeypatch) -> None:
     assert calls[0]["reasoning_effort"] == "high"
 
 
-def test_project_conversation_list_filters_to_current_user() -> None:
+def test_project_conversation_list_includes_project_member_conversations() -> None:
     repo = FakeRepo()
     repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": "p1", "title": "Mine"}
     repo.conversations[2] = {"id": 2, "user_id": "u2", "project_id": "p1", "title": "Theirs"}
@@ -326,17 +371,17 @@ def test_project_conversation_list_filters_to_current_user() -> None:
     listed = client.get("/api/chats?project_id=p1")
 
     assert listed.status_code == 200
-    assert [row["id"] for row in listed.json()] == [1]
+    assert [row["id"] for row in listed.json()] == [1, 2]
 
 
-def test_project_conversation_access_requires_creator() -> None:
+def test_project_conversation_access_allows_project_member() -> None:
     repo = FakeRepo()
     repo.conversations[1] = {"id": 1, "user_id": "u2", "project_id": "p1", "title": "Theirs"}
     client = _client(repo, user_id="u1")
 
     response = client.get("/api/chats/1")
 
-    assert response.status_code == 403
+    assert response.status_code == 200
 
 
 def test_patch_can_unset_project_id() -> None:

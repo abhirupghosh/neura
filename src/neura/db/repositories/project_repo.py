@@ -32,6 +32,16 @@ class ProjectRepository(BaseRepository):
         """List all projects ordered by creation date."""
         return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY created_at DESC")
 
+    async def list_for_user(self, user_id: str) -> list[dict]:
+        """List projects the user can access through project_members."""
+        return await self._execute(
+            f"SELECT p.* FROM {self.TABLE} p "
+            "JOIN project_members pm ON pm.project_id = p.project_id "
+            "WHERE pm.user_id = %s "
+            "ORDER BY p.created_at DESC",
+            (user_id,),
+        )
+
     async def create(
         self,
         *,
@@ -83,6 +93,7 @@ class ProjectRepository(BaseRepository):
         workspace_root: str = "",
         branch_name: str = "",
         integrations: list[tuple[str, str]],
+        owner_user_id: str | None = None,
     ) -> str:
         """Atomically create a project and its integrations.
 
@@ -119,6 +130,13 @@ class ProjectRepository(BaseRepository):
                     "(id, project_id, integration_type, config) "
                     "VALUES (%s, %s, %s, %s)",
                     (integration_id, project_id, itype, config_json),
+                )
+            if owner_user_id:
+                await cur.execute(
+                    "INSERT INTO project_members "
+                    "(project_id, user_id, role, added_by) "
+                    "VALUES (%s, %s, 'owner', %s)",
+                    (project_id, owner_user_id, owner_user_id),
                 )
         return project_id
 
