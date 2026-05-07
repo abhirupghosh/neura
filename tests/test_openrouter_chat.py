@@ -154,7 +154,7 @@ async def test_stream_completion_with_tool_calls() -> None:
     )
 
     assert "tool.start" in [event.type for event in events]
-    assert "tool.result" in [event.type for event in events]
+    assert "tool.result" not in [event.type for event in events]
     tool_start = next(event for event in events if isinstance(event, ToolStartEvent))
     assert tool_start.call_id == "call_1"
     assert tool_start.tool_name == "linear_search"
@@ -234,6 +234,83 @@ async def test_stream_completion_tool_budget_exceeded() -> None:
 
     assert isinstance(events[-1], ErrorEvent)
     assert events[-1].error_type == "tool_budget_exceeded"
+    assert events[-1].message == "Tool call budget exceeded: max 6"
+
+
+@respx.mock
+async def test_stream_completion_uses_settings_tool_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHAT_MAX_TOOL_CALLS", "1")
+    get_settings.cache_clear()
+    respx.post(OPENROUTER_CHAT_URL).mock(
+        return_value=_stream_response(
+            _chunk(delta={"role": "assistant"}),
+            _chunk(
+                delta={
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_0",
+                            "type": "function",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                        },
+                        {
+                            "index": 1,
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                        },
+                    ]
+                },
+                finish_reason="tool_calls",
+            ),
+        )
+    )
+
+    events = await _collect_events()
+
+    assert isinstance(events[-1], ErrorEvent)
+    assert events[-1].error_type == "tool_budget_exceeded"
+    assert events[-1].message == "Tool call budget exceeded: max 1"
+
+
+@respx.mock
+async def test_stream_completion_omits_tools_when_none() -> None:
+    route = respx.post(OPENROUTER_CHAT_URL).mock(
+        return_value=_stream_response(_chunk(model="openai/gpt-5.5", finish_reason="stop"))
+    )
+
+    await _collect_events()
+
+    body = json.loads(route.calls.last.request.content)
+    assert "tools" not in body
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "error_type"),
+    [
+        ("length", "context_length_exceeded"),
+        ("content_filter", "content_filter"),
+    ],
+)
+@respx.mock
+async def test_stream_completion_non_stop_finish_reasons_emit_errors(
+    finish_reason: str,
+    error_type: str,
+) -> None:
+    respx.post(OPENROUTER_CHAT_URL).mock(
+        return_value=_stream_response(
+            _chunk(delta={"role": "assistant"}),
+            _chunk(delta={"content": "partial"}, finish_reason=finish_reason),
+        )
+    )
+
+    events = await _collect_events()
+
+    assert [event.type for event in events] == ["message.created", "message.delta", "error"]
+    assert isinstance(events[-1], ErrorEvent)
+    assert events[-1].error_type == error_type
 
 
 async def test_stream_completion_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -72,7 +72,7 @@ jobs:
         run: uv sync --extra dev
 
       - name: Install GitNexus
-        run: npm install -g gitnexus@1.5.3
+        run: npm install -g gitnexus@1.6.3
 
       - name: Build GitNexus graph
         run: gitnexus analyze --skip-agents-md
@@ -106,7 +106,7 @@ jobs:
           node-version: "22"
 
       - name: Install GitNexus
-        run: npm install -g gitnexus@1.5.3
+        run: npm install -g gitnexus@1.6.3
 
       - name: Build GitNexus graph
         run: gitnexus analyze --skip-agents-md
