@@ -640,8 +640,8 @@ export async function createProject(data: {
   linear_project_name?: string;
   linear_project_description?: string;
   linear_team_id?: string;
-  github_repo_full_name: string;
-  github_repo_id: number;
+  github_repo_full_name?: string;
+  github_repo_id?: number;
   github_default_branch?: string;
 }): Promise<Project> {
   return apiFetch<Project>("/api/projects/", {

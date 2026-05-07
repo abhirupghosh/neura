@@ -230,6 +230,7 @@ class TestCreateProject:
                 "/api/projects/",
                 json={
                     "project_slug": "new-proj",
+                    "linear_binding_mode": "create",
                     "linear_team_id": "lt-1",
                     "github_repo_full_name": "owner/repo",
                     "github_repo_id": 42,
@@ -241,15 +242,37 @@ class TestCreateProject:
         assert data["project_slug"] == "my-project"  # from mock get()
         assert len(data["integrations"]) == 2
 
-    def test_missing_github_fields_returns_422(
+    def test_valid_creation_without_integrations(
         self, client: TestClient, mock_ctx: MockContext
     ) -> None:
-        """Missing required github_repo_full_name returns 422."""
+        """Creating a project does not require Linear or GitHub integrations."""
+        mock_ctx.project_repo.get.return_value = _project_row(
+            project_id="p-new",
+            linear_project_id="",
+            linear_team_id="",
+        )
+        mock_ctx.project_integration_repo.get_by_project.return_value = []
+
         response = client.post(
             "/api/projects/",
             json={
                 "project_slug": "proj",
-                "linear_team_id": "lt-1",
+            },
+        )
+
+        assert response.status_code == 201
+        assert response.json()["integrations"] == []
+        mock_ctx.project_repo.create_with_integrations.assert_awaited_once()
+        assert mock_ctx.project_repo.create_with_integrations.call_args.kwargs["integrations"] == []
+
+    def test_partial_github_fields_returns_422(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Partial GitHub integration data is rejected."""
+        response = client.post(
+            "/api/projects/",
+            json={
+                "project_slug": "proj",
                 "github_repo_id": 42,
                 # github_repo_full_name is missing
             },
@@ -259,11 +282,12 @@ class TestCreateProject:
     def test_missing_linear_team_id_returns_400(
         self, client: TestClient, mock_ctx: MockContext
     ) -> None:
-        """Missing linear_team_id returns 400."""
+        """Missing linear_team_id returns 400 when Linear integration is requested."""
         response = client.post(
             "/api/projects/",
             json={
                 "project_slug": "proj",
+                "linear_binding_mode": "create",
                 "linear_team_id": "",
                 "github_repo_full_name": "owner/repo",
                 "github_repo_id": 42,
