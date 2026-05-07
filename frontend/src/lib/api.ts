@@ -243,6 +243,11 @@ export interface ConversationMessage {
   created_at?: string | null;
 }
 
+export interface ChatDefaults {
+  default_model: string;
+  default_reasoning_effort: "low" | "medium" | "high";
+}
+
 export type ConversationSSEEvent =
   | { type: "message.created"; message_id: string; role: "assistant" }
   | { type: "message.delta"; message_id: string; delta: string }
@@ -272,6 +277,10 @@ export async function getConversation(id: number): Promise<Conversation> {
 
 export async function getConversationMessages(id: number): Promise<ConversationMessage[]> {
   return apiFetch<ConversationMessage[]>(`/api/chats/${id}/messages`);
+}
+
+export async function getChatDefaults(): Promise<ChatDefaults> {
+  return apiFetch<ChatDefaults>("/api/chats/defaults");
 }
 
 export async function sendConversationMessage(
