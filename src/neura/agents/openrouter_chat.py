@@ -275,6 +275,20 @@ async def stream_completion(
             elif finish_reason == "stop":
                 yield DoneEvent(message_id=message_id, model=response_model, title_updated=None)
                 return
+            elif finish_reason == "length":
+                yield ErrorEvent(
+                    error_type="context_length_exceeded",
+                    message="OpenRouter response was truncated before completion",
+                    http_status=None,
+                )
+                return
+            elif finish_reason == "content_filter":
+                yield ErrorEvent(
+                    error_type="content_filter",
+                    message="OpenRouter response was blocked by the content filter",
+                    http_status=None,
+                )
+                return
 
         if not created:
             yield MessageCreatedEvent(message_id=message_id)

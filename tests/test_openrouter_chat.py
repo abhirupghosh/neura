@@ -287,6 +287,32 @@ async def test_stream_completion_omits_tools_when_none() -> None:
     assert "tools" not in body
 
 
+@pytest.mark.parametrize(
+    ("finish_reason", "error_type"),
+    [
+        ("length", "context_length_exceeded"),
+        ("content_filter", "content_filter"),
+    ],
+)
+@respx.mock
+async def test_stream_completion_non_stop_finish_reasons_emit_errors(
+    finish_reason: str,
+    error_type: str,
+) -> None:
+    respx.post(OPENROUTER_CHAT_URL).mock(
+        return_value=_stream_response(
+            _chunk(delta={"role": "assistant"}),
+            _chunk(delta={"content": "partial"}, finish_reason=finish_reason),
+        )
+    )
+
+    events = await _collect_events()
+
+    assert [event.type for event in events] == ["message.created", "message.delta", "error"]
+    assert isinstance(events[-1], ErrorEvent)
+    assert events[-1].error_type == error_type
+
+
 async def test_stream_completion_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     class CancellingStream:
         def __aiter__(self) -> AsyncIterator[Any]:
