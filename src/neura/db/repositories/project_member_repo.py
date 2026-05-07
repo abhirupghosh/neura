@@ -78,6 +78,32 @@ class ProjectMemberRepository(BaseRepository):
         )
         return int(rows[0]["count"]) if rows else 0
 
+    async def remove_member_if_not_last_owner(self, project_id: str, user_id: str) -> bool:
+        async with self._transaction() as (_, cur):
+            await cur.execute(
+                f"SELECT role FROM {self.TABLE} WHERE project_id = %s AND user_id = %s FOR UPDATE",
+                (project_id, user_id),
+            )
+            target = await cur.fetchone()
+            if not target:
+                return False
+
+            if target["role"] == "owner":
+                await cur.execute(
+                    f"SELECT user_id FROM {self.TABLE} WHERE project_id = %s AND role = 'owner' "
+                    "FOR UPDATE",
+                    (project_id,),
+                )
+                owners = await cur.fetchall()
+                if len(owners) <= 1:
+                    return False
+
+            await cur.execute(
+                f"DELETE FROM {self.TABLE} WHERE project_id = %s AND user_id = %s",
+                (project_id, user_id),
+            )
+            return cur.rowcount > 0
+
     async def remove_member(self, project_id: str, user_id: str) -> None:
         await self._execute(
             f"DELETE FROM {self.TABLE} WHERE project_id = %s AND user_id = %s",

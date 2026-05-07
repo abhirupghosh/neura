@@ -61,6 +61,7 @@ class FakeMemberRepo:
     def __init__(self) -> None:
         self.roles = {("p1", "owner"): "owner", ("p1", "editor"): "editor"}
         self.removed: tuple[str, str] | None = None
+        self.count_owners_called = False
 
     async def get_role(self, project_id: str, user_id: str) -> str | None:
         return self.roles.get((project_id, user_id))
@@ -95,9 +96,27 @@ class FakeMemberRepo:
         }
 
     async def count_owners(self, project_id: str) -> int:
+        self.count_owners_called = True
         return len(
             [role for (pid, _), role in self.roles.items() if pid == project_id and role == "owner"]
         )
+
+    async def remove_member_if_not_last_owner(self, project_id: str, user_id: str) -> bool:
+        role = await self.get_role(project_id, user_id)
+        if not role:
+            return False
+        if role == "owner":
+            owner_count = len(
+                [
+                    current_role
+                    for (pid, _), current_role in self.roles.items()
+                    if pid == project_id and current_role == "owner"
+                ]
+            )
+            if owner_count <= 1:
+                return False
+        await self.remove_member(project_id, user_id)
+        return True
 
     async def remove_member(self, project_id: str, user_id: str) -> None:
         self.removed = (project_id, user_id)
@@ -179,3 +198,15 @@ def test_self_removal_allowed_for_non_owner() -> None:
 
     assert response.status_code == 204
     assert repo.removed == ("p1", "editor")
+
+
+def test_delete_member_uses_atomic_last_owner_guard() -> None:
+    repo = FakeMemberRepo()
+    repo.roles[("p1", "other-owner")] = "owner"
+    client = _client(repo)
+
+    response = client.delete("/api/projects/p1/members/other-owner")
+
+    assert response.status_code == 204
+    assert repo.removed == ("p1", "other-owner")
+    assert repo.count_owners_called is False
