@@ -303,6 +303,7 @@ def test_e2e_user_added_as_editor_sees_same_project_chat() -> None:
             json={
                 "project_slug": "shared-project",
                 "name": "Shared Project",
+                "linear_binding_mode": "create",
                 "linear_team_id": "lt1",
                 "github_repo_full_name": "abhirupghosh/demo",
                 "github_repo_id": 123,

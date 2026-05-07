@@ -96,19 +96,27 @@ class ProjectCreateRequest(BaseModel):
     project_slug: str
     name: str = ""
     description: str = ""
-    # Linear binding (required)
-    linear_binding_mode: Literal["attach", "create"] = "create"
+    # Linear binding (optional)
+    linear_binding_mode: Literal["none", "attach", "create"] = "none"
     linear_project_id: str = ""
     linear_project_name: str = ""
     linear_project_description: str = ""
     linear_team_id: str = ""
-    # GitHub binding (required)
-    github_repo_full_name: str
-    github_repo_id: int
+    # GitHub binding (optional)
+    github_repo_full_name: str = ""
+    github_repo_id: int = 0
     github_default_branch: str = "main"
     # Optional
     workspace_root: str = ""
     branch_name: str = ""
+
+    @model_validator(mode="after")
+    def validate_optional_integrations(self) -> ProjectCreateRequest:
+        has_github_name = bool(self.github_repo_full_name.strip())
+        has_github_id = bool(self.github_repo_id)
+        if has_github_name != has_github_id:
+            raise ValueError("github_repo_full_name and github_repo_id must be provided together")
+        return self
 
 
 class ProjectUpdateRequest(BaseModel):
@@ -117,7 +125,7 @@ class ProjectUpdateRequest(BaseModel):
     project_slug: str | None = None
     name: str | None = None
     description: str | None = None
-    linear_binding_mode: Literal["attach", "create"] | None = None
+    linear_binding_mode: Literal["none", "attach", "create"] | None = None
     linear_project_id: str | None = None
     linear_project_name: str | None = None
     linear_project_description: str | None = None
@@ -331,7 +339,7 @@ async def create_project(
     body: ProjectCreateRequest,
     request: Request,
 ) -> ProjectResponse:
-    """Create a new project with Linear + GitHub integrations."""
+    """Create a new project with optional Linear and GitHub integrations."""
     repo = _get_project_repo(request)
     user_id = get_current_user_id(request)
 
@@ -339,40 +347,45 @@ async def create_project(
     if existing:
         raise HTTPException(409, "Project slug already exists")
 
-    if not body.linear_team_id:
-        raise HTTPException(400, "linear_team_id is required")
+    linear_project_id = ""
+    linear_team_id = ""
+    integrations: list[tuple[str, str]] = []
 
-    # Resolve Linear binding (runs before DB transaction — if Linear API creates
-    # a project and the subsequent DB transaction fails, the Linear project is
-    # orphaned. Acceptable for V1; saga/compensation is a V2 concern.)
-    linear_project_name = body.linear_project_name.strip() or body.project_slug
-    linear_project_id, linear_team_id = await _resolve_linear_binding(
-        request,
-        binding_mode=body.linear_binding_mode,
-        linear_team_id=body.linear_team_id,
-        linear_project_id=body.linear_project_id,
-        linear_project_name=linear_project_name,
-        linear_project_description=body.linear_project_description,
-    )
-
-    # Build integration configs via Pydantic models (enforces field validators)
-    try:
-        linear_cfg = LinearIntegrationConfig(
-            linear_project_id=linear_project_id,
-            linear_team_id=linear_team_id,
+    if body.linear_binding_mode != "none":
+        # Resolve Linear binding (runs before DB transaction — if Linear API creates
+        # a project and the subsequent DB transaction fails, the Linear project is
+        # orphaned. Acceptable for V1; saga/compensation is a V2 concern.)
+        linear_project_name = body.linear_project_name.strip() or body.project_slug
+        linear_project_id, linear_team_id = await _resolve_linear_binding(
+            request,
+            binding_mode=body.linear_binding_mode,
+            linear_team_id=body.linear_team_id,
+            linear_project_id=body.linear_project_id,
+            linear_project_name=linear_project_name,
+            linear_project_description=body.linear_project_description,
         )
-        github_cfg = GitHubIntegrationConfig(
-            repo_full_name=body.github_repo_full_name,
-            repo_id=body.github_repo_id,
-            default_branch=body.github_default_branch,
-        )
-    except Exception as exc:
-        raise HTTPException(422, f"Invalid integration config: {exc}") from exc
 
-    linear_config = json.dumps(linear_cfg.model_dump())
-    github_config = json.dumps(github_cfg.model_dump())
+        try:
+            linear_cfg = LinearIntegrationConfig(
+                linear_project_id=linear_project_id,
+                linear_team_id=linear_team_id,
+            )
+        except Exception as exc:
+            raise HTTPException(422, f"Invalid Linear integration config: {exc}") from exc
+        integrations.append(("linear", json.dumps(linear_cfg.model_dump())))
 
-    # Atomic insert: project + both integrations (via repository layer)
+    if body.github_repo_full_name.strip():
+        try:
+            github_cfg = GitHubIntegrationConfig(
+                repo_full_name=body.github_repo_full_name,
+                repo_id=body.github_repo_id,
+                default_branch=body.github_default_branch,
+            )
+        except Exception as exc:
+            raise HTTPException(422, f"Invalid GitHub integration config: {exc}") from exc
+        integrations.append(("github", json.dumps(github_cfg.model_dump())))
+
+    # Atomic insert: project + any requested integrations (via repository layer)
     project_id = await repo.create_with_integrations(
         project_slug=body.project_slug,
         name=body.name,
@@ -381,10 +394,7 @@ async def create_project(
         linear_team_id=linear_team_id,
         workspace_root=body.workspace_root,
         branch_name=body.branch_name,
-        integrations=[
-            ("linear", linear_config),
-            ("github", github_config),
-        ],
+        integrations=integrations,
         owner_user_id=user_id,
     )
 
@@ -399,7 +409,8 @@ async def create_project(
         project_id=project_id,
         linear_binding_mode=body.linear_binding_mode,
         linear_project_id=linear_project_id,
-        github_repo=body.github_repo_full_name,
+        github_repo=body.github_repo_full_name or "",
+        integration_count=len(integrations),
     )
     return _row_to_response(row or {"project_id": project_id}, integrations)
 
@@ -451,7 +462,7 @@ async def update_project(
     if body.branch_name is not None:
         fields["branch_name"] = body.branch_name
 
-    if body.linear_binding_mode:
+    if body.linear_binding_mode and body.linear_binding_mode != "none":
         if current_linear_project_id:
             raise HTTPException(400, "Linear project binding is immutable after initial bind")
 

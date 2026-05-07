@@ -31,7 +31,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
-type BindingMode = "create" | "attach";
+type BindingMode = "none" | "create" | "attach";
 
 interface CreateProjectDialogProps {
   onCreated?: (project: Project) => void;
@@ -53,7 +53,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
   const [projectDescription, setProjectDescription] = useState("");
 
   // Step 2: Linear
-  const [bindingMode, setBindingMode] = useState<BindingMode>("create");
+  const [bindingMode, setBindingMode] = useState<BindingMode>("none");
   const [linearProjectName, setLinearProjectName] = useState("");
   const [linearProjectDescription, setLinearProjectDescription] = useState("");
   const [selectedTeamId, setSelectedTeamId] = useState("");
@@ -138,20 +138,20 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
   // Validation per step
   const isStep1Valid = projectSlug.trim().length > 0;
   const isStep2Valid =
-    linearConnected &&
-    selectedTeamId &&
-    (bindingMode === "create" || selectedLinearProjectId);
-  const isStep3Valid = selectedRepo !== null;
+    bindingMode === "none" ||
+    (linearConnected &&
+      Boolean(selectedTeamId) &&
+      (bindingMode === "create" || Boolean(selectedLinearProjectId)));
 
   const canProceed = step === 0 ? isStep1Valid : step === 1 ? isStep2Valid : true;
-  const canSubmit = isStep1Valid && isStep2Valid && isStep3Valid;
+  const canSubmit = isStep1Valid && isStep2Valid;
 
   const resetForm = () => {
     setStep(0);
     setProjectSlug("");
     setProjectName("");
     setProjectDescription("");
-    setBindingMode("create");
+    setBindingMode("none");
     setLinearProjectName("");
     setLinearProjectDescription("");
     setSelectedTeamId("");
@@ -160,6 +160,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
     setSelectedRepo(null);
     setRepoSearch("");
     setGithubRepos([]);
+    setLinearConnected(false);
+    setGithubConnected(false);
     setError("");
   };
 
@@ -168,24 +170,32 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
     setLoading(true);
     setError("");
     try {
-      const project = await createProject({
+      const payload: Parameters<typeof createProject>[0] = {
         project_slug: projectSlug.trim(),
         name: projectName.trim() || undefined,
         description: projectDescription.trim() || undefined,
         linear_binding_mode: bindingMode,
-        linear_project_id:
-          bindingMode === "attach" ? selectedLinearProjectId : undefined,
-        linear_project_name:
-          bindingMode === "create" ? defaultLinearProjectName : undefined,
-        linear_project_description:
+      };
+
+      if (bindingMode !== "none") {
+        payload.linear_team_id = selectedTeamId;
+        payload.linear_project_id =
+          bindingMode === "attach" ? selectedLinearProjectId : undefined;
+        payload.linear_project_name =
+          bindingMode === "create" ? defaultLinearProjectName : undefined;
+        payload.linear_project_description =
           bindingMode === "create"
             ? linearProjectDescription.trim()
-            : undefined,
-        linear_team_id: selectedTeamId,
-        github_repo_full_name: selectedRepo?.full_name,
-        github_repo_id: selectedRepo?.id,
-        github_default_branch: selectedRepo?.default_branch,
-      });
+            : undefined;
+      }
+
+      if (selectedRepo) {
+        payload.github_repo_full_name = selectedRepo.full_name;
+        payload.github_repo_id = selectedRepo.id;
+        payload.github_default_branch = selectedRepo.default_branch;
+      }
+
+      const project = await createProject(payload);
       onCreated?.(project);
       setOpen(false);
       resetForm();
@@ -216,7 +226,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
         <DialogHeader>
           <DialogTitle>Create project</DialogTitle>
           <DialogDescription>
-            Set up a new Neura project with Linear and GitHub integrations.
+            Set up a new Neura project. Integrations can be added now or later.
           </DialogDescription>
         </DialogHeader>
 
@@ -308,7 +318,34 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           {/* Step 2: Linear binding */}
           {step === 1 && (
             <div className="space-y-4">
-              {linearMetadataLoading ? (
+              <div className="space-y-2">
+                <label className="text-sm font-medium">
+                  Linear integration
+                </label>
+                <select
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+                  value={bindingMode}
+                  onChange={(e) =>
+                    setBindingMode(e.target.value as BindingMode)
+                  }
+                  disabled={loading}
+                >
+                  <option value="none">No Linear integration</option>
+                  <option value="create" disabled={!linearConnected}>
+                    Create a new Linear project
+                  </option>
+                  <option value="attach" disabled={!linearConnected}>
+                    Attach an existing Linear project
+                  </option>
+                </select>
+              </div>
+
+              {bindingMode === "none" ? (
+                <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+                  This project will be created without Linear. You can add a
+                  Linear integration from project settings later.
+                </div>
+              ) : linearMetadataLoading ? (
                 <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
                   <Loader2 className="h-4 w-4 animate-spin" />
                   Loading Linear workspace details...
@@ -318,32 +355,12 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                   <p className="font-medium">Linear not connected</p>
                   <p className="mt-1">
                     Connect your Linear account in Global Settings before
-                    creating a project with Linear integration.
+                    creating a project with Linear integration. You can also
+                    choose no Linear integration and continue.
                   </p>
                 </div>
               ) : (
                 <>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">
-                      Linear binding mode
-                    </label>
-                    <select
-                      className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                      value={bindingMode}
-                      onChange={(e) =>
-                        setBindingMode(e.target.value as BindingMode)
-                      }
-                      disabled={loading}
-                    >
-                      <option value="create">
-                        Create a new Linear project
-                      </option>
-                      <option value="attach">
-                        Attach an existing Linear project
-                      </option>
-                    </select>
-                  </div>
-
                   <div className="space-y-2">
                     <label className="text-sm font-medium">
                       Linear team <span className="text-destructive">*</span>
@@ -442,8 +459,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                   <p className="font-medium">GitHub not connected</p>
                   <p className="mt-1">
-                    Connect your GitHub account in Global Settings first.
-                    A repository is required to create a project.
+                    Connect your GitHub account in Global Settings to attach a
+                    repository. You can create this project without GitHub now.
                   </p>
                 </div>
               ) : (
@@ -523,6 +540,13 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                         {selectedRepo.full_name}
                       </span>{" "}
                       (branch: {selectedRepo.default_branch})
+                    </div>
+                  )}
+
+                  {!selectedRepo && (
+                    <div className="rounded-md bg-muted p-3 text-sm text-muted-foreground">
+                      No repository selected. The project will be created
+                      without GitHub.
                     </div>
                   )}
                 </>

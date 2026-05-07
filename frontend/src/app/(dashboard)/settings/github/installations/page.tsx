@@ -21,6 +21,7 @@ import {
 } from "@/lib/api";
 import {
   buildGithubInstallSettingsUrl,
+  formatGitHubAppInstallError,
   SWR_KEY_GITHUB_APP_INSTALLATIONS,
   type GhAccountType,
 } from "@/lib/github";
@@ -81,9 +82,7 @@ export default function GitHubInstallationsPage() {
       const { install_url } = await getGitHubAppInstallUrl();
       window.location.href = install_url;
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to start installation"
-      );
+      setError(formatGitHubAppInstallError(err));
       setInstalling(false);
     }
   };
