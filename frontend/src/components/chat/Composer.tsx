@@ -1,0 +1,60 @@
+"use client";
+
+import { Paperclip, Send } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { MicButton } from "./MicButton";
+import { ModelReasoningPicker } from "./ModelReasoningPicker";
+import { VoiceModePlaceholder } from "./VoiceModePlaceholder";
+
+export function Composer({
+  value,
+  onChange,
+  onSubmit,
+  disabled = false,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="rounded-[28px] border border-slate-200 bg-white px-3 py-2 shadow-sm">
+      <Textarea
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            onSubmit();
+          }
+        }}
+        aria-label="Message composer"
+        placeholder="Message Neura"
+        className="min-h-11 resize-none border-0 bg-transparent px-1 py-2 text-[16px] shadow-none focus-visible:ring-0"
+      />
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label="Attach">
+            <Paperclip className="h-4 w-4" />
+          </Button>
+          <ModelReasoningPicker />
+        </div>
+        <div className="flex items-center gap-1">
+          <MicButton onText={(text) => onChange(value ? `${value} ${text}` : text)} />
+          <VoiceModePlaceholder />
+          <Button
+            type="button"
+            size="icon"
+            className="h-8 w-8 bg-[#0f4c81] text-white hover:bg-[#0b3d68]"
+            disabled={disabled || !value.trim()}
+            onClick={onSubmit}
+            aria-label="Send message"
+          >
+            <Send className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

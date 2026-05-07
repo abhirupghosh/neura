@@ -505,6 +505,16 @@ _chat_sessions: dict[str, ChatSessionResponse] = {}
 _chat_messages: dict[str, list[ChatMessageResponse]] = {}  # session_id -> messages
 
 
+def _get_conversation_repo_from_request(request: Request) -> Any | None:
+    ctx = getattr(request.app.state, "ctx", None)
+    return getattr(ctx, "conversation_repo", None) if ctx else None
+
+
+def _get_request_user_id(request: Request) -> str | None:
+    user = getattr(request.state, "user", None)
+    return getattr(user, "id", None) or (user.get("id") if isinstance(user, dict) else None)
+
+
 def _build_chat_prompt(session_id: str, user_message: str) -> str:
     """Build a prompt that includes conversation history for multi-turn context.
 
@@ -591,7 +601,7 @@ class ChatSendResponse(BaseModel):
 
 
 @api_router.post("/chat", response_model=ChatSendResponse, status_code=201)
-async def send_chat_message(body: ChatMessageRequest) -> ChatSendResponse:
+async def send_chat_message(request: Request, body: ChatMessageRequest) -> ChatSendResponse:
     """Send a message to the chat playground.
 
     Stores the user message and runs the Neura agent to generate a
@@ -601,6 +611,65 @@ async def send_chat_message(body: ChatMessageRequest) -> ChatSendResponse:
 
     session_id = body.session_id or uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
+    repo = _get_conversation_repo_from_request(request)
+    user_id = _get_request_user_id(request)
+
+    if repo and user_id:
+        conversation = await repo.get_by_legacy_session_id(session_id)
+        if not conversation:
+            title = body.message[:50] + ("..." if len(body.message) > 50 else "")
+            conversation = await repo.create(
+                user_id=user_id,
+                project_id=None,
+                title=title,
+                legacy_session_id=session_id,
+            )
+        conversation_id = int(conversation["id"])
+        await repo.append_message(
+            conversation_id=conversation_id,
+            role="user",
+            content=body.message,
+            author_user_id=user_id,
+        )
+
+        logger.info("api.chat_message", session_id=session_id)
+        persisted_messages = await repo.list_messages(conversation_id)
+        _chat_messages[session_id] = [
+            ChatMessageResponse(
+                id=str(row["id"]),
+                session_id=session_id,
+                role=row["role"],
+                content=row["content"],
+                timestamp=row.get("created_at") or datetime.now(UTC),
+            )
+            for row in persisted_messages
+        ]
+        reply = await _run_agent_for_chat(session_id, body.message)
+        assistant_msg = await repo.append_message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=reply,
+            model="legacy-neura-agent",
+        )
+        _chat_messages[session_id].append(
+            ChatMessageResponse(
+                id=str(assistant_msg["id"]),
+                session_id=session_id,
+                role="assistant",
+                content=reply,
+                timestamp=assistant_msg.get("created_at") or datetime.now(UTC),
+            )
+        )
+        return ChatSendResponse(
+            session_id=session_id,
+            message=ChatMessageResponse(
+                id=str(assistant_msg["id"]),
+                session_id=session_id,
+                role="assistant",
+                content=reply,
+                timestamp=assistant_msg.get("created_at") or datetime.now(UTC),
+            ),
+        )
 
     # Create session if new
     if session_id not in _chat_sessions:
@@ -642,11 +711,26 @@ async def send_chat_message(body: ChatMessageRequest) -> ChatSendResponse:
 
 
 @api_router.get("/chat/sessions", response_model=list[ChatSessionResponse])
-async def list_chat_sessions() -> list[ChatSessionResponse]:
+async def list_chat_sessions(request: Request) -> list[ChatSessionResponse]:
     """List all chat sessions, including Slack threads."""
     from neura.slack.thread_store import list_threads
 
-    sessions: list[ChatSessionResponse] = list(_chat_sessions.values())
+    sessions: list[ChatSessionResponse] = []
+    repo = _get_conversation_repo_from_request(request)
+    user_id = _get_request_user_id(request)
+    if repo and user_id:
+        rows = await repo.list_legacy_for_user(user_id)
+        sessions.extend(
+            ChatSessionResponse(
+                session_id=row.get("legacy_session_id") or str(row["id"]),
+                title=row.get("title", ""),
+                created_at=row.get("created_at") or datetime.now(UTC),
+                message_count=int(row.get("message_count") or 0),
+            )
+            for row in rows
+        )
+    else:
+        sessions.extend(_chat_sessions.values())
 
     for thread in list_threads():
         created = (
@@ -668,7 +752,7 @@ async def list_chat_sessions() -> list[ChatSessionResponse]:
 
 
 @api_router.get("/chat/{session_id}/messages", response_model=list[ChatMessageResponse])
-async def get_chat_messages(session_id: str) -> list[ChatMessageResponse]:
+async def get_chat_messages(request: Request, session_id: str) -> list[ChatMessageResponse]:
     """Get all messages for a chat session (including Slack threads)."""
     if session_id.startswith("slack:"):
         from neura.slack.thread_store import get_thread
@@ -687,6 +771,24 @@ async def get_chat_messages(session_id: str) -> list[ChatMessageResponse]:
                 source="slack",
             )
             for msg in thread.messages
+        ]
+
+    repo = _get_conversation_repo_from_request(request)
+    user_id = _get_request_user_id(request)
+    if repo and user_id:
+        conversation = await repo.get_by_legacy_session_id(session_id)
+        if not conversation:
+            return []
+        rows = await repo.list_messages(int(conversation["id"]))
+        return [
+            ChatMessageResponse(
+                id=str(row["id"]),
+                session_id=session_id,
+                role=row["role"],
+                content=row["content"],
+                timestamp=row.get("created_at") or datetime.now(UTC),
+            )
+            for row in rows
         ]
 
     return _chat_messages.get(session_id, [])

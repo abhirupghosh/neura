@@ -1,0 +1,160 @@
+"""Tests for persistent chat turn orchestration."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from neura.agents import chat_agent
+from neura.agents.chat_agent import ChatAgent
+from neura.agents.openrouter_chat import (
+    DoneEvent,
+    MessageCreatedEvent,
+    MessageDeltaEvent,
+    ToolResultEvent,
+    ToolStartEvent,
+)
+
+
+class FakeConversationRepo:
+    def __init__(self) -> None:
+        self.messages: list[dict[str, Any]] = []
+        self.updated: dict[str, Any] = {}
+        self.title: str | None = None
+        self.project_id: str | None = None
+
+    async def get(self, conversation_id: int) -> dict[str, Any] | None:
+        return {
+            "id": conversation_id,
+            "user_id": "u1",
+            "project_id": self.project_id,
+            "title": "New chat",
+        }
+
+    async def list_messages(self, conversation_id: int) -> list[dict[str, Any]]:
+        return list(self.messages)
+
+    async def append_message(self, **kwargs: Any) -> dict[str, Any]:
+        row = {"id": len(self.messages) + 1, **kwargs}
+        self.messages.append(row)
+        return row
+
+    async def update_message(self, message_id: int, **kwargs: Any) -> None:
+        self.updated = {"id": message_id, **kwargs}
+
+    async def update_title(self, conversation_id: int, title: str) -> None:
+        self.title = title
+
+
+class FakeIntegrationRepo:
+    async def get_by_project(self, project_id: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "project_id": project_id,
+                "integration_type": "linear",
+                "config": {"team_key": "SAI"},
+            }
+        ]
+
+
+class FakeMCPManager:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def health_check(self, server_name: str) -> bool:
+        return True
+
+    async def discover_tools(self, server_name: str) -> list[dict[str, Any]]:
+        assert server_name == "linear"
+        return [{"name": "linear_search", "description": "Search", "inputSchema": {}}]
+
+    async def call_tool(self, server_name: str, tool_name: str, arguments: dict[str, Any]) -> Any:
+        self.calls.append((server_name, tool_name, arguments))
+        return {"results": [{"identifier": "NEURA-1"}]}
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_persists_user_before_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+
+    async def fake_stream_completion(**_: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="hello")
+        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+
+    async def fake_summary(_: str) -> str:
+        return "Short Title"
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="hi",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert repo.messages[0]["role"] == "user"
+    assert repo.messages[0]["content"] == "hi"
+    assert repo.messages[1]["role"] == "assistant"
+    assert repo.updated["content"] == "hello"
+    assert repo.updated["status"] == "complete"
+    assert repo.title == "Short Title"
+    assert [event.type for event in events] == ["message.created", "message.delta", "done"]
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_invokes_project_scoped_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    repo.project_id = "p1"
+    manager = FakeMCPManager()
+
+    async def fake_stream_completion(**_: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield ToolStartEvent(
+            call_id="call-1",
+            tool_name="linear_search",
+            arguments={"query": "bug", "team_key": "OTHER"},
+        )
+        yield ToolResultEvent(call_id="call-1", result=None, error=None)
+        yield MessageDeltaEvent(message_id="temp", delta="done")
+        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+
+    async def fake_summary(_: str) -> str:
+        return "Tool Title"
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(
+            conversation_repo=repo,
+            project_integration_repo=FakeIntegrationRepo(),
+            mcp_manager=manager,
+        ).run_chat_turn(
+            conversation_id=42,
+            user_message="find NEURA-1",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert manager.calls == [("linear", "linear_search", {"query": "bug", "team_key": "SAI"})]
+    assert [event.type for event in events] == [
+        "message.created",
+        "tool.start",
+        "tool.result",
+        "message.delta",
+        "done",
+    ]
+    assert repo.updated["tool_calls"][1]["result"] == {"results": [{"identifier": "NEURA-1"}]}

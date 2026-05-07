@@ -1,0 +1,77 @@
+"""Tests for the persisted conversation repository."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from neura.db.repositories.conversation_repo import ConversationRepository
+
+
+class RecordingConversationRepository(ConversationRepository):
+    def __init__(self) -> None:
+        self.queries: list[tuple[str, tuple[Any, ...]]] = []
+        self.rows_by_id: dict[int, dict[str, Any]] = {
+            1: {
+                "id": 1,
+                "user_id": "u1",
+                "project_id": None,
+                "legacy_session_id": None,
+                "title": "New chat",
+            }
+        }
+
+    async def _execute(self, query: str, args: tuple = ()) -> list[dict]:
+        self.queries.append((query, args))
+        normalized = " ".join(query.split())
+        if "WHERE id = %s" in normalized and args:
+            return [self.rows_by_id[int(args[0])]]
+        if "WHERE conversation_id = %s" in normalized:
+            return [
+                {
+                    "id": 7,
+                    "conversation_id": args[0],
+                    "role": "assistant",
+                    "content": "hello",
+                    "tool_calls": json.dumps([{"type": "tool.start"}]),
+                    "attachments": None,
+                }
+            ]
+        return []
+
+    async def _execute_insert(self, query: str, args: tuple = ()) -> int:
+        self.queries.append((query, args))
+        return 1
+
+
+@pytest.mark.asyncio
+async def test_create_personal_conversation() -> None:
+    repo = RecordingConversationRepository()
+
+    row = await repo.create(user_id="u1", project_id=None, title="New chat")
+
+    assert row["id"] == 1
+    assert repo.queries[0][1] == ("u1", None, None, "New chat")
+
+
+@pytest.mark.asyncio
+async def test_list_for_user_does_not_reference_project_members_until_pr3a() -> None:
+    repo = RecordingConversationRepository()
+
+    await repo.list_for_user("u1")
+
+    query = repo.queries[0][0]
+    assert "project_members" not in query
+    assert repo.queries[0][1] == ("u1", None, None, 50)
+
+
+@pytest.mark.asyncio
+async def test_list_messages_decodes_json_columns() -> None:
+    repo = RecordingConversationRepository()
+
+    rows = await repo.list_messages(1)
+
+    assert rows[0]["tool_calls"] == [{"type": "tool.start"}]
+    assert rows[0]["attachments"] is None
