@@ -48,6 +48,7 @@ export function ChatWorkspace({
   const [input, setInput] = useState("");
   const [model, setModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(DEFAULT_REASONING);
+  const [reasoningEffortDirty, setReasoningEffortDirty] = useState(false);
   const [defaultsApplied, setDefaultsApplied] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<{ type: string; message?: string } | null>(null);
@@ -66,10 +67,12 @@ export function ChatWorkspace({
   useEffect(() => {
     if (defaults && !defaultsApplied) {
       setModel((current) => current || defaults.default_model);
-      setReasoningEffort(defaults.default_reasoning_effort);
+      setReasoningEffort((current) =>
+        reasoningEffortDirty ? current : defaults.default_reasoning_effort
+      );
       setDefaultsApplied(true);
     }
-  }, [defaults, defaultsApplied]);
+  }, [defaults, defaultsApplied, reasoningEffortDirty]);
 
   useEffect(() => {
     if (isSending) {
@@ -134,7 +137,7 @@ export function ChatWorkspace({
       const response = await sendConversationMessage(conversation.id, {
         message: text,
         model: model || undefined,
-        reasoning_effort: reasoningEffort,
+        reasoning_effort: defaultsApplied || reasoningEffortDirty ? reasoningEffort : undefined,
       });
       const reader = response.body?.getReader();
       if (!reader) throw new Error("Missing SSE stream");
@@ -204,12 +207,15 @@ export function ChatWorkspace({
       value={input}
       onChange={setInput}
       onSubmit={handleSend}
-      model={model}
-      reasoningEffort={reasoningEffort}
-      onModelChange={setModel}
-      onReasoningEffortChange={setReasoningEffort}
-      disabled={isSending}
-    />
+        model={model}
+        reasoningEffort={reasoningEffort}
+        onModelChange={setModel}
+        onReasoningEffortChange={(effort) => {
+          setReasoningEffort(effort);
+          setReasoningEffortDirty(true);
+        }}
+        disabled={isSending}
+      />
   );
 
   const sidebar = (
