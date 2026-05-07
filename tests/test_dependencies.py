@@ -84,12 +84,9 @@ async def test_last_owner_protection_409() -> None:
             assert (project_id, user_id) == ("p1", "u1")
             return "owner"
 
-        async def count_owners(self, project_id: str) -> int:
-            assert project_id == "p1"
-            return 1
-
-        async def remove_member(self, project_id: str, user_id: str) -> None:
-            self.removed = True
+        async def remove_member_if_not_last_owner(self, project_id: str, user_id: str) -> bool:
+            assert (project_id, user_id) == ("p1", "u1")
+            return False
 
     member_repo = MemberRepo()
     request = SimpleNamespace(
