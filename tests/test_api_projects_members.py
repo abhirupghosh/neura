@@ -95,6 +95,32 @@ class FakeMemberRepo:
             "added_by": added_by,
         }
 
+    async def add_member_if_not_last_owner(
+        self,
+        *,
+        project_id: str,
+        user_id: str,
+        role: str,
+        added_by: str,
+    ) -> dict[str, Any] | None:
+        current_role = self.roles.get((project_id, user_id))
+        if current_role == "owner" and role != "owner":
+            owner_count = len(
+                [
+                    current_role
+                    for (pid, _), current_role in self.roles.items()
+                    if pid == project_id and current_role == "owner"
+                ]
+            )
+            if owner_count <= 1:
+                return None
+        return await self.add_member(
+            project_id=project_id,
+            user_id=user_id,
+            role=role,
+            added_by=added_by,
+        )
+
     async def count_owners(self, project_id: str) -> int:
         self.count_owners_called = True
         return len(
@@ -180,6 +206,17 @@ def test_owner_adds_member_by_email() -> None:
     assert response.status_code == 201
     assert response.json()["user_id"] == "editor"
     assert repo.roles[("p1", "editor")] == "editor"
+
+
+def test_last_owner_demotion_protection_409() -> None:
+    client = _client(FakeMemberRepo())
+
+    response = client.post(
+        "/api/projects/p1/members",
+        json={"user_id": "owner", "role": "editor"},
+    )
+
+    assert response.status_code == 409
 
 
 def test_last_owner_protection_409() -> None:

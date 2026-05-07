@@ -129,12 +129,14 @@ async def add_project_member(
     if not target:
         raise HTTPException(404, "User not found")
 
-    row = await _member_repo(request).add_member(
+    row = await _member_repo(request).add_member_if_not_last_owner(
         project_id=project_id,
         user_id=target.id,
         role=body.role,
         added_by=get_current_user_id(request),
     )
+    if not row:
+        raise HTTPException(409, "Cannot demote the last project owner")
     return ProjectMemberResponse.model_validate(
         {
             **row,

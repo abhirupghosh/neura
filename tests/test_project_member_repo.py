@@ -56,6 +56,12 @@ class FakeTransactionalCursor:
             self.rowcount = 1 if key in self.rows else 0
             self.rows.pop(key, None)
             self.result = []
+            return
+        if query.startswith("INSERT"):
+            key = (str(args[0]), str(args[1]))
+            self.rows[key] = str(args[2])
+            self.rowcount = 1
+            self.result = []
 
     async def fetchone(self) -> dict[str, Any] | None:
         return self.result[0] if self.result else None
@@ -177,3 +183,35 @@ async def test_remove_member_if_not_last_owner_removes_when_another_owner_exists
 
     assert removed is True
     assert ("p1", "other") not in db.cursor.rows
+
+
+async def test_add_member_if_not_last_owner_blocks_last_owner_demotion() -> None:
+    db = FakeTransactionalDatabasePool({("p1", "owner"): "owner"})
+    repo = ProjectMemberRepository(db)  # type: ignore[arg-type]
+
+    row = await repo.add_member_if_not_last_owner(
+        project_id="p1",
+        user_id="owner",
+        role="editor",
+        added_by="owner",
+    )
+
+    assert row is None
+    assert db.cursor.rows[("p1", "owner")] == "owner"
+    assert any("FOR UPDATE" in query for query, _ in db.cursor.queries)
+
+
+async def test_add_member_if_not_last_owner_allows_demotion_with_another_owner() -> None:
+    db = FakeTransactionalDatabasePool({("p1", "owner"): "owner", ("p1", "other"): "owner"})
+    repo = ProjectMemberRepository(db)  # type: ignore[arg-type]
+
+    row = await repo.add_member_if_not_last_owner(
+        project_id="p1",
+        user_id="owner",
+        role="editor",
+        added_by="owner",
+    )
+
+    assert row is not None
+    assert row["role"] == "editor"
+    assert db.cursor.rows[("p1", "owner")] == "editor"
