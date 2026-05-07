@@ -149,6 +149,39 @@ def test_chat_defaults_returns_backend_defaults() -> None:
     }
 
 
+def test_chat_defaults_returns_sticky_preferences() -> None:
+    user_repo = FakeUserRepo(
+        {
+            "default_model": "openai/gpt-5.5",
+            "reasoning_by_model": {
+                "anthropic/claude-sonnet-4.5": "medium",
+                "openai/gpt-5.5": "high",
+            },
+        }
+    )
+    client = _client(FakeRepo(), user_repo)
+
+    response = client.get("/api/chats/defaults")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default_model": "openai/gpt-5.5",
+        "default_reasoning_effort": "high",
+    }
+
+
+def test_chat_defaults_falls_back_when_pref_load_fails() -> None:
+    client = _client(FakeRepo(), FakeUserRepo(fail_get=True))
+
+    response = client.get("/api/chats/defaults")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default_model": api_chats.DEFAULT_CHAT_MODEL,
+        "default_reasoning_effort": api_chats.DEFAULT_REASONING_EFFORT,
+    }
+
+
 def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:
     repo = FakeRepo()
     user_repo = FakeUserRepo(

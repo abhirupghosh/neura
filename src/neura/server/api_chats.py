@@ -173,10 +173,30 @@ async def list_conversations(
 
 
 @chat_router.get("/defaults", response_model=ChatDefaultsResponse)
-async def get_chat_defaults() -> ChatDefaultsResponse:
+async def get_chat_defaults(request: Request) -> ChatDefaultsResponse:
+    model = DEFAULT_CHAT_MODEL
+    reasoning_effort = DEFAULT_REASONING_EFFORT
+    repo = _user_repo(request)
+    user_id = _user_id(request)
+    if repo:
+        try:
+            prefs = await repo.get_model_reasoning_prefs(user_id)
+        except Exception:
+            log.warning("chat.model_reasoning_prefs_load_failed", user_id=user_id, exc_info=True)
+        else:
+            saved_model = prefs.get("default_model")
+            reasoning_by_model = prefs.get("reasoning_by_model", {})
+            if not isinstance(reasoning_by_model, dict):
+                reasoning_by_model = {}
+            if saved_model:
+                model = str(saved_model)
+                reasoning_effort = str(
+                    reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT
+                )
+
     return ChatDefaultsResponse(
-        default_model=DEFAULT_CHAT_MODEL,
-        default_reasoning_effort=DEFAULT_REASONING_EFFORT,
+        default_model=model,
+        default_reasoning_effort=reasoning_effort,
     )
 
 
