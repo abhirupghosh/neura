@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import {
   createConversation,
+  getChatDefaults,
   getConversationMessages,
   listConversations,
   sendConversationMessage,
@@ -22,7 +23,6 @@ import { ErrorBanner } from "./ErrorBanner";
 import { MessageList } from "./MessageList";
 import type { ReasoningEffort } from "./ModelReasoningPicker";
 
-const DEFAULT_MODEL = "anthropic/claude-sonnet-4.5";
 const DEFAULT_REASONING: ReasoningEffort = "medium";
 
 function parseSSE(buffer: string): { events: ConversationSSEEvent[]; rest: string } {
@@ -47,12 +47,14 @@ export function ChatWorkspace({
   const [activeId, setActiveId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [input, setInput] = useState("");
-  const [model, setModel] = useState(DEFAULT_MODEL);
+  const [model, setModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(DEFAULT_REASONING);
   const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
+  const [defaultsApplied, setDefaultsApplied] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<{ type: string; message?: string } | null>(null);
 
+  const { data: defaults } = useSWR(["chat-defaults"], getChatDefaults);
   const swrKey = projectId ? ["project-conversations", projectId] : ["personal-conversations"];
   const { data: conversations = [], mutate } = useSWR(swrKey, () =>
     listConversations(projectId || undefined)
@@ -64,12 +66,33 @@ export function ChatWorkspace({
   );
 
   useEffect(() => {
+    if (defaults && !defaultsApplied) {
+      setModel((current) => current || defaults.default_model);
+      setReasoningEffort(defaults.default_reasoning_effort);
+      setDefaultsApplied(true);
+    }
+  }, [defaults, defaultsApplied]);
+
+  useEffect(() => {
+    if (isSending) {
+      return;
+    }
     if (activeId) {
-      getConversationMessages(activeId).then(setMessages).catch(console.error);
+      let cancelled = false;
+      getConversationMessages(activeId)
+        .then((loaded) => {
+          if (!cancelled) {
+            setMessages(loaded);
+          }
+        })
+        .catch(console.error);
+      return () => {
+        cancelled = true;
+      };
     } else {
       setMessages([]);
     }
-  }, [activeId]);
+  }, [activeId, isSending]);
 
   useEffect(() => {
     function focusComposer(event: KeyboardEvent) {
@@ -101,20 +124,20 @@ export function ChatWorkspace({
     setError(null);
     setIsSending(true);
 
-    const conversation = activeConversation || (await startConversation());
-    const optimisticUser: ConversationMessage = {
-      id: Date.now(),
-      conversation_id: conversation.id,
-      role: "user",
-      content: text,
-      status: "complete",
-    };
-    setMessages((current) => [...current, optimisticUser]);
-
     try {
+      const conversation = activeConversation || (await startConversation());
+      const optimisticUser: ConversationMessage = {
+        id: Date.now(),
+        conversation_id: conversation.id,
+        role: "user",
+        content: text,
+        status: "complete",
+      };
+      setMessages((current) => [...current, optimisticUser]);
+
       const response = await sendConversationMessage(conversation.id, {
         message: text,
-        model,
+        model: model || undefined,
         reasoning_effort: reasoningEffort,
         attachments,
       });
@@ -174,6 +197,7 @@ export function ChatWorkspace({
         }
       }
     } catch (err) {
+      setInput(text);
       setError({ type: "bad_request", message: String(err) });
     } finally {
       setIsSending(false);

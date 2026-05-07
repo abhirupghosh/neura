@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.db.models.user import User
-from neura.server.api_artifacts import artifact_router
+from neura.server.api_artifacts import ARTIFACT_CONTENT_MAX_LENGTH, artifact_router
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 
@@ -193,3 +193,58 @@ def test_delete_rejected_when_referenced() -> None:
     assert response.status_code == 409
     assert response.json()["detail"]["referenced_in_chat_ids"] == [42]
     assert 1 in repo.rows
+
+
+def test_non_owner_patch_is_hidden_as_not_found() -> None:
+    client = _client(FakeArtifactRepo())
+
+    existing = client.patch(
+        "/api/artifacts/1",
+        headers={"x-test-user-id": "u2"},
+        json={"name": "Mine now"},
+    )
+    missing = client.patch(
+        "/api/artifacts/999",
+        headers={"x-test-user-id": "u2"},
+        json={"name": "Mine now"},
+    )
+
+    assert existing.status_code == 404
+    assert missing.status_code == 404
+
+
+def test_non_owner_delete_is_hidden_as_not_found() -> None:
+    repo = FakeArtifactRepo()
+    client = _client(repo)
+
+    response = client.delete("/api/artifacts/1", headers={"x-test-user-id": "u2"})
+
+    assert response.status_code == 404
+    assert 1 in repo.rows
+
+
+def test_create_rejects_oversized_content() -> None:
+    client = _client(FakeArtifactRepo())
+
+    response = client.post(
+        "/api/artifacts",
+        json={
+            "scope": "user",
+            "kind": "prompt",
+            "name": "Huge",
+            "content": "x" * (ARTIFACT_CONTENT_MAX_LENGTH + 1),
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_patch_rejects_oversized_content() -> None:
+    client = _client(FakeArtifactRepo())
+
+    response = client.patch(
+        "/api/artifacts/1",
+        json={"content": "x" * (ARTIFACT_CONTENT_MAX_LENGTH + 1)},
+    )
+
+    assert response.status_code == 422

@@ -22,6 +22,7 @@ artifact_router = APIRouter(
 
 ArtifactScope = Literal["user", "project"]
 ArtifactKind = Literal["file", "prompt"]
+ARTIFACT_CONTENT_MAX_LENGTH = 100_000
 
 
 class ArtifactResponse(BaseModel):
@@ -41,7 +42,7 @@ class ArtifactCreateRequest(BaseModel):
     scope: ArtifactScope
     kind: ArtifactKind
     name: str = Field(min_length=1, max_length=255)
-    content: str = Field(min_length=1)
+    content: str = Field(min_length=1, max_length=ARTIFACT_CONTENT_MAX_LENGTH)
     metadata: dict[str, Any] | None = None
     project_id: str | None = None
 
@@ -58,7 +59,7 @@ class ArtifactPatchRequest(BaseModel):
     scope: ArtifactScope | None = None
     project_id: str | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    content: str | None = Field(default=None, min_length=1)
+    content: str | None = Field(default=None, min_length=1, max_length=ARTIFACT_CONTENT_MAX_LENGTH)
     metadata: dict[str, Any] | None = None
 
 
@@ -76,7 +77,7 @@ def _artifact_repo(request: Request):
 async def _require_artifact_editor(request: Request, artifact: dict) -> None:
     user_id = get_current_user_id(request)
     if artifact.get("owner_user_id") != user_id:
-        raise HTTPException(403, "Only the creator can modify this artifact")
+        raise HTTPException(404, "Artifact not found")
     if artifact.get("scope") == "project":
         await require_project_role_for_request(
             request,
