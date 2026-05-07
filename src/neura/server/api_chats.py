@@ -274,9 +274,7 @@ async def get_chat_defaults(request: Request) -> ChatDefaultsResponse:
                 reasoning_by_model = {}
             if saved_model:
                 model = str(saved_model)
-                reasoning_effort = str(
-                    reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT
-                )
+                reasoning_effort = str(reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT)
 
     return ChatDefaultsResponse(
         default_model=model,
