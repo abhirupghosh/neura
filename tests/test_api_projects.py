@@ -311,6 +311,24 @@ class TestGetProject:
         assert data["project_id"] == "p-1"
         assert len(data["integrations"]) == 1
 
+    def test_nullable_text_fields_are_normalized(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Nullable DB text fields do not break ProjectResponse serialization."""
+        mock_ctx.project_repo.get.return_value = _project_row(
+            description=None,
+            workspace_root=None,
+            branch_name=None,
+        )
+
+        response = client.get("/api/projects/p-1")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["description"] == ""
+        assert data["workspace_root"] == ""
+        assert data["branch_name"] == ""
+
     def test_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Missing project returns 404."""
         mock_ctx.project_repo.get.return_value = None

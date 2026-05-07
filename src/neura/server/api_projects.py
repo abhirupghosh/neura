@@ -64,7 +64,7 @@ class ProjectResponse(BaseModel):
 class AddIntegrationRequest(BaseModel):
     """Request body for adding an integration. Uses discriminated union validation."""
 
-    type: Literal["linear", "github"]
+    type: Literal["linear", "github", "notion"]
     # Linear fields (required when type=linear)
     linear_project_id: str = ""
     linear_team_id: str = ""
@@ -72,6 +72,10 @@ class AddIntegrationRequest(BaseModel):
     repo_full_name: str = ""
     repo_id: int = 0
     default_branch: str = "main"
+    # Notion fields (required when type=notion)
+    workspace_id: str = ""
+    workspace_name: str = ""
+    notion_token: str = ""
 
     @model_validator(mode="after")
     def validate_type_fields(self) -> AddIntegrationRequest:
@@ -79,6 +83,8 @@ class AddIntegrationRequest(BaseModel):
             raise ValueError("linear_project_id and linear_team_id are required for type='linear'")
         if self.type == "github" and (not self.repo_full_name or not self.repo_id):
             raise ValueError("repo_full_name and repo_id are required for type='github'")
+        if self.type == "notion" and (not self.workspace_id or not self.notion_token):
+            raise ValueError("workspace_id and notion_token are required for type='notion'")
         return self
 
 
@@ -261,11 +267,11 @@ def _row_to_response(
         project_id=row.get("project_id", ""),
         project_slug=row.get("project_slug", ""),
         name=row.get("name", ""),
-        description=row.get("description", ""),
+        description=row.get("description") or "",
         linear_project_id=row.get("linear_project_id", ""),
         linear_team_id=row.get("linear_team_id", ""),
-        workspace_root=row.get("workspace_root", ""),
-        branch_name=row.get("branch_name", ""),
+        workspace_root=row.get("workspace_root") or "",
+        branch_name=row.get("branch_name") or "",
         integrations=int_responses,
         created_at=str(created) if created else None,
         updated_at=str(updated) if updated else None,
@@ -506,7 +512,8 @@ async def add_integration(
     """Add a new integration to a project.
 
     The request body must include a ``type`` field (e.g. ``"linear"`` or
-    ``"github"``) and all fields required by the corresponding config model.
+    ``"github"`` or ``"notion"``) and all fields required by the corresponding
+    config model.
     """
     await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
