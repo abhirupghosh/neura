@@ -83,7 +83,9 @@ class AddIntegrationRequest(BaseModel):
             raise ValueError("linear_project_id and linear_team_id are required for type='linear'")
         if self.type == "github" and (not self.repo_full_name or not self.repo_id):
             raise ValueError("repo_full_name and repo_id are required for type='github'")
-        if self.type == "notion" and (not self.workspace_id or not self.notion_token):
+        if self.type == "notion" and (
+            not self.workspace_id.strip() or not self.notion_token.strip()
+        ):
             raise ValueError("workspace_id and notion_token are required for type='notion'")
         return self
 
@@ -244,6 +246,10 @@ def _integration_row_to_response(row: dict) -> IntegrationResponse:
             config = json.loads(config)
         except (json.JSONDecodeError, TypeError):
             config = {}
+    if isinstance(config, dict):
+        config = dict(config)
+        if config.get("type") == "notion":
+            config.pop("notion_token", None)
     created = row.get("created_at")
     updated = row.get("updated_at")
     return IntegrationResponse(

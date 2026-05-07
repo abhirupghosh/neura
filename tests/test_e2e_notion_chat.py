@@ -135,7 +135,7 @@ async def test_project_chat_invokes_notion_query_with_project_workspace(
         (
             "notion",
             "search",
-            {"query": "customer context", "workspace_id": "ws-123"},
+            {"query": "customer context", "workspace_id": "ws-123", "notion_token": "secret"},
         )
     ]
     assert [event.type for event in events] == [

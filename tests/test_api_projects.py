@@ -172,6 +172,26 @@ def _github_integration_row(**overrides: Any) -> dict:
     return defaults
 
 
+def _notion_integration_row(**overrides: Any) -> dict:
+    defaults: dict[str, Any] = {
+        "id": "int-3",
+        "project_id": "p-1",
+        "integration_type": "notion",
+        "config": json.dumps(
+            {
+                "type": "notion",
+                "workspace_id": "ws-123",
+                "workspace_name": "Neura",
+                "notion_token": "secret",
+            }
+        ),
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+    }
+    defaults.update(overrides)
+    return defaults
+
+
 def _mock_linear_client_for_create(project_id: str = "lp-new") -> AsyncMock:
     """Return a mock LinearGraphQLClient that resolves a create binding."""
     mock_client = AsyncMock()
@@ -278,12 +298,16 @@ class TestListProjects:
         mock_ctx.project_integration_repo.get_by_project_ids.return_value = [
             _integration_row(),
             _github_integration_row(),
+            _notion_integration_row(),
         ]
         response = client.get("/api/projects/")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 1
-        assert len(data[0]["integrations"]) == 2
+        assert len(data[0]["integrations"]) == 3
+        notion = data[0]["integrations"][2]["config"]
+        assert notion["type"] == "notion"
+        assert "notion_token" not in notion
 
     def test_list_empty(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Empty project list returns []."""
@@ -355,6 +379,21 @@ class TestListIntegrations:
         assert len(data) == 2
         assert data[0]["integration_type"] == "linear"
         assert data[1]["integration_type"] == "github"
+
+    def test_redacts_notion_token(self, client: TestClient, mock_ctx: MockContext) -> None:
+        """Notion integration responses never expose stored API tokens."""
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.project_integration_repo.get_by_project.return_value = [
+            _notion_integration_row(),
+        ]
+
+        response = client.get("/api/projects/p-1/integrations")
+
+        assert response.status_code == 200
+        config = response.json()[0]["config"]
+        assert config["type"] == "notion"
+        assert config["workspace_id"] == "ws-123"
+        assert "notion_token" not in config
 
 
 # ---------------------------------------------------------------------------

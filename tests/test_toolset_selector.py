@@ -136,7 +136,11 @@ async def test_notion_tools_are_aliased_and_forced_to_workspace() -> None:
                 {
                     "project_id": "p1",
                     "integration_type": "notion",
-                    "config": {"workspace_id": "ws-123", "workspace_name": "Neura"},
+                    "config": {
+                        "workspace_id": "ws-123",
+                        "workspace_name": "Neura",
+                        "notion_token": "secret",
+                    },
                 }
             ]
         ),
@@ -149,5 +153,30 @@ async def test_notion_tools_are_aliased_and_forced_to_workspace() -> None:
 
     assert names == ["notion_query", "notion_get_page"]
     assert "workspace_id" not in tools[0].parameters["properties"]
+    assert "notion_token" not in tools[0].parameters["properties"]
     assert tools[0].parameters["required"] == ["query"]
-    assert manager.calls == [("notion", "search", {"query": "roadmap", "workspace_id": "ws-123"})]
+    assert manager.calls == [
+        (
+            "notion",
+            "search",
+            {"query": "roadmap", "workspace_id": "ws-123", "notion_token": "secret"},
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_notion_tools_require_token() -> None:
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo(
+            [
+                {
+                    "project_id": "p1",
+                    "integration_type": "notion",
+                    "config": {"workspace_id": "ws-123", "workspace_name": "Neura"},
+                }
+            ]
+        ),
+        mcp_manager=FakeMCPManager(),
+    )
+
+    assert await selector.select_for_project("p1", "u1") == []

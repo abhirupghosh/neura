@@ -39,3 +39,21 @@ def test_notion_variant_roundtrip() -> None:
 
     with pytest.raises(ValueError, match="workspace_id is immutable"):
         merge_integration_config(merged, {"workspace_id": "ws-other"})
+
+
+def test_notion_token_cannot_be_blank() -> None:
+    existing = {
+        "type": "notion",
+        "workspace_id": "ws-123",
+        "workspace_name": "Neura",
+        "notion_token": "secret",
+    }
+
+    with pytest.raises(ValueError, match="notion_token"):
+        parse_integration_config({**existing, "notion_token": ""})
+
+    with pytest.raises(ValueError, match="notion_token"):
+        parse_integration_config({k: v for k, v in existing.items() if k != "notion_token"})
+
+    with pytest.raises(ValueError, match="notion_token cannot be empty"):
+        merge_integration_config(existing, {"notion_token": "   "})

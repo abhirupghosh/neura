@@ -219,7 +219,7 @@ export interface NotionIntegrationConfig extends IntegrationConfig {
   type: "notion";
   workspace_id: string;
   workspace_name: string;
-  notion_token: string;
+  notion_token?: string;
 }
 
 export interface ProjectIntegration {

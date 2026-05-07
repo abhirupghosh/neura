@@ -135,7 +135,8 @@ class MCPToolsetSelector:
 
     async def _select_notion_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
         workspace_id = config.get("workspace_id") or ""
-        if not workspace_id:
+        notion_token = config.get("notion_token") or ""
+        if not workspace_id or not notion_token:
             return []
 
         tools = await self._tools_for_server("notion", set(NOTION_TOOL_ALIASES))
@@ -144,15 +145,18 @@ class MCPToolsetSelector:
             parameters = dict(tool.get("inputSchema", {}) or {})
             properties = dict(parameters.get("properties", {}) or {})
             properties.pop("workspace_id", None)
+            properties.pop("notion_token", None)
             parameters["properties"] = properties
             required = parameters.get("required")
             if isinstance(required, list):
-                parameters["required"] = [item for item in required if item != "workspace_id"]
+                parameters["required"] = [
+                    item for item in required if item not in {"workspace_id", "notion_token"}
+                ]
             return parameters
 
         def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
             async def _inner(args: dict[str, Any]) -> Any:
-                scoped = {**args, "workspace_id": workspace_id}
+                scoped = {**args, "workspace_id": workspace_id, "notion_token": notion_token}
                 return await self._mcp_manager.call_tool("notion", tool_name, scoped)
 
             return _inner
