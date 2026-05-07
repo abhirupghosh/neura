@@ -47,6 +47,9 @@ import type {
   BrowserTestCredential,
   Project,
   ProjectIntegration,
+  Artifact,
+  ArtifactKind,
+  ArtifactScope,
   ProjectMember,
   ProjectMemberCandidate,
   ProjectRole,
@@ -282,7 +285,12 @@ export async function getChatDefaults(): Promise<ChatDefaults> {
 
 export async function sendConversationMessage(
   conversationId: number,
-  data: { message: string; model?: string; reasoning_effort?: string }
+  data: {
+    message: string;
+    model?: string;
+    reasoning_effort?: string;
+    attachments?: Array<{ artifact_id: number }> | null;
+  }
 ): Promise<Response> {
   const res = await fetch(`${API_BASE}${proxyPath(`/api/chats/${conversationId}/messages`)}`, {
     method: "POST",
@@ -308,6 +316,58 @@ export async function patchConversation(
 
 export async function deleteConversation(id: number): Promise<void> {
   const res = await fetch(`${API_BASE}${proxyPath(`/api/chats/${id}`)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+}
+
+export async function listArtifacts(params: {
+  scope: ArtifactScope;
+  projectId?: string;
+  kind?: ArtifactKind;
+}): Promise<Artifact[]> {
+  const qs = new URLSearchParams({ scope: params.scope });
+  if (params.projectId) qs.set("project_id", params.projectId);
+  if (params.kind) qs.set("kind", params.kind);
+  return apiFetch<Artifact[]>(`/api/artifacts?${qs}`);
+}
+
+export async function createArtifact(data: {
+  scope: ArtifactScope;
+  project_id?: string | null;
+  kind: ArtifactKind;
+  name: string;
+  content: string;
+  metadata?: Record<string, unknown> | null;
+}): Promise<Artifact> {
+  return apiFetch<Artifact>("/api/artifacts", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function patchArtifact(
+  id: number,
+  data: {
+    scope?: ArtifactScope;
+    project_id?: string | null;
+    name?: string;
+    content?: string;
+    metadata?: Record<string, unknown> | null;
+  }
+): Promise<Artifact> {
+  return apiFetch<Artifact>(`/api/artifacts/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteArtifact(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/artifacts/${id}`)}`, {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
   });

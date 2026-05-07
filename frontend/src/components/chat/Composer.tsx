@@ -1,8 +1,10 @@
 "use client";
 
-import { Paperclip, Send } from "lucide-react";
+import { Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import type { Artifact } from "@/lib/types";
+import { ArtifactPicker } from "./ArtifactPicker";
 import { MicButton } from "./MicButton";
 import { ModelReasoningPicker, type ReasoningEffort } from "./ModelReasoningPicker";
 import { VoiceModePlaceholder } from "./VoiceModePlaceholder";
@@ -15,6 +17,9 @@ export function Composer({
   reasoningEffort,
   onModelChange,
   onReasoningEffortChange,
+  projectId = null,
+  selectedArtifacts = [],
+  onSelectedArtifactsChange,
   disabled = false,
 }: {
   value: string;
@@ -24,6 +29,9 @@ export function Composer({
   reasoningEffort: ReasoningEffort;
   onModelChange: (model: string) => void;
   onReasoningEffortChange: (effort: ReasoningEffort) => void;
+  projectId?: string | null;
+  selectedArtifacts?: Artifact[];
+  onSelectedArtifactsChange?: (artifacts: Artifact[]) => void;
   disabled?: boolean;
 }) {
   return (
@@ -43,9 +51,12 @@ export function Composer({
       />
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1">
-          <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label="Attach">
-            <Paperclip className="h-4 w-4" />
-          </Button>
+          <ArtifactPicker
+            projectId={projectId}
+            selected={selectedArtifacts}
+            onChange={onSelectedArtifactsChange || (() => undefined)}
+            disabled={disabled}
+          />
           <ModelReasoningPicker
             model={model}
             reasoningEffort={reasoningEffort}

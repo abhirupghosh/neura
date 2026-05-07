@@ -16,6 +16,7 @@ import {
   type ConversationMessage,
   type ConversationSSEEvent,
 } from "@/lib/api";
+import type { Artifact } from "@/lib/types";
 import { ChatSidebar } from "./ChatSidebar";
 import { Composer } from "./Composer";
 import { ErrorBanner } from "./ErrorBanner";
@@ -49,6 +50,7 @@ export function ChatWorkspace({
   const [model, setModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(DEFAULT_REASONING);
   const [reasoningEffortDirty, setReasoningEffortDirty] = useState(false);
+  const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
   const [defaultsApplied, setDefaultsApplied] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<{ type: string; message?: string } | null>(null);
@@ -119,7 +121,9 @@ export function ChatWorkspace({
   async function handleSend() {
     const text = input.trim();
     if (!text || isSending) return;
+    const attachments = selectedArtifacts.map((artifact) => ({ artifact_id: artifact.id }));
     setInput("");
+    setSelectedArtifacts([]);
     setError(null);
     setIsSending(true);
 
@@ -138,6 +142,7 @@ export function ChatWorkspace({
         message: text,
         model: model || undefined,
         reasoning_effort: defaultsApplied || reasoningEffortDirty ? reasoningEffort : undefined,
+        attachments,
       });
       const reader = response.body?.getReader();
       if (!reader) throw new Error("Missing SSE stream");
@@ -207,15 +212,18 @@ export function ChatWorkspace({
       value={input}
       onChange={setInput}
       onSubmit={handleSend}
-        model={model}
-        reasoningEffort={reasoningEffort}
-        onModelChange={setModel}
-        onReasoningEffortChange={(effort) => {
-          setReasoningEffort(effort);
-          setReasoningEffortDirty(true);
-        }}
-        disabled={isSending}
-      />
+      model={model}
+      reasoningEffort={reasoningEffort}
+      onModelChange={setModel}
+      onReasoningEffortChange={(effort) => {
+        setReasoningEffort(effort);
+        setReasoningEffortDirty(true);
+      }}
+      projectId={projectId}
+      selectedArtifacts={selectedArtifacts}
+      onSelectedArtifactsChange={setSelectedArtifacts}
+      disabled={isSending}
+    />
   );
 
   const sidebar = (

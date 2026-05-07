@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useParams } from "next/navigation";
 import {
   Brain,
+  BookOpen,
   CircleDot,
   LayoutDashboard,
   ListTodo,
@@ -25,10 +26,12 @@ const PROJECT_NAV_ITEMS = [
   { href: "tasks", label: "Tasks", icon: ListTodo },
   { href: "sessions", label: "Sessions", icon: Terminal },
   { href: "chat", label: "Chat", icon: MessageSquare },
+  { href: "library", label: "Library", icon: BookOpen },
   { href: "memories", label: "Memories", icon: Brain },
 ];
 
 const GLOBAL_NAV_ITEMS = [
+  { href: "/library", label: "Library", icon: BookOpen },
   { href: "/settings", label: "Global Settings", icon: Settings },
 ];
 

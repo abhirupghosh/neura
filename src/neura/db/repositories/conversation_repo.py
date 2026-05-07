@@ -90,7 +90,7 @@ class ConversationRepository(BaseRepository):
             f"SELECT c.id, c.user_id, c.project_id, c.title, c.created_at, c.updated_at "
             f"FROM {self.TABLE} c "
             "JOIN project_members pm ON pm.project_id = c.project_id AND pm.user_id = %s"
-            ") accessible "
+            ") accessible_conversations "
             "WHERE %s IS NULL OR updated_at < %s "
             "ORDER BY updated_at DESC "
             "LIMIT %s",

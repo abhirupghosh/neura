@@ -256,6 +256,22 @@ export interface ProjectMemberCandidate {
   role: string;
 }
 
+export type ArtifactScope = "user" | "project";
+export type ArtifactKind = "file" | "prompt";
+
+export interface Artifact {
+  id: number;
+  scope: ArtifactScope;
+  owner_user_id: string;
+  project_id: string | null;
+  kind: ArtifactKind;
+  name: string;
+  content: string;
+  metadata: Record<string, unknown> | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
 export interface GitHubRepo {
   id: number;
   full_name: string;
