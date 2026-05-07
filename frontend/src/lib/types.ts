@@ -199,7 +199,7 @@ export interface CLIOutputEvent {
 // ---------- Project Integrations ----------
 
 export interface IntegrationConfig {
-  type: "linear" | "github";
+  type: "linear" | "github" | "notion";
 }
 
 export interface LinearIntegrationConfig extends IntegrationConfig {
@@ -215,10 +215,20 @@ export interface GitHubIntegrationConfig extends IntegrationConfig {
   default_branch: string;
 }
 
+export interface NotionIntegrationConfig extends IntegrationConfig {
+  type: "notion";
+  workspace_id: string;
+  workspace_name: string;
+  notion_token?: string;
+}
+
 export interface ProjectIntegration {
   id: string;
   integration_type: string;
-  config: LinearIntegrationConfig | GitHubIntegrationConfig;
+  config:
+    | LinearIntegrationConfig
+    | GitHubIntegrationConfig
+    | NotionIntegrationConfig;
   created_at: string | null;
   updated_at: string | null;
 }

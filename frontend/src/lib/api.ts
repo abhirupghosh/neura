@@ -709,6 +709,60 @@ export async function listIntegrations(
   );
 }
 
+export async function addIntegration(
+  projectId: string,
+  data:
+    | { type: "linear"; linear_project_id: string; linear_team_id: string }
+    | {
+        type: "github";
+        repo_full_name: string;
+        repo_id: number;
+        default_branch?: string;
+      }
+    | {
+        type: "notion";
+        workspace_id: string;
+        workspace_name?: string;
+        notion_token: string;
+      }
+): Promise<ProjectIntegration> {
+  return apiFetch<ProjectIntegration>(
+    `/api/projects/${projectId}/integrations`,
+    {
+      method: "POST",
+      body: JSON.stringify(data),
+    }
+  );
+}
+
+export async function updateIntegration(
+  projectId: string,
+  integrationId: string,
+  data: Record<string, unknown>
+): Promise<ProjectIntegration> {
+  return apiFetch<ProjectIntegration>(
+    `/api/projects/${projectId}/integrations/${integrationId}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }
+  );
+}
+
+export async function deleteIntegration(
+  projectId: string,
+  integrationId: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}${proxyPath(`/api/projects/${projectId}/integrations/${integrationId}`)}`,
+    { method: "DELETE", headers: { "Content-Type": "application/json" } }
+  );
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+}
+
 export async function listProjectSessions(
   projectId: string,
   params?: { page?: number; per_page?: number; status?: string }

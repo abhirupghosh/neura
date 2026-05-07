@@ -1,14 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ExternalLink, GitBranch, RefreshCw } from "lucide-react";
+import {
+  BookOpen,
+  ExternalLink,
+  GitBranch,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
+  addIntegration,
+  deleteIntegration,
   getProject,
   getLinearProject,
   getLinearProjects,
   updateProject,
+  updateIntegration,
   getLinearTeams,
   syncLinearProject,
   getLinearOAuthStatus,
@@ -19,8 +28,8 @@ import type {
   LinearTeam,
   Project,
   ProjectIntegration,
-  LinearIntegrationConfig,
   GitHubIntegrationConfig,
+  NotionIntegrationConfig,
 } from "@/lib/types";
 
 interface ProjectSettingsProps {
@@ -36,7 +45,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
     useState<LinearProject | null>(null);
   const [teams, setTeams] = useState<LinearTeam[]>([]);
   const [availableProjects, setAvailableProjects] = useState<LinearProject[]>(
-    []
+    [],
   );
   const [selectedTeamId, setSelectedTeamId] = useState("");
   const [selectedLinearProjectId, setSelectedLinearProjectId] = useState("");
@@ -46,8 +55,12 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingNotion, setSavingNotion] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notionWorkspaceId, setNotionWorkspaceId] = useState("");
+  const [notionWorkspaceName, setNotionWorkspaceName] = useState("");
+  const [notionToken, setNotionToken] = useState("");
 
   useEffect(() => {
     Promise.all([
@@ -65,7 +78,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         if (proj.linear_project_id) {
           try {
             const linearProject = await getLinearProject(
-              proj.linear_project_id
+              proj.linear_project_id,
             );
             setBoundLinearProject(linearProject);
           } catch {
@@ -74,9 +87,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         }
       })
       .catch((err) => {
-        setError(
-          err instanceof Error ? err.message : "Failed to load project"
-        );
+        setError(err instanceof Error ? err.message : "Failed to load project");
       })
       .finally(() => setLoading(false));
   }, [projectId]);
@@ -99,6 +110,20 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
       .catch(() => setAvailableProjects([]));
   }, [bindingMode, project, selectedTeamId]);
 
+  useEffect(() => {
+    const notionIntegration = integrations.find(
+      (i) => i.integration_type === "notion",
+    );
+    const config = notionIntegration?.config as
+      | NotionIntegrationConfig
+      | undefined;
+    if (config) {
+      setNotionWorkspaceId(config.workspace_id);
+      setNotionWorkspaceName(config.workspace_name || "");
+      setNotionToken("");
+    }
+  }, [integrations]);
+
   const handleSave = async () => {
     setSaving(true);
     setError(null);
@@ -108,8 +133,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
           ? {
               linear_binding_mode: "create" as const,
               linear_team_id: selectedTeamId,
-              linear_project_name:
-                linearProjectName || project?.project_slug,
+              linear_project_name: linearProjectName || project?.project_slug,
               linear_project_description: linearProjectDescription,
             }
           : {
@@ -122,16 +146,14 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
       if (updated.linear_project_id) {
         try {
           setBoundLinearProject(
-            await getLinearProject(updated.linear_project_id)
+            await getLinearProject(updated.linear_project_id),
           );
         } catch {
           setBoundLinearProject(null);
         }
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to save settings"
-      );
+      setError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setSaving(false);
     }
@@ -146,6 +168,64 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
       setError(err instanceof Error ? err.message : "Sync failed");
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const refreshIntegrations = async () => {
+    setIntegrations(await listIntegrations(projectId));
+  };
+
+  const handleSaveNotion = async () => {
+    setSavingNotion(true);
+    setError(null);
+    try {
+      const notionIntegration = integrations.find(
+        (i) => i.integration_type === "notion",
+      );
+      if (notionIntegration) {
+        const updates: Record<string, unknown> = {
+          workspace_name: notionWorkspaceName,
+        };
+        if (notionToken) {
+          updates.notion_token = notionToken;
+        }
+        await updateIntegration(projectId, notionIntegration.id, updates);
+      } else {
+        await addIntegration(projectId, {
+          type: "notion",
+          workspace_id: notionWorkspaceId,
+          workspace_name: notionWorkspaceName,
+          notion_token: notionToken,
+        });
+      }
+      setNotionToken("");
+      await refreshIntegrations();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save Notion");
+    } finally {
+      setSavingNotion(false);
+    }
+  };
+
+  const handleDeleteNotion = async () => {
+    const notionIntegration = integrations.find(
+      (i) => i.integration_type === "notion",
+    );
+    if (!notionIntegration) {
+      return;
+    }
+    setSavingNotion(true);
+    setError(null);
+    try {
+      await deleteIntegration(projectId, notionIntegration.id);
+      setNotionWorkspaceId("");
+      setNotionWorkspaceName("");
+      setNotionToken("");
+      await refreshIntegrations();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove Notion");
+    } finally {
+      setSavingNotion(false);
     }
   };
 
@@ -166,13 +246,19 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
   const isBound = Boolean(project.linear_project_id);
 
   const linearIntegration = integrations.find(
-    (i) => i.integration_type === "linear"
+    (i) => i.integration_type === "linear",
   );
   const githubIntegration = integrations.find(
-    (i) => i.integration_type === "github"
+    (i) => i.integration_type === "github",
   );
   const githubConfig = githubIntegration?.config as
     | GitHubIntegrationConfig
+    | undefined;
+  const notionIntegration = integrations.find(
+    (i) => i.integration_type === "notion",
+  );
+  const notionConfig = notionIntegration?.config as
+    | NotionIntegrationConfig
     | undefined;
 
   return (
@@ -196,9 +282,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
           {project.description && (
             <div className="flex justify-between">
               <span className="text-muted-foreground">Description</span>
-              <span className="text-right max-w-xs">
-                {project.description}
-              </span>
+              <span className="text-right max-w-xs">{project.description}</span>
             </div>
           )}
         </div>
@@ -217,6 +301,11 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
             {githubIntegration && (
               <Badge variant="outline" className="text-xs">
                 GitHub
+              </Badge>
+            )}
+            {notionIntegration && (
+              <Badge variant="outline" className="text-xs">
+                Notion
               </Badge>
             )}
           </div>
@@ -254,6 +343,88 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
             project.
           </div>
         )}
+
+        <div className="rounded-md border p-4 text-sm space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <BookOpen className="h-4 w-4" />
+              <span className="font-medium">Notion Workspace</span>
+            </div>
+            {notionConfig && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleDeleteNotion}
+                disabled={savingNotion}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Remove
+              </Button>
+            )}
+          </div>
+          <div className="grid gap-3">
+            <div>
+              <label className="mb-1 block text-sm font-medium">
+                Workspace ID
+              </label>
+              <input
+                type="text"
+                value={notionWorkspaceId}
+                onChange={(e) => setNotionWorkspaceId(e.target.value)}
+                className="w-full rounded-md border px-3 py-2 text-sm"
+                placeholder="workspace-id"
+                disabled={Boolean(notionConfig) || savingNotion}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium">
+                Workspace name
+              </label>
+              <input
+                type="text"
+                value={notionWorkspaceName}
+                onChange={(e) => setNotionWorkspaceName(e.target.value)}
+                className="w-full rounded-md border px-3 py-2 text-sm"
+                placeholder="Neura"
+                disabled={savingNotion}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium">
+                Notion API token
+              </label>
+              <input
+                type="password"
+                value={notionToken}
+                onChange={(e) => setNotionToken(e.target.value)}
+                className="w-full rounded-md border px-3 py-2 text-sm"
+                placeholder={
+                  notionConfig
+                    ? "Leave blank to keep current token"
+                    : "secret_..."
+                }
+                disabled={savingNotion}
+              />
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleSaveNotion}
+            disabled={
+              savingNotion ||
+              !notionWorkspaceId ||
+              (!notionConfig && !notionToken)
+            }
+          >
+            {savingNotion
+              ? "Saving..."
+              : notionConfig
+                ? "Update Notion"
+                : "Connect Notion"}
+          </Button>
+        </div>
       </div>
 
       {/* Linear Integration */}
@@ -310,9 +481,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
               </label>
               <select
                 value={bindingMode}
-                onChange={(e) =>
-                  setBindingMode(e.target.value as BindingMode)
-                }
+                onChange={(e) => setBindingMode(e.target.value as BindingMode)}
                 className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                 disabled={!connected || saving}
               >
@@ -380,9 +549,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
                 </label>
                 <select
                   value={selectedLinearProjectId}
-                  onChange={(e) =>
-                    setSelectedLinearProjectId(e.target.value)
-                  }
+                  onChange={(e) => setSelectedLinearProjectId(e.target.value)}
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   disabled={!connected || saving || !selectedTeamId}
                 >
