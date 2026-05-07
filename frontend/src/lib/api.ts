@@ -47,6 +47,9 @@ import type {
   BrowserTestCredential,
   Project,
   ProjectIntegration,
+  ProjectMember,
+  ProjectMemberCandidate,
+  ProjectRole,
   GitHubRepo,
   GitHubContent,
   LinearTeam,
@@ -590,6 +593,41 @@ export async function updateProject(
     method: "PATCH",
     body: JSON.stringify(data),
   });
+}
+
+export async function listProjectMembers(projectId: string): Promise<ProjectMember[]> {
+  return apiFetch<ProjectMember[]>(`/api/projects/${projectId}/members`);
+}
+
+export async function listProjectMemberCandidates(
+  projectId: string,
+  query = ""
+): Promise<ProjectMemberCandidate[]> {
+  const qs = query ? `?q=${encodeURIComponent(query)}` : "";
+  return apiFetch<ProjectMemberCandidate[]>(
+    `/api/projects/${projectId}/member-candidates${qs}`
+  );
+}
+
+export async function addProjectMember(
+  projectId: string,
+  data: { user_id?: string; email?: string; role: ProjectRole }
+): Promise<ProjectMember> {
+  return apiFetch<ProjectMember>(`/api/projects/${projectId}/members`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function removeProjectMember(projectId: string, userId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/projects/${projectId}/members/${userId}`)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `API error ${res.status}`);
+  }
 }
 
 // ---------- Project Integrations & Scoped Queries ----------

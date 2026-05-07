@@ -82,12 +82,19 @@ class ConversationRepository(BaseRepository):
         limit: int = 50,
     ) -> list[dict]:
         return await self._execute(
-            f"SELECT id, user_id, project_id, title, created_at, updated_at "
-            f"FROM {self.TABLE} "
-            "WHERE user_id = %s AND (%s IS NULL OR updated_at < %s) "
+            "SELECT id, user_id, project_id, title, created_at, updated_at FROM ("
+            f"SELECT c.id, c.user_id, c.project_id, c.title, c.created_at, c.updated_at "
+            f"FROM {self.TABLE} c "
+            "WHERE c.user_id = %s AND c.project_id IS NULL "
+            "UNION ALL "
+            f"SELECT c.id, c.user_id, c.project_id, c.title, c.created_at, c.updated_at "
+            f"FROM {self.TABLE} c "
+            "JOIN project_members pm ON pm.project_id = c.project_id AND pm.user_id = %s"
+            ") accessible "
+            "WHERE %s IS NULL OR updated_at < %s "
             "ORDER BY updated_at DESC "
             "LIMIT %s",
-            (user_id, cursor, cursor, limit),
+            (user_id, user_id, cursor, cursor, limit),
         )
 
     async def list_legacy_for_user(self, user_id: str) -> list[dict]:

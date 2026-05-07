@@ -10,6 +10,7 @@ const TABS = [
   { label: "Tasks", href: "tasks" },
   { label: "Sessions", href: "sessions" },
   { label: "Chat", href: "chat" },
+  { label: "Members", href: "members" },
   { label: "Memories", href: "memories" },
   { label: "Settings", href: "settings" },
 ];

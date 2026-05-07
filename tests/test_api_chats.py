@@ -66,6 +66,16 @@ class FakeUserRepo:
         self.saved = prefs
 
 
+class FakeMemberRepo:
+    def __init__(self, role: str | None = "owner") -> None:
+        self.role = role
+
+    async def get_role(self, project_id: str, user_id: str) -> str | None:
+        assert project_id == "p1"
+        assert user_id == "u1"
+        return self.role
+
+
 class UserMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable):
         request.state.user = User(
@@ -83,9 +93,21 @@ class UserMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-def _client(repo: FakeRepo, user_repo: FakeUserRepo | None = None) -> TestClient:
+def _client(
+    repo: FakeRepo,
+    user_repo: FakeUserRepo | None = None,
+    member_repo: FakeMemberRepo | None = None,
+) -> TestClient:
     app = FastAPI()
-    app.state.ctx = type("Ctx", (), {"conversation_repo": repo, "user_repo": user_repo})()
+    app.state.ctx = type(
+        "Ctx",
+        (),
+        {
+            "conversation_repo": repo,
+            "user_repo": user_repo,
+            "project_member_repo": member_repo or FakeMemberRepo(),
+        },
+    )()
     app.add_middleware(UserMiddleware)
     app.include_router(api_chats.chat_router)
     return TestClient(app)
@@ -115,6 +137,33 @@ def test_patch_and_delete_conversation() -> None:
     assert patched.status_code == 200
     assert patched.json()["title"] == "Renamed"
     assert deleted.status_code == 204
+
+
+def test_project_viewer_cannot_send_message(monkeypatch) -> None:
+    repo = FakeRepo()
+    client = _client(repo, member_repo=FakeMemberRepo(role="viewer"))
+    created = client.post("/api/chats", json={"title": "Plan", "project_id": "p1"})
+
+    assert created.status_code == 404
+
+    repo.conversations[1] = {
+        "id": 1,
+        "user_id": "u2",
+        "project_id": "p1",
+        "title": "Project chat",
+    }
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **_: Any):
+            yield DoneEvent(message_id="m1", model="openai/gpt-5.5")
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+    response = client.post("/api/chats/1/messages", json={"message": "hello"})
+
+    assert response.status_code == 404
 
 
 def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:

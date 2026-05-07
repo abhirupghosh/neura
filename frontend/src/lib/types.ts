@@ -237,6 +237,25 @@ export interface Project {
   updated_at: string | null;
 }
 
+export type ProjectRole = "owner" | "editor" | "viewer";
+
+export interface ProjectMember {
+  project_id: string;
+  user_id: string;
+  role: ProjectRole;
+  added_by: string | null;
+  added_at: string | null;
+  email: string;
+  name: string;
+}
+
+export interface ProjectMemberCandidate {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+}
+
 export interface GitHubRepo {
   id: number;
   full_name: string;
