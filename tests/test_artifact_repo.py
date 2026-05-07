@@ -101,5 +101,5 @@ async def test_delete_rejected_when_referenced() -> None:
 
     assert conversation_ids == [7]
     query, args = repo.queries[-1]
-    assert "JSON_CONTAINS" in query
+    assert "JSON_CONTAINS(JSON_EXTRACT(attachments, '$[*].artifact_id'), CAST(%s AS JSON))" in query
     assert args == (1,)

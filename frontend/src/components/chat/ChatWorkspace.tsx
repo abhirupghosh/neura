@@ -49,6 +49,7 @@ export function ChatWorkspace({
   const [input, setInput] = useState("");
   const [model, setModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(DEFAULT_REASONING);
+  const [reasoningEffortDirty, setReasoningEffortDirty] = useState(false);
   const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
   const [defaultsApplied, setDefaultsApplied] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -68,10 +69,12 @@ export function ChatWorkspace({
   useEffect(() => {
     if (defaults && !defaultsApplied) {
       setModel((current) => current || defaults.default_model);
-      setReasoningEffort(defaults.default_reasoning_effort);
+      setReasoningEffort((current) =>
+        reasoningEffortDirty ? current : defaults.default_reasoning_effort
+      );
       setDefaultsApplied(true);
     }
-  }, [defaults, defaultsApplied]);
+  }, [defaults, defaultsApplied, reasoningEffortDirty]);
 
   useEffect(() => {
     if (isSending) {
@@ -138,7 +141,7 @@ export function ChatWorkspace({
       const response = await sendConversationMessage(conversation.id, {
         message: text,
         model: model || undefined,
-        reasoning_effort: reasoningEffort,
+        reasoning_effort: defaultsApplied || reasoningEffortDirty ? reasoningEffort : undefined,
         attachments,
       });
       const reader = response.body?.getReader();
@@ -212,7 +215,10 @@ export function ChatWorkspace({
       model={model}
       reasoningEffort={reasoningEffort}
       onModelChange={setModel}
-      onReasoningEffortChange={setReasoningEffort}
+      onReasoningEffortChange={(effort) => {
+        setReasoningEffort(effort);
+        setReasoningEffortDirty(true);
+      }}
       projectId={projectId}
       selectedArtifacts={selectedArtifacts}
       onSelectedArtifactsChange={setSelectedArtifacts}
