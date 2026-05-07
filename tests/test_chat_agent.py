@@ -74,6 +74,17 @@ class FakeMCPManager:
         return {"results": [{"identifier": "NEURA-1"}]}
 
 
+class FakeArtifactRepo:
+    async def get(self, artifact_id: int) -> dict[str, Any] | None:
+        assert artifact_id == 1
+        return {
+            "id": 1,
+            "kind": "prompt",
+            "name": "Review prompt",
+            "content": "Check edge cases.",
+        }
+
+
 @pytest.mark.asyncio
 async def test_run_chat_turn_persists_user_before_streaming(
     monkeypatch: pytest.MonkeyPatch,
@@ -190,4 +201,46 @@ async def test_reasoning_effort_maps_to_provider(monkeypatch: pytest.MonkeyPatch
 
     assert captured["model"] == "openai/gpt-5.5"
     assert captured["reasoning_effort"] == "high"
+    assert events[-1].type == "done"
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_includes_attached_artifact_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    captured: dict[str, Any] = {}
+
+    async def fake_stream_completion(**kwargs: Any):
+        captured.update(kwargs)
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="ok")
+        yield DoneEvent(message_id="temp", model=kwargs["model"])
+
+    async def fake_summary(_: str) -> str:
+        return "Artifact Title"
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(
+            conversation_repo=repo,
+            artifact_repo=FakeArtifactRepo(),
+        ).run_chat_turn(
+            conversation_id=42,
+            user_message="Use this",
+            user_id="u1",
+            model="openai/gpt-5.5",
+            attachments=[{"artifact_id": 1, "kind": "prompt", "name": "Review prompt"}],
+        )
+    ]
+
+    assert repo.messages[0]["attachments"] == [
+        {"artifact_id": 1, "kind": "prompt", "name": "Review prompt"}
+    ]
+    assert "Attached artifacts:" in captured["messages"][-1]["content"]
+    assert "[prompt: Review prompt]" in captured["messages"][-1]["content"]
+    assert "Check edge cases." in captured["messages"][-1]["content"]
     assert events[-1].type == "done"

@@ -24,6 +24,15 @@ def _row_to_openai_message(row: dict[str, Any]) -> dict[str, Any]:
     return {"role": row["role"], "content": row.get("content", "")}
 
 
+def _attachment_summary(artifacts: list[dict[str, Any]]) -> str:
+    if not artifacts:
+        return ""
+    blocks = ["Attached artifacts:"]
+    for artifact in artifacts:
+        blocks.append(f"\n[{artifact['kind']}: {artifact['name']}]\n{artifact.get('content', '')}")
+    return "\n".join(blocks)
+
+
 class ChatAgent:
     """Runs chat turns against persisted conversations."""
 
@@ -32,10 +41,12 @@ class ChatAgent:
         *,
         conversation_repo: Any,
         project_integration_repo: Any | None = None,
+        artifact_repo: Any | None = None,
         mcp_manager: Any | None = None,
     ) -> None:
         self._conversation_repo = conversation_repo
         self._project_integration_repo = project_integration_repo
+        self._artifact_repo = artifact_repo
         self._mcp_manager = mcp_manager
 
     async def run_chat_turn(
@@ -45,6 +56,7 @@ class ChatAgent:
         user_id: str,
         model: str,
         reasoning_effort: str = "medium",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[ChatEvent]:
         """Persist and stream one chat turn."""
         settings = get_settings()
@@ -55,11 +67,18 @@ class ChatAgent:
 
         prior_messages = await self._conversation_repo.list_messages(conversation_id)
         first_user_message = not any(row.get("role") == "user" for row in prior_messages)
+        attached_artifacts = []
+        if attachments and self._artifact_repo:
+            for attachment in attachments:
+                artifact = await self._artifact_repo.get(int(attachment["artifact_id"]))
+                if artifact:
+                    attached_artifacts.append(artifact)
         await self._conversation_repo.append_message(
             conversation_id=conversation_id,
             role="user",
             content=user_message,
             author_user_id=user_id,
+            attachments=attachments,
         )
         assistant = await self._conversation_repo.append_message(
             conversation_id=conversation_id,
@@ -80,7 +99,15 @@ class ChatAgent:
 
         messages = [{"role": "system", "content": "Answer using project tools when relevant."}]
         messages.extend(_row_to_openai_message(row) for row in prior_messages)
-        messages.append({"role": "user", "content": user_message})
+        attachment_context = _attachment_summary(attached_artifacts)
+        messages.append(
+            {
+                "role": "user",
+                "content": f"{user_message}\n\n{attachment_context}"
+                if attachment_context
+                else user_message,
+            }
+        )
         content_parts: list[str] = []
         tool_calls: list[dict[str, Any]] = []
         tool_by_name = {tool.name: tool for tool in tools}

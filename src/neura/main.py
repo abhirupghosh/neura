@@ -7,6 +7,7 @@ import structlog
 from fastapi import FastAPI
 
 from neura.server.api import api_router
+from neura.server.api_artifacts import artifact_router
 from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
 from neura.server.api_codex_oauth import codex_oauth_router
@@ -59,6 +60,7 @@ def create_app() -> FastAPI:
 
     application.include_router(webhook_router)
     application.include_router(api_router)
+    application.include_router(artifact_router)
     application.include_router(chat_router)
     application.include_router(browser_test_router)
     application.include_router(auth_router)

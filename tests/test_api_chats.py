@@ -76,6 +76,35 @@ class FakeMemberRepo:
         return self.role
 
 
+class FakeArtifactRepo:
+    def __init__(self) -> None:
+        self.rows: dict[int, dict[str, Any]] = {
+            1: {
+                "id": 1,
+                "scope": "user",
+                "owner_user_id": "u1",
+                "project_id": None,
+                "kind": "prompt",
+                "name": "Review prompt",
+                "content": "Review this",
+                "metadata": {"size_bytes": 11},
+            },
+            2: {
+                "id": 2,
+                "scope": "project",
+                "owner_user_id": "u1",
+                "project_id": "p1",
+                "kind": "file",
+                "name": "spec.md",
+                "content": "Spec",
+                "metadata": {"size_bytes": 4},
+            },
+        }
+
+    async def get(self, artifact_id: int) -> dict[str, Any] | None:
+        return self.rows.get(artifact_id)
+
+
 class UserMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable):
         request.state.user = User(
@@ -97,6 +126,7 @@ def _client(
     repo: FakeRepo,
     user_repo: FakeUserRepo | None = None,
     member_repo: FakeMemberRepo | None = None,
+    artifact_repo: FakeArtifactRepo | None = None,
 ) -> TestClient:
     app = FastAPI()
     app.state.ctx = type(
@@ -106,6 +136,7 @@ def _client(
             "conversation_repo": repo,
             "user_repo": user_repo,
             "project_member_repo": member_repo or FakeMemberRepo(),
+            "artifact_repo": artifact_repo,
         },
     )()
     app.add_middleware(UserMiddleware)
@@ -241,3 +272,40 @@ def test_send_message_uses_sticky_model_reasoning(monkeypatch) -> None:
     assert calls[0]["model"] == "openai/gpt-5.4-mini"
     assert calls[0]["reasoning_effort"] == "low"
     assert user_repo.saved is None
+
+
+def test_send_message_normalizes_artifact_attachments(monkeypatch) -> None:
+    repo = FakeRepo()
+    client = _client(repo, artifact_repo=FakeArtifactRepo())
+    created = client.post("/api/chats", json={"title": "Plan", "project_id": "p1"}).json()
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append({"init": kwargs})
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={
+            "message": "Use these",
+            "attachments": [{"artifact_id": 1}, {"artifact_id": 2}],
+        },
+    )
+
+    assert response.status_code == 200
+    assert calls[1]["attachments"] == [
+        {
+            "artifact_id": 1,
+            "kind": "prompt",
+            "name": "Review prompt",
+            "size_bytes": 11,
+        },
+        {"artifact_id": 2, "kind": "file", "name": "spec.md", "size_bytes": 4},
+    ]
+    assert calls[0]["init"]["artifact_repo"] is not None

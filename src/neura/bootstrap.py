@@ -86,6 +86,7 @@ class AppContext:
     project_integration_repo: Any | None = None
     project_member_repo: Any | None = None
     conversation_repo: Any | None = None
+    artifact_repo: Any | None = None
 
     # Slack OAuth Integration
     slack_oauth_config_repo: Any | None = None
@@ -263,6 +264,7 @@ def create_app_context(settings: Settings) -> AppContext:
     project_integration_repo = None
     project_member_repo = None
     conversation_repo = None
+    artifact_repo = None
     slack_oauth_config_repo = None
     user_slack_tokens_repo = None
     user_devin_tokens_repo = None
@@ -274,6 +276,7 @@ def create_app_context(settings: Settings) -> AppContext:
     if settings.MYSQL_PASSWORD:
         try:
             from neura.db.connection import DatabasePool
+            from neura.db.repositories.artifact_repo import ArtifactRepository
             from neura.db.repositories.browser_test_credentials import (
                 BrowserTestCredentialRepository,
             )
@@ -341,6 +344,7 @@ def create_app_context(settings: Settings) -> AppContext:
             project_integration_repo = ProjectIntegrationRepository(db_pool)
             project_member_repo = ProjectMemberRepository(db_pool)
             conversation_repo = ConversationRepository(db_pool)
+            artifact_repo = ArtifactRepository(db_pool)
 
             # Slack OAuth repos
             slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
@@ -410,6 +414,7 @@ def create_app_context(settings: Settings) -> AppContext:
         project_integration_repo=project_integration_repo,
         project_member_repo=project_member_repo,
         conversation_repo=conversation_repo,
+        artifact_repo=artifact_repo,
         slack_oauth_config_repo=slack_oauth_config_repo,
         user_slack_tokens_repo=user_slack_tokens_repo,
         user_devin_tokens_repo=user_devin_tokens_repo,

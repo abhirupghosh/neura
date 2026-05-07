@@ -59,10 +59,15 @@ class ConversationPatchRequest(BaseModel):
     project_id: str | None = None
 
 
+class AttachmentRequest(BaseModel):
+    artifact_id: int
+
+
 class ConversationMessageRequest(BaseModel):
     message: str
     model: str | None = None
     reasoning_effort: str | None = None
+    attachments: list[AttachmentRequest] | None = None
 
 
 def _ctx(request: Request) -> Any:
@@ -150,6 +155,49 @@ async def _require_conversation_role(
         )
 
 
+async def _validate_attachments(
+    request: Request,
+    conversation: dict,
+    user_id: str,
+    attachments: list[AttachmentRequest] | None,
+) -> list[dict[str, Any]] | None:
+    if not attachments:
+        return None
+    artifact_repo = getattr(_ctx(request), "artifact_repo", None)
+    if not artifact_repo:
+        raise HTTPException(503, "Artifact repository not available")
+
+    normalized: list[dict[str, Any]] = []
+    conversation_project_id = conversation.get("project_id")
+    for attachment in attachments:
+        artifact = await artifact_repo.get(attachment.artifact_id)
+        if not artifact:
+            raise HTTPException(404, "Artifact not found")
+        if artifact.get("scope") == "user":
+            if artifact.get("owner_user_id") != user_id:
+                raise HTTPException(404, "Artifact not found")
+        else:
+            artifact_project_id = str(artifact.get("project_id"))
+            await require_project_role_for_request(
+                request,
+                artifact_project_id,
+                "viewer",
+                not_found_on_denied=True,
+            )
+            if conversation_project_id and artifact_project_id != str(conversation_project_id):
+                raise HTTPException(400, "Artifact belongs to a different project")
+        metadata = artifact.get("metadata") or {}
+        normalized.append(
+            {
+                "artifact_id": int(artifact["id"]),
+                "kind": artifact["kind"],
+                "name": artifact["name"],
+                "size_bytes": metadata.get("size_bytes"),
+            }
+        )
+    return normalized
+
+
 @chat_router.post("", response_model=ConversationResponse, status_code=201)
 async def create_conversation(
     request: Request,
@@ -220,10 +268,12 @@ async def send_conversation_message(
     await _require_conversation_role(request, conversation, "editor")
     ctx = _ctx(request)
     user_id = _user_id(request)
+    attachments = await _validate_attachments(request, conversation, user_id, body.attachments)
     model, reasoning_effort = await _resolve_model_reasoning(request, user_id, body)
     agent = ChatAgent(
         conversation_repo=_repo(request),
         project_integration_repo=getattr(ctx, "project_integration_repo", None),
+        artifact_repo=getattr(ctx, "artifact_repo", None),
         mcp_manager=getattr(ctx, "mcp_manager", None),
     )
 
@@ -234,6 +284,7 @@ async def send_conversation_message(
             user_id=user_id,
             model=model,
             reasoning_effort=reasoning_effort,
+            attachments=attachments,
         ):
             payload = event.model_dump(mode="json")
             yield f"event: {event.type}\ndata: {json.dumps(payload)}\n\n"
