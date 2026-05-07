@@ -4,18 +4,26 @@ import { Paperclip, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { MicButton } from "./MicButton";
-import { ModelReasoningPicker } from "./ModelReasoningPicker";
+import { ModelReasoningPicker, type ReasoningEffort } from "./ModelReasoningPicker";
 import { VoiceModePlaceholder } from "./VoiceModePlaceholder";
 
 export function Composer({
   value,
   onChange,
   onSubmit,
+  model,
+  reasoningEffort,
+  onModelChange,
+  onReasoningEffortChange,
   disabled = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  model: string;
+  reasoningEffort: ReasoningEffort;
+  onModelChange: (model: string) => void;
+  onReasoningEffortChange: (effort: ReasoningEffort) => void;
   disabled?: boolean;
 }) {
   return (
@@ -38,7 +46,12 @@ export function Composer({
           <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label="Attach">
             <Paperclip className="h-4 w-4" />
           </Button>
-          <ModelReasoningPicker />
+          <ModelReasoningPicker
+            model={model}
+            reasoningEffort={reasoningEffort}
+            onModelChange={onModelChange}
+            onReasoningEffortChange={onReasoningEffortChange}
+          />
         </div>
         <div className="flex items-center gap-1">
           <MicButton onText={(text) => onChange(value ? `${value} ${text}` : text)} />

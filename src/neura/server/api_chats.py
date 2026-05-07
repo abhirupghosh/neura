@@ -13,6 +13,9 @@ from pydantic import BaseModel
 from neura.agents.chat_agent import ChatAgent
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
+DEFAULT_CHAT_MODEL = "anthropic/claude-sonnet-4.5"
+DEFAULT_REASONING_EFFORT = "medium"
+
 chat_router = APIRouter(
     prefix="/api/chats",
     tags=["chats"],
@@ -57,8 +60,8 @@ class ConversationPatchRequest(BaseModel):
 
 class ConversationMessageRequest(BaseModel):
     message: str
-    model: str = "anthropic/claude-sonnet-4.5"
-    reasoning_effort: str = "medium"
+    model: str | None = None
+    reasoning_effort: str | None = None
 
 
 def _ctx(request: Request) -> Any:
@@ -72,12 +75,46 @@ def _repo(request: Request) -> Any:
     return repo
 
 
+def _user_repo(request: Request) -> Any | None:
+    return getattr(_ctx(request), "user_repo", None)
+
+
 def _user_id(request: Request) -> str:
     user = getattr(request.state, "user", None)
     user_id = getattr(user, "id", None) or (user.get("id") if isinstance(user, dict) else None)
     if not user_id:
         raise HTTPException(401, "Not authenticated")
     return str(user_id)
+
+
+async def _resolve_model_reasoning(
+    request: Request,
+    user_id: str,
+    body: ConversationMessageRequest,
+) -> tuple[str, str]:
+    repo = _user_repo(request)
+    prefs = await repo.get_model_reasoning_prefs(user_id) if repo else {}
+    reasoning_by_model = prefs.get("reasoning_by_model", {})
+    if not isinstance(reasoning_by_model, dict):
+        reasoning_by_model = {}
+
+    model = body.model or prefs.get("default_model") or DEFAULT_CHAT_MODEL
+    reasoning_effort = (
+        body.reasoning_effort or reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT
+    )
+
+    if repo and (body.model is not None or body.reasoning_effort is not None):
+        reasoning_by_model[model] = reasoning_effort
+        await repo.set_model_reasoning_prefs(
+            user_id,
+            {
+                **prefs,
+                "default_model": model,
+                "reasoning_by_model": reasoning_by_model,
+            },
+        )
+
+    return str(model), str(reasoning_effort)
 
 
 async def _require_access(request: Request, conversation_id: int) -> dict:
@@ -144,6 +181,8 @@ async def send_conversation_message(
 ) -> StreamingResponse:
     await _require_access(request, conversation_id)
     ctx = _ctx(request)
+    user_id = _user_id(request)
+    model, reasoning_effort = await _resolve_model_reasoning(request, user_id, body)
     agent = ChatAgent(
         conversation_repo=_repo(request),
         project_integration_repo=getattr(ctx, "project_integration_repo", None),
@@ -154,9 +193,9 @@ async def send_conversation_message(
         async for event in agent.run_chat_turn(
             conversation_id=conversation_id,
             user_message=body.message,
-            user_id=_user_id(request),
-            model=body.model,
-            reasoning_effort=body.reasoning_effort,
+            user_id=user_id,
+            model=model,
+            reasoning_effort=reasoning_effort,
         ):
             payload = event.model_dump(mode="json")
             yield f"event: {event.type}\ndata: {json.dumps(payload)}\n\n"

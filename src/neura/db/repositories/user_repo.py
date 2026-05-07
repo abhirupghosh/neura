@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from neura.db.models.user import User
 from neura.db.repositories.base import BaseRepository
 
@@ -10,6 +13,36 @@ class UserRepository(BaseRepository):
     """CRUD operations for the users table."""
 
     TABLE = "users"
+
+    async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
+        """Return the user's sticky chat model/reasoning preferences."""
+        rows = await self._execute(
+            f"SELECT model_reasoning_prefs FROM {self.TABLE} WHERE id = %s",
+            (user_id,),
+        )
+        if not rows:
+            return {}
+        raw = rows[0].get("model_reasoning_prefs")
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+        return {}
+
+    async def set_model_reasoning_prefs(
+        self,
+        user_id: str,
+        prefs: dict[str, Any],
+    ) -> None:
+        """Persist the user's sticky chat model/reasoning preferences."""
+        await self._execute(
+            f"UPDATE {self.TABLE} SET model_reasoning_prefs = %s WHERE id = %s",
+            (json.dumps(prefs), user_id),
+        )
 
     async def create(self, user: User) -> User:
         """Insert a new user row."""
