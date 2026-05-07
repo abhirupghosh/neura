@@ -161,7 +161,8 @@ async def delete_project_member(project_id: str, user_id: str, request: Request)
             not_found_on_denied=True,
         )
 
-    if target_role == "owner" and await repo.count_owners(project_id) <= 1:
-        raise HTTPException(409, "Cannot remove the last project owner")
-
-    await repo.remove_member(project_id, user_id)
+    removed = await repo.remove_member_if_not_last_owner(project_id, user_id)
+    if not removed:
+        if target_role == "owner":
+            raise HTTPException(409, "Cannot remove the last project owner")
+        raise HTTPException(404, "Project member not found")
