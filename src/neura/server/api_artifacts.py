@@ -75,9 +75,6 @@ def _artifact_repo(request: Request):
 
 
 async def _require_artifact_editor(request: Request, artifact: dict) -> None:
-    user_id = get_current_user_id(request)
-    if artifact.get("owner_user_id") != user_id:
-        raise HTTPException(404, "Artifact not found")
     if artifact.get("scope") == "project":
         await require_project_role_for_request(
             request,
@@ -85,6 +82,10 @@ async def _require_artifact_editor(request: Request, artifact: dict) -> None:
             "editor",
             not_found_on_denied=True,
         )
+        return
+    user_id = get_current_user_id(request)
+    if artifact.get("owner_user_id") != user_id:
+        raise HTTPException(404, "Artifact not found")
 
 
 async def _require_artifact_viewer(request: Request, artifact: dict) -> None:

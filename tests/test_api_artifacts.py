@@ -106,7 +106,7 @@ class FakeArtifactRepo:
 
 class FakeMemberRepo:
     async def get_role(self, project_id: str, user_id: str) -> str | None:
-        return "editor" if project_id == "p1" and user_id == "u1" else None
+        return "editor" if project_id == "p1" and user_id in {"u1", "u2"} else None
 
 
 class UserMiddleware(BaseHTTPMiddleware):
@@ -221,6 +221,54 @@ def test_non_owner_delete_is_hidden_as_not_found() -> None:
 
     assert response.status_code == 404
     assert 1 in repo.rows
+
+
+def test_project_editor_can_patch_artifact_owned_by_removed_member() -> None:
+    repo = FakeArtifactRepo()
+    repo.rows[2] = {
+        "id": 2,
+        "scope": "project",
+        "owner_user_id": "former-owner",
+        "project_id": "p1",
+        "kind": "file",
+        "name": "spec.md",
+        "content": "Spec",
+        "metadata": None,
+        "created_at": "2026-05-07T00:00:00",
+        "updated_at": "2026-05-07T00:00:00",
+    }
+    client = _client(repo)
+
+    response = client.patch(
+        "/api/artifacts/2",
+        headers={"x-test-user-id": "u2"},
+        json={"name": "updated.md"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "updated.md"
+
+
+def test_project_editor_can_delete_artifact_owned_by_removed_member() -> None:
+    repo = FakeArtifactRepo()
+    repo.rows[2] = {
+        "id": 2,
+        "scope": "project",
+        "owner_user_id": "former-owner",
+        "project_id": "p1",
+        "kind": "file",
+        "name": "spec.md",
+        "content": "Spec",
+        "metadata": None,
+        "created_at": "2026-05-07T00:00:00",
+        "updated_at": "2026-05-07T00:00:00",
+    }
+    client = _client(repo)
+
+    response = client.delete("/api/artifacts/2", headers={"x-test-user-id": "u2"})
+
+    assert response.status_code == 204
+    assert 2 not in repo.rows
 
 
 def test_create_rejects_oversized_content() -> None:
