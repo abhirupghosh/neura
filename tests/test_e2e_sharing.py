@@ -80,6 +80,21 @@ class FakeMemberRepo:
             "added_at": datetime.now(UTC),
         }
 
+    async def add_member_if_not_last_owner(
+        self,
+        *,
+        project_id: str,
+        user_id: str,
+        role: str,
+        added_by: str,
+    ) -> dict[str, Any] | None:
+        return await self.add_member(
+            project_id=project_id,
+            user_id=user_id,
+            role=role,
+            added_by=added_by,
+        )
+
     async def get_role(self, project_id: str, user_id: str) -> str | None:
         return self.roles.get((project_id, user_id))
 
