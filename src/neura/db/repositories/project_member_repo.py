@@ -38,6 +38,47 @@ class ProjectMemberRepository(BaseRepository):
             "added_by": added_by,
         }
 
+    async def add_member_if_not_last_owner(
+        self,
+        *,
+        project_id: str,
+        user_id: str,
+        role: ProjectRole,
+        added_by: str,
+    ) -> dict | None:
+        """Add or update a member unless it would demote the last owner."""
+        async with self._transaction() as (_, cur):
+            await cur.execute(
+                f"SELECT role FROM {self.TABLE} WHERE project_id = %s AND user_id = %s FOR UPDATE",
+                (project_id, user_id),
+            )
+            target = await cur.fetchone()
+
+            if target and target["role"] == "owner" and role != "owner":
+                await cur.execute(
+                    f"SELECT user_id FROM {self.TABLE} WHERE project_id = %s AND role = 'owner' "
+                    "FOR UPDATE",
+                    (project_id,),
+                )
+                owners = await cur.fetchall()
+                if len(owners) <= 1:
+                    return None
+
+            await cur.execute(
+                f"INSERT INTO {self.TABLE} (project_id, user_id, role, added_by) "
+                "VALUES (%s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE role = VALUES(role), added_by = VALUES(added_by), "
+                "added_at = CURRENT_TIMESTAMP",
+                (project_id, user_id, role, added_by),
+            )
+
+        return await self.get_member(project_id, user_id) or {
+            "project_id": project_id,
+            "user_id": user_id,
+            "role": role,
+            "added_by": added_by,
+        }
+
     async def get_member(self, project_id: str, user_id: str) -> dict | None:
         rows = await self._execute(
             f"SELECT * FROM {self.TABLE} WHERE project_id = %s AND user_id = %s",
