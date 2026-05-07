@@ -1,0 +1,290 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import useSWR from "swr";
+import { Menu, MessageSquarePlus } from "lucide-react";
+import { useSession } from "@/lib/auth/client";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import {
+  createConversation,
+  getChatDefaults,
+  getConversationMessages,
+  listConversations,
+  sendConversationMessage,
+  type Conversation,
+  type ConversationMessage,
+  type ConversationSSEEvent,
+} from "@/lib/api";
+import { ChatSidebar } from "./ChatSidebar";
+import { Composer } from "./Composer";
+import { ErrorBanner } from "./ErrorBanner";
+import { MessageList } from "./MessageList";
+import type { ReasoningEffort } from "./ModelReasoningPicker";
+
+const DEFAULT_REASONING: ReasoningEffort = "medium";
+
+function parseSSE(buffer: string): { events: ConversationSSEEvent[]; rest: string } {
+  const parts = buffer.split("\n\n");
+  const rest = parts.pop() || "";
+  const events = parts
+    .map((part) => part.split("\n").find((line) => line.startsWith("data: ")))
+    .filter(Boolean)
+    .map((line) => JSON.parse(line!.slice(6)) as ConversationSSEEvent);
+  return { events, rest };
+}
+
+export function ChatWorkspace({
+  projectId = null,
+  title = "Chat",
+}: {
+  projectId?: string | null;
+  title?: string;
+}) {
+  const { data: session } = useSession();
+  const userName = session?.user?.name || "User";
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(DEFAULT_REASONING);
+  const [reasoningEffortDirty, setReasoningEffortDirty] = useState(false);
+  const [defaultsApplied, setDefaultsApplied] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [error, setError] = useState<{ type: string; message?: string } | null>(null);
+
+  const { data: defaults } = useSWR(["chat-defaults"], getChatDefaults);
+  const swrKey = projectId ? ["project-conversations", projectId] : ["personal-conversations"];
+  const { data: conversations = [], mutate } = useSWR(swrKey, () =>
+    listConversations(projectId || undefined)
+  );
+
+  const activeConversation = useMemo(
+    () => conversations.find((conversation) => conversation.id === activeId) || null,
+    [activeId, conversations]
+  );
+
+  useEffect(() => {
+    if (defaults && !defaultsApplied) {
+      setModel((current) => current || defaults.default_model);
+      setReasoningEffort((current) =>
+        reasoningEffortDirty ? current : defaults.default_reasoning_effort
+      );
+      setDefaultsApplied(true);
+    }
+  }, [defaults, defaultsApplied, reasoningEffortDirty]);
+
+  useEffect(() => {
+    if (isSending) {
+      return;
+    }
+    if (activeId) {
+      let cancelled = false;
+      getConversationMessages(activeId)
+        .then((loaded) => {
+          if (!cancelled) {
+            setMessages(loaded);
+          }
+        })
+        .catch(console.error);
+      return () => {
+        cancelled = true;
+      };
+    } else {
+      setMessages([]);
+    }
+  }, [activeId, isSending]);
+
+  useEffect(() => {
+    function focusComposer(event: KeyboardEvent) {
+      if (event.key === "/" && !(event.target instanceof HTMLTextAreaElement)) {
+        event.preventDefault();
+        document.querySelector<HTMLTextAreaElement>("[aria-label='Message composer']")?.focus();
+      }
+    }
+    window.addEventListener("keydown", focusComposer);
+    return () => window.removeEventListener("keydown", focusComposer);
+  }, []);
+
+  const startConversation = useCallback(async (): Promise<Conversation> => {
+    const created = await createConversation({
+      project_id: projectId,
+      title: input.trim().slice(0, 50) || "New chat",
+    });
+    await mutate();
+    setActiveId(created.id);
+    return created;
+  }, [input, mutate, projectId]);
+
+  async function handleSend() {
+    const text = input.trim();
+    if (!text || isSending) return;
+    setInput("");
+    setError(null);
+    setIsSending(true);
+
+    try {
+      const conversation = activeConversation || (await startConversation());
+      const optimisticUser: ConversationMessage = {
+        id: Date.now(),
+        conversation_id: conversation.id,
+        role: "user",
+        content: text,
+        status: "complete",
+      };
+      setMessages((current) => [...current, optimisticUser]);
+
+      const response = await sendConversationMessage(conversation.id, {
+        message: text,
+        model: model || undefined,
+        reasoning_effort: defaultsApplied || reasoningEffortDirty ? reasoningEffort : undefined,
+      });
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("Missing SSE stream");
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let assistantId = 0;
+
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parsed = parseSSE(buffer);
+        buffer = parsed.rest;
+        for (const event of parsed.events) {
+          if (event.type === "message.created") {
+            assistantId = Number(event.message_id);
+            setMessages((current) => [
+              ...current,
+              {
+                id: assistantId,
+                conversation_id: conversation.id,
+                role: "assistant",
+                content: "",
+                status: "streaming",
+              },
+            ]);
+          } else if (event.type === "message.delta") {
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === Number(event.message_id)
+                  ? { ...message, content: `${message.content}${event.delta}` }
+                  : message
+              )
+            );
+          } else if (event.type === "tool.start" || event.type === "tool.result") {
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === assistantId
+                  ? { ...message, tool_calls: [...(message.tool_calls || []), event] }
+                  : message
+              )
+            );
+          } else if (event.type === "done") {
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === Number(event.message_id)
+                  ? { ...message, status: "complete", model: event.model }
+                  : message
+              )
+            );
+            await mutate();
+          } else if (event.type === "error") {
+            setError({ type: event.error_type, message: event.message });
+          }
+        }
+      }
+    } catch (err) {
+      setInput(text);
+      setError({ type: "bad_request", message: String(err) });
+    } finally {
+      setIsSending(false);
+    }
+  }
+
+  const composer = (
+    <Composer
+      value={input}
+      onChange={setInput}
+      onSubmit={handleSend}
+        model={model}
+        reasoningEffort={reasoningEffort}
+        onModelChange={setModel}
+        onReasoningEffortChange={(effort) => {
+          setReasoningEffort(effort);
+          setReasoningEffortDirty(true);
+        }}
+        disabled={isSending}
+      />
+  );
+
+  const sidebar = (
+    <ChatSidebar
+      conversations={conversations}
+      activeId={activeId}
+      onSelect={setActiveId}
+      onNew={() => setActiveId(null)}
+    />
+  );
+
+  return (
+    <div className="flex h-[calc(100vh-9rem)] overflow-hidden rounded-md border border-slate-200 bg-slate-50">
+      {sidebar}
+      <div className="flex min-w-0 flex-1 flex-col bg-slate-100">
+        <header className="flex h-14 items-center justify-between border-b border-slate-200 bg-white px-3 md:px-5">
+          <div className="flex items-center gap-2">
+            <Sheet>
+              <SheetTrigger asChild>
+                <Button type="button" variant="ghost" size="icon" className="md:hidden">
+                  <Menu className="h-4 w-4" />
+                </Button>
+              </SheetTrigger>
+              <SheetContent
+                side="left"
+                className="w-80 p-0"
+                aria-describedby={undefined}
+              >
+                <SheetTitle className="sr-only">Chat conversations</SheetTitle>
+                <ChatSidebar
+                  conversations={conversations}
+                  activeId={activeId}
+                  onSelect={setActiveId}
+                  onNew={() => setActiveId(null)}
+                  className="block h-full w-full border-r-0"
+                />
+              </SheetContent>
+            </Sheet>
+            <div className="truncate text-sm font-medium text-slate-800">
+              {activeConversation?.title || title}
+            </div>
+          </div>
+          <Button type="button" variant="ghost" size="icon" onClick={() => setActiveId(null)}>
+            <MessageSquarePlus className="h-4 w-4" />
+          </Button>
+        </header>
+
+        {activeId ? (
+          <MessageList messages={messages} />
+        ) : (
+          <div className="flex flex-1 items-center justify-center px-4">
+            <div className="w-full max-w-3xl">
+              <div className="mb-6 text-center text-2xl font-medium text-slate-800">
+                Good to see you, {userName}.
+              </div>
+              {composer}
+            </div>
+          </div>
+        )}
+
+        {activeId && (
+          <div className="border-t border-slate-200 bg-white px-4 py-3 md:px-8">
+            <div className="mx-auto max-w-3xl space-y-3">
+              {error && <ErrorBanner errorType={error.type} message={error.message} />}
+              {composer}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

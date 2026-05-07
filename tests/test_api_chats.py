@@ -9,8 +9,9 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from neura.agents.openrouter_chat import DoneEvent
 from neura.db.models.user import User
-from neura.server.api_chats import chat_router
+from neura.server import api_chats
 
 
 class FakeRepo:
@@ -51,6 +52,32 @@ class FakeRepo:
         self.conversations.pop(conversation_id, None)
 
 
+class FakeUserRepo:
+    def __init__(
+        self,
+        prefs: dict[str, Any] | None = None,
+        *,
+        fail_get: bool = False,
+        fail_set: bool = False,
+    ) -> None:
+        self.prefs = prefs or {}
+        self.saved: dict[str, Any] | None = None
+        self.fail_get = fail_get
+        self.fail_set = fail_set
+
+    async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
+        assert user_id == "u1"
+        if self.fail_get:
+            raise RuntimeError("preference read failed")
+        return dict(self.prefs)
+
+    async def set_model_reasoning_prefs(self, user_id: str, prefs: dict[str, Any]) -> None:
+        assert user_id == "u1"
+        if self.fail_set:
+            raise RuntimeError("preference write failed")
+        self.saved = prefs
+
+
 class UserMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, user_id: str = "u1") -> None:
         super().__init__(app)
@@ -72,11 +99,15 @@ class UserMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-def _client(repo: FakeRepo, user_id: str = "u1") -> TestClient:
+def _client(
+    repo: FakeRepo,
+    user_repo: FakeUserRepo | None = None,
+    user_id: str = "u1",
+) -> TestClient:
     app = FastAPI()
-    app.state.ctx = type("Ctx", (), {"conversation_repo": repo})()
+    app.state.ctx = type("Ctx", (), {"conversation_repo": repo, "user_repo": user_repo})()
     app.add_middleware(UserMiddleware, user_id=user_id)
-    app.include_router(chat_router)
+    app.include_router(api_chats.chat_router)
     return TestClient(app)
 
 
@@ -104,6 +135,186 @@ def test_patch_and_delete_conversation() -> None:
     assert patched.status_code == 200
     assert patched.json()["title"] == "Renamed"
     assert deleted.status_code == 204
+
+
+def test_chat_defaults_returns_backend_defaults() -> None:
+    client = _client(FakeRepo())
+
+    response = client.get("/api/chats/defaults")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default_model": api_chats.DEFAULT_CHAT_MODEL,
+        "default_reasoning_effort": api_chats.DEFAULT_REASONING_EFFORT,
+    }
+
+
+def test_chat_defaults_returns_sticky_preferences() -> None:
+    user_repo = FakeUserRepo(
+        {
+            "default_model": "openai/gpt-5.5",
+            "reasoning_by_model": {
+                "anthropic/claude-sonnet-4.5": "medium",
+                "openai/gpt-5.5": "high",
+            },
+        }
+    )
+    client = _client(FakeRepo(), user_repo)
+
+    response = client.get("/api/chats/defaults")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default_model": "openai/gpt-5.5",
+        "default_reasoning_effort": "high",
+    }
+
+
+def test_chat_defaults_falls_back_when_pref_load_fails() -> None:
+    client = _client(FakeRepo(), FakeUserRepo(fail_get=True))
+
+    response = client.get("/api/chats/defaults")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default_model": api_chats.DEFAULT_CHAT_MODEL,
+        "default_reasoning_effort": api_chats.DEFAULT_REASONING_EFFORT,
+    }
+
+
+def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:
+    repo = FakeRepo()
+    user_repo = FakeUserRepo(
+        {
+            "default_model": "anthropic/claude-sonnet-4.5",
+            "reasoning_by_model": {"anthropic/claude-sonnet-4.5": "medium"},
+        }
+    )
+    client = _client(repo, user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={
+            "message": "Compare the risks",
+            "model": "openai/gpt-5.5",
+            "reasoning_effort": "high",
+        },
+    )
+
+    assert response.status_code == 200
+    assert "event: done" in response.text
+    assert calls[0]["model"] == "openai/gpt-5.5"
+    assert calls[0]["reasoning_effort"] == "high"
+    assert user_repo.saved == {
+        "default_model": "openai/gpt-5.5",
+        "reasoning_by_model": {
+            "anthropic/claude-sonnet-4.5": "medium",
+            "openai/gpt-5.5": "high",
+        },
+    }
+
+
+def test_send_message_uses_sticky_model_reasoning(monkeypatch) -> None:
+    repo = FakeRepo()
+    user_repo = FakeUserRepo(
+        {
+            "default_model": "openai/gpt-5.4-mini",
+            "reasoning_by_model": {"openai/gpt-5.4-mini": "low"},
+        }
+    )
+    client = _client(repo, user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={"message": "Use my saved defaults"},
+    )
+
+    assert response.status_code == 200
+    assert calls[0]["model"] == "openai/gpt-5.4-mini"
+    assert calls[0]["reasoning_effort"] == "low"
+    assert user_repo.saved is None
+
+
+def test_send_message_continues_when_pref_load_fails(monkeypatch) -> None:
+    repo = FakeRepo()
+    user_repo = FakeUserRepo(fail_get=True)
+    client = _client(repo, user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={"message": "Use defaults"},
+    )
+
+    assert response.status_code == 200
+    assert calls[0]["model"] == api_chats.DEFAULT_CHAT_MODEL
+    assert calls[0]["reasoning_effort"] == api_chats.DEFAULT_REASONING_EFFORT
+
+
+def test_send_message_continues_when_pref_save_fails(monkeypatch) -> None:
+    repo = FakeRepo()
+    user_repo = FakeUserRepo(fail_set=True)
+    client = _client(repo, user_repo)
+    created = client.post("/api/chats", json={"title": "Plan"}).json()
+    calls: list[dict[str, Any]] = []
+
+    class FakeChatAgent:
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        async def run_chat_turn(self, **kwargs: Any):
+            calls.append(kwargs)
+            yield DoneEvent(message_id="m1", model=kwargs["model"])
+
+    monkeypatch.setattr(api_chats, "ChatAgent", FakeChatAgent)
+
+    response = client.post(
+        f"/api/chats/{created['id']}/messages",
+        json={
+            "message": "Use selected model",
+            "model": "openai/gpt-5.5",
+            "reasoning_effort": "high",
+        },
+    )
+
+    assert response.status_code == 200
+    assert calls[0]["model"] == "openai/gpt-5.5"
+    assert calls[0]["reasoning_effort"] == "high"
 
 
 def test_project_conversation_list_filters_to_current_user() -> None:

@@ -158,3 +158,36 @@ async def test_run_chat_turn_invokes_project_scoped_tool(
         "done",
     ]
     assert repo.updated["tool_calls"][1]["result"] == {"results": [{"identifier": "NEURA-1"}]}
+
+
+@pytest.mark.asyncio
+async def test_reasoning_effort_maps_to_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = FakeConversationRepo()
+    captured: dict[str, Any] = {}
+
+    async def fake_stream_completion(**kwargs: Any):
+        captured.update(kwargs)
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="ok")
+        yield DoneEvent(message_id="temp", model=kwargs["model"])
+
+    async def fake_summary(_: str) -> str:
+        return "Reasoning Title"
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="think harder",
+            user_id="u1",
+            model="openai/gpt-5.5",
+            reasoning_effort="high",
+        )
+    ]
+
+    assert captured["model"] == "openai/gpt-5.5"
+    assert captured["reasoning_effort"] == "high"
+    assert events[-1].type == "done"

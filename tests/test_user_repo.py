@@ -114,6 +114,33 @@ class TestUserRepositoryGetById:
         assert user.id == "user-123"
 
 
+class TestUserRepositoryModelReasoningPrefs:
+    @pytest.mark.asyncio
+    async def test_model_reasoning_prefs(self, repo: UserRepository, db: FakeDatabasePool) -> None:
+        db._rows = [
+            {
+                "model_reasoning_prefs": (
+                    '{"default_model":"openai/gpt-5.5",'
+                    '"reasoning_by_model":{"openai/gpt-5.5":"high"}}'
+                )
+            }
+        ]
+
+        prefs = await repo.get_model_reasoning_prefs("user-123")
+        await repo.set_model_reasoning_prefs(
+            "user-123",
+            {
+                "default_model": "anthropic/claude-sonnet-4.5",
+                "reasoning_by_model": {"anthropic/claude-sonnet-4.5": "medium"},
+            },
+        )
+
+        assert prefs["default_model"] == "openai/gpt-5.5"
+        assert prefs["reasoning_by_model"]["openai/gpt-5.5"] == "high"
+        assert "UPDATE users SET model_reasoning_prefs = %s" in db.last_query
+        assert db.last_args[1] == "user-123"
+
+
 class TestUserRepositoryGetByAgentSlot:
     @pytest.mark.asyncio
     async def test_returns_user(self, repo: UserRepository, db: FakeDatabasePool) -> None:

@@ -6,6 +6,7 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import bcrypt
 
@@ -24,6 +25,7 @@ class User:
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    model_reasoning_prefs: dict[str, Any] | str | None = None
 
     @staticmethod
     def hash_password(password: str) -> str:
