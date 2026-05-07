@@ -84,6 +84,7 @@ class AppContext:
     linear_team_repo: Any | None = None
     project_repo: Any | None = None
     project_integration_repo: Any | None = None
+    conversation_repo: Any | None = None
 
     # Slack OAuth Integration
     slack_oauth_config_repo: Any | None = None
@@ -259,6 +260,7 @@ def create_app_context(settings: Settings) -> AppContext:
     linear_team_repo = None
     project_repo = None
     project_integration_repo = None
+    conversation_repo = None
     slack_oauth_config_repo = None
     user_slack_tokens_repo = None
     user_devin_tokens_repo = None
@@ -275,6 +277,7 @@ def create_app_context(settings: Settings) -> AppContext:
             )
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.browser_tests import BrowserTestRepository
+            from neura.db.repositories.conversation_repo import ConversationRepository
             from neura.db.repositories.github_app_config_repo import (
                 GitHubAppConfigRepo,
             )
@@ -333,6 +336,7 @@ def create_app_context(settings: Settings) -> AppContext:
             linear_team_repo = LinearTeamRepository(db_pool)
             project_repo = ProjectRepository(db_pool)
             project_integration_repo = ProjectIntegrationRepository(db_pool)
+            conversation_repo = ConversationRepository(db_pool)
 
             # Slack OAuth repos
             slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
@@ -400,6 +404,7 @@ def create_app_context(settings: Settings) -> AppContext:
         linear_team_repo=linear_team_repo,
         project_repo=project_repo,
         project_integration_repo=project_integration_repo,
+        conversation_repo=conversation_repo,
         slack_oauth_config_repo=slack_oauth_config_repo,
         user_slack_tokens_repo=user_slack_tokens_repo,
         user_devin_tokens_repo=user_devin_tokens_repo,

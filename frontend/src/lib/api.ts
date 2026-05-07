@@ -142,6 +142,7 @@ export async function deleteMemory(
 
 export async function listChats(_userId: string): Promise<ChatSession[]> {
   // Backend /api/chat/sessions does not filter by user; parameter kept for API compat
+  void _userId;
   return apiFetch<ChatSession[]>("/api/chat/sessions");
 }
 
@@ -209,6 +210,99 @@ export async function getChatSessionMessages(
   sessionId: string
 ): Promise<ChatMessageItem[]> {
   return apiFetch<ChatMessageItem[]>(`/api/chat/${sessionId}/messages`);
+}
+
+export interface Conversation {
+  id: number;
+  user_id: string;
+  project_id?: string | null;
+  title: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ConversationMessage {
+  id: number;
+  conversation_id: number;
+  author_user_id?: string | null;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  model?: string | null;
+  status?: "streaming" | "complete" | "interrupted" | "errored";
+  finish_reason?: string | null;
+  error_type?: string | null;
+  error_message?: string | null;
+  tool_calls?: Array<Record<string, unknown>> | null;
+  attachments?: Array<Record<string, unknown>> | null;
+  created_at?: string | null;
+}
+
+export type ConversationSSEEvent =
+  | { type: "message.created"; message_id: string; role: "assistant" }
+  | { type: "message.delta"; message_id: string; delta: string }
+  | { type: "tool.start"; call_id: string; tool_name: string; arguments: Record<string, unknown> }
+  | { type: "tool.result"; call_id: string; result: unknown; error: Record<string, unknown> | null }
+  | { type: "done"; message_id: string; model: string; title_updated?: string | null }
+  | { type: "error"; error_type: string; message: string; http_status?: number | null };
+
+export async function createConversation(data: {
+  title?: string;
+  project_id?: string | null;
+}): Promise<Conversation> {
+  return apiFetch<Conversation>("/api/chats", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function listConversations(projectId?: string): Promise<Conversation[]> {
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  return apiFetch<Conversation[]>(`/api/chats${qs}`);
+}
+
+export async function getConversation(id: number): Promise<Conversation> {
+  return apiFetch<Conversation>(`/api/chats/${id}`);
+}
+
+export async function getConversationMessages(id: number): Promise<ConversationMessage[]> {
+  return apiFetch<ConversationMessage[]>(`/api/chats/${id}/messages`);
+}
+
+export async function sendConversationMessage(
+  conversationId: number,
+  data: { message: string; model?: string; reasoning_effort?: string }
+): Promise<Response> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/chats/${conversationId}/messages`)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+  return res;
+}
+
+export async function patchConversation(
+  id: number,
+  data: { title?: string; project_id?: string | null }
+): Promise<Conversation> {
+  return apiFetch<Conversation>(`/api/chats/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteConversation(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/chats/${id}`)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
 }
 
 // ---------- Browser Tests ----------
