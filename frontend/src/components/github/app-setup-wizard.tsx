@@ -18,7 +18,24 @@ function maskAppId(appId: string): string {
 
 function getDefaultRedirectUrl(): string {
   if (typeof window === "undefined") return "";
-  return `${window.location.origin}/settings`;
+  return `${getDefaultBackendOrigin()}/api/github-app/manifest/callback`;
+}
+
+function getDefaultWebhookUrl(): string {
+  if (typeof window === "undefined") return "";
+  return `${getDefaultBackendOrigin()}/webhook/github`;
+}
+
+function getDefaultBackendOrigin(): string {
+  if (typeof window === "undefined") return "";
+  const origin = window.location.origin;
+  if (origin === "https://neura.abhirupghosh.com") {
+    return "https://neura-api.up.railway.app";
+  }
+  if (origin === "http://localhost:7891") {
+    return "http://localhost:7892";
+  }
+  return origin;
 }
 
 function postManifestForm(
@@ -62,6 +79,7 @@ export function GitHubAppSetupWizard() {
   const [name, setName] = useState("");
   const [homepageUrl, setHomepageUrl] = useState("");
   const [redirectUrl, setRedirectUrl] = useState("");
+  const [hookUrl, setHookUrl] = useState("");
 
   useEffect(() => {
     getGitHubAppAdminConfig()
@@ -71,6 +89,7 @@ export function GitHubAppSetupWizard() {
         if (typeof window !== "undefined") {
           setHomepageUrl((prev) => prev || window.location.origin);
           setRedirectUrl((prev) => prev || getDefaultRedirectUrl());
+          setHookUrl((prev) => prev || getDefaultWebhookUrl());
         }
       })
       .catch(() => {})
@@ -87,12 +106,17 @@ export function GitHubAppSetupWizard() {
       setError("Homepage URL and redirect URL are required");
       return;
     }
+    if (!hookUrl.trim()) {
+      setError("Webhook URL is required");
+      return;
+    }
     setSubmitting(true);
     try {
       const { manifest, state } = await createGitHubAppManifest({
         name: name.trim(),
         url: homepageUrl.trim(),
         redirect_url: redirectUrl.trim(),
+        hook_url: hookUrl.trim(),
       });
       postManifestForm(manifest, state);
       // The browser is now navigating to GitHub; no further work here.
@@ -199,7 +223,7 @@ export function GitHubAppSetupWizard() {
         </div>
         <div>
           <label className="block text-sm font-medium mb-1">
-            Redirect URL
+            Manifest callback URL
           </label>
           <input
             type="url"
@@ -210,8 +234,24 @@ export function GitHubAppSetupWizard() {
             disabled={submitting}
           />
           <p className="mt-1 text-xs text-muted-foreground">
-            Where GitHub sends users after they finish creating the App.
-            Defaults to this Settings page.
+            Where GitHub sends the one-time manifest code so Neura can store
+            the App credentials.
+          </p>
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1">
+            Webhook URL
+          </label>
+          <input
+            type="url"
+            value={hookUrl}
+            onChange={(e) => setHookUrl(e.target.value)}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            placeholder="https://your-api.com/webhook/github"
+            disabled={submitting}
+          />
+          <p className="mt-1 text-xs text-muted-foreground">
+            Public endpoint GitHub will call for repository events.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -221,7 +261,8 @@ export function GitHubAppSetupWizard() {
               submitting ||
               !name.trim() ||
               !homepageUrl.trim() ||
-              !redirectUrl.trim()
+              !redirectUrl.trim() ||
+              !hookUrl.trim()
             }
             size="sm"
           >
