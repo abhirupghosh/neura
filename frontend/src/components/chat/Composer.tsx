@@ -35,7 +35,7 @@ export function Composer({
   disabled?: boolean;
 }) {
   return (
-    <div className="rounded-[28px] border border-[#d6ddd4] bg-white px-3 py-2 shadow-sm">
+    <div className="rounded-[28px] border bg-card px-3 py-2 shadow-sm">
       <Textarea
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -47,7 +47,7 @@ export function Composer({
         }}
         aria-label="Message composer"
         placeholder="Message Neura"
-        className="min-h-11 resize-none border-0 bg-transparent px-1 py-2 text-[16px] text-[#202420] shadow-none placeholder:text-[#7a847b] focus-visible:ring-0"
+        className="min-h-11 resize-none border-0 bg-transparent px-1 py-2 text-[16px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0"
       />
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1">
@@ -70,7 +70,7 @@ export function Composer({
           <Button
             type="button"
             size="icon"
-            className="h-8 w-8 bg-[#1f3d33] text-white hover:bg-[#183027] disabled:bg-[#cbd3ca]"
+            className="h-8 w-8"
             disabled={disabled || !value.trim()}
             onClick={onSubmit}
             aria-label="Send message"

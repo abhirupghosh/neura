@@ -242,10 +242,10 @@ export function ChatWorkspace({
   );
 
   return (
-    <div className="flex h-[calc(100vh-9rem)] overflow-hidden rounded-md border border-[#d6ddd4] bg-[#eef2ed]">
+    <div className="flex h-[calc(100vh-9rem)] overflow-hidden rounded-md border bg-muted">
       {sidebar}
-      <div className="flex min-w-0 flex-1 flex-col bg-[#f7f8f6]">
-        <header className="flex h-14 items-center justify-between border-b border-[#dce2d9] bg-white px-3 md:px-5">
+      <div className="flex min-w-0 flex-1 flex-col bg-background">
+        <header className="flex h-14 items-center justify-between border-b bg-card px-3 md:px-5">
           <div className="flex items-center gap-2">
             <Sheet>
               <SheetTrigger asChild>
@@ -269,14 +269,14 @@ export function ChatWorkspace({
               </SheetContent>
             </Sheet>
             <div className="flex min-w-0 items-center gap-3">
-              <div className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[#dce2d9] bg-[#eef2ed] text-[#58645c] sm:flex">
+              <div className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground sm:flex">
                 <ScopeIcon className="h-4 w-4" />
               </div>
               <div className="min-w-0">
-                <div className="truncate text-sm font-semibold text-[#202420]">
+                <div className="truncate text-sm font-semibold text-foreground">
                   {activeConversation?.title || title}
                 </div>
-                <div className="truncate text-xs text-[#667066]">{scopeLabel}</div>
+                <div className="truncate text-xs text-muted-foreground">{scopeLabel}</div>
               </div>
             </div>
           </div>
@@ -298,13 +298,13 @@ export function ChatWorkspace({
           <div className="flex flex-1 items-center justify-center px-4">
             <div className="w-full max-w-3xl">
               <div className="mb-6 text-center">
-                <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md border border-[#dce2d9] bg-white text-[#58645c] shadow-sm">
+                <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
                   <ScopeIcon className="h-5 w-5" />
                 </div>
-                <div className="text-2xl font-semibold text-[#202420]">
+                <div className="text-2xl font-semibold text-foreground">
                   Good to see you, {userName}.
                 </div>
-                <p className="mt-2 text-sm text-[#667066]">{scopeDescription}</p>
+                <p className="mt-2 text-sm text-muted-foreground">{scopeDescription}</p>
               </div>
               {composer}
             </div>
@@ -312,7 +312,7 @@ export function ChatWorkspace({
         )}
 
         {activeId && (
-          <div className="border-t border-[#dce2d9] bg-white px-4 py-3 md:px-8">
+          <div className="border-t bg-card px-4 py-3 md:px-8">
             <div className="mx-auto max-w-3xl space-y-3">
               {error && <ErrorBanner errorType={error.type} message={error.message} />}
               {composer}
