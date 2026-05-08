@@ -1006,6 +1006,7 @@ export async function createGitHubAppManifest(body: {
   name: string;
   url: string;
   redirect_url: string;
+  hook_url?: string;
 }): Promise<{ manifest: Record<string, unknown>; state: string }> {
   return apiFetch<{ manifest: Record<string, unknown>; state: string }>(
     "/api/github-app/admin/manifest",

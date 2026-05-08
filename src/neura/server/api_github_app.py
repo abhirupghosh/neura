@@ -50,6 +50,7 @@ class GitHubAppManifestRequest(BaseModel):
     name: str
     url: str
     redirect_url: str
+    hook_url: str = ""
 
 
 class GitHubAppManifestResponse(BaseModel):
@@ -205,6 +206,31 @@ def _get_frontend_origin(request: Request) -> str:
     return sanitize(candidate)
 
 
+def _derive_github_webhook_url(redirect_url: str, hook_url: str = "") -> str:
+    """Return the public GitHub webhook URL for the manifest payload."""
+    origin = _derive_github_app_callback_origin(redirect_url)
+    explicit = hook_url.strip()
+    if explicit:
+        return explicit
+    return f"{origin}/webhook/github" if origin else ""
+
+
+def _derive_github_setup_url(redirect_url: str) -> str:
+    """Return the public GitHub App setup URL for post-install redirects."""
+    origin = _derive_github_app_callback_origin(redirect_url)
+    return f"{origin}/api/github-app/install/callback" if origin else ""
+
+
+def _derive_github_app_callback_origin(redirect_url: str) -> str:
+    """Return the public origin used by GitHub App callbacks."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(redirect_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 async def _redis_setex(key: str, payload: str) -> None:
     """Store *payload* under *key* with the standard 10-minute state TTL."""
     from redis.asyncio import Redis
@@ -256,11 +282,19 @@ async def create_app_manifest(
     _require_admin(request)
 
     state = secrets.token_urlsafe(32)
+    hook_url = _derive_github_webhook_url(body.redirect_url, body.hook_url)
+    setup_url = _derive_github_setup_url(body.redirect_url)
 
     manifest: dict[str, Any] = {
         "name": body.name,
         "url": body.url,
         "redirect_url": body.redirect_url,
+        "setup_url": setup_url,
+        "setup_on_update": True,
+        "hook_attributes": {
+            "url": hook_url,
+            "active": True,
+        },
         "default_permissions": {
             "contents": "write",
             "pull_requests": "write",
@@ -269,8 +303,6 @@ async def create_app_manifest(
             "statuses": "read",
         },
         "default_events": [
-            "installation",
-            "installation_repositories",
             "pull_request",
             "pull_request_review",
             "pull_request_review_comment",
