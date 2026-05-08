@@ -63,15 +63,8 @@ export function ChatWorkspace({
 
   const { data: defaults } = useSWR(["chat-defaults"], getChatDefaults);
   const swrKey = projectId ? ["project-conversations", projectId] : ["personal-conversations"];
-  const { data: loadedConversations = [], mutate } = useSWR(swrKey, () =>
+  const { data: conversations = [], mutate } = useSWR(swrKey, () =>
     listConversations(projectId || undefined, { personalOnly: !projectId })
-  );
-  const conversations = useMemo(
-    () =>
-      projectId
-        ? loadedConversations
-        : loadedConversations.filter((conversation) => conversation.project_id === null),
-    [loadedConversations, projectId]
   );
 
   const activeConversation = useMemo(

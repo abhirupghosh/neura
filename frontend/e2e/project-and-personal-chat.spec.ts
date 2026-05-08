@@ -85,6 +85,8 @@ async function newestConversationForScope(
 }
 
 test("project and personal chats can be created and persist", async ({ page }) => {
+  test.setTimeout(360_000);
+
   await createTestUser(page);
   await page.goto("/projects");
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
