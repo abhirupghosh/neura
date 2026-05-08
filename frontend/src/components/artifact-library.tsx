@@ -101,7 +101,12 @@ export function ArtifactLibrary({
     }
   }
 
-  const emptyCopy = `No ${kind}s yet. Click + to add a ${kind}.`;
+  const EmptyIcon = kind === "file" ? FileText : Library;
+  const emptyHeadline = kind === "file" ? "No files yet" : "No prompts yet";
+  const emptyDescription =
+    kind === "file"
+      ? "Drop reusable text snippets, specs, or notes here. They'll be available to attach in any chat."
+      : "Save reusable prompts to attach across chats — code review checklists, writing templates, anything you want to reuse.";
 
   return (
     <div className="space-y-4">
@@ -140,7 +145,15 @@ export function ArtifactLibrary({
             <span className="text-right">Delete</span>
           </div>
           {artifacts.length === 0 ? (
-            <div className="p-8 text-center text-sm text-muted-foreground">{emptyCopy}</div>
+            <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
+              <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
+                <EmptyIcon className="h-5 w-5" />
+              </div>
+              <p className="text-sm font-medium text-foreground">{emptyHeadline}</p>
+              <p className="max-w-sm text-xs leading-5 text-muted-foreground">
+                {emptyDescription}
+              </p>
+            </div>
           ) : (
             artifacts.map((artifact) => (
               <div

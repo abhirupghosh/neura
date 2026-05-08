@@ -37,10 +37,8 @@ function parseSSE(buffer: string): { events: ConversationSSEEvent[]; rest: strin
 
 export function ChatWorkspace({
   projectId = null,
-  title = "Chat",
 }: {
   projectId?: string | null;
-  title?: string;
 }) {
   const { data: session } = useSession();
   const userName = session?.user?.name || "User";
@@ -241,11 +239,13 @@ export function ChatWorkspace({
     />
   );
 
+  const headerTitle = activeConversation?.title || "New conversation";
+
   return (
-    <div className="flex h-[calc(100vh-9rem)] overflow-hidden rounded-md border bg-muted">
+    <div className="flex h-full w-full min-w-0 overflow-hidden">
       {sidebar}
       <div className="flex min-w-0 flex-1 flex-col bg-background">
-        <header className="flex h-14 items-center justify-between border-b bg-card px-3 md:px-5">
+        <header className="flex h-14 shrink-0 items-center justify-between border-b bg-background px-4 md:px-6">
           <div className="flex items-center gap-2">
             <Sheet>
               <SheetTrigger asChild>
@@ -269,15 +269,13 @@ export function ChatWorkspace({
               </SheetContent>
             </Sheet>
             <div className="flex min-w-0 items-center gap-3">
-              <div className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground sm:flex">
-                <ScopeIcon className="h-4 w-4" />
+              <ScopeIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 truncate text-sm font-semibold text-foreground">
+                {headerTitle}
               </div>
-              <div className="min-w-0">
-                <div className="truncate text-sm font-semibold text-foreground">
-                  {activeConversation?.title || title}
-                </div>
-                <div className="truncate text-xs text-muted-foreground">{scopeLabel}</div>
-              </div>
+              <span className="hidden shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground sm:inline-block">
+                {scopeLabel}
+              </span>
             </div>
           </div>
           <Button
@@ -312,7 +310,7 @@ export function ChatWorkspace({
         )}
 
         {activeId && (
-          <div className="border-t bg-card px-4 py-3 md:px-8">
+          <div className="border-t bg-background px-4 py-3 md:px-8">
             <div className="mx-auto max-w-3xl space-y-3">
               {error && <ErrorBanner errorType={error.type} message={error.message} />}
               {composer}
