@@ -1,10 +1,5 @@
 import { expect, test } from "@playwright/test";
 
-const stamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-const email = `codex-e2e-${stamp}@abhirupghosh.com`;
-const password = `CodexE2E-${stamp}-Neura!`;
-const projectName = `Codex E2E Chat ${stamp}`;
-const projectSlug = `codex-e2e-chat-${stamp}`;
 const projectPrompt =
   "Answer with the word formed by joining the first letters of: Bravo, Echo, Tango, Alpha. Output only that word.";
 const personalPrompt =
@@ -12,7 +7,11 @@ const personalPrompt =
 
 type E2EConversation = { id: number; project_id: string | null; title: string };
 
-async function createTestUser(page: import("@playwright/test").Page) {
+async function createTestUser(
+  page: import("@playwright/test").Page,
+  email: string,
+  password: string
+) {
   await page.route("**/api/auth/**", async (route) => {
     await route.continue({
       headers: {
@@ -84,10 +83,20 @@ async function newestConversationForScope(
   return match as E2EConversation;
 }
 
-test("project and personal chats can be created and persist", async ({ page }) => {
+test("project and personal chats can be created and persist", async ({ page }, testInfo) => {
   test.setTimeout(360_000);
 
-  await createTestUser(page);
+  const stamp = [
+    new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14),
+    `r${testInfo.retry}`,
+    `w${testInfo.workerIndex}`,
+  ].join("-");
+  const email = `codex-e2e-${stamp}@abhirupghosh.com`;
+  const password = `CodexE2E-${stamp}-Neura!`;
+  const projectName = `Codex E2E Chat ${stamp}`;
+  const projectSlug = `codex-e2e-chat-${stamp}`;
+
+  await createTestUser(page, email, password);
   await page.goto("/projects");
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
 
