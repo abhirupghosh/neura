@@ -266,8 +266,14 @@ export async function createConversation(data: {
   });
 }
 
-export async function listConversations(projectId?: string): Promise<Conversation[]> {
-  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+export async function listConversations(
+  projectId?: string,
+  opts: { personalOnly?: boolean } = {}
+): Promise<Conversation[]> {
+  const params = new URLSearchParams();
+  if (projectId) params.set("project_id", projectId);
+  if (opts.personalOnly) params.set("personal_only", "true");
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return apiFetch<Conversation[]>(`/api/chats${qs}`);
 }
 

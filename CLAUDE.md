@@ -54,6 +54,22 @@ The `test` job sets `GITHUB_WEBHOOK_SECRET=ci-test-secret` (required by Settings
 - Run a single test: `uv run pytest tests/test_config.py -k test_name`
 - Tests that touch Settings must use `Settings(_env_file=None)` to avoid `.env` contamination
 
+## Agent E2E Frontend Testing
+
+When a PR changes `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, or other user-visible workflows, agents should record an end-to-end browser test and attach the result to the PR.
+
+Use the runbook in `docs/agent-e2e-testing.md`. The default harness is a local Next.js frontend from the branch under test, pointed at production `neura-auth` and production `neura-api`, with an ephemeral `codex-e2e-<timestamp>@abhirupghosh.com` Better Auth user. Run the local frontend over HTTPS because Better Auth sets secure cookies. Keep generated screenshots and videos under `/tmp/neura-e2e/<run-id>/`; do not commit them.
+
+Minimum chat/project UI coverage:
+1. Sign in as the ephemeral test user.
+2. Create a project with no Linear or GitHub integration.
+3. Open the project `Chat` tab.
+4. Open artifact and model/reasoning controls.
+5. Send a deterministic prompt.
+6. Verify both the visible assistant response and persisted `/api/proxy/chats/:id/messages` state.
+
+For frontend changes, leave a PR comment with the environment, test user email prefix, covered flow, assertion, and MP4 video artifact location.
+
 ## Linting
 
 - **ruff** — configured in `pyproject.toml` under `[tool.ruff]`

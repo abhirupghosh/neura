@@ -97,6 +97,20 @@ class ConversationRepository(BaseRepository):
             (user_id, user_id, cursor, cursor, limit),
         )
 
+    async def list_personal_for_user(
+        self,
+        user_id: str,
+        cursor: datetime | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        return await self._execute(
+            f"SELECT id, user_id, project_id, title, created_at, updated_at FROM {self.TABLE} "
+            "WHERE user_id = %s AND project_id IS NULL AND (%s IS NULL OR updated_at < %s) "
+            "ORDER BY updated_at DESC "
+            "LIMIT %s",
+            (user_id, cursor, cursor, limit),
+        )
+
     async def list_legacy_for_user(self, user_id: str) -> list[dict]:
         return await self._execute(
             f"SELECT c.*, COUNT(cm.id) AS message_count "

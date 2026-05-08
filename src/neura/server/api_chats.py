@@ -237,6 +237,7 @@ async def create_conversation(
 async def list_conversations(
     request: Request,
     project_id: str | None = None,
+    personal_only: bool = False,
     cursor: Annotated[datetime | None, Query()] = None,
     limit: Annotated[int, Query(le=100)] = 50,
 ) -> list[ConversationResponse]:
@@ -248,11 +249,12 @@ async def list_conversations(
             "viewer",
             not_found_on_denied=True,
         )
-    rows = (
-        await repo.list_for_project(project_id, cursor=cursor, limit=limit)
-        if project_id
-        else await repo.list_for_user(_user_id(request), cursor=cursor, limit=limit)
-    )
+    if project_id:
+        rows = await repo.list_for_project(project_id, cursor=cursor, limit=limit)
+    elif personal_only:
+        rows = await repo.list_personal_for_user(_user_id(request), cursor=cursor, limit=limit)
+    else:
+        rows = await repo.list_for_user(_user_id(request), cursor=cursor, limit=limit)
     return [ConversationResponse.model_validate(row) for row in rows]
 
 

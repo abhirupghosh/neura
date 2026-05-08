@@ -26,7 +26,11 @@ async function handler(
   { params }: { params: Promise<{ path: string[] }> }
 ): Promise<NextResponse> {
   const { path } = await params;
-  const backendPath = `/api/${path.join("/")}`;
+  const proxyPrefix = "/api/proxy";
+  let backendPath = `/api${req.nextUrl.pathname.slice(proxyPrefix.length)}`;
+  if (req.method === "POST" && backendPath === "/api/projects") {
+    backendPath = "/api/projects/";
+  }
   const isOAuthProxy =
     path.length >= 3 &&
     ((path[0] === "linear" && path[1] === "oauth") ||

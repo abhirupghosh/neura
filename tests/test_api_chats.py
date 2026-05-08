@@ -36,6 +36,13 @@ class FakeRepo:
     async def list_for_user(self, user_id: str, **_: Any) -> list[dict[str, Any]]:
         return [row for row in self.conversations.values() if row["user_id"] == user_id]
 
+    async def list_personal_for_user(self, user_id: str, **_: Any) -> list[dict[str, Any]]:
+        return [
+            row
+            for row in self.conversations.values()
+            if row["user_id"] == user_id and row["project_id"] is None
+        ]
+
     async def list_for_project(self, project_id: str, **_: Any) -> list[dict[str, Any]]:
         return [row for row in self.conversations.values() if row["project_id"] == project_id]
 
@@ -172,6 +179,18 @@ def test_create_and_list_conversations() -> None:
     listed = client.get("/api/chats?project_id=p1")
     assert listed.status_code == 200
     assert listed.json()[0]["id"] == created.json()["id"]
+
+
+def test_personal_conversation_list_excludes_project_conversations() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Personal"}
+    repo.conversations[2] = {"id": 2, "user_id": "u1", "project_id": "p1", "title": "Project"}
+    client = _client(repo)
+
+    listed = client.get("/api/chats?personal_only=true")
+
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [1]
 
 
 def test_patch_and_delete_conversation() -> None:
