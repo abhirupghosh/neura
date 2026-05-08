@@ -11,6 +11,10 @@ import { getSession } from "@/lib/auth/server";
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const OAUTH_BACKEND_URL = process.env.OAUTH_BACKEND_URL || BACKEND_URL;
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
+// FastAPI routes that require a trailing slash emit a 307 redirect; add the
+// slash proactively for known POST-only collection endpoints to avoid the
+// round-trip. Extend this list if other routes exhibit the same pattern.
+const TRAILING_SLASH_POSTS = new Set(["/api/projects"]);
 
 /**
  * HMAC-sign the user ID so the backend can verify the proxy is the source.
@@ -26,7 +30,11 @@ async function handler(
   { params }: { params: Promise<{ path: string[] }> }
 ): Promise<NextResponse> {
   const { path } = await params;
-  const backendPath = `/api/${path.join("/")}`;
+  const proxyPrefix = "/api/proxy";
+  let backendPath = `/api${req.nextUrl.pathname.slice(proxyPrefix.length)}`;
+  if (req.method === "POST" && TRAILING_SLASH_POSTS.has(backendPath)) {
+    backendPath = `${backendPath}/`;
+  }
   const isOAuthProxy =
     path.length >= 3 &&
     ((path[0] === "linear" && path[1] === "oauth") ||

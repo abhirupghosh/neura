@@ -54,10 +54,10 @@ export function ArtifactPicker({
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-80 p-2">
-          <div className="px-2 pb-2 text-xs font-medium text-slate-500">Artifacts</div>
+          <div className="px-2 pb-2 text-xs font-medium text-[#667066]">Artifacts</div>
           <div className="max-h-72 overflow-auto">
             {artifacts.length === 0 ? (
-              <div className="px-2 py-8 text-center text-sm text-slate-500">
+              <div className="px-2 py-8 text-center text-sm text-[#667066]">
                 No files or prompts yet.
               </div>
             ) : (
@@ -66,21 +66,21 @@ export function ArtifactPicker({
                   key={artifact.id}
                   type="button"
                   className={cn(
-                    "flex w-full items-center gap-3 rounded-md px-2 py-2 text-left text-sm hover:bg-slate-50",
-                    selectedIds.has(artifact.id) && "bg-slate-100"
+                    "flex w-full items-center gap-3 rounded-md px-2 py-2 text-left text-sm hover:bg-[#eef2ed]",
+                    selectedIds.has(artifact.id) && "bg-[#eef2ed]"
                   )}
                   onClick={() => toggle(artifact)}
                 >
                   {artifact.kind === "file" ? (
-                    <FileText className="h-4 w-4 shrink-0 text-slate-500" />
+                    <FileText className="h-4 w-4 shrink-0 text-[#667066]" />
                   ) : (
-                    <Library className="h-4 w-4 shrink-0 text-slate-500" />
+                    <Library className="h-4 w-4 shrink-0 text-[#667066]" />
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium text-slate-800">
+                    <span className="block truncate font-medium text-[#202420]">
                       {artifact.name}
                     </span>
-                    <span className="block text-xs capitalize text-slate-500">
+                    <span className="block text-xs capitalize text-[#667066]">
                       {artifact.scope} {artifact.kind}
                     </span>
                   </span>
@@ -97,7 +97,7 @@ export function ArtifactPicker({
         <button
           key={artifact.id}
           type="button"
-          className="flex max-w-32 items-center gap-1 rounded-full border border-slate-200 px-2 py-1 text-xs text-slate-600"
+          className="flex max-w-32 items-center gap-1 rounded-full border border-[#d6ddd4] px-2 py-1 text-xs text-[#58645c]"
           onClick={() => toggle(artifact)}
         >
           <span className="truncate">{artifact.name}</span>
@@ -105,7 +105,7 @@ export function ArtifactPicker({
         </button>
       ))}
       {selected.length > 2 && (
-        <span className="text-xs text-slate-500">+{selected.length - 2}</span>
+        <span className="text-xs text-[#667066]">+{selected.length - 2}</span>
       )}
     </div>
   );

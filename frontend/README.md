@@ -1,30 +1,42 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Neura Frontend
 
-## Getting Started
+Next.js frontend for Neura. API calls go through the server-side proxy in `src/app/api/proxy/[...path]/route.ts`, which injects `API_AUTH_TOKEN` and forwards Better Auth user context to the FastAPI backend.
 
-First, run the development server:
+## Local Development
+
+From `frontend/`:
 
 ```bash
-bun run dev
+bun install
+BACKEND_URL=http://127.0.0.1:7892 \
+AUTH_SERVER_URL=http://localhost:4000 \
+NEXTAUTH_SECRET=dev-secret-for-testing \
+bun run dev --hostname 127.0.0.1 --port 7891
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+For the full local stack, see the root `AGENTS.md` service table and `docker-compose.yml`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Production-Service E2E Testing
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+For PR validation, agents should test the branch's local frontend against production `neura-auth` and production `neura-api`, then record a Playwright video. The canonical runbook is:
 
-## Learn More
+```text
+docs/agent-e2e-testing.md
+```
 
-To learn more about Next.js, take a look at the following resources:
+Use it for frontend UI, auth/session, proxy route, project, chat, artifact, and integration-surface changes.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Rules for generated evidence:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- Store screenshots, traces, WebM files, and MP4 files under `/tmp/neura-e2e/<run-id>/`.
+- Do not commit generated browser artifacts.
+- Do not print `API_AUTH_TOKEN` or test passwords.
+- For frontend PRs, leave a PR comment with the tested environment, flow, assertion, and video artifact location.
 
-## Deploy on Vercel
+## Checks
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+bun run build
+bun run lint
+bun x tsc --noEmit
+```
