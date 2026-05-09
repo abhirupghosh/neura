@@ -111,11 +111,11 @@ async def test_project_chat_invokes_notion_query_with_project_workspace(
         yield MessageDeltaEvent(message_id="temp", delta="done")
         yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
 
-    async def fake_summary(_: str) -> str:
-        return "Notion Title"
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Notion Title", None
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
-    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
 
     events = [
         event

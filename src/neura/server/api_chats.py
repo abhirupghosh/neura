@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -77,6 +77,17 @@ class ChatDefaultsResponse(BaseModel):
     default_reasoning_effort: str
 
 
+class UsageSummaryResponse(BaseModel):
+    bucket: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    total_tokens: int = 0
+    cost_credits: float | None = None
+
+
 def _ctx(request: Request) -> Any:
     return getattr(request.app.state, "ctx", None)
 
@@ -90,6 +101,13 @@ def _repo(request: Request) -> Any:
 
 def _user_repo(request: Request) -> Any | None:
     return getattr(_ctx(request), "user_repo", None)
+
+
+def _usage_repo(request: Request) -> Any:
+    repo = getattr(_ctx(request), "llm_usage_repo", None)
+    if not repo:
+        raise HTTPException(503, "LLM usage repository not available")
+    return repo
 
 
 def _user_id(request: Request) -> str:
@@ -318,6 +336,7 @@ async def send_conversation_message(
         project_integration_repo=getattr(ctx, "project_integration_repo", None),
         artifact_repo=getattr(ctx, "artifact_repo", None),
         mcp_manager=getattr(ctx, "mcp_manager", None),
+        llm_usage_repo=getattr(ctx, "llm_usage_repo", None),
     )
 
     async def _events():
@@ -337,6 +356,45 @@ async def send_conversation_message(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def _usage_response(row: dict[str, Any]) -> UsageSummaryResponse:
+    return UsageSummaryResponse(
+        bucket=str(row["bucket"]) if row.get("bucket") is not None else None,
+        prompt_tokens=int(row.get("prompt_tokens") or 0),
+        completion_tokens=int(row.get("completion_tokens") or 0),
+        reasoning_tokens=int(row.get("reasoning_tokens") or 0),
+        cached_tokens=int(row.get("cached_tokens") or 0),
+        cache_write_tokens=int(row.get("cache_write_tokens") or 0),
+        total_tokens=int(row.get("total_tokens") or 0),
+        cost_credits=float(row["cost_credits"]) if row.get("cost_credits") is not None else None,
+    )
+
+
+@chat_router.get("/usage/me", response_model=list[UsageSummaryResponse])
+async def get_my_chat_usage(
+    request: Request,
+    start: Annotated[datetime | None, Query()] = None,
+    end: Annotated[datetime | None, Query()] = None,
+    group_by: Literal["day", "model", "provider", "source"] = "day",
+) -> list[UsageSummaryResponse]:
+    rows = await _usage_repo(request).summarize_for_user(
+        _user_id(request),
+        start=start,
+        end=end,
+        group_by=group_by,
+    )
+    return [_usage_response(row) for row in rows]
+
+
+@chat_router.get("/{conversation_id}/usage", response_model=UsageSummaryResponse)
+async def get_conversation_usage(
+    request: Request,
+    conversation_id: int,
+) -> UsageSummaryResponse:
+    await _require_access(request, conversation_id)
+    row = await _usage_repo(request).summarize_for_conversation(conversation_id)
+    return _usage_response(row)
 
 
 @chat_router.patch("/{conversation_id}", response_model=ConversationResponse)

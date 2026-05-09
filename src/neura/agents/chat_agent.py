@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
+import structlog
+
 from neura.agents.openrouter_chat import (
     ChatEvent,
     DoneEvent,
@@ -14,10 +16,13 @@ from neura.agents.openrouter_chat import (
     ToolResultEvent,
     ToolStartEvent,
     stream_completion,
-    summarize_title,
+    summarize_title_with_usage,
 )
 from neura.config import get_settings
+from neura.llm_usage import LLMUsage
 from neura.mcp.toolset_selector import MCPToolsetSelector
+
+log = structlog.get_logger(__name__)
 
 
 def _row_to_openai_message(row: dict[str, Any]) -> dict[str, Any]:
@@ -43,11 +48,44 @@ class ChatAgent:
         project_integration_repo: Any | None = None,
         artifact_repo: Any | None = None,
         mcp_manager: Any | None = None,
+        llm_usage_repo: Any | None = None,
     ) -> None:
         self._conversation_repo = conversation_repo
         self._project_integration_repo = project_integration_repo
         self._artifact_repo = artifact_repo
         self._mcp_manager = mcp_manager
+        self._llm_usage_repo = llm_usage_repo
+
+    async def _record_usage(
+        self,
+        *,
+        usage: LLMUsage | None,
+        source: str,
+        user_id: str,
+        conversation: dict[str, Any],
+        message_id: int | None,
+        model: str | None,
+    ) -> None:
+        if usage is None or self._llm_usage_repo is None:
+            return
+        try:
+            await self._llm_usage_repo.record_event(
+                user_id=user_id,
+                project_id=conversation.get("project_id"),
+                conversation_id=int(conversation["id"]),
+                message_id=message_id,
+                provider=usage.provider,
+                source=source,
+                model=model or usage.model,
+                usage=usage,
+            )
+        except Exception:
+            log.warning(
+                "chat.llm_usage_record_failed",
+                conversation_id=conversation.get("id"),
+                source=source,
+                exc_info=True,
+            )
 
     async def run_chat_turn(
         self,
@@ -157,8 +195,9 @@ class ChatAgent:
                 continue
             elif isinstance(event, DoneEvent):
                 title_updated = None
+                title_usage = None
                 if first_user_message:
-                    title_updated = await summarize_title(user_message)
+                    title_updated, title_usage = await summarize_title_with_usage(user_message)
                     await self._conversation_repo.update_title(conversation_id, title_updated)
                 await self._conversation_repo.update_message(
                     assistant_id,
@@ -167,10 +206,27 @@ class ChatAgent:
                     finish_reason="stop",
                     tool_calls=tool_calls or None,
                 )
+                await self._record_usage(
+                    usage=event.usage,
+                    source="chat",
+                    user_id=user_id,
+                    conversation=conversation,
+                    message_id=assistant_id,
+                    model=event.model,
+                )
+                await self._record_usage(
+                    usage=title_usage,
+                    source="title_summary",
+                    user_id=user_id,
+                    conversation=conversation,
+                    message_id=assistant_id,
+                    model=None,
+                )
                 yield DoneEvent(
                     message_id=str(assistant_id),
                     model=event.model,
                     title_updated=title_updated,
+                    usage=event.usage,
                 )
                 return
             elif isinstance(event, ErrorEvent):

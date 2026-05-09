@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiohttp
@@ -88,9 +89,15 @@ def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 class OpenRouterProxy:
     """Async HTTP proxy that rewrites tool results for OpenRouter."""
 
-    def __init__(self, upstream: str = "https://openrouter.ai", port: int = 0) -> None:
+    def __init__(
+        self,
+        upstream: str = "https://openrouter.ai",
+        port: int = 0,
+        usage_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> None:
         self._upstream = upstream.rstrip("/")
         self._requested_port = port
+        self._usage_callback = usage_callback
         self._app = web.Application()
         self._app.router.add_route("*", "/{path:.*}", self._proxy)
         self._runner: web.AppRunner | None = None
@@ -135,6 +142,35 @@ class OpenRouterProxy:
             return True
         te = resp.headers.get("Transfer-Encoding", "")
         return "chunked" in te and "application/json" not in ct
+
+    async def _record_usage_payload(self, payload: dict[str, Any]) -> None:
+        if self._usage_callback is None or not payload.get("usage"):
+            return
+        try:
+            await self._usage_callback(payload)
+        except Exception:
+            logger.warning("openrouter_proxy.usage_callback_failed", exc_info=True)
+
+    async def _record_stream_usage(self, buffer: str) -> str:
+        while "\n\n" in buffer:
+            event, buffer = buffer.split("\n\n", 1)
+            data_lines = [
+                line[5:].strip()
+                for line in event.splitlines()
+                if line.startswith("data:")
+            ]
+            if not data_lines:
+                continue
+            data = "\n".join(data_lines)
+            if data == "[DONE]":
+                continue
+            try:
+                payload = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict):
+                await self._record_usage_payload(payload)
+        return buffer
 
     async def _proxy(self, request: web.Request) -> web.Response | web.StreamResponse:
         path = request.match_info["path"]
@@ -183,13 +219,24 @@ class OpenRouterProxy:
                 }
                 stream = web.StreamResponse(status=resp.status, headers=resp_headers)
                 await stream.prepare(request)
+                usage_buffer = ""
                 async for chunk in resp.content.iter_any():
                     await stream.write(chunk)
+                    if self._usage_callback is not None:
+                        usage_buffer += chunk.decode(errors="ignore")
+                        usage_buffer = await self._record_stream_usage(usage_buffer)
                 await stream.write_eof()
                 return stream
 
             # Non-streaming: buffer and return
             resp_body = await resp.read()
+            if self._usage_callback is not None:
+                try:
+                    payload = json.loads(resp_body)
+                except json.JSONDecodeError:
+                    payload = None
+                if isinstance(payload, dict):
+                    await self._record_usage_payload(payload)
             if resp.status >= 400:
                 logger.warning(
                     "openrouter_proxy.upstream_error status=%d url=%s body=%s",

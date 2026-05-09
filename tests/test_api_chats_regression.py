@@ -116,7 +116,7 @@ def _mock_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     api._chat_messages.clear()
     api._chat_sessions.clear()
 
-    async def fake_run_agent_for_chat(session_id: str, user_message: str) -> str:
+    async def fake_run_agent_for_chat(session_id: str, user_message: str, **_: object) -> str:
         return f"reply to {session_id}: {user_message}"
 
     monkeypatch.setattr(api, "_run_agent_for_chat", fake_run_agent_for_chat)
