@@ -124,6 +124,36 @@ class FakeArtifactRepo:
         return self.rows.get(artifact_id)
 
 
+class FakeUsageRepo:
+    async def summarize_for_user(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        assert args[0] == "u1"
+        assert kwargs["group_by"] == "model"
+        return [
+            {
+                "bucket": "openai/gpt-5.5",
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "reasoning_tokens": 2,
+                "cached_tokens": 3,
+                "cache_write_tokens": 1,
+                "total_tokens": 15,
+                "cost_credits": 0.002,
+            }
+        ]
+
+    async def summarize_for_conversation(self, conversation_id: int) -> dict[str, Any]:
+        assert conversation_id == 1
+        return {
+            "prompt_tokens": 20,
+            "completion_tokens": 10,
+            "reasoning_tokens": 4,
+            "cached_tokens": 0,
+            "cache_write_tokens": 0,
+            "total_tokens": 30,
+            "cost_credits": 0.004,
+        }
+
+
 class UserMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, user_id: str = "u1") -> None:
         super().__init__(app)
@@ -150,6 +180,7 @@ def _client(
     user_repo: FakeUserRepo | None = None,
     member_repo: FakeMemberRepo | None = None,
     artifact_repo: FakeArtifactRepo | None = None,
+    usage_repo: FakeUsageRepo | None = None,
     user_id: str = "u1",
 ) -> TestClient:
     app = FastAPI()
@@ -161,6 +192,7 @@ def _client(
             "user_repo": user_repo,
             "project_member_repo": member_repo or FakeMemberRepo(),
             "artifact_repo": artifact_repo,
+            "llm_usage_repo": usage_repo,
         },
     )()
     app.add_middleware(UserMiddleware, user_id=user_id)
@@ -276,6 +308,37 @@ def test_chat_defaults_falls_back_when_pref_load_fails() -> None:
         "default_model": api_chats.DEFAULT_CHAT_MODEL,
         "default_reasoning_effort": api_chats.DEFAULT_REASONING_EFFORT,
     }
+
+
+def test_user_usage_summary_endpoint() -> None:
+    client = _client(FakeRepo(), usage_repo=FakeUsageRepo())
+
+    response = client.get("/api/chats/usage/me?group_by=model")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "bucket": "openai/gpt-5.5",
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "reasoning_tokens": 2,
+            "cached_tokens": 3,
+            "cache_write_tokens": 1,
+            "total_tokens": 15,
+            "cost_credits": 0.002,
+        }
+    ]
+
+
+def test_conversation_usage_summary_endpoint_requires_access() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Mine"}
+    client = _client(repo, usage_repo=FakeUsageRepo())
+
+    response = client.get("/api/chats/1/usage")
+
+    assert response.status_code == 200
+    assert response.json()["total_tokens"] == 30
 
 
 def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:

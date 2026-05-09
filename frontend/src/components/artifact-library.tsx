@@ -101,29 +101,34 @@ export function ArtifactLibrary({
     }
   }
 
-  const emptyCopy = `No ${kind}s yet. Click + to add a ${kind}.`;
+  const EmptyIcon = kind === "file" ? FileText : Library;
+  const emptyHeadline = kind === "file" ? "No files yet" : "No prompts yet";
+  const emptyDescription =
+    kind === "file"
+      ? "Drop reusable text snippets, specs, or notes here. They'll be available to attach in any chat."
+      : "Save reusable prompts to attach across chats — code review checklists, writing templates, anything you want to reuse.";
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold text-slate-950">Library</h1>
-        <p className="text-sm text-slate-500">
+        <h1 className="text-xl font-semibold text-foreground">Library</h1>
+        <p className="text-sm text-muted-foreground">
           {scope === "project"
             ? "Shared files and prompts available to project members."
             : "Personal files and prompts available across your chats."}
         </p>
       </div>
 
-      <div className="flex gap-1 border-b border-slate-200">
+      <div className="flex gap-1 border-b">
         {KINDS.map((entry) => (
           <button
             key={entry.value}
             type="button"
             className={cn(
-              "border-b-2 px-4 py-2 text-sm font-medium",
+              "border-b-2 px-4 py-2 text-sm font-medium transition-colors",
               kind === entry.value
-                ? "border-[#0f4c81] text-slate-950"
-                : "border-transparent text-slate-500 hover:text-slate-800"
+                ? "border-primary text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground"
             )}
             onClick={() => setKind(entry.value)}
           >
@@ -133,31 +138,39 @@ export function ArtifactLibrary({
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
-        <div className="overflow-hidden rounded-md border border-slate-200 bg-white">
-          <div className="grid grid-cols-[1fr_110px_48px] border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-500">
+        <div className="overflow-hidden rounded-md border bg-card">
+          <div className="grid grid-cols-[1fr_110px_48px] border-b bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
             <span>Name</span>
             <span>Scope</span>
             <span className="text-right">Delete</span>
           </div>
           {artifacts.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">{emptyCopy}</div>
+            <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
+              <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
+                <EmptyIcon className="h-5 w-5" />
+              </div>
+              <p className="text-sm font-medium text-foreground">{emptyHeadline}</p>
+              <p className="max-w-sm text-xs leading-5 text-muted-foreground">
+                {emptyDescription}
+              </p>
+            </div>
           ) : (
             artifacts.map((artifact) => (
               <div
                 key={artifact.id}
-                className="grid grid-cols-[1fr_110px_48px] items-center gap-3 border-b border-slate-100 px-4 py-3 last:border-b-0"
+                className="grid grid-cols-[1fr_110px_48px] items-center gap-3 border-b px-4 py-3 last:border-b-0"
               >
                 <div className="flex min-w-0 items-center gap-3">
                   {artifact.kind === "file" ? (
-                    <FileText className="h-4 w-4 shrink-0 text-slate-500" />
+                    <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
                   ) : (
-                    <Library className="h-4 w-4 shrink-0 text-slate-500" />
+                    <Library className="h-4 w-4 shrink-0 text-muted-foreground" />
                   )}
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-slate-900">
+                    <div className="truncate text-sm font-medium text-foreground">
                       {artifact.name}
                     </div>
-                    <div className="truncate text-xs text-slate-500">
+                    <div className="truncate text-xs text-muted-foreground">
                       {artifact.content.slice(0, 100)}
                     </div>
                   </div>
@@ -170,7 +183,7 @@ export function ArtifactLibrary({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="h-8 w-8 text-slate-500"
+                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
                     disabled={saving}
                     onClick={() => handleDelete(artifact)}
                   >
@@ -183,8 +196,8 @@ export function ArtifactLibrary({
         </div>
 
         <div className="space-y-5">
-          <div className="space-y-3 border-y border-slate-200 bg-white py-4">
-            <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
+          <div className="space-y-3 rounded-md border bg-card p-4">
+            <div className="flex items-center gap-2 text-sm font-medium text-foreground">
               <Plus className="h-4 w-4" />
               Add {kind}
             </div>
@@ -201,29 +214,29 @@ export function ArtifactLibrary({
             />
             <Button
               type="button"
-              className="w-full bg-[#0f4c81] hover:bg-[#0d416e]"
+              className="w-full"
               disabled={saving || !name.trim() || !content.trim()}
               onClick={handleCreate}
             >
               Save
             </Button>
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            {error && <p className="text-sm text-destructive">{error}</p>}
           </div>
 
           {scope === "project" && availablePersonal.length > 0 && (
             <div className="space-y-2">
-              <div className="text-xs font-medium uppercase text-slate-500">
+              <div className="text-xs font-medium uppercase text-muted-foreground">
                 Personal {kind}s
               </div>
               {availablePersonal.map((artifact) => (
                 <button
                   key={artifact.id}
                   type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-3 py-2 text-left text-sm hover:bg-slate-50"
+                  className="flex w-full items-center justify-between gap-3 rounded-md border bg-card px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
                   onClick={() => promote(artifact)}
                 >
                   <span className="min-w-0 truncate">{artifact.name}</span>
-                  <span className="flex items-center gap-1 text-xs text-[#0f4c81]">
+                  <span className="flex items-center gap-1 text-xs text-primary">
                     Promote <ArrowUpRight className="h-3 w-3" />
                   </span>
                 </button>

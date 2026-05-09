@@ -12,6 +12,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
 from neura.config import get_settings
+from neura.llm_usage import LLMUsage
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
@@ -66,6 +67,7 @@ class DoneEvent(BaseModel):
     message_id: str
     model: str
     title_updated: str | None = None
+    usage: LLMUsage | None = None
 
 
 class ErrorEvent(BaseModel):
@@ -204,6 +206,8 @@ async def stream_completion(
     created = False
     tool_call_count = 0
     tool_calls: dict[int, _ToolCallBuffer] = {}
+    last_usage: LLMUsage | None = None
+    response_model = model
     effective_max_tool_calls = (
         max_tool_calls if max_tool_calls is not None else get_settings().chat_max_tool_calls
     )
@@ -224,7 +228,11 @@ async def stream_completion(
                 created = True
                 yield MessageCreatedEvent(message_id=message_id)
 
-            response_model = getattr(chunk, "model", None) or model
+            response_model = getattr(chunk, "model", None) or response_model
+            usage = LLMUsage.from_openrouter_response(chunk)
+            if usage is not None:
+                last_usage = usage
+
             choices = getattr(chunk, "choices", None) or []
             if not choices:
                 continue
@@ -273,8 +281,7 @@ async def stream_completion(
                     )
                     call.emitted = True
             elif finish_reason == "stop":
-                yield DoneEvent(message_id=message_id, model=response_model, title_updated=None)
-                return
+                continue
             elif finish_reason == "length":
                 yield ErrorEvent(
                     error_type="context_length_exceeded",
@@ -291,14 +298,23 @@ async def stream_completion(
                 return
 
         if not created:
+            created = True
             yield MessageCreatedEvent(message_id=message_id)
-        yield DoneEvent(message_id=message_id, model=model, title_updated=None)
+        yield DoneEvent(
+            message_id=message_id,
+            model=response_model,
+            title_updated=None,
+            usage=last_usage,
+        )
     except openai.APIError as exc:
         yield _map_api_error(exc)
 
 
-async def summarize_title(first_user_message: str, model: str | None = None) -> str:
-    """Summarize the first user message into a short conversation title."""
+async def summarize_title_with_usage(
+    first_user_message: str,
+    model: str | None = None,
+) -> tuple[str, LLMUsage | None]:
+    """Summarize the first user message and return provider usage when available."""
     fallback = first_user_message[:60]
     settings = get_settings()
     title_model = model or settings.chat_title_model
@@ -319,6 +335,13 @@ async def summarize_title(first_user_message: str, model: str | None = None) -> 
             stream=False,
         )
     except openai.APIError:
-        return fallback
+        return fallback, None
 
-    return _extract_text(response) or fallback
+    usage = LLMUsage.from_openrouter_response(response)
+    return _extract_text(response) or fallback, usage
+
+
+async def summarize_title(first_user_message: str, model: str | None = None) -> str:
+    """Summarize the first user message into a short conversation title."""
+    title, _usage = await summarize_title_with_usage(first_user_message, model=model)
+    return title

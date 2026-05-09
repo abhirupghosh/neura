@@ -88,6 +88,7 @@ class ClaudeAgentSDKBackend(AgentBackend):
         self._api_key = api_key or get_settings().OPENROUTER_API_KEY
         self._status = AgentStatus.IDLE
         self._stderr_lines: list[str] = []
+        self._owned_proxy: OpenRouterProxy | None = None
 
     @staticmethod
     async def _ensure_proxy() -> OpenRouterProxy:
@@ -215,8 +216,18 @@ class ClaudeAgentSDKBackend(AgentBackend):
             linear_token=str(linear_token) if linear_token else None,
         )
 
-        # Route through local proxy to rewrite tool results for OpenRouter
-        proxy = await self._ensure_proxy()
+        # Route through a proxy to rewrite tool results for OpenRouter. A
+        # per-run proxy is used only when usage attribution is needed.
+        usage_callback = kwargs.get("openrouter_usage_callback")
+        if usage_callback is not None:
+            proxy = OpenRouterProxy(
+                upstream="https://openrouter.ai",
+                usage_callback=usage_callback,  # type: ignore[arg-type]
+            )
+            await proxy.start()
+            self._owned_proxy = proxy
+        else:
+            proxy = await self._ensure_proxy()
 
         return ClaudeAgentOptions(
             model=model,
@@ -234,6 +245,12 @@ class ClaudeAgentSDKBackend(AgentBackend):
             },
             stderr=_on_stderr,
         )
+
+    async def _stop_owned_proxy(self) -> None:
+        if self._owned_proxy is None:
+            return
+        await self._owned_proxy.stop()
+        self._owned_proxy = None
 
     async def run(self, prompt: str, working_dir: Path, **kwargs: object) -> AgentResult:
         """Standard non-streaming run. Collects final output."""
@@ -285,6 +302,8 @@ class ClaudeAgentSDKBackend(AgentBackend):
                 backend=self.name,
                 error=error_summary,
             )
+        finally:
+            await self._stop_owned_proxy()
 
     async def run_streaming(
         self,
@@ -372,6 +391,8 @@ class ClaudeAgentSDKBackend(AgentBackend):
                 backend=self.name,
                 error=error_summary,
             )
+        finally:
+            await self._stop_owned_proxy()
 
     async def stop(self) -> None:
         """Stop any running agent process."""

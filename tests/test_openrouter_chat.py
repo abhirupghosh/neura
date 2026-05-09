@@ -19,6 +19,7 @@ from neura.agents.openrouter_chat import (
     ToolStartEvent,
     stream_completion,
     summarize_title,
+    summarize_title_with_usage,
 )
 from neura.config import get_settings
 
@@ -72,6 +73,30 @@ def _chunk(
     }
 
 
+def _usage_chunk(
+    *,
+    model: str = "openai/gpt-5.5",
+    prompt_tokens: int = 10,
+    completion_tokens: int = 5,
+    total_tokens: int = 15,
+) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-usage",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": model,
+        "choices": [],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "completion_tokens_details": {"reasoning_tokens": 2},
+            "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 4},
+            "cost": 0.0012,
+        },
+    }
+
+
 def _stream_response(*payloads: dict[str, Any] | str) -> httpx.Response:
     return httpx.Response(
         200,
@@ -114,6 +139,30 @@ async def test_stream_completion_happy_path() -> None:
     ]
     assert isinstance(events[-1], DoneEvent)
     assert events[-1].model == "openai/gpt-5.5"
+
+
+@respx.mock
+async def test_stream_completion_captures_final_usage_chunk() -> None:
+    respx.post(OPENROUTER_CHAT_URL).mock(
+        return_value=_stream_response(
+            _chunk(delta={"role": "assistant"}),
+            _chunk(delta={"content": "Hello"}),
+            _chunk(finish_reason="stop"),
+            _usage_chunk(),
+        )
+    )
+
+    events = await _collect_events(model="openai/gpt-5.5")
+
+    done = events[-1]
+    assert isinstance(done, DoneEvent)
+    assert done.usage is not None
+    assert done.usage.prompt_tokens == 10
+    assert done.usage.completion_tokens == 5
+    assert done.usage.reasoning_tokens == 2
+    assert done.usage.cached_tokens == 3
+    assert done.usage.cache_write_tokens == 4
+    assert done.usage.cost_credits == 0.0012
 
 
 @respx.mock
@@ -381,6 +430,11 @@ def _title_response(content: str, model: str = "openai/gpt-5.4-nano") -> httpx.R
                     "finish_reason": "stop",
                 }
             ],
+            "usage": {
+                "prompt_tokens": 7,
+                "completion_tokens": 4,
+                "total_tokens": 11,
+            },
         },
     )
 
@@ -392,6 +446,18 @@ async def test_summarize_title_happy_path() -> None:
     title = await summarize_title("Can you help with chat persistence?")
 
     assert title == "Chat Persistence Plan"
+
+
+@respx.mock
+async def test_summarize_title_with_usage() -> None:
+    respx.post(OPENROUTER_CHAT_URL).mock(return_value=_title_response("Usage Title"))
+
+    title, usage = await summarize_title_with_usage("Can you help with accounting?")
+
+    assert title == "Usage Title"
+    assert usage is not None
+    assert usage.prompt_tokens == 7
+    assert usage.total_tokens == 11
 
 
 @respx.mock

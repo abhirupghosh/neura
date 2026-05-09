@@ -35,7 +35,7 @@ export function ModelReasoningPicker({
           type="button"
           variant="ghost"
           size="sm"
-          className="h-8 shrink-0 gap-1 px-2 text-xs text-[#58645c] hover:bg-[#e8eee6]"
+          className="h-8 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
           aria-label="Model and reasoning"
         >
           {activeModel.label.replace("Claude ", "")} · {reasoningEffort}
@@ -50,8 +50,8 @@ export function ModelReasoningPicker({
                 key={entry.id}
                 type="button"
                 className={cn(
-                  "rounded-md px-2 py-2 text-left text-sm text-[#424b44] hover:bg-[#e8eee6]",
-                  entry.id === model && "bg-[#eef2ed] font-medium text-[#202420]"
+                  "rounded-md px-2 py-2 text-left text-sm text-foreground hover:bg-accent hover:text-accent-foreground",
+                  entry.id === model && "bg-accent font-medium text-accent-foreground"
                 )}
                 onClick={() => onModelChange(entry.id)}
               >
@@ -65,8 +65,9 @@ export function ModelReasoningPicker({
                 key={effort}
                 type="button"
                 className={cn(
-                  "rounded-md border border-[#d6ddd4] px-2 py-1.5 text-xs capitalize text-[#58645c] hover:bg-[#e8eee6]",
-                  effort === reasoningEffort && "border-[#5f766a] bg-[#eaf1ec] text-[#1f3d33]"
+                  "rounded-md border px-2 py-1.5 text-xs capitalize text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+                  effort === reasoningEffort &&
+                    "border-foreground/40 bg-accent text-foreground"
                 )}
                 onClick={() => onReasoningEffortChange(effort)}
               >

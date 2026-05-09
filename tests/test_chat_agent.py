@@ -15,6 +15,7 @@ from neura.agents.openrouter_chat import (
     ToolResultEvent,
     ToolStartEvent,
 )
+from neura.llm_usage import LLMUsage
 
 
 class FakeConversationRepo:
@@ -85,6 +86,15 @@ class FakeArtifactRepo:
         }
 
 
+class FakeUsageRepo:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    async def record_event(self, **kwargs: Any) -> int:
+        self.events.append(kwargs)
+        return len(self.events)
+
+
 @pytest.mark.asyncio
 async def test_run_chat_turn_persists_user_before_streaming(
     monkeypatch: pytest.MonkeyPatch,
@@ -96,11 +106,11 @@ async def test_run_chat_turn_persists_user_before_streaming(
         yield MessageDeltaEvent(message_id="temp", delta="hello")
         yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
 
-    async def fake_summary(_: str) -> str:
-        return "Short Title"
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Short Title", None
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
-    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
 
     events = [
         event
@@ -140,11 +150,11 @@ async def test_run_chat_turn_invokes_project_scoped_tool(
         yield MessageDeltaEvent(message_id="temp", delta="done")
         yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
 
-    async def fake_summary(_: str) -> str:
-        return "Tool Title"
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Tool Title", None
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
-    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
 
     events = [
         event
@@ -182,11 +192,11 @@ async def test_reasoning_effort_maps_to_provider(monkeypatch: pytest.MonkeyPatch
         yield MessageDeltaEvent(message_id="temp", delta="ok")
         yield DoneEvent(message_id="temp", model=kwargs["model"])
 
-    async def fake_summary(_: str) -> str:
-        return "Reasoning Title"
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Reasoning Title", None
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
-    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
 
     events = [
         event
@@ -217,11 +227,11 @@ async def test_run_chat_turn_includes_attached_artifact_context(
         yield MessageDeltaEvent(message_id="temp", delta="ok")
         yield DoneEvent(message_id="temp", model=kwargs["model"])
 
-    async def fake_summary(_: str) -> str:
-        return "Artifact Title"
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Artifact Title", None
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
-    monkeypatch.setattr(chat_agent, "summarize_title", fake_summary)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
 
     events = [
         event
@@ -244,3 +254,57 @@ async def test_run_chat_turn_includes_attached_artifact_context(
     assert "[prompt: Review prompt]" in captured["messages"][-1]["content"]
     assert "Check edge cases." in captured["messages"][-1]["content"]
     assert events[-1].type == "done"
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_records_openrouter_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    usage_repo = FakeUsageRepo()
+    turn_usage = LLMUsage(
+        model="openai/gpt-5.5",
+        provider_request_id="chatcmpl-1",
+        prompt_tokens=12,
+        completion_tokens=8,
+        total_tokens=20,
+        cost_credits=0.001,
+    )
+    title_usage = LLMUsage(
+        model="openai/gpt-5.4-nano",
+        provider_request_id="chatcmpl-title",
+        prompt_tokens=5,
+        completion_tokens=3,
+        total_tokens=8,
+    )
+
+    async def fake_stream_completion(**kwargs: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="ok")
+        yield DoneEvent(message_id="temp", model=kwargs["model"], usage=turn_usage)
+
+    async def fake_summary(_: str) -> tuple[str, LLMUsage]:
+        return "Usage Title", title_usage
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(
+            conversation_repo=repo,
+            llm_usage_repo=usage_repo,
+        ).run_chat_turn(
+            conversation_id=42,
+            user_message="count this",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert events[-1].usage == turn_usage
+    assert [event["source"] for event in usage_repo.events] == ["chat", "title_summary"]
+    assert usage_repo.events[0]["message_id"] == 2
+    assert usage_repo.events[0]["conversation_id"] == 42
+    assert usage_repo.events[0]["usage"].total_tokens == 20
+    assert usage_repo.events[1]["usage"].total_tokens == 8

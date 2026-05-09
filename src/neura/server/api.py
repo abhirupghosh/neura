@@ -537,7 +537,14 @@ def _build_chat_prompt(session_id: str, user_message: str) -> str:
     return "\n\n".join(parts)
 
 
-async def _run_agent_for_chat(session_id: str, user_message: str) -> str:
+async def _run_agent_for_chat(
+    session_id: str,
+    user_message: str,
+    *,
+    user_id: str | None = None,
+    conversation_id: int | None = None,
+    usage_repo: Any | None = None,
+) -> str:
     """Run the real Neura agent and return the response text.
 
     Uses the same code path as the Slack mention flow:
@@ -553,6 +560,7 @@ async def _run_agent_for_chat(session_id: str, user_message: str) -> str:
     from neura.agents.lifecycle import AgentLifecycleManager
     from neura.agents.registry import AgentRegistry
     from neura.config import get_settings
+    from neura.llm_usage import LLMUsage
     from neura.server.chat_renderer import ChatStreamRenderer
 
     settings = get_settings()
@@ -578,7 +586,33 @@ async def _run_agent_for_chat(session_id: str, user_message: str) -> str:
         # Build prompt with conversation history
         prompt = _build_chat_prompt(session_id, user_message)
 
-        _agent_id, result = await manager.spawn_streaming("neura", prompt, work_dir, renderer)
+        async def _record_openrouter_usage(payload: dict[str, Any]) -> None:
+            usage = LLMUsage.from_openrouter_response(payload)
+            if usage is None or usage_repo is None or user_id is None:
+                return
+            await usage_repo.record_event(
+                user_id=user_id,
+                project_id=None,
+                conversation_id=conversation_id,
+                message_id=None,
+                provider=usage.provider,
+                source="legacy_chat",
+                model=usage.model or settings.DEFAULT_AGENT_MODEL,
+                usage=usage,
+                metadata={"session_id": session_id},
+            )
+
+        extra: dict[str, object] = {}
+        if usage_repo is not None and user_id is not None:
+            extra["openrouter_usage_callback"] = _record_openrouter_usage
+
+        _agent_id, result = await manager.spawn_streaming(
+            "neura",
+            prompt,
+            work_dir,
+            renderer,
+            **extra,
+        )
 
         return result.output or result.error or "No response from agent."
 
@@ -612,6 +646,7 @@ async def send_chat_message(request: Request, body: ChatMessageRequest) -> ChatS
     session_id = body.session_id or uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
     repo = _get_conversation_repo_from_request(request)
+    ctx = getattr(request.app.state, "ctx", None)
     user_id = _get_request_user_id(request)
 
     if repo and user_id:
@@ -644,7 +679,13 @@ async def send_chat_message(request: Request, body: ChatMessageRequest) -> ChatS
             )
             for row in persisted_messages
         ]
-        reply = await _run_agent_for_chat(session_id, body.message)
+        reply = await _run_agent_for_chat(
+            session_id,
+            body.message,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            usage_repo=getattr(ctx, "llm_usage_repo", None) if ctx else None,
+        )
         assistant_msg = await repo.append_message(
             conversation_id=conversation_id,
             role="assistant",
@@ -695,7 +736,12 @@ async def send_chat_message(request: Request, body: ChatMessageRequest) -> ChatS
     logger.info("api.chat_message", session_id=session_id)
 
     # Run the real agent (same path as Slack mentions)
-    reply = await _run_agent_for_chat(session_id, body.message)
+    reply = await _run_agent_for_chat(
+        session_id,
+        body.message,
+        user_id=user_id,
+        usage_repo=getattr(ctx, "llm_usage_repo", None) if ctx else None,
+    )
 
     assistant_msg = ChatMessageResponse(
         id=uuid.uuid4().hex[:12],

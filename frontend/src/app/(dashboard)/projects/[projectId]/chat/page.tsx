@@ -5,5 +5,5 @@ import { ChatWorkspace } from "@/components/chat/ChatWorkspace";
 
 export default function ProjectChatPage() {
   const params = useParams();
-  return <ChatWorkspace projectId={params.projectId as string} title="Project chat" />;
+  return <ChatWorkspace projectId={params.projectId as string} />;
 }
