@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { Artifact } from "@/lib/types";
 import { ArtifactPicker } from "./ArtifactPicker";
 import { MicButton } from "./MicButton";
-import { ModelReasoningPicker, type ReasoningEffort } from "./ModelReasoningPicker";
+import { IntelligencePicker, type ReasoningEffort } from "./IntelligencePicker";
 import { VoiceModePlaceholder } from "./VoiceModePlaceholder";
 
 export function Composer({
@@ -57,7 +57,7 @@ export function Composer({
             onChange={onSelectedArtifactsChange || (() => undefined)}
             disabled={disabled}
           />
-          <ModelReasoningPicker
+          <IntelligencePicker
             model={model}
             reasoningEffort={reasoningEffort}
             onModelChange={onModelChange}
