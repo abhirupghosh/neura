@@ -11,6 +11,7 @@ from neura.identity import (
     IdentityPredicate,
     IdentityResolutionAction,
     IdentityResolver,
+    IdentitySource,
     ManualMergeResult,
     PersonEntity,
     PersonIdentityRecord,
@@ -374,6 +375,107 @@ async def test_microsoft_upn_match_resolves_outlook_and_teams() -> None:
     assert result.person_id == existing.person_id
     assert result.predicate == IdentityPredicate.MICROSOFT_UPN_MATCH
     assert len(store.people) == 1
+
+
+@pytest.mark.asyncio
+async def test_microsoft_upn_match_resolves_outlook_calendar_email_and_teams_upn() -> None:
+    store = InMemoryPersonIdentityStore()
+    resolver = IdentityResolver(store)
+    existing = await resolver.resolve_person(
+        _record(
+            IdentitySource.OUTLOOK_CALENDAR,
+            "calendar-user-1",
+            "Meera Rao",
+            email="meera@abhirupghosh.com",
+        )
+    )
+
+    result = await resolver.resolve_person(
+        _record(IdentitySource.TEAMS, "teams-user-1", "Meera R", upn="MEERA@abhirupghosh.com")
+    )
+
+    assert result.person_id == existing.person_id
+    assert result.predicate == IdentityPredicate.MICROSOFT_UPN_MATCH
+    assert store.identifiers[("platform", "microsoft_upn", "meera@abhirupghosh.com")] == (
+        existing.person_id
+    )
+    assert (
+        store.source_identifiers[("platform", IdentitySource.OUTLOOK_CALENDAR, "calendar-user-1")]
+        == existing.person_id
+    )
+    assert store.source_identifiers[("platform", IdentitySource.TEAMS, "teams-user-1")] == (
+        existing.person_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_microsoft_upn_match_resolves_outlook_mailbox_email_and_teams_upn() -> None:
+    store = InMemoryPersonIdentityStore()
+    resolver = IdentityResolver(store)
+    existing = await resolver.resolve_person(
+        _record(
+            IdentitySource.OUTLOOK_MAILBOX,
+            "mailbox-user-1",
+            "Avery Chen",
+            email="avery@abhirupghosh.com",
+        )
+    )
+
+    result = await resolver.resolve_person(
+        _record(IdentitySource.TEAMS, "teams-user-2", "Avery C", upn="AVERY@abhirupghosh.com")
+    )
+
+    assert result.person_id == existing.person_id
+    assert result.predicate == IdentityPredicate.MICROSOFT_UPN_MATCH
+    assert len(store.people) == 1
+
+
+@pytest.mark.asyncio
+async def test_shared_mailbox_email_does_not_reuse_microsoft_upn_match() -> None:
+    store = InMemoryPersonIdentityStore()
+    resolver = IdentityResolver(store)
+    existing = await resolver.resolve_person(
+        _record(
+            IdentitySource.OUTLOOK_MAILBOX,
+            "shared-mailbox-1",
+            "Support Inbox",
+            email="support@abhirupghosh.com",
+        )
+    )
+
+    result = await resolver.resolve_person(
+        _record(IdentitySource.TEAMS, "teams-support-1", "Support User", upn="support@abhirupghosh.com")
+    )
+
+    assert result.person_id != existing.person_id
+    assert result.action == IdentityResolutionAction.CREATED
+    assert result.predicate == IdentityPredicate.CREATED
+    assert store.identifiers[("platform", "microsoft_upn", "support@abhirupghosh.com")] == (
+        result.person_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_phase_1_sources_bind_person_identifier_source_rows() -> None:
+    store = InMemoryPersonIdentityStore()
+    resolver = IdentityResolver(store)
+
+    for index, source in enumerate(
+        (
+            IdentitySource.TEAMS,
+            IdentitySource.OUTLOOK_CALENDAR,
+            IdentitySource.OUTLOOK_MAILBOX,
+            IdentitySource.FIGMA,
+            IdentitySource.RAILWAY,
+        ),
+        start=1,
+    ):
+        result = await resolver.resolve_person(
+            _record(source, f"{source}-user-{index}", f"Phase One {index}")
+        )
+        assert store.source_identifiers[("platform", source, f"{source}-user-{index}")] == (
+            result.person_id
+        )
 
 
 @pytest.mark.asyncio

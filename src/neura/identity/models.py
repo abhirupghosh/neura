@@ -17,9 +17,22 @@ class IdentitySource(StrEnum):
     LINEAR = "linear"
     GITHUB = "github"
     OUTLOOK = "outlook"
+    OUTLOOK_CALENDAR = "outlook_calendar"
+    OUTLOOK_MAILBOX = "outlook_mailbox"
     TEAMS = "teams"
     FIGMA = "figma"
     NOTION = "notion"
+    RAILWAY = "railway"
+
+
+MICROSOFT_UPN_IDENTITY_SOURCES: frozenset[str] = frozenset(
+    {
+        IdentitySource.OUTLOOK,
+        IdentitySource.OUTLOOK_CALENDAR,
+        IdentitySource.OUTLOOK_MAILBOX,
+        IdentitySource.TEAMS,
+    }
+)
 
 
 class IdentityPredicate(StrEnum):
@@ -88,7 +101,12 @@ class PersonIdentityRecord:
 
     @property
     def normalized_upn(self) -> str | None:
-        return normalize_email(self.microsoft_upn)
+        explicit_upn = normalize_email(self.microsoft_upn)
+        if explicit_upn:
+            return explicit_upn
+        if self.source_name in MICROSOFT_UPN_IDENTITY_SOURCES and not is_shared_mailbox(self.email):
+            return self.normalized_email
+        return None
 
     @property
     def alias_variants(self) -> tuple[str, ...]:
