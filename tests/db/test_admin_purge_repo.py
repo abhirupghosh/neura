@@ -84,7 +84,10 @@ class CountingAdminPurgeRepository(AdminPurgeRepository):
     async def _count_browser_test_credentials(self, *, user_id: str) -> int:
         return 95
 
-    async def _count_embedding_rows(self, *, tenant_id: str, user_id: str) -> int:
+    async def _count_embedding_rows(
+        self, *, tenant_id: str, user_id: str, target_email: str
+    ) -> int:
+        assert target_email == "user@abhirupghosh.com"
         return 80
 
     async def _count_redactions(self, *, tenant_id: str, user_id: str) -> int:
@@ -375,6 +378,54 @@ async def test_tombstone_preview_counts_sibling_email_person_identifiers() -> No
     assert "OR person_id IN" in query
     assert "FROM person_identifier" in query
     assert args[-3:] == ("platform", "email", "user@abhirupghosh.com")
+
+
+@pytest.mark.asyncio
+async def test_embedding_preview_counts_discovered_pgvector_columns() -> None:
+    class RecordingEmbeddingRepository(AdminPurgeRepository):
+        def __init__(self) -> None:
+            super().__init__(FakeDB())  # type: ignore[arg-type]
+            self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+        @property
+        def _dialect(self) -> str:
+            return "postgres"
+
+        async def _execute_scoped(
+            self,
+            query: str,
+            args: tuple = (),
+            *,
+            tenant_id: str,
+            owner_user_id: str | None = None,
+        ) -> list[dict[str, Any]]:
+            del tenant_id, owner_user_id
+            self.calls.append((query, args))
+            if "information_schema.columns" in query:
+                return [
+                    {"table_name": "entities", "column_name": "embedding"},
+                    {"table_name": "typed_facts", "column_name": "fact_embedding"},
+                ]
+            if "FROM entities" in query and "FROM typed_facts" not in query:
+                return [{"count": 2}]
+            return [{"count": 3}]
+
+    repo = RecordingEmbeddingRepository()
+
+    count = await repo._count_embedding_rows(
+        tenant_id="platform",
+        user_id="user-1",
+        target_email="user@abhirupghosh.com",
+    )
+
+    assert count == 5
+    sql = "\n".join(query for query, _args in repo.calls)
+    assert "information_schema.columns" in sql
+    assert '"embedding" IS NOT NULL' in sql
+    assert '"fact_embedding" IS NOT NULL' in sql
+    assert "LOWER(value) = LOWER(%s)" in sql
+    assert repo.calls[1][1][-1] == "user@abhirupghosh.com"
+    assert repo.calls[2][1][-1] == "user@abhirupghosh.com"
 
 
 @pytest.mark.asyncio

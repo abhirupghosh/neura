@@ -127,7 +127,11 @@ class AdminPurgeRepository(BaseRepository):
             audit_count += await self._count_user_tokens(user_id=user_id)
             audit_count += await self._count_browser_test_credentials(user_id=user_id)
 
-        embedding_count = await self._count_embedding_rows(tenant_id=tenant_id, user_id=user_id)
+        embedding_count = await self._count_embedding_rows(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            target_email=target_email,
+        )
         redaction_count = await self._count_redactions(tenant_id=tenant_id, user_id=user_id)
         return PurgeImpactSummary(
             entity_count=entity_count,
@@ -1253,15 +1257,124 @@ class AdminPurgeRepository(BaseRepository):
             return 0
         return int(rows[0].get("count") or 0)
 
-    async def _count_embedding_rows(self, *, tenant_id: str, user_id: str) -> int:
+    async def _count_embedding_rows(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        target_email: str,
+    ) -> int:
         """Return persisted embedding rows affected by a purge.
 
-        Phase 0 enables pgvector but does not create a persisted embedding
-        table or vector column yet. Keeping this behind a method prevents the
-        preview contract from silently staying at zero when that schema lands.
+        Phase 0 installs pgvector before every embedding-bearing schema has
+        landed. Discover vector columns at runtime so previews account for
+        entity-linked embeddings as soon as they exist.
         """
-        del tenant_id, user_id
-        return 0
+        if self._dialect != "postgres":
+            return 0
+
+        vector_columns = await self._execute_scoped(
+            """
+            SELECT table_name, column_name
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name IN ('entities', 'typed_facts')
+              AND udt_name = 'vector'
+            ORDER BY table_name, column_name
+            """,
+            (),
+            tenant_id=tenant_id,
+        )
+        if not vector_columns:
+            return 0
+
+        total = 0
+        for row in vector_columns:
+            table_name = str(row.get("table_name") or "")
+            column_name = str(row.get("column_name") or "")
+            if table_name not in {"entities", "typed_facts"} or not column_name.isidentifier():
+                continue
+            quoted_column = f'"{column_name}"'
+            if table_name == "entities":
+                total += await self._count(
+                    f"""
+                    SELECT COUNT(*) AS count
+                    FROM entities
+                    WHERE tenant_id = %s
+                      AND {quoted_column} IS NOT NULL
+                      AND (
+                          id = %s
+                          OR source_id = %s
+                          OR id IN (
+                              SELECT person_id
+                              FROM person_identifier
+                              WHERE tenant_id = %s
+                                AND (
+                                    person_id = %s
+                                    OR source_id = %s
+                                    OR (provider = %s AND LOWER(value) = LOWER(%s))
+                                )
+                          )
+                      )
+                    """,
+                    (
+                        tenant_id,
+                        user_id,
+                        user_id,
+                        tenant_id,
+                        user_id,
+                        user_id,
+                        "email",
+                        target_email,
+                    ),
+                    tenant_id=tenant_id,
+                )
+                continue
+
+            total += await self._count(
+                f"""
+                SELECT COUNT(*) AS count
+                FROM typed_facts
+                WHERE tenant_id = %s
+                  AND {quoted_column} IS NOT NULL
+                  AND (
+                      source_id = %s
+                      OR entity_id IN (
+                          SELECT id
+                          FROM entities
+                          WHERE tenant_id = %s
+                            AND (
+                                id = %s
+                                OR source_id = %s
+                                OR id IN (
+                                    SELECT person_id
+                                    FROM person_identifier
+                                    WHERE tenant_id = %s
+                                      AND (
+                                          person_id = %s
+                                          OR source_id = %s
+                                          OR (provider = %s AND LOWER(value) = LOWER(%s))
+                                      )
+                                )
+                            )
+                      )
+                  )
+                """,
+                (
+                    tenant_id,
+                    user_id,
+                    tenant_id,
+                    user_id,
+                    user_id,
+                    tenant_id,
+                    user_id,
+                    user_id,
+                    "email",
+                    target_email,
+                ),
+                tenant_id=tenant_id,
+            )
+        return total
 
     async def _count_redactions(self, *, tenant_id: str, user_id: str) -> int:
         return await self._count(
