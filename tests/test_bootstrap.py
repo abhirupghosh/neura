@@ -140,6 +140,25 @@ class TestCreateAppContext:
         assert ctx.task_repo is None
         assert ctx.repo_config_repo is None
 
+    def test_postgres_context_created_without_password(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        settings = Settings(
+            _env_file=None,
+            DATABASE_DIALECT="postgres",
+            POSTGRES_HOST="postgres.local",
+            POSTGRES_USER="neura_pg",
+            POSTGRES_PASSWORD="",
+            POSTGRES_DATABASE="neura_pg",
+        )
+
+        ctx = create_app_context(settings)
+
+        assert ctx.db_pool is not None
+        assert ctx.db_pool.dialect == "postgres"
+
     def test_pr_tracker_created(
         self,
         settings: Settings,

@@ -108,9 +108,7 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
     """Wire DB repos into worker context when a supported DB is configured."""
     settings = get_settings()
     db_dialect = settings.database_dialect
-    db_configured = bool(
-        settings.MYSQL_PASSWORD if db_dialect == "mysql" else settings.POSTGRES_PASSWORD
-    )
+    db_configured = _is_database_configured(settings)
     if db_configured:
         try:
             from neura.db.connection import DatabasePool
@@ -158,6 +156,17 @@ async def _on_shutdown(ctx: dict[str, Any]) -> None:
 def _get_queue_name() -> str:
     """Resolve the prefixed arq queue name at import time."""
     return _prefix("arq:queue")
+
+
+def _is_database_configured(settings: Any) -> bool:
+    """Return whether settings carry enough DB config to attempt pool wiring."""
+    if settings.database_dialect == "mysql":
+        return bool(settings.MYSQL_PASSWORD)
+    return bool(
+        settings.DATABASE_URL
+        or settings.MYSQL_URL
+        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE)
+    )
 
 
 class WorkerSettings:

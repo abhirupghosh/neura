@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,7 +11,7 @@ import pytest
 
 from neura.ingest.event_processor import EventProcessor
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
-from neura.ingest.repository import IngestEventRepository
+from neura.ingest.repository import PROCESSING_STATUS, IngestEventRepository
 from neura.server.adapters.github import record_github_ingest_event
 from neura.server.adapters.linear import record_linear_ingest_event
 from neura.server.adapters.slack import record_slack_ingest_event
@@ -285,6 +286,30 @@ class RecordingIngestEventRepository(IngestEventRepository):
         return []
 
 
+class RecordingLeaseCursor:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, query: str, args: tuple[Any, ...]) -> None:
+        self.calls.append((query, args))
+
+    async def fetchall(self) -> list[dict[str, Any]]:
+        return []
+
+
+class RecordingLeaseRepository(IngestEventRepository):
+    def __init__(self) -> None:
+        self.cursor = RecordingLeaseCursor()
+
+    @property
+    def _dialect(self) -> str:
+        return "mysql"
+
+    @asynccontextmanager
+    async def _transaction(self):
+        yield object(), self.cursor
+
+
 @pytest.mark.asyncio
 async def test_repository_schedules_retry_in_the_future() -> None:
     repo = RecordingIngestEventRepository()
@@ -304,3 +329,24 @@ async def test_repository_schedules_retry_in_the_future() -> None:
     assert isinstance(args[2], datetime)
     assert args[2] > before
     assert args[3] == "transient database timeout"
+
+
+@pytest.mark.asyncio
+async def test_repository_reclaims_stale_processing_leases() -> None:
+    repo = RecordingLeaseRepository()
+    before = datetime.now(UTC).replace(tzinfo=None)
+
+    leased = await repo.lease_pending_events(
+        tenant_id="platform",
+        worker_id="worker-2",
+        limit=5,
+    )
+
+    assert leased == []
+    query, args = repo.cursor.calls[0]
+    assert "status = %s" in query
+    assert "locked_at <= %s" in query
+    assert args[3] == PROCESSING_STATUS
+    assert isinstance(args[4], datetime)
+    assert args[4] < before
+    assert args[5] == PROCESSING_STATUS

@@ -130,6 +130,38 @@ class TestWorkerStartup:
         assert ctx["db_pool"] is pool
         assert "ingest_event_repo" in ctx
 
+    async def test_initialises_passwordless_postgres_pool(self) -> None:
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            settings = Settings(
+                _env_file=None,
+                DATABASE_DIALECT="postgres",
+                POSTGRES_HOST="postgres.local",
+                POSTGRES_PORT=5433,
+                POSTGRES_USER="neura_pg",
+                POSTGRES_PASSWORD="",
+                POSTGRES_DATABASE="neura_pg",
+            )
+        pool = AsyncMock()
+
+        with (
+            patch("neura.queue.worker.get_settings", return_value=settings),
+            patch("neura.db.connection.DatabasePool", return_value=pool) as database_pool,
+        ):
+            ctx: dict[str, object] = {}
+            await _on_startup(ctx)
+
+        database_pool.assert_called_once_with(
+            host="postgres.local",
+            port=5433,
+            user="neura_pg",
+            password="",
+            db="neura_pg",
+            dialect="postgres",
+            ssl="require",
+        )
+        pool.connect.assert_awaited_once()
+        assert ctx["db_pool"] is pool
+
 
 # ------------------------------------------------------------------
 # process_ingest_events

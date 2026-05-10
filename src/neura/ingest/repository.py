@@ -13,6 +13,8 @@ from neura.db.tenant_context import set_tenant_context, with_tenant
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 
 PENDING_STATUSES: tuple[str, str] = ("pending", "retry")
+PROCESSING_STATUS = "processing"
+PROCESSING_LEASE_TIMEOUT_SECONDS = 15 * 60
 RETRY_BACKOFF_BASE_SECONDS = 5 * 60
 RETRY_BACKOFF_MAX_SECONDS = 2 * 60 * 60
 
@@ -94,6 +96,9 @@ class IngestEventRepository(BaseRepository):
         if limit <= 0:
             return []
         limit = min(limit, 100)
+        stale_locked_before = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+            seconds=PROCESSING_LEASE_TIMEOUT_SECONDS
+        )
         async with self._transaction() as (conn, cur):
             if self._dialect == "postgres":
                 await set_tenant_context(conn, tenant_id)
@@ -102,13 +107,33 @@ class IngestEventRepository(BaseRepository):
                 SELECT *
                 FROM ingest_events
                 WHERE tenant_id = %s
-                  AND status IN (%s, %s)
-                  AND (next_attempt_at IS NULL OR next_attempt_at <= CURRENT_TIMESTAMP)
-                ORDER BY COALESCE(next_attempt_at, created_at), id
+                  AND (
+                    (
+                      status IN (%s, %s)
+                      AND (next_attempt_at IS NULL OR next_attempt_at <= CURRENT_TIMESTAMP)
+                    )
+                    OR (
+                      status = %s
+                      AND locked_at IS NOT NULL
+                      AND locked_at <= %s
+                    )
+                  )
+                ORDER BY
+                  CASE
+                    WHEN status = %s THEN locked_at
+                    ELSE COALESCE(next_attempt_at, created_at)
+                  END,
+                  id
                 LIMIT {limit}
                 FOR UPDATE SKIP LOCKED
                 """,
-                (tenant_id, *PENDING_STATUSES),
+                (
+                    tenant_id,
+                    *PENDING_STATUSES,
+                    PROCESSING_STATUS,
+                    stale_locked_before,
+                    PROCESSING_STATUS,
+                ),
             )
             rows = await cur.fetchall()
             if not rows:
@@ -124,9 +149,9 @@ class IngestEventRepository(BaseRepository):
                     locked_by = %s
                 WHERE tenant_id = %s AND id IN ({id_placeholders})
                 """,
-                ("processing", worker_id, tenant_id, *ids),
+                (PROCESSING_STATUS, worker_id, tenant_id, *ids),
             )
-            return [_row_to_ingest_event({**row, "status": "processing"}) for row in rows]
+            return [_row_to_ingest_event({**row, "status": PROCESSING_STATUS}) for row in rows]
 
     async def enqueue_enrichment(self, event: IngestEventRecord) -> int:
         """Create an ``enrich_queue`` job for a processed ingest event."""
