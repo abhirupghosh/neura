@@ -9,6 +9,20 @@ from urllib.parse import quote, urlparse
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_MYSQL_SCHEMES: frozenset[str] = frozenset({"mysql", "mysql+pymysql", "mysql+aiomysql"})
+_POSTGRES_SCHEMES: frozenset[str] = frozenset(
+    {"postgres", "postgresql", "postgresql+asyncpg", "postgresql+psycopg", "postgresql+psycopg2"}
+)
+
+
+def _detect_dialect_from_scheme(scheme: str) -> str | None:
+    """Return 'mysql', 'postgres', or None for an unrecognised URL scheme."""
+    if scheme in _MYSQL_SCHEMES:
+        return "mysql"
+    if scheme in _POSTGRES_SCHEMES:
+        return "postgres"
+    return None
+
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
@@ -32,10 +46,12 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
 
-    # Database URL (composite — alternative to individual MYSQL_* fields)
-    # Railway sets MYSQL_URL automatically via ${{MySQL.MYSQL_URL}}
+    # Database URL (composite — alternative to individual MYSQL_*/POSTGRES_* fields)
+    # Railway sets MYSQL_URL automatically via ${{MySQL.MYSQL_URL}}.
+    # The URL scheme determines the active dialect; see `database_dialect`.
     DATABASE_URL: str = ""
-    MYSQL_URL: str = ""  # Railway alias for DATABASE_URL
+    MYSQL_URL: str = ""  # Railway alias for DATABASE_URL (MySQL plugin)
+    DATABASE_DIALECT: str = ""  # explicit override: "" (auto), "mysql", or "postgres"
 
     # MySQL
     MYSQL_HOST: str = "localhost"
@@ -44,12 +60,33 @@ class Settings(BaseSettings):
     MYSQL_PASSWORD: str = ""
     MYSQL_DATABASE: str = "neura"
 
+    # Postgres (Phase 0a cutover; see docs/designs/neura-postgres-cutover.md)
+    POSTGRES_HOST: str = "localhost"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_USER: str = "neura"
+    POSTGRES_PASSWORD: str = ""
+    POSTGRES_DATABASE: str = "neura"
+    # asyncpg ssl mode: "" (auto: require for non-localhost), "require",
+    # "prefer", "allow", "disable", "verify-ca", "verify-full". Railway and
+    # most managed Postgres providers reject unencrypted connections.
+    POSTGRES_SSL: str = ""
+
     @model_validator(mode="before")
     @classmethod
     def _parse_database_url(cls, values: dict) -> dict:
         url = values.get("DATABASE_URL") or values.get("MYSQL_URL") or ""
-        if url:
-            parsed = urlparse(url)
+        if not url:
+            return values
+        parsed = urlparse(url)
+        dialect = _detect_dialect_from_scheme(parsed.scheme)
+        if dialect == "postgres":
+            values["POSTGRES_HOST"] = parsed.hostname or "localhost"
+            values["POSTGRES_PORT"] = parsed.port or 5432
+            values["POSTGRES_USER"] = parsed.username or "neura"
+            values["POSTGRES_PASSWORD"] = parsed.password or ""
+            values["POSTGRES_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
+        else:
+            # MySQL parsing (default for unknown schemes preserves legacy behaviour).
             values["MYSQL_HOST"] = parsed.hostname or "localhost"
             values["MYSQL_PORT"] = parsed.port or 3306
             values["MYSQL_USER"] = parsed.username or "neura"
@@ -58,12 +95,92 @@ class Settings(BaseSettings):
         return values
 
     @property
-    def database_url_sqlalchemy(self) -> str:
-        """Build SQLAlchemy connection URL from individual MySQL fields."""
+    def database_dialect(self) -> str:
+        """Return the active database dialect: 'mysql' or 'postgres'.
+
+        Resolution order:
+        1. Explicit `DATABASE_DIALECT` env (only 'mysql' or 'postgres' honoured).
+        2. URL scheme of `DATABASE_URL` / `MYSQL_URL`.
+        3. Default: 'mysql'.
+        """
+        if self.DATABASE_DIALECT in ("mysql", "postgres"):
+            return self.DATABASE_DIALECT
+        url = self.DATABASE_URL or self.MYSQL_URL
+        if url:
+            detected = _detect_dialect_from_scheme(urlparse(url).scheme)
+            if detected:
+                return detected
+        return "mysql"
+
+    @property
+    def database_url_mysql_sync(self) -> str:
+        """SQLAlchemy sync URL for MySQL (used by Alembic via pymysql)."""
         user = quote(self.MYSQL_USER, safe="")
         password = quote(self.MYSQL_PASSWORD, safe="")
         database = quote(self.MYSQL_DATABASE, safe="")
         return f"mysql+pymysql://{user}:{password}@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{database}"
+
+    @property
+    def database_url_mysql_async(self) -> str:
+        """SQLAlchemy async URL for MySQL (used by aiomysql via SQLAlchemy or directly)."""
+        user = quote(self.MYSQL_USER, safe="")
+        password = quote(self.MYSQL_PASSWORD, safe="")
+        database = quote(self.MYSQL_DATABASE, safe="")
+        return f"mysql+aiomysql://{user}:{password}@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{database}"
+
+    @property
+    def database_url_postgres_async(self) -> str:
+        """SQLAlchemy async URL for Postgres (used by asyncpg via SQLAlchemy or Alembic)."""
+        user = quote(self.POSTGRES_USER, safe="")
+        password = quote(self.POSTGRES_PASSWORD, safe="")
+        database = quote(self.POSTGRES_DATABASE, safe="")
+        return (
+            f"postgresql+asyncpg://{user}:{password}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{database}"
+        )
+
+    @property
+    def database_url_sqlalchemy(self) -> str:
+        """Dialect-aware SQLAlchemy URL.
+
+        For MySQL → `mysql+pymysql://...` (sync, drives Alembic directly).
+        For Postgres → `postgresql+asyncpg://...` (async; Alembic env runs it via
+        `async_engine_from_config`).
+        """
+        if self.database_dialect == "postgres":
+            return self.database_url_postgres_async
+        return self.database_url_mysql_sync
+
+    @property
+    def postgres_ssl_mode(self) -> str | None:
+        """Resolve the asyncpg ``ssl`` argument for the active Postgres host.
+
+        Resolution order:
+        1. Explicit ``POSTGRES_SSL`` env (passed straight through).
+        2. ``?ssl=`` or ``?sslmode=`` query string on ``DATABASE_URL`` /
+           ``MYSQL_URL``.
+        3. Auto: ``"require"`` when ``POSTGRES_HOST`` is anything other than
+           localhost; ``None`` (no SSL) for local development.
+
+        Railway and most managed Postgres providers reject unencrypted
+        connections, so the auto path defaults to ``"require"`` whenever the
+        host looks remote.
+        """
+        if self.POSTGRES_SSL:
+            return self.POSTGRES_SSL
+        url = self.DATABASE_URL or self.MYSQL_URL
+        if url:
+            from urllib.parse import parse_qs
+
+            parsed = urlparse(url)
+            query = parse_qs(parsed.query)
+            if "ssl" in query and query["ssl"]:
+                return query["ssl"][0]
+            if "sslmode" in query and query["sslmode"]:
+                return query["sslmode"][0]
+        if self.POSTGRES_HOST not in ("localhost", "127.0.0.1", "::1"):
+            return "require"
+        return None
 
     # OpenRouter
     OPENROUTER_API_KEY: str = ""

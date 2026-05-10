@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, patch
+
+from neura.config import Settings
 from neura.events.normalized import NormalizedEvent
-from neura.queue.worker import MAX_RETRIES, WorkerSettings, process_webhook_event
+from neura.queue.worker import (
+    MAX_RETRIES,
+    WorkerSettings,
+    _on_startup,
+    process_ingest_events,
+    process_webhook_event,
+)
 
 
 def _make_event_dict(**overrides: object) -> dict:
@@ -29,6 +38,7 @@ def _make_event_dict(**overrides: object) -> dict:
 class TestWorkerSettings:
     def test_functions_registered(self) -> None:
         assert process_webhook_event in WorkerSettings.functions
+        assert process_ingest_events in WorkerSettings.functions
 
     def test_max_tries(self) -> None:
         assert WorkerSettings.max_tries == MAX_RETRIES
@@ -38,6 +48,126 @@ class TestWorkerSettings:
 
     def test_job_timeout(self) -> None:
         assert WorkerSettings.job_timeout == 900
+
+
+# ------------------------------------------------------------------
+# startup DB wiring
+# ------------------------------------------------------------------
+
+
+class TestWorkerStartup:
+    async def test_skips_db_when_unconfigured(self) -> None:
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            settings = Settings(_env_file=None)
+            ctx: dict[str, object] = {}
+
+            with patch("neura.queue.worker.get_settings", return_value=settings):
+                await _on_startup(ctx)
+
+        assert "db_pool" not in ctx
+
+    async def test_initialises_mysql_pool(self) -> None:
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            settings = Settings(
+                _env_file=None,
+                MYSQL_HOST="mysql.local",
+                MYSQL_PORT=3307,
+                MYSQL_USER="neura_mysql",
+                MYSQL_PASSWORD="mysql-pass",
+                MYSQL_DATABASE="neura_mysql",
+            )
+        pool = AsyncMock()
+
+        with (
+            patch("neura.queue.worker.get_settings", return_value=settings),
+            patch("neura.db.connection.DatabasePool", return_value=pool) as database_pool,
+        ):
+            ctx: dict[str, object] = {}
+            await _on_startup(ctx)
+
+        database_pool.assert_called_once_with(
+            host="mysql.local",
+            port=3307,
+            user="neura_mysql",
+            password="mysql-pass",
+            db="neura_mysql",
+        )
+        pool.connect.assert_awaited_once()
+        assert ctx["db_pool"] is pool
+        assert "ingest_event_repo" in ctx
+
+    async def test_initialises_postgres_pool(self) -> None:
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            settings = Settings(
+                _env_file=None,
+                DATABASE_DIALECT="postgres",
+                POSTGRES_HOST="postgres.local",
+                POSTGRES_PORT=5433,
+                POSTGRES_USER="neura_pg",
+                POSTGRES_PASSWORD="postgres-pass",
+                POSTGRES_DATABASE="neura_pg",
+                POSTGRES_SSL="require",
+            )
+        pool = AsyncMock()
+
+        with (
+            patch("neura.queue.worker.get_settings", return_value=settings),
+            patch("neura.db.connection.DatabasePool", return_value=pool) as database_pool,
+        ):
+            ctx: dict[str, object] = {}
+            await _on_startup(ctx)
+
+        database_pool.assert_called_once_with(
+            host="postgres.local",
+            port=5433,
+            user="neura_pg",
+            password="postgres-pass",
+            db="neura_pg",
+            dialect="postgres",
+            ssl="require",
+        )
+        pool.connect.assert_awaited_once()
+        assert ctx["db_pool"] is pool
+        assert "ingest_event_repo" in ctx
+
+
+# ------------------------------------------------------------------
+# process_ingest_events
+# ------------------------------------------------------------------
+
+
+class FakeProcessorResult:
+    leased = 2
+    processed = 1
+    failed = 1
+
+
+class FakeEventProcessor:
+    def __init__(self, repo: object, *, tenant_id: str, batch_size: int) -> None:
+        self.repo = repo
+        self.tenant_id = tenant_id
+        self.batch_size = batch_size
+
+    async def process_once(self) -> FakeProcessorResult:
+        return FakeProcessorResult()
+
+
+class TestProcessIngestEvents:
+    async def test_returns_unavailable_without_repo_or_pool(self) -> None:
+        result = await process_ingest_events({})
+
+        assert result == {"status": "unavailable", "reason": "ingest_event_repo_missing"}
+
+    async def test_processes_with_context_repo(self) -> None:
+        repo = object()
+        with patch("neura.queue.worker.EventProcessor", FakeEventProcessor):
+            result = await process_ingest_events(
+                {"ingest_event_repo": repo},
+                tenant_id="tenant-1",
+                batch_size=2,
+            )
+
+        assert result == {"status": "processed", "leased": 2, "processed": 1, "failed": 1}
 
 
 # ------------------------------------------------------------------

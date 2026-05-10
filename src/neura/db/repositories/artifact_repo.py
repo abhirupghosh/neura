@@ -132,6 +132,18 @@ class ArtifactRepository(BaseRepository):
         )
 
     async def referenced_conversation_ids(self, artifact_id: int) -> list[int]:
+        if self._dialect == "postgres":
+            rows = await self._execute(
+                "SELECT DISTINCT conversation_id FROM conversation_messages "
+                "WHERE attachments IS NOT NULL "
+                "AND EXISTS ("
+                "SELECT 1 FROM jsonb_array_elements(attachments) AS attachment "
+                "WHERE attachment->>'artifact_id' = %s"
+                ")",
+                (str(artifact_id),),
+            )
+            return [int(row["conversation_id"]) for row in rows]
+
         rows = await self._execute(
             "SELECT DISTINCT conversation_id FROM conversation_messages "
             "WHERE attachments IS NOT NULL "

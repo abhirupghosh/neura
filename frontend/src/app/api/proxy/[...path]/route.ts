@@ -47,7 +47,6 @@ async function handler(
     req.headers.get("x-forwarded-host") || req.headers.get("host") || requestUrl.host;
   const forwardedProto =
     req.headers.get("x-forwarded-proto") || requestUrl.protocol.replace(":", "");
-  const forwardedOrigin = `${forwardedProto}://${forwardedHost}`;
 
   // Forward query string
   req.nextUrl.searchParams.forEach((value, key) => {
@@ -86,6 +85,9 @@ async function handler(
     if (session?.user?.email) headers["X-User-Email"] = session.user.email;
     if (session?.user?.name) headers["X-User-Name"] = session.user.name;
     if (session?.user?.role) headers["X-User-Role"] = session.user.role;
+    if (typeof session?.user?.isActive === "boolean") {
+      headers["X-User-Is-Active"] = session.user.isActive ? "true" : "false";
+    }
   }
 
   // Forward the request body for non-GET methods
@@ -111,11 +113,14 @@ async function handler(
     // Validate the Location origin to prevent open redirects.
     if (isOAuthCallback && backendRes.status >= 300 && backendRes.status < 400) {
       const location = backendRes.headers.get("location");
-      // Use NEXT_PUBLIC_APP_URL when available; only fall back to the
-      // (client-controllable) forwarded origin when the env var is absent.
-      const allowedOrigins = process.env.NEXT_PUBLIC_APP_URL
-        ? [process.env.NEXT_PUBLIC_APP_URL]
-        : [forwardedOrigin];
+      const appUrl = process.env.NEXT_PUBLIC_APP_URL;
+      if (!appUrl) {
+        return NextResponse.json(
+          { error: "NEXT_PUBLIC_APP_URL is required for OAuth redirects" },
+          { status: 500 }
+        );
+      }
+      const allowedOrigins = [appUrl];
       let parsedOrigin: string | null = null;
       try {
         parsedOrigin = new URL(location ?? "").origin;

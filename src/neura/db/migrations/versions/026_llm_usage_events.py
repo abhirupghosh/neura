@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision = "026_llm_usage_events"
 down_revision = "025_artifacts"
@@ -35,7 +36,11 @@ def upgrade() -> None:
         sa.Column("cache_write_tokens", sa.BigInteger, nullable=False, server_default="0"),
         sa.Column("total_tokens", sa.BigInteger, nullable=False, server_default="0"),
         sa.Column("cost_credits", sa.Numeric(18, 10), nullable=True),
-        sa.Column("metadata", sa.JSON, nullable=True),
+        sa.Column(
+            "metadata",
+            sa.JSON().with_variant(postgresql.JSONB(), "postgresql"),
+            nullable=True,
+        ),
         sa.Column(
             "created_at",
             sa.DateTime,

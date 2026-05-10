@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from neura.events.normalized import NormalizedEvent
+from neura.ingest.models import IngestEventDraft, payload_fingerprint, stable_event_id
 
 
 def parse_slack_event(
@@ -62,6 +63,65 @@ def parse_slack_event(
             "is_dm": is_dm,
         },
     )
+
+
+def build_slack_ingest_event(
+    event: dict[str, Any],
+    *,
+    normalized: NormalizedEvent | None = None,
+    tenant_id: str = "platform",
+) -> IngestEventDraft:
+    """Build the org-brain ingest queue row for a Slack signal."""
+    normalized = normalized or parse_slack_event(event)
+    source_event_id = _slack_source_event_id(event, normalized)
+    team = event.get("team") or normalized.payload.get("team", "")
+    channel = event.get("channel") or normalized.payload.get("channel", "")
+    ts = event.get("ts") or normalized.payload.get("ts", "")
+    source_ref = stable_event_id("slack", team, channel, ts)
+    return IngestEventDraft(
+        tenant_id=tenant_id,
+        source="slack",
+        source_event_id=source_event_id,
+        source_ref=source_ref,
+        event_type=normalized.event_type,
+        payload={
+            "normalized_event": normalized.model_dump(mode="json"),
+            "raw_event": event,
+        },
+        provenance={
+            "adapter": "slack",
+            "source_event_id": source_event_id,
+            "source_ref": source_ref,
+            "team": team,
+            "channel": channel,
+            "ts": ts,
+        },
+    )
+
+
+async def record_slack_ingest_event(
+    event: dict[str, Any],
+    repository: Any,
+    *,
+    normalized: NormalizedEvent | None = None,
+    tenant_id: str = "platform",
+) -> Any:
+    """Write a Slack signal to ``ingest_events`` using the supplied repository."""
+    return await repository.enqueue_event(
+        build_slack_ingest_event(event, normalized=normalized, tenant_id=tenant_id)
+    )
+
+
+def _slack_source_event_id(event: dict[str, Any], normalized: NormalizedEvent) -> str:
+    explicit_id = event.get("event_id") or event.get("client_msg_id")
+    if explicit_id:
+        return str(explicit_id)
+    team = event.get("team") or normalized.payload.get("team", "")
+    channel = event.get("channel") or normalized.payload.get("channel", "")
+    ts = event.get("ts") or normalized.payload.get("ts", "")
+    if channel or ts:
+        return stable_event_id("slack", team, channel, ts)
+    return payload_fingerprint("slack", event)
 
 
 # ---------------------------------------------------------------------------

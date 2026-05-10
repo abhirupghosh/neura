@@ -7,6 +7,71 @@
 
 const port = Number(process.env.PORT) || 4000;
 
+function isPostgresUrl(url: string): boolean {
+  try {
+    const scheme = new URL(url).protocol.replace(":", "");
+    return scheme === "postgres" || scheme === "postgresql";
+  } catch {
+    return false;
+  }
+}
+
+const VERIFICATION_DDL_MYSQL = `
+  CREATE TABLE IF NOT EXISTS verification (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    identifier VARCHAR(255) NOT NULL,
+    value TEXT NOT NULL,
+    expiresAt DATETIME NOT NULL,
+    createdAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+    updatedAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_verification_identifier (identifier)
+  )
+`;
+
+const VERIFICATION_DDL_POSTGRES = `
+  CREATE TABLE IF NOT EXISTS verification (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    identifier VARCHAR(255) NOT NULL,
+    value TEXT NOT NULL,
+    "expiresAt" TIMESTAMP NOT NULL,
+    "createdAt" TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_verification_identifier ON verification (identifier);
+`;
+
+async function ensureVerificationTable(databaseUrl: string): Promise<void> {
+  // Better Auth's MySQL adapter wants ON UPDATE CURRENT_TIMESTAMP semantics on
+  // updatedAt; on Postgres there's no equivalent column-level trigger so we
+  // accept that updatedAt only reflects the value Better Auth writes itself.
+  // That's correct for verification rows (one INSERT, one DELETE) so a trigger
+  // would be overkill.
+  try {
+    if (isPostgresUrl(databaseUrl)) {
+      const pg = (await import("pg")) as typeof import("pg");
+      const PgPool = pg.default?.Pool ?? pg.Pool;
+      const pool = new PgPool({ connectionString: databaseUrl });
+      try {
+        await pool.query(VERIFICATION_DDL_POSTGRES);
+        console.log("[auth] Ensured verification table exists (postgres).");
+      } finally {
+        await pool.end();
+      }
+    } else {
+      const mysql = await import("mysql2/promise");
+      const pool = mysql.createPool(databaseUrl);
+      try {
+        await pool.query(VERIFICATION_DDL_MYSQL);
+        console.log("[auth] Ensured verification table exists (mysql).");
+      } finally {
+        await pool.end();
+      }
+    }
+  } catch (err) {
+    console.error("[auth] Migration warning (continuing anyway):", err);
+  }
+}
+
 async function main() {
   console.log("[auth] Starting Neura auth server...");
   console.log("[auth] PORT:", port);
@@ -19,28 +84,7 @@ async function main() {
   // Better Auth requires: user, session, account, verification tables.
   // Our Alembic migrations handle user/session/account, but verification
   // (used by magic link tokens) must be created here.
-  try {
-    const mysql = await import("mysql2/promise");
-    const pool = mysql.createPool(process.env.DATABASE_URL!);
-    try {
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS verification (
-          id VARCHAR(36) NOT NULL PRIMARY KEY,
-          identifier VARCHAR(255) NOT NULL,
-          value TEXT NOT NULL,
-          expiresAt DATETIME NOT NULL,
-          createdAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
-          updatedAt DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          INDEX idx_verification_identifier (identifier)
-        )
-      `);
-      console.log("[auth] Ensured verification table exists.");
-    } finally {
-      await pool.end();
-    }
-  } catch (err) {
-    console.error("[auth] Migration warning (continuing anyway):", err);
-  }
+  await ensureVerificationTable(process.env.DATABASE_URL!);
 
   Bun.serve({
     port,

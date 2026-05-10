@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from neura.db.repositories.base import BaseRepository, _validate_column_names
+from neura.db.sql_dialect import upsert_sql
 
 
 class LinearIssueRepository(BaseRepository):
@@ -24,17 +25,16 @@ class LinearIssueRepository(BaseRepository):
         if not fields:
             return {"id": issue_id}
 
-        cols = ["id"] + list(fields.keys())
-        placeholders = ", ".join(["%s"] * len(cols))
-        col_names = ", ".join(cols)
-        vals = [issue_id] + list(fields.values())
-
-        update_parts = [f"{col}=VALUES({col})" for col in fields]
-        await self._execute(
-            f"INSERT INTO {self.TABLE} ({col_names}) VALUES ({placeholders}) "
-            f"ON DUPLICATE KEY UPDATE {', '.join(update_parts)}",
-            tuple(vals),
+        insert_cols = ["id", *fields.keys()]
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=insert_cols,
+            conflict_columns=["id"],
+            update_columns=list(fields.keys()),
+            dialect=self._dialect,
         )
+        vals = [issue_id, *fields.values()]
+        await self._execute(sql, tuple(vals))
         return {"id": issue_id, **fields}
 
     async def bulk_upsert(self, issues: list[dict]) -> int:

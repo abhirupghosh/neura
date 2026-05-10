@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from neura.server.api_browser_tests import (
@@ -21,13 +23,17 @@ from neura.server.api_browser_tests import (
 @pytest.fixture(autouse=True)
 def _clear_stores() -> None:
     """Reset in-memory stores between tests."""
+    from neura.server.api_auth import get_rate_limiter
+
     _tests.clear()
     _runs.clear()
     _credentials.clear()
+    get_rate_limiter().reset()
     yield
     _tests.clear()
     _runs.clear()
     _credentials.clear()
+    get_rate_limiter().reset()
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +47,10 @@ def _clear_settings_cache() -> None:
 
 @pytest.fixture
 def client() -> TestClient:
+    return _authed_browser_test_client()
+
+
+def _plain_browser_test_client() -> TestClient:
     from fastapi import FastAPI
 
     app = FastAPI()
@@ -48,7 +58,31 @@ def client() -> TestClient:
     return TestClient(app)
 
 
+def _authed_browser_test_client(user_id: str = "user-1") -> TestClient:
+    from fastapi import FastAPI
+
+    from neura.server.api_auth import rate_limit_dependency
+
+    app = FastAPI()
+
+    async def add_user(request: Request) -> str:
+        request.state.user = SimpleNamespace(id=user_id)
+        return ""
+
+    app.dependency_overrides[rate_limit_dependency] = add_user
+    app.include_router(browser_test_router)
+    return TestClient(app)
+
+
 class TestBrowserTestCRUD:
+    def test_create_test_without_user_returns_401(self) -> None:
+        resp = _plain_browser_test_client().post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+
+        assert resp.status_code == 401
+
     def test_create_test(self, client: TestClient) -> None:
         resp = client.post(
             "/api/browser-tests",
@@ -98,6 +132,23 @@ class TestBrowserTestCRUD:
         assert len(resp.json()) == 1
         assert resp.json()[0]["name"] == "T1"
 
+    def test_list_tests_filters_to_authenticated_user(self) -> None:
+        user_1 = _authed_browser_test_client("user-1")
+        user_2 = _authed_browser_test_client("user-2")
+        user_1.post(
+            "/api/browser-tests",
+            json={"name": "User 1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        user_2.post(
+            "/api/browser-tests",
+            json={"name": "User 2", "target_url": "https://b.com", "instructions": "go"},
+        )
+
+        resp = user_1.get("/api/browser-tests")
+
+        assert resp.status_code == 200
+        assert [item["name"] for item in resp.json()] == ["User 1"]
+
     def test_get_test(self, client: TestClient) -> None:
         create = client.post(
             "/api/browser-tests",
@@ -110,6 +161,18 @@ class TestBrowserTestCRUD:
 
     def test_get_test_not_found(self, client: TestClient) -> None:
         resp = client.get("/api/browser-tests/nonexistent")
+        assert resp.status_code == 404
+
+    def test_get_test_rejects_non_owner(self) -> None:
+        owner = _authed_browser_test_client("user-1")
+        other = _authed_browser_test_client("user-2")
+        create = owner.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+
+        resp = other.get(f"/api/browser-tests/{create.json()['id']}")
+
         assert resp.status_code == 404
 
     def test_update_test(self, client: TestClient) -> None:
@@ -138,6 +201,18 @@ class TestBrowserTestCRUD:
 
     def test_delete_test_not_found(self, client: TestClient) -> None:
         resp = client.delete("/api/browser-tests/nonexistent")
+        assert resp.status_code == 404
+
+    def test_delete_test_rejects_non_owner(self) -> None:
+        owner = _authed_browser_test_client("user-1")
+        other = _authed_browser_test_client("user-2")
+        create = owner.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+
+        resp = other.delete(f"/api/browser-tests/{create.json()['id']}")
+
         assert resp.status_code == 404
 
 
@@ -182,6 +257,19 @@ class TestBrowserTestRuns:
         resp = client.get(f"/api/browser-tests/runs/{run_id}")
         assert resp.status_code == 200
         assert resp.json()["id"] == run_id
+
+    def test_get_run_rejects_non_owner(self) -> None:
+        owner = _authed_browser_test_client("user-1")
+        other = _authed_browser_test_client("user-2")
+        create = owner.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        run_resp = owner.post(f"/api/browser-tests/{create.json()['id']}/run")
+
+        resp = other.get(f"/api/browser-tests/runs/{run_resp.json()['id']}")
+
+        assert resp.status_code == 404
 
     def test_cancel_run(self, client: TestClient) -> None:
         create = client.post(
@@ -230,6 +318,24 @@ class TestBrowserTestRuns:
         resp = client.get(f"/api/browser-tests/runs/{run_id}/screenshots/0")
         assert resp.status_code == 404
 
+    def test_artifact_routes_reject_non_owner(self) -> None:
+        owner = _authed_browser_test_client("user-1")
+        other = _authed_browser_test_client("user-2")
+        create = owner.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        run_resp = owner.post(f"/api/browser-tests/{create.json()['id']}/run")
+        run_id = run_resp.json()["id"]
+        _runs[run_id]["video_path"] = "/tmp/browser-artifacts/recording.webm"
+        _runs[run_id]["screenshots_json"] = json.dumps(["/tmp/browser-artifacts/final.png"])
+
+        video = other.get(f"/api/browser-tests/runs/{run_id}/video")
+        screenshot = other.get(f"/api/browser-tests/runs/{run_id}/screenshots/0")
+
+        assert video.status_code == 404
+        assert screenshot.status_code == 404
+
 
 class TestBrowserTestCredentials:
     def test_create_credential(self, client: TestClient) -> None:
@@ -237,6 +343,7 @@ class TestBrowserTestCredentials:
 
         from neura.config import Settings
 
+        authed_client = _authed_browser_test_client()
         key = Fernet.generate_key().decode()
         settings = Settings(
             _env_file=None,
@@ -244,7 +351,7 @@ class TestBrowserTestCredentials:
             BROWSER_TEST_ENCRYPTION_KEY=key,
         )
         with patch("neura.browser.crypto.get_settings", return_value=settings):
-            resp = client.post(
+            resp = authed_client.post(
                 "/api/browser-tests/credentials",
                 json={
                     "name": "Test Cred",
@@ -261,16 +368,69 @@ class TestBrowserTestCredentials:
         assert "username" not in data
         assert "password" not in data
 
+    def test_create_credential_tracks_authenticated_user(self) -> None:
+        from cryptography.fernet import Fernet
+
+        from neura.config import Settings
+
+        authed_client = _authed_browser_test_client()
+        key = Fernet.generate_key().decode()
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY=key,
+        )
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            resp = authed_client.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "Test Cred",
+                    "domain": "example.com",
+                    "username": "user@test.com",
+                    "password": "secret",
+                },
+            )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["created_by"] == "user-1"
+        assert _credentials[data["id"]]["user_id"] == "user-1"
+        assert _credentials[data["id"]]["created_by"] == "user-1"
+
+    def test_create_credential_without_user_returns_401(self, client: TestClient) -> None:
+        from cryptography.fernet import Fernet
+
+        from neura.config import Settings
+
+        unauth_client = _plain_browser_test_client()
+        key = Fernet.generate_key().decode()
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY=key,
+        )
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            resp = unauth_client.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "Test Cred",
+                    "domain": "example.com",
+                    "username": "user@test.com",
+                    "password": "secret",
+                },
+            )
+        assert resp.status_code == 401
+
     def test_create_credential_without_key_returns_400(self, client: TestClient) -> None:
         from neura.config import Settings
 
+        authed_client = _authed_browser_test_client()
         settings = Settings(
             _env_file=None,
             GITHUB_WEBHOOK_SECRET="test",
             BROWSER_TEST_ENCRYPTION_KEY="",
         )
         with patch("neura.browser.crypto.get_settings", return_value=settings):
-            resp = client.post(
+            resp = authed_client.post(
                 "/api/browser-tests/credentials",
                 json={
                     "name": "Cred",
@@ -287,6 +447,7 @@ class TestBrowserTestCredentials:
 
         from neura.config import Settings
 
+        authed_client = _authed_browser_test_client()
         key = Fernet.generate_key().decode()
         settings = Settings(
             _env_file=None,
@@ -294,7 +455,7 @@ class TestBrowserTestCredentials:
             BROWSER_TEST_ENCRYPTION_KEY=key,
         )
         with patch("neura.browser.crypto.get_settings", return_value=settings):
-            client.post(
+            authed_client.post(
                 "/api/browser-tests/credentials",
                 json={
                     "name": "Cred1",
@@ -303,7 +464,7 @@ class TestBrowserTestCredentials:
                     "password": "p",
                 },
             )
-            client.post(
+            authed_client.post(
                 "/api/browser-tests/credentials",
                 json={
                     "name": "Cred2",
@@ -312,15 +473,17 @@ class TestBrowserTestCredentials:
                     "password": "p",
                 },
             )
-        resp = client.get("/api/browser-tests/credentials")
+        resp = authed_client.get("/api/browser-tests/credentials")
         assert resp.status_code == 200
         assert resp.json()["count"] == 2
 
-    def test_delete_credential(self, client: TestClient) -> None:
+    def test_list_credentials_filters_to_authenticated_user(self) -> None:
         from cryptography.fernet import Fernet
 
         from neura.config import Settings
 
+        user_1 = _authed_browser_test_client("user-1")
+        user_2 = _authed_browser_test_client("user-2")
         key = Fernet.generate_key().decode()
         settings = Settings(
             _env_file=None,
@@ -328,7 +491,44 @@ class TestBrowserTestCredentials:
             BROWSER_TEST_ENCRYPTION_KEY=key,
         )
         with patch("neura.browser.crypto.get_settings", return_value=settings):
-            create = client.post(
+            user_1.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "User 1",
+                    "domain": "a.com",
+                    "username": "u",
+                    "password": "p",
+                },
+            )
+            user_2.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "User 2",
+                    "domain": "b.com",
+                    "username": "u",
+                    "password": "p",
+                },
+            )
+
+        resp = user_1.get("/api/browser-tests/credentials")
+        assert resp.status_code == 200
+        assert resp.json()["count"] == 1
+        assert resp.json()["credentials"][0]["name"] == "User 1"
+
+    def test_delete_credential(self, client: TestClient) -> None:
+        from cryptography.fernet import Fernet
+
+        from neura.config import Settings
+
+        authed_client = _authed_browser_test_client()
+        key = Fernet.generate_key().decode()
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY=key,
+        )
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            create = authed_client.post(
                 "/api/browser-tests/credentials",
                 json={
                     "name": "Cred1",
@@ -338,11 +538,75 @@ class TestBrowserTestCredentials:
                 },
             )
         cred_id = create.json()["id"]
-        resp = client.delete(f"/api/browser-tests/credentials/{cred_id}")
+        resp = authed_client.delete(f"/api/browser-tests/credentials/{cred_id}")
         assert resp.status_code == 204
 
     def test_delete_credential_not_found(self, client: TestClient) -> None:
-        resp = client.delete("/api/browser-tests/credentials/nonexistent")
+        resp = _authed_browser_test_client().delete("/api/browser-tests/credentials/nonexistent")
+        assert resp.status_code == 404
+
+    def test_delete_credential_rejects_non_owner(self) -> None:
+        from cryptography.fernet import Fernet
+
+        from neura.config import Settings
+
+        owner_client = _authed_browser_test_client("user-1")
+        other_client = _authed_browser_test_client("user-2")
+        key = Fernet.generate_key().decode()
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY=key,
+        )
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            create = owner_client.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "Cred1",
+                    "domain": "a.com",
+                    "username": "u",
+                    "password": "p",
+                },
+            )
+        cred_id = create.json()["id"]
+
+        resp = other_client.delete(f"/api/browser-tests/credentials/{cred_id}")
+        assert resp.status_code == 404
+
+    def test_create_test_rejects_other_users_credential(self) -> None:
+        from cryptography.fernet import Fernet
+
+        from neura.config import Settings
+
+        owner_client = _authed_browser_test_client("user-1")
+        other_client = _authed_browser_test_client("user-2")
+        key = Fernet.generate_key().decode()
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test",
+            BROWSER_TEST_ENCRYPTION_KEY=key,
+        )
+        with patch("neura.browser.crypto.get_settings", return_value=settings):
+            create = owner_client.post(
+                "/api/browser-tests/credentials",
+                json={
+                    "name": "Cred1",
+                    "domain": "a.com",
+                    "username": "u",
+                    "password": "p",
+                },
+            )
+        cred_id = create.json()["id"]
+
+        resp = other_client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://a.com",
+                "instructions": "go",
+                "credential_id": cred_id,
+            },
+        )
         assert resp.status_code == 404
 
 
@@ -369,6 +633,55 @@ class TestWebhookTrigger:
         assert data["matched_tests"] == 1
         assert len(data["triggered_runs"]) == 1
 
+    def test_webhook_trigger_requires_authenticated_user(self) -> None:
+        _tests["test-1"] = {
+            "id": "test-1",
+            "name": "T1",
+            "target_url": "https://app.example.com/dashboard",
+            "instructions": "go",
+            "created_by": "user-1",
+            "tags_json": "[]",
+        }
+
+        resp = _plain_browser_test_client().post(
+            "/api/browser-tests/webhook/trigger",
+            json={"domain": "app.example.com", "source": "vercel"},
+        )
+
+        assert resp.status_code == 401
+
+    def test_webhook_trigger_filters_to_authenticated_user(self) -> None:
+        user_1 = _authed_browser_test_client("user-1")
+        user_2 = _authed_browser_test_client("user-2")
+        user_1.post(
+            "/api/browser-tests",
+            json={
+                "name": "User 1",
+                "target_url": "https://app.example.com/dashboard",
+                "instructions": "go",
+            },
+        )
+        user_2.post(
+            "/api/browser-tests",
+            json={
+                "name": "User 2",
+                "target_url": "https://app.example.com/settings",
+                "instructions": "go",
+            },
+        )
+
+        resp = user_1.post(
+            "/api/browser-tests/webhook/trigger",
+            json={"domain": "app.example.com", "source": "vercel"},
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["matched_tests"] == 1
+        run_id = resp.json()["triggered_runs"][0]
+        assert _runs[run_id]["test_id"] == next(
+            test_id for test_id, test in _tests.items() if test["name"] == "User 1"
+        )
+
     def test_webhook_no_matches(self, client: TestClient) -> None:
         client.post(
             "/api/browser-tests",
@@ -392,6 +705,8 @@ class TestArqDispatch:
 
         from fastapi import FastAPI
 
+        from neura.server.api_auth import rate_limit_dependency
+
         @dataclass
         class FakeCtx:
             queue_manager: AsyncMock
@@ -400,6 +715,12 @@ class TestArqDispatch:
             browser_test_credential_repo: None = None
 
         app = FastAPI()
+
+        async def add_user(request: Request) -> str:
+            request.state.user = SimpleNamespace(id="user-1")
+            return ""
+
+        app.dependency_overrides[rate_limit_dependency] = add_user
         app.include_router(browser_test_router)
         app.state.ctx = FakeCtx(queue_manager=AsyncMock())
         app.state.ctx.queue_manager.enqueue_job = AsyncMock(return_value="job-1")
@@ -480,6 +801,41 @@ class TestArqDispatch:
         qm = queue_client.app.state.ctx.queue_manager
         qm.enqueue_job.assert_called_once()
         assert qm.enqueue_job.call_args[0][0] == "execute_browser_test"
+
+    def test_webhook_trigger_strips_unowned_credential_id(
+        self,
+        queue_client: TestClient,
+    ) -> None:
+        _credentials["cred-other"] = {
+            "id": "cred-other",
+            "user_id": "user-2",
+            "created_by": "user-2",
+            "username_encrypted": "enc_u",
+            "password_encrypted": "enc_p",
+        }
+        _tests["legacy-test"] = {
+            "id": "legacy-test",
+            "name": "Legacy Test",
+            "target_url": "https://app.example.com/dash",
+            "instructions": "go",
+            "credential_id": "cred-other",
+            "created_by": "user-1",
+            "tags_json": "[]",
+            "status": "active",
+            "created_at": None,
+            "updated_at": None,
+        }
+
+        resp = queue_client.post(
+            "/api/browser-tests/webhook/trigger",
+            json={"domain": "app.example.com", "source": "vercel"},
+        )
+
+        assert resp.status_code == 200
+        qm = queue_client.app.state.ctx.queue_manager
+        test_config = qm.enqueue_job.call_args[1]["test_config"]
+        assert "credential_id" not in test_config
+        assert "credential" not in test_config
 
 
 class TestBuildTestConfig:
@@ -654,10 +1010,11 @@ class TestEndToEnd:
             BROWSER_TEST_ENCRYPTION_KEY=key,
             AGENT_BROWSER_PATH="/usr/bin/agent-browser",
         )
+        authed_client = _authed_browser_test_client()
 
         # 1. Create credential
         with patch("neura.browser.crypto.get_settings", return_value=settings):
-            cred_resp = client.post(
+            cred_resp = authed_client.post(
                 "/api/browser-tests/credentials",
                 json={
                     "name": "App Login",
@@ -670,7 +1027,7 @@ class TestEndToEnd:
         cred_id = cred_resp.json()["id"]
 
         # 2. Create test with credential
-        create_resp = client.post(
+        create_resp = authed_client.post(
             "/api/browser-tests",
             json={
                 "name": "Authenticated Flow",
@@ -683,7 +1040,7 @@ class TestEndToEnd:
         test_id = create_resp.json()["id"]
 
         # 3. Trigger run
-        run_resp = client.post(f"/api/browser-tests/{test_id}/run")
+        run_resp = authed_client.post(f"/api/browser-tests/{test_id}/run")
         run_id = run_resp.json()["id"]
 
         # 4. Build config and verify credential is included
@@ -835,11 +1192,7 @@ class TestValidationEdgeCases:
 
     @pytest.fixture
     def client(self) -> TestClient:
-        from fastapi import FastAPI
-
-        app = FastAPI()
-        app.include_router(browser_test_router)
-        return TestClient(app)
+        return _authed_browser_test_client()
 
     def test_invalid_url_scheme_rejected(self, client: TestClient) -> None:
         resp = client.post(
@@ -904,7 +1257,7 @@ class TestValidationEdgeCases:
         assert resp.status_code == 201
 
     def test_invalid_credential_id_on_create(self, client: TestClient) -> None:
-        resp = client.post(
+        resp = _authed_browser_test_client().post(
             "/api/browser-tests",
             json={
                 "name": "T1",
@@ -913,8 +1266,8 @@ class TestValidationEdgeCases:
                 "credential_id": "nonexistent",
             },
         )
-        assert resp.status_code == 400
-        assert "credential_id" in resp.json()["detail"]
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Credential not found"
 
     def test_invalid_credential_id_on_update(self, client: TestClient) -> None:
         create = client.post(
@@ -922,7 +1275,7 @@ class TestValidationEdgeCases:
             json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
         )
         test_id = create.json()["id"]
-        resp = client.put(
+        resp = _authed_browser_test_client().put(
             f"/api/browser-tests/{test_id}",
             json={
                 "name": "T1",
@@ -931,7 +1284,7 @@ class TestValidationEdgeCases:
                 "credential_id": "nonexistent",
             },
         )
-        assert resp.status_code == 400
+        assert resp.status_code == 404
 
     def test_webhook_exact_domain_no_substring_match(self, client: TestClient) -> None:
         """Webhook domain matching should NOT match substrings."""

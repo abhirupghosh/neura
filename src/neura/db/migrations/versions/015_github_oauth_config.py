@@ -10,6 +10,12 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from neura.db.migrations.dialect_helpers import (
+    drop_updated_at_trigger,
+    install_updated_at_trigger,
+    updated_at_default,
+)
+
 revision = "015"
 down_revision = "014"
 branch_labels = None
@@ -39,10 +45,12 @@ def upgrade() -> None:
             "updated_at",
             sa.DateTime,
             nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"),
+            server_default=updated_at_default(),
         ),
     )
+    install_updated_at_trigger("github_oauth_config")
 
 
 def downgrade() -> None:
+    drop_updated_at_trigger("github_oauth_config")
     op.drop_table("github_oauth_config")

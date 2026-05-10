@@ -1,0 +1,10 @@
+{
+  "_note": "Placeholder baseline. Generate the real numbers pre-cutover with: uv run python scripts/perf_baseline.py --base-url <prod-url> --auth-cookie <session> --ids project_id=...,chat_id=... --output tests/fixtures/mysql_perf_baseline.json. Until then test_postgres_perf_within_baseline skips.",
+  "auth_sign_in": {"p95_ms": null},
+  "projects_list": {"p95_ms": null},
+  "chats_create": {"p95_ms": null},
+  "chat_messages": {"p95_ms": null},
+  "chat_send": {"p95_ms": null},
+  "tasks_list": {"p95_ms": null},
+  "project_integrations": {"p95_ms": null}
+}

@@ -1,0 +1,43 @@
+{
+  "doc_id": "{{type}}.{{slug}}",
+  "type": "{{feature_spec | adr | runbook | ...}}",
+  "status": "{{draft | in_review | accepted | ...}}",
+  "title": "{{Human title}}",
+  "canonical_url": "/docs/{{path}}.html",
+  "markdown_url": "/docs/{{path}}.md",
+  "source_commit": "{{filled in at build time}}",
+
+  "owners": ["{{team-handle}}"],
+  "last_reviewed_at": "{{YYYY-MM-DD}}",
+  "review_due_at": "{{YYYY-MM-DD}}",
+
+  "human_summary": "{{Two sentences in plain language.}}",
+  "machine_summary": "{{One sentence with retrieval entities.}}",
+
+  "related_docs": {
+    "implements": ["capability.{{id}}"],
+    "depends_on": ["api.{{id}}", "data_model.{{id}}"],
+    "governed_by": ["adr.{{NNNN}}.{{slug}}"],
+    "verified_by": ["testplan.{{slug}}"],
+    "operated_by": ["runbook.{{slug}}"]
+  },
+
+  "systems": ["{{system-id}}"],
+  "capabilities": ["{{capability-id}}"],
+  "apis": ["api.{{id}}"],
+
+  "retrieval_hints": [
+    "{{phrase 1 — common search term}}",
+    "{{phrase 2 — synonym or domain language}}",
+    "{{phrase 3 — error name or symptom}}"
+  ],
+
+  "sections": [
+    {
+      "id": "{{kebab-case-section-id}}",
+      "title": "{{Section heading from the body}}",
+      "summary": "{{One sentence summarizing this section.}}",
+      "tokens_estimate": 0
+    }
+  ]
+}

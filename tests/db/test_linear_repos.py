@@ -20,6 +20,10 @@ def mock_db() -> AsyncMock:
     db = AsyncMock()
     db.execute = AsyncMock(return_value=[])
     db.pool = AsyncMock()
+    # BaseRepository.dialect proxies through to db.dialect; default to MySQL
+    # to mirror the legacy default. Tests that need Postgres SQL output
+    # override this attribute on the fixture per-test.
+    db.dialect = "mysql"
     return db
 
 
@@ -27,9 +31,10 @@ class TestLinearOAuthConfigRepo:
     async def test_get_empty(self, mock_db: AsyncMock) -> None:
         repo = LinearOAuthConfigRepository(mock_db)
         mock_db.execute.return_value = []
-        empty_settings = Settings(_env_file=None, GITHUB_WEBHOOK_SECRET="test-secret")
-        with patch("neura.config.get_settings", return_value=empty_settings):
-            result = await repo.get()
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            empty_settings = Settings(_env_file=None)
+            with patch("neura.config.get_settings", return_value=empty_settings):
+                result = await repo.get()
         assert result is None
 
     async def test_get_existing(self, mock_db: AsyncMock) -> None:
@@ -42,19 +47,19 @@ class TestLinearOAuthConfigRepo:
     async def test_get_falls_back_to_env_settings(self, mock_db: AsyncMock) -> None:
         repo = LinearOAuthConfigRepository(mock_db)
         mock_db.execute.return_value = []
-        settings = Settings(
-            _env_file=None,
-            GITHUB_WEBHOOK_SECRET="test-secret",
-            LINEAR_OAUTH_CLIENT_ID="cid",
-            LINEAR_OAUTH_CLIENT_SECRET="secret",
-            LINEAR_OAUTH_REDIRECT_URI="https://app/callback",
-            LINEAR_WEBHOOK_SECRET="whsec",
-        )
-        with (
-            patch("neura.config.get_settings", return_value=settings),
-            patch("neura.linear.crypto.encrypt_token", return_value="encrypted-secret"),
-        ):
-            result = await repo.get()
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            settings = Settings(
+                _env_file=None,
+                LINEAR_OAUTH_CLIENT_ID="cid",
+                LINEAR_OAUTH_CLIENT_SECRET="secret",
+                LINEAR_OAUTH_REDIRECT_URI="https://app/callback",
+                LINEAR_WEBHOOK_SECRET="whsec",
+            )
+            with (
+                patch("neura.config.get_settings", return_value=settings),
+                patch("neura.linear.crypto.encrypt_token", return_value="encrypted-secret"),
+            ):
+                result = await repo.get()
 
         assert result is not None
         assert result["client_id"] == "cid"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -11,6 +12,29 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _isolated_gitnexus_env(tmp_path: Path) -> dict[str, str]:
+    """Point GitNexus at a registry containing only this checkout."""
+    meta = json.loads((PROJECT_ROOT / ".gitnexus" / "meta.json").read_text())
+    registry_dir = tmp_path / ".gitnexus"
+    registry_dir.mkdir()
+    registry = [
+        {
+            "name": "neura",
+            "path": str(PROJECT_ROOT),
+            "storagePath": str(PROJECT_ROOT / ".gitnexus"),
+            "indexedAt": meta.get("indexedAt"),
+            "lastCommit": meta.get("lastCommit"),
+            "remoteUrl": meta.get("remoteUrl"),
+            "stats": meta.get("stats", {}),
+        }
+    ]
+    (registry_dir / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    return env
 
 
 class TestMCPConfig:
@@ -310,23 +334,25 @@ class TestGitNexusCLI:
         gitnexus_dir = PROJECT_ROOT / ".gitnexus"
         assert gitnexus_dir.exists(), ".gitnexus/ directory not found — run `gitnexus analyze`"
 
-    def test_gitnexus_status(self) -> None:
+    def test_gitnexus_status(self, tmp_path: Path) -> None:
         result = subprocess.run(
             ["gitnexus", "status"],
             capture_output=True,
             text=True,
             timeout=10,
             cwd=str(PROJECT_ROOT),
+            env=_isolated_gitnexus_env(tmp_path),
         )
         assert result.returncode == 0, f"gitnexus status failed: {result.stderr}"
 
-    def test_gitnexus_query_returns_json(self) -> None:
+    def test_gitnexus_query_returns_json(self, tmp_path: Path) -> None:
         result = subprocess.run(
             ["gitnexus", "query", "Settings"],
             capture_output=True,
             text=True,
             timeout=15,
             cwd=str(PROJECT_ROOT),
+            env=_isolated_gitnexus_env(tmp_path),
         )
         assert result.returncode == 0, f"gitnexus query failed: {result.stderr}"
         data = json.loads(result.stdout)
@@ -334,26 +360,28 @@ class TestGitNexusCLI:
             "Query output should contain processes or definitions"
         )
 
-    def test_gitnexus_impact_returns_json(self) -> None:
+    def test_gitnexus_impact_returns_json(self, tmp_path: Path) -> None:
         result = subprocess.run(
             ["gitnexus", "impact", "Settings"],
             capture_output=True,
             text=True,
             timeout=15,
             cwd=str(PROJECT_ROOT),
+            env=_isolated_gitnexus_env(tmp_path),
         )
         assert result.returncode == 0, f"gitnexus impact failed: {result.stderr}"
         data = json.loads(result.stdout)
         assert "target" in data, "Impact output should contain target"
         assert "risk" in data, "Impact output should contain risk level"
 
-    def test_gitnexus_context_returns_json(self) -> None:
+    def test_gitnexus_context_returns_json(self, tmp_path: Path) -> None:
         result = subprocess.run(
             ["gitnexus", "context", "Settings"],
             capture_output=True,
             text=True,
             timeout=15,
             cwd=str(PROJECT_ROOT),
+            env=_isolated_gitnexus_env(tmp_path),
         )
         assert result.returncode == 0, f"gitnexus context failed: {result.stderr}"
         data = json.loads(result.stdout)
@@ -361,7 +389,7 @@ class TestGitNexusCLI:
             "Context output should contain symbol info"
         )
 
-    def test_gitnexus_analyze_noop_when_fresh(self) -> None:
+    def test_gitnexus_analyze_noop_when_fresh(self, tmp_path: Path) -> None:
         """Re-running analyze when nothing changed should succeed."""
         result = subprocess.run(
             ["gitnexus", "analyze", "--skip-agents-md"],
@@ -369,6 +397,7 @@ class TestGitNexusCLI:
             text=True,
             timeout=30,
             cwd=str(PROJECT_ROOT),
+            env=_isolated_gitnexus_env(tmp_path),
         )
         assert result.returncode == 0, f"gitnexus analyze failed: {result.stderr}"
 

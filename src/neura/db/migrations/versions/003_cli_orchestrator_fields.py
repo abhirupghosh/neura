@@ -36,8 +36,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("idx_agent_sessions_tool")
-    op.drop_index("idx_agent_sessions_agent_sid")
+    op.drop_index("idx_agent_sessions_tool", table_name="agent_sessions")
+    op.drop_index("idx_agent_sessions_agent_sid", table_name="agent_sessions")
     for col in (
         "resume_count",
         "mcp_config_path",

@@ -15,8 +15,8 @@ logger = structlog.get_logger(__name__)
 _SLACK_AUTH_URL = "https://slack.com/oauth/v2/authorize"
 _SLACK_TOKEN_URL = "https://slack.com/api/oauth.v2.access"
 _DEFAULT_BOT_SCOPES = (
-    "channels:read,chat:write,reactions:write,users:read,users:read.email,"
-    "im:write,im:history,im:read"
+    "channels:read,chat:write,groups:read,im:history,im:read,im:write,"
+    "mpim:read,reactions:write,users:read,users:read.email"
 )
 _DEFAULT_USER_SCOPES = ""
 

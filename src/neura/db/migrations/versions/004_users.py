@@ -10,6 +10,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from neura.db.migrations.dialect_helpers import boolean_default
+
 revision = "004"
 down_revision = "003"
 branch_labels = None
@@ -26,7 +28,7 @@ def upgrade() -> None:
         sa.Column("api_token", sa.String(255), unique=True, nullable=True),
         sa.Column("role", sa.String(20), nullable=False, server_default="agent"),
         sa.Column("agent_slot", sa.String(100), nullable=True),
-        sa.Column("is_active", sa.Boolean, nullable=False, server_default=sa.text("1")),
+        sa.Column("is_active", sa.Boolean, nullable=False, server_default=boolean_default(True)),
         sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.func.now()),
         sa.Column(
             "updated_at",

@@ -57,6 +57,61 @@ export interface Workspace {
   created_at: string;
 }
 
+export interface OrgBrainEntity {
+  id: string;
+  tenant_id: string;
+  entity_type: string;
+  slug: string;
+  display_name: string;
+  aliases: string[];
+  properties: Record<string, unknown>;
+  compiled_truth_dirty: boolean;
+  last_refresh_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export type AdminPurgeMode = "crypto_shred" | "tombstone" | "both";
+
+export type AdminPurgeLegalBasis =
+  | "gdpr_erasure_request"
+  | "user_privacy_request"
+  | "security_incident"
+  | "internal_test"
+  | "other";
+
+export interface AdminPurgeTargetUser {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  is_active: boolean;
+}
+
+export interface AdminPurgeImpact {
+  entity_count: number;
+  edge_count: number;
+  audit_count: number;
+  projection_count: number;
+  embedding_count: number;
+  redaction_count: number;
+}
+
+export interface AdminPurgePreviewResponse {
+  target_user: AdminPurgeTargetUser;
+  mode: AdminPurgeMode;
+  impact: AdminPurgeImpact;
+  safe_to_preview: boolean;
+}
+
+export interface AdminPurgeExecuteResponse {
+  redaction_id: string;
+  redaction_ref: string;
+  target_user: AdminPurgeTargetUser;
+  mode: AdminPurgeMode;
+  impact: AdminPurgeImpact;
+}
+
 // SSE event types for live chat
 export type SSEEventType =
   | "thinking"

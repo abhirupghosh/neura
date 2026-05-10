@@ -35,12 +35,11 @@ def _get_api_auth_token() -> str:
 def verify_api_token(token: str) -> bool:
     """Check whether *token* matches the configured API_AUTH_TOKEN.
 
-    Returns False when the setting is empty (auth disabled) or does not match.
+    Returns False when the setting is empty or does not match.
     """
     expected = _get_api_auth_token()
     if not expected:
-        # Auth is disabled when no token is configured — allow everything.
-        return True
+        return False
     return hmac.compare_digest(token, expected)
 
 
@@ -68,8 +67,12 @@ def _verify_user_id_signature(request: Request) -> str | None:
         logger.warning("api.user_id_without_signature", user_id=user_id[:8])
         return None
 
-    # Use the same key the proxy uses: API_AUTH_TOKEN or fallback
-    key = _get_api_auth_token() or "no-auth-token"
+    # Use the same key the proxy uses. Without a configured key, proxy identity
+    # headers cannot be trusted.
+    key = _get_api_auth_token()
+    if not key:
+        logger.warning("api.user_id_signature_without_configured_key", user_id=user_id[:8])
+        return None
     expected = hmac.new(key.encode(), user_id.encode(), "sha256").hexdigest()
 
     if not hmac.compare_digest(expected, signature):
@@ -77,6 +80,14 @@ def _verify_user_id_signature(request: Request) -> str | None:
         return None
 
     return user_id
+
+
+def _proxy_user_is_active(request: Request) -> bool:
+    """Return the Better Auth active flag forwarded by the trusted proxy."""
+    raw = request.headers.get("x-user-is-active")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in {"0", "false", "no"}
 
 
 async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
@@ -91,6 +102,13 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     email = request.headers.get("x-user-email", "")
     name = request.headers.get("x-user-name", "") or email or "Unknown User"
     role = request.headers.get("x-user-role", "viewer")
+    is_active = _proxy_user_is_active(request)
+
+    def apply_proxy_user_fields(user):
+        user.role = role
+        if not is_active:
+            user.is_active = False
+        return user
 
     if db_pool:
         from neura.db.models.user import User
@@ -99,7 +117,7 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
         user_repo = UserRepository(db=db_pool)
         user = await user_repo.get_by_id(user_id)
         if user:
-            request.state.user = user
+            request.state.user = apply_proxy_user_fields(user)
             return
 
         # Better Auth may use a different primary key from the legacy users
@@ -108,8 +126,12 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
         if email:
             existing = await user_repo.get_by_email_any_status(email)
             if existing:
-                if not existing.is_active:
+                if not is_active:
+                    existing = apply_proxy_user_fields(existing)
+                elif not existing.is_active:
                     existing = await user_repo.reactivate(existing.id, name=name, role=role)
+                else:
+                    existing = apply_proxy_user_fields(existing)
                 if existing:
                     request.state.user = existing
                     return
@@ -126,23 +148,27 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                         api_token=None,
                         role=role,
                         agent_slot=None,
-                        is_active=True,
+                        is_active=is_active,
                         created_at=datetime.now(UTC),
                         updated_at=datetime.now(UTC),
                     )
                 )
                 request.state.user = created
                 return
-            except aiomysql.IntegrityError:
+            except Exception as exc:
+                if not _is_integrity_error(exc):
+                    raise
                 # Another concurrent request won the first-login race. Reuse
                 # the canonical row instead of surfacing a 500.
                 existing = await user_repo.get_by_id(user_id)
                 if not existing:
                     existing = await user_repo.get_by_email_any_status(email)
-                    if existing and not existing.is_active:
+                    if existing and not is_active:
+                        existing = apply_proxy_user_fields(existing)
+                    elif existing and not existing.is_active:
                         existing = await user_repo.reactivate(existing.id, name=name, role=role)
                 if existing:
-                    request.state.user = existing
+                    request.state.user = apply_proxy_user_fields(existing)
                     return
                 raise
 
@@ -153,7 +179,14 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
         "email": email,
         "name": name,
         "role": role,
+        "is_active": is_active,
     }
+
+
+def _is_integrity_error(exc: Exception) -> bool:
+    if isinstance(exc, aiomysql.IntegrityError):
+        return True
+    return getattr(exc, "sqlstate", None) == "23505" or getattr(exc, "pgcode", None) == "23505"
 
 
 async def api_auth_dependency(
@@ -163,24 +196,15 @@ async def api_auth_dependency(
     """FastAPI dependency that enforces bearer-token authentication.
 
     Authentication flow:
-    1. If API_AUTH_TOKEN is not configured, auth is disabled -- all requests pass.
-    2. Check the shared API_AUTH_TOKEN first (fast path, no DB hit).
-    3. Fall back to per-user API token lookup in the database.
+    1. Check the shared API_AUTH_TOKEN first (fast path, no DB hit).
+    2. Fall back to per-user API token lookup in the database.
 
     Returns the shared token for shared-token auth, the user ID for per-user
-    auth, or ``""`` when auth is disabled.
+    auth.
 
     Raises:
         HTTPException 401: When the token is missing or invalid.
     """
-    expected = _get_api_auth_token()
-    if not expected:
-        # Auth disabled — populate user from X-User-Id only if HMAC-signed
-        # by the trusted proxy (prevents impersonation via direct calls).
-        forwarded_uid = _verify_user_id_signature(request)
-        if forwarded_uid:
-            await _populate_user_from_proxy(request, forwarded_uid)
-        return ""
     if credentials is None:
         raise HTTPException(status_code=401, detail="Invalid or missing API token")
     token = credentials.credentials

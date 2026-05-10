@@ -282,6 +282,90 @@ def _complete_run(run_id: str, result: dict[str, Any]) -> None:
     run["completed_at"] = datetime.now(UTC)
 
 
+def _request_user_id(request: Request) -> str:
+    """Return the authenticated user id when the API proxy populated one."""
+    user = getattr(request.state, "user", None)
+    user_id = user.get("id") if isinstance(user, dict) else getattr(user, "id", None)
+    return str(user_id) if user_id else ""
+
+
+def _require_request_user_id(request: Request) -> str:
+    user = getattr(request.state, "user", None)
+    is_active = (
+        user.get("is_active", True) if isinstance(user, dict) else getattr(user, "is_active", True)
+    )
+    if is_active is False:
+        raise HTTPException(status_code=403, detail="Account is inactive")
+    user_id = _request_user_id(request)
+    if not user_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Browser tests require an authenticated user",
+        )
+    return user_id
+
+
+def _test_owner_id(test: dict[str, Any]) -> str:
+    return str(test.get("created_by") or test.get("user_id") or "")
+
+
+def _test_belongs_to_user(test: dict[str, Any], user_id: str) -> bool:
+    return bool(user_id and _test_owner_id(test) == user_id)
+
+
+def _credential_owner_id(credential: dict[str, Any]) -> str:
+    return str(credential.get("user_id") or credential.get("created_by") or "")
+
+
+def _credential_belongs_to_user(credential: dict[str, Any], user_id: str) -> bool:
+    return bool(user_id and _credential_owner_id(credential) == user_id)
+
+
+async def _load_credential(request: Request, cred_id: str) -> dict[str, Any] | None:
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_credential_repo:
+        return await ctx.browser_test_credential_repo.get(cred_id)
+    return _credentials.get(cred_id)
+
+
+async def _load_test(request: Request, test_id: str) -> dict[str, Any] | None:
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_repo:
+        return await ctx.browser_test_repo.get(test_id)
+    return _tests.get(test_id)
+
+
+async def _load_owned_test(request: Request, test_id: str) -> dict[str, Any]:
+    user_id = _require_request_user_id(request)
+    test = await _load_test(request, test_id)
+    if not test or not _test_belongs_to_user(test, user_id):
+        raise HTTPException(status_code=404, detail="Browser test not found")
+    return test
+
+
+async def _load_owned_credential(request: Request, cred_id: str) -> dict[str, Any]:
+    user_id = _require_request_user_id(request)
+    credential = await _load_credential(request, cred_id)
+    if not credential or not _credential_belongs_to_user(credential, user_id):
+        raise HTTPException(status_code=404, detail="Credential not found")
+    return credential
+
+
+async def _load_run(request: Request, run_id: str) -> dict[str, Any] | None:
+    ctx = _get_app_ctx(request)
+    if ctx and ctx.browser_test_run_repo:
+        return await ctx.browser_test_run_repo.get(run_id)
+    return _runs.get(run_id)
+
+
+async def _load_owned_run(request: Request, run_id: str) -> dict[str, Any]:
+    run = await _load_run(request, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Browser test run not found")
+    await _load_owned_test(request, str(run.get("test_id") or ""))
+    return run
+
+
 # ---------------------------------------------------------------------------
 # Credential endpoints (must be before /{test_id} to avoid route shadowing)
 # ---------------------------------------------------------------------------
@@ -297,6 +381,7 @@ async def create_credential(body: CredentialCreateRequest, request: Request) -> 
     now = datetime.now(UTC)
 
     try:
+        user_id = _require_request_user_id(request)
         cred_data = {
             "name": body.name,
             "domain": body.domain,
@@ -305,7 +390,8 @@ async def create_credential(body: CredentialCreateRequest, request: Request) -> 
             "extra_fields_encrypted": (
                 encrypt(json.dumps(body.extra_fields)) if body.extra_fields else None
             ),
-            "created_by": "",
+            "created_by": user_id,
+            "user_id": user_id or None,
             "created_at": now,
             "updated_at": now,
         }
@@ -319,17 +405,25 @@ async def create_credential(body: CredentialCreateRequest, request: Request) -> 
         _credentials[cred_id] = {"id": cred_id, **cred_data}
 
     logger.info("browser_test.credential_created", cred_id=cred_id, domain=body.domain)
-    return CredentialResponse(id=cred_id, name=body.name, domain=body.domain, created_at=now)
+    return CredentialResponse(
+        id=cred_id,
+        name=body.name,
+        domain=body.domain,
+        created_by=user_id,
+        created_at=now,
+    )
 
 
 @browser_test_router.get("/credentials", response_model=CredentialListResponse)
 async def list_credentials(request: Request) -> CredentialListResponse:
     """List credentials (name + domain only, no secrets)."""
+    user_id = _require_request_user_id(request)
     ctx = _get_app_ctx(request)
     if ctx and ctx.browser_test_credential_repo:
         rows = await ctx.browser_test_credential_repo.list_all()
     else:
         rows = list(_credentials.values())
+    rows = [row for row in rows if _credential_belongs_to_user(row, user_id)]
 
     creds = [
         CredentialResponse(
@@ -350,11 +444,14 @@ async def delete_credential(cred_id: str, request: Request) -> None:
     ctx = _get_app_ctx(request)
     if ctx and ctx.browser_test_credential_repo:
         existing = await ctx.browser_test_credential_repo.get(cred_id)
-        if not existing:
+        user_id = _require_request_user_id(request)
+        if not existing or not _credential_belongs_to_user(existing, user_id):
             raise HTTPException(status_code=404, detail="Credential not found")
         await ctx.browser_test_credential_repo.delete(cred_id)
     else:
-        if cred_id not in _credentials:
+        user_id = _require_request_user_id(request)
+        existing = _credentials.get(cred_id)
+        if not existing or not _credential_belongs_to_user(existing, user_id):
             raise HTTPException(status_code=404, detail="Credential not found")
         del _credentials[cred_id]
 
@@ -370,13 +467,7 @@ async def delete_credential(cred_id: str, request: Request) -> None:
 async def get_browser_test_run(run_id: str, request: Request) -> BrowserTestRunResponse:
     """Get a single test run."""
     ctx = _get_app_ctx(request)
-    if ctx and ctx.browser_test_run_repo:
-        run = await ctx.browser_test_run_repo.get(run_id)
-    else:
-        run = _runs.get(run_id)
-
-    if not run:
-        raise HTTPException(status_code=404, detail="Browser test run not found")
+    run = await _load_owned_run(request, run_id)
 
     # When using in-memory storage, sync completed results from Redis (ArQ)
     if run.get("status") in ("pending", "running") and not (ctx and ctx.browser_test_run_repo):
@@ -389,19 +480,14 @@ async def get_browser_test_run(run_id: str, request: Request) -> BrowserTestRunR
 async def cancel_browser_test_run(run_id: str, request: Request) -> dict[str, str]:
     """Cancel a running test."""
     ctx = _get_app_ctx(request)
+    run = await _load_owned_run(request, run_id)
     if ctx and ctx.browser_test_run_repo:
-        run = await ctx.browser_test_run_repo.get(run_id)
-        if not run:
-            raise HTTPException(status_code=404, detail="Browser test run not found")
         if run["status"] not in ("pending", "running"):
             raise HTTPException(status_code=400, detail="Run is not cancellable")
         await ctx.browser_test_run_repo.update_status(
             run_id, "cancelled", completed_at=datetime.now(UTC)
         )
     else:
-        run = _runs.get(run_id)
-        if not run:
-            raise HTTPException(status_code=404, detail="Browser test run not found")
         if run["status"] not in ("pending", "running"):
             raise HTTPException(status_code=400, detail="Run is not cancellable")
         run["status"] = "cancelled"
@@ -414,14 +500,7 @@ async def cancel_browser_test_run(run_id: str, request: Request) -> dict[str, st
 @browser_test_router.get("/runs/{run_id}/video")
 async def get_browser_test_video(run_id: str, request: Request) -> FileResponse:
     """Serve the video recording for a test run."""
-    ctx = _get_app_ctx(request)
-    if ctx and ctx.browser_test_run_repo:
-        run = await ctx.browser_test_run_repo.get(run_id)
-    else:
-        run = _runs.get(run_id)
-
-    if not run:
-        raise HTTPException(status_code=404, detail="Browser test run not found")
+    run = await _load_owned_run(request, run_id)
     video_path = run.get("video_path", "")
     if not video_path:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -434,14 +513,7 @@ async def get_browser_test_video(run_id: str, request: Request) -> FileResponse:
 @browser_test_router.get("/runs/{run_id}/screenshots/{idx}")
 async def get_browser_test_screenshot(run_id: str, idx: int, request: Request) -> FileResponse:
     """Serve a screenshot from a test run by index."""
-    ctx = _get_app_ctx(request)
-    if ctx and ctx.browser_test_run_repo:
-        run = await ctx.browser_test_run_repo.get(run_id)
-    else:
-        run = _runs.get(run_id)
-
-    if not run:
-        raise HTTPException(status_code=404, detail="Browser test run not found")
+    run = await _load_owned_run(request, run_id)
     screenshots = _parse_json_list(run.get("screenshots_json"))
     if idx < 0 or idx >= len(screenshots):
         raise HTTPException(status_code=404, detail="Screenshot not found")
@@ -460,6 +532,7 @@ async def get_browser_test_screenshot(run_id: str, idx: int, request: Request) -
 @browser_test_router.post("/webhook/trigger", status_code=200)
 async def webhook_trigger(body: WebhookTriggerRequest, request: Request) -> dict[str, Any]:
     """Trigger browser tests matching a domain from a deployment webhook."""
+    user_id = _require_request_user_id(request)
     ctx = _get_app_ctx(request)
 
     # Find matching tests
@@ -468,7 +541,12 @@ async def webhook_trigger(body: WebhookTriggerRequest, request: Request) -> dict
     else:
         all_tests = list(_tests.values())
 
-    matching = [t for t in all_tests if urlparse(t.get("target_url", "")).hostname == body.domain]
+    matching = [
+        t
+        for t in all_tests
+        if urlparse(t.get("target_url", "")).hostname == body.domain
+        and _test_belongs_to_user(t, user_id)
+    ]
     triggered: list[str] = []
     now = datetime.now(UTC)
     queue_manager = getattr(ctx, "queue_manager", None) if ctx else None
@@ -500,14 +578,20 @@ async def webhook_trigger(body: WebhookTriggerRequest, request: Request) -> dict
 
         # Resolve credential for dispatch
         credential = None
+        dispatch_test = dict(test)
         cred_id = test.get("credential_id")
         if cred_id:
-            if ctx and ctx.browser_test_credential_repo:
-                credential = await ctx.browser_test_credential_repo.get(cred_id)
-            elif cred_id in _credentials:
-                credential = _credentials[cred_id]
+            loaded = (
+                await ctx.browser_test_credential_repo.get(cred_id)
+                if ctx and ctx.browser_test_credential_repo
+                else _credentials.get(cred_id)
+            )
+            if loaded and _credential_belongs_to_user(loaded, str(test.get("created_by") or "")):
+                credential = loaded
+            else:
+                dispatch_test.pop("credential_id", None)
 
-        test_config = _build_test_config(test, credential)
+        test_config = _build_test_config(dispatch_test, credential)
         if queue_manager:
             await queue_manager.enqueue_job(
                 "execute_browser_test",
@@ -535,15 +619,10 @@ async def create_browser_test(
     body: BrowserTestCreateRequest, request: Request
 ) -> BrowserTestResponse:
     """Create a new browser test definition."""
+    user_id = _require_request_user_id(request)
     # Validate credential_id exists if provided
     if body.credential_id:
-        ctx_check = _get_app_ctx(request)
-        if ctx_check and ctx_check.browser_test_credential_repo:
-            cred = await ctx_check.browser_test_credential_repo.get(body.credential_id)
-        else:
-            cred = _credentials.get(body.credential_id)
-        if not cred:
-            raise HTTPException(status_code=400, detail="credential_id does not exist")
+        await _load_owned_credential(request, body.credential_id)
 
     test_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
@@ -558,7 +637,7 @@ async def create_browser_test(
         "viewport_width": body.viewport_width,
         "viewport_height": body.viewport_height,
         "tags_json": json.dumps(body.tags),
-        "created_by": "",
+        "created_by": user_id,
         "created_at": now,
         "updated_at": now,
     }
@@ -580,6 +659,7 @@ async def list_browser_tests(
     tag: str | None = Query(default=None),
 ) -> list[BrowserTestResponse]:
     """List all browser test definitions."""
+    user_id = _require_request_user_id(request)
     ctx = _get_app_ctx(request)
     if ctx and ctx.browser_test_repo:
         tests = await ctx.browser_test_repo.list_all(tag=tag)
@@ -587,20 +667,14 @@ async def list_browser_tests(
         tests = list(_tests.values())
         if tag:
             tests = [t for t in tests if tag in _parse_json_list(t.get("tags_json"))]
+    tests = [test for test in tests if _test_belongs_to_user(test, user_id)]
     return [_test_to_response(t) for t in tests]
 
 
 @browser_test_router.get("/{test_id}", response_model=BrowserTestResponse)
 async def get_browser_test(test_id: str, request: Request) -> BrowserTestResponse:
     """Get a single browser test definition."""
-    ctx = _get_app_ctx(request)
-    if ctx and ctx.browser_test_repo:
-        test = await ctx.browser_test_repo.get(test_id)
-    else:
-        test = _tests.get(test_id)
-
-    if not test:
-        raise HTTPException(status_code=404, detail="Browser test not found")
+    test = await _load_owned_test(request, test_id)
     return _test_to_response(test)
 
 
@@ -609,15 +683,10 @@ async def update_browser_test(
     test_id: str, body: BrowserTestCreateRequest, request: Request
 ) -> BrowserTestResponse:
     """Update a browser test definition."""
+    existing = await _load_owned_test(request, test_id)
     # Validate credential_id exists if provided
     if body.credential_id:
-        ctx_check = _get_app_ctx(request)
-        if ctx_check and ctx_check.browser_test_credential_repo:
-            cred = await ctx_check.browser_test_credential_repo.get(body.credential_id)
-        else:
-            cred = _credentials.get(body.credential_id)
-        if not cred:
-            raise HTTPException(status_code=400, detail="credential_id does not exist")
+        await _load_owned_credential(request, body.credential_id)
 
     now = datetime.now(UTC)
     update_data = {
@@ -636,16 +705,11 @@ async def update_browser_test(
 
     ctx = _get_app_ctx(request)
     if ctx and ctx.browser_test_repo:
-        existing = await ctx.browser_test_repo.get(test_id)
-        if not existing:
-            raise HTTPException(status_code=404, detail="Browser test not found")
         await ctx.browser_test_repo.update(test_id, **update_data)
         test = {**existing, **update_data}
     else:
-        test = _tests.get(test_id)
-        if not test:
-            raise HTTPException(status_code=404, detail="Browser test not found")
-        test.update(update_data)
+        existing.update(update_data)
+        test = existing
 
     logger.info("browser_test.updated", test_id=test_id)
     return _test_to_response(test)
@@ -654,15 +718,11 @@ async def update_browser_test(
 @browser_test_router.delete("/{test_id}", status_code=204)
 async def delete_browser_test(test_id: str, request: Request) -> None:
     """Delete a browser test definition."""
+    await _load_owned_test(request, test_id)
     ctx = _get_app_ctx(request)
     if ctx and ctx.browser_test_repo:
-        existing = await ctx.browser_test_repo.get(test_id)
-        if not existing:
-            raise HTTPException(status_code=404, detail="Browser test not found")
         await ctx.browser_test_repo.delete(test_id)
     else:
-        if test_id not in _tests:
-            raise HTTPException(status_code=404, detail="Browser test not found")
         del _tests[test_id]
 
     logger.info("browser_test.deleted", test_id=test_id)
@@ -679,13 +739,12 @@ async def trigger_browser_test_run(test_id: str, request: Request) -> BrowserTes
     ctx = _get_app_ctx(request)
 
     # Fetch the test definition
-    if ctx and ctx.browser_test_repo:
-        test = await ctx.browser_test_repo.get(test_id)
-    else:
-        test = _tests.get(test_id)
+    test = await _load_owned_test(request, test_id)
 
-    if not test:
-        raise HTTPException(status_code=404, detail="Browser test not found")
+    credential = None
+    cred_id = test.get("credential_id")
+    if cred_id:
+        credential = await _load_owned_credential(request, cred_id)
 
     run_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
@@ -712,15 +771,6 @@ async def trigger_browser_test_run(test_id: str, request: Request) -> BrowserTes
 
     run = {"id": run_id, **run_data}
 
-    # Resolve credential for dispatch
-    credential = None
-    cred_id = test.get("credential_id")
-    if cred_id:
-        if ctx and ctx.browser_test_credential_repo:
-            credential = await ctx.browser_test_credential_repo.get(cred_id)
-        elif cred_id in _credentials:
-            credential = _credentials[cred_id]
-
     test_config = _build_test_config(test, credential)
 
     # Dispatch via ArQ if available
@@ -740,6 +790,7 @@ async def trigger_browser_test_run(test_id: str, request: Request) -> BrowserTes
 @browser_test_router.get("/{test_id}/runs", response_model=BrowserTestRunListResponse)
 async def list_browser_test_runs(test_id: str, request: Request) -> BrowserTestRunListResponse:
     """List run history for a browser test."""
+    await _load_owned_test(request, test_id)
     ctx = _get_app_ctx(request)
     if ctx and ctx.browser_test_run_repo:
         runs = await ctx.browser_test_run_repo.list_by_test(test_id)

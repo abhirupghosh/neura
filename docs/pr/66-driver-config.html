@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PR #66 — Driver + URL + Alembic config</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="inner">
+    <a href="../index.html" class="brand">Neura Docs</a>
+    <span class="crumbs">
+      <span class="sep">›</span><a href="../index.html">Home</a>
+      <span class="sep">›</span><a href="index.html">PR Archive</a>
+      <span class="sep">›</span> #66
+    </span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;">
+      <span class="pill">PHASE 0a</span>
+      <span class="pill pill-blue">STEP 1</span>
+    </div>
+    <h1>PR #66 — Driver + URL + Alembic config</h1>
+    <p class="subtitle">Purely additive scaffolding: <code>asyncpg</code> dependency, dialect-aware <code>Settings</code>, <code>DatabasePool</code> Postgres branch, and Alembic env wiring. No behavior change for existing MySQL deploys.</p>
+    <div class="meta">
+      <span><a href="https://github.com/abhirupghosh/neura/pull/66">github.com/.../pull/66</a></span>
+      <span class="sep">·</span>
+      <span>1 commit · <code>a757da3</code></span>
+      <span class="sep">·</span>
+      <span>8 files · +566 / −52</span>
+      <span class="sep">·</span>
+      <span>Stacked on <code>main</code></span>
+    </div>
+  </div>
+</header>
+
+<div class="layout no-sidebar">
+<main>
+
+<h2 id="summary">Summary</h2>
+<p>Step 1 of the four-PR Phase 0a Postgres cutover stack. Adds the driver and configuration plumbing so subsequent PRs can introduce dialect-aware migrations and repositories without breaking the running MySQL deploy. Every change is additive — the dialect default is still <code>"mysql"</code>, and bootstrap continues to pass <code>MYSQL_*</code> fields to <code>DatabasePool</code>.</p>
+
+<h2 id="changes">Detailed changes</h2>
+
+<div class="card">
+  <h3>Dependency <span class="commit-ref">pyproject.toml</span></h3>
+  <ul>
+    <li>Adds <code>asyncpg&gt;=0.29.0</code> to <code>[project.dependencies]</code>.</li>
+    <li>Keeps <code>aiomysql</code> for the cutover window (will be removed in cleanup, see Step 9 in the cutover plan).</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>Configuration <span class="commit-ref">src/neura/config.py</span></h3>
+  <ul>
+    <li>New fields on <code>Settings</code>: <code>POSTGRES_HOST</code>, <code>POSTGRES_PORT</code>, <code>POSTGRES_USER</code>, <code>POSTGRES_PASSWORD</code>, <code>POSTGRES_DATABASE</code>.</li>
+    <li>New <code>database_dialect</code> property — resolves from explicit <code>DATABASE_DIALECT</code> env, then <code>DATABASE_URL</code> scheme, defaulting to <code>"mysql"</code> so existing deploys are unaffected.</li>
+    <li>New <code>async_database_url</code> / <code>sync_database_url</code> properties emit dialect-correct URLs (asyncpg async / pymysql sync for MySQL).</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>Connection pool <span class="commit-ref">src/neura/db/connection.py</span></h3>
+  <ul>
+    <li><code>DatabasePool(dialect="mysql")</code> constructor argument.</li>
+    <li><code>dialect="postgres"</code> routes <code>connect()</code> / <code>disconnect()</code> / <code>health_check()</code> through <code>asyncpg.create_pool</code>.</li>
+    <li><code>execute()</code> and <code>execute_many()</code> raise <code>NotImplementedError</code> on the Postgres path — these are filled in by PR #67 (the repository audit).</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>Alembic environment <span class="commit-ref">src/neura/db/migrations/env.py</span></h3>
+  <ul>
+    <li>URL-scheme detection: <code>mysql://</code>, <code>mysql+pymysql://</code>, <code>mysql+aiomysql://</code> normalize to <code>mysql+pymysql://</code> (sync execution).</li>
+    <li>Postgres schemes (<code>postgres://</code>, <code>postgresql://</code>, <code>postgresql+asyncpg://</code>, etc.) normalize to <code>postgresql+asyncpg://</code> (async execution via <code>async_engine_from_config</code> + <code>connection.run_sync</code>).</li>
+    <li>Existing migrations are replayed against Postgres in PR #67; do NOT mark them already-applied.</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>Documentation <span class="commit-ref">.env.example</span></h3>
+  <ul>
+    <li>Documents the new <code>DATABASE_DIALECT</code> env var.</li>
+    <li>Documents the <code>POSTGRES_*</code> fields and the dialect-by-URL-scheme convention.</li>
+  </ul>
+</div>
+
+<h2 id="tests">Tests added</h2>
+<ul>
+  <li><strong>10 settings tests</strong> in <code>tests/test_config.py</code>: dialect resolution priority (env → URL → default), URL parsing for both schemes, async/sync URL emission, dialect-aware URL builder.</li>
+  <li><strong>13 pool tests</strong> in <code>tests/test_db_connection.py</code>: dialect validation rejecting bad values, asyncpg connect/disconnect (mocked), health-check routing per dialect.</li>
+</ul>
+
+<h2 id="verification">Verification</h2>
+<table>
+  <thead><tr><th>Check</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td><code>uv run ruff check</code></td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>uv run pytest tests/test_config.py tests/test_db_connection.py</code> — 52/52</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>Smoke: <code>DATABASE_URL=postgresql+asyncpg://...</code> resolves dialect to <code>postgres</code> and leaves MySQL fields untouched</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>Full suite: 2400 pass, 7 skipped, 4 pre-existing failures</td><td><span class="check">PASS</span></td></tr>
+  </tbody>
+</table>
+
+<div class="callout"><strong>What this PR doesn't do:</strong> the asyncpg <code>execute()</code> path is stubbed with <code>NotImplementedError</code>. Repositories continue to work against MySQL. PR #67 implements the Postgres execute path and rewrites repos to be dialect-aware.</div>
+
+<div class="stack-nav">
+  <a href="index.html">
+    <span class="label">↩ BACK TO</span>
+    <span>PR Archive</span>
+  </a>
+  <a href="67-migrations-and-repos.html" class="next">
+    <span class="label">NEXT IN STACK →</span>
+    <span>PR #67 — Migrations + Repos</span>
+  </a>
+</div>
+
+</main>
+</div>
+
+<footer>
+  Neura Docs — generated 2026-05-10
+</footer>
+
+</body>
+</html>

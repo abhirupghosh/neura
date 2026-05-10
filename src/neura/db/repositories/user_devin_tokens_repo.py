@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 
 class UserDevinTokensRepository(BaseRepository):
@@ -31,15 +32,27 @@ class UserDevinTokensRepository(BaseRepository):
     ) -> dict:
         """Insert or update Devin API key for a user (atomic via UNIQUE user_id)."""
         row_id = str(uuid.uuid4())
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=[
+                "id",
+                "user_id",
+                "devin_org_id",
+                "api_key",
+                "devin_principal_name",
+                "devin_principal_type",
+            ],
+            conflict_columns=["user_id"],
+            update_columns=[
+                "devin_org_id",
+                "api_key",
+                "devin_principal_name",
+                "devin_principal_type",
+            ],
+            dialect=self._dialect,
+        )
         await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(id, user_id, devin_org_id, api_key, devin_principal_name, devin_principal_type)"
-            " VALUES (%s, %s, %s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE"
-            " devin_org_id=VALUES(devin_org_id),"
-            " api_key=VALUES(api_key),"
-            " devin_principal_name=VALUES(devin_principal_name),"
-            " devin_principal_type=VALUES(devin_principal_type)",
+            sql,
             (
                 row_id,
                 user_id,

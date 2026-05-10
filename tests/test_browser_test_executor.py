@@ -210,6 +210,8 @@ class TestExecutorCredentialLookup:
         mock_cred_repo.get = AsyncMock(
             return_value={
                 "id": "cred-1",
+                "user_id": "user-1",
+                "created_by": "user-1",
                 "username_encrypted": enc_user,
                 "password_encrypted": enc_pass,
             }
@@ -225,7 +227,7 @@ class TestExecutorCredentialLookup:
         mock_provider.start_session = AsyncMock(return_value=handle)
 
         # Config has credential_id but no credential dict
-        config = _make_test_config(credential_id="cred-1")
+        config = _make_test_config(credential_id="cred-1", created_by="user-1")
 
         ctx = {"browser_test_credential_repo": mock_cred_repo}
         with (
@@ -242,6 +244,48 @@ class TestExecutorCredentialLookup:
         desc = json.loads(task.description)
         assert desc["credentials"]["username"] == "ctxuser"
         assert desc["credentials"]["password"] == "ctxpass"
+
+    async def test_lookup_credential_rejects_owner_mismatch(self) -> None:
+        from cryptography.fernet import Fernet
+
+        key = Fernet.generate_key().decode()
+        settings = _make_settings(BROWSER_TEST_ENCRYPTION_KEY=key)
+        f = Fernet(key.encode())
+
+        mock_cred_repo = AsyncMock()
+        mock_cred_repo.get = AsyncMock(
+            return_value={
+                "id": "cred-1",
+                "user_id": "user-2",
+                "created_by": "user-2",
+                "username_encrypted": f.encrypt(b"ctxuser").decode(),
+                "password_encrypted": f.encrypt(b"ctxpass").decode(),
+            }
+        )
+        handle = SessionHandle(
+            session_id="run-owner-mismatch",
+            provider="browser-test",
+            status=SessionStatus.COMPLETED,
+            metadata={"video_path": "", "screenshots": [], "report": {"result": "passed"}},
+        )
+        mock_provider = AsyncMock()
+        mock_provider.start_session = AsyncMock(return_value=handle)
+        config = _make_test_config(credential_id="cred-1", created_by="user-1")
+
+        ctx = {"browser_test_credential_repo": mock_cred_repo}
+        with (
+            patch("neura.browser.executor.get_settings", return_value=settings),
+            patch("neura.browser.crypto.get_settings", return_value=settings),
+            patch("neura.browser.executor.BrowserTestProvider", return_value=mock_provider),
+        ):
+            result = await execute_browser_test(
+                ctx, run_id="run-owner-mismatch", test_config=config
+            )
+
+        assert result["status"] == "passed"
+        task = mock_provider.start_session.call_args[0][0]
+        desc = json.loads(task.description)
+        assert desc["credentials"] is None
 
     async def test_no_credential_repo_no_lookup(self) -> None:
         """When no cred repo in ctx and only credential_id, credentials stay None."""

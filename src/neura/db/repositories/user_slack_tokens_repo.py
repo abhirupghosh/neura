@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 
 class UserSlackTokensRepository(BaseRepository):
@@ -48,19 +49,33 @@ class UserSlackTokensRepository(BaseRepository):
                 )
 
         row_id = str(uuid.uuid4())
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=[
+                "id",
+                "user_id",
+                "slack_user_id",
+                "slack_team_id",
+                "slack_team_name",
+                "bot_access_token",
+                "user_access_token",
+                "bot_scopes",
+                "user_scopes",
+            ],
+            conflict_columns=["user_id"],
+            update_columns=[
+                "slack_user_id",
+                "slack_team_id",
+                "slack_team_name",
+                "bot_access_token",
+                "user_access_token",
+                "bot_scopes",
+                "user_scopes",
+            ],
+            dialect=self._dialect,
+        )
         await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(id, user_id, slack_user_id, slack_team_id, slack_team_name,"
-            " bot_access_token, user_access_token, bot_scopes, user_scopes)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE"
-            " slack_user_id=VALUES(slack_user_id),"
-            " slack_team_id=VALUES(slack_team_id),"
-            " slack_team_name=VALUES(slack_team_name),"
-            " bot_access_token=VALUES(bot_access_token),"
-            " user_access_token=VALUES(user_access_token),"
-            " bot_scopes=VALUES(bot_scopes),"
-            " user_scopes=VALUES(user_scopes)",
+            sql,
             (
                 row_id,
                 user_id,

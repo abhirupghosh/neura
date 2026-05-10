@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from neura.flows.base import NormalizedEvent
+from neura.ingest.models import IngestEventDraft, payload_fingerprint, stable_event_id
 
 
 def parse_linear_webhook(payload: dict[str, Any]) -> NormalizedEvent:
@@ -64,6 +65,56 @@ def parse_linear_webhook(payload: dict[str, Any]) -> NormalizedEvent:
     )
 
 
+def build_linear_ingest_event(
+    payload: dict[str, Any],
+    *,
+    normalized: NormalizedEvent | None = None,
+    tenant_id: str = "platform",
+) -> IngestEventDraft:
+    """Build the org-brain ingest queue row for a Linear webhook signal."""
+    normalized = normalized or parse_linear_webhook(payload)
+    data = payload.get("data", {})
+    source_event_id = _linear_source_event_id(payload)
+    source_ref = data.get("url") or stable_event_id(
+        "linear",
+        payload.get("organizationId", ""),
+        payload.get("type", ""),
+        data.get("id", ""),
+    )
+    return IngestEventDraft(
+        tenant_id=tenant_id,
+        source="linear",
+        source_event_id=source_event_id,
+        source_ref=source_ref,
+        event_type=normalized.event_type,
+        payload={
+            "normalized_event": normalized.model_dump(mode="json"),
+            "raw_event": payload,
+        },
+        provenance={
+            "adapter": "linear",
+            "source_event_id": source_event_id,
+            "source_ref": source_ref,
+            "organization_id": payload.get("organizationId", ""),
+            "data_id": data.get("id", ""),
+            "data_type": payload.get("type", ""),
+        },
+    )
+
+
+async def record_linear_ingest_event(
+    payload: dict[str, Any],
+    repository: Any,
+    *,
+    normalized: NormalizedEvent | None = None,
+    tenant_id: str = "platform",
+) -> Any:
+    """Write a Linear signal to ``ingest_events`` using the supplied repository."""
+    return await repository.enqueue_event(
+        build_linear_ingest_event(payload, normalized=normalized, tenant_id=tenant_id)
+    )
+
+
 def _linear_type_to_event_type(data_type: str) -> str:
     """Map Linear's ``type`` field to a normalized event type string."""
     mapping = {
@@ -74,3 +125,20 @@ def _linear_type_to_event_type(data_type: str) -> str:
         "IssueLabel": "label",
     }
     return mapping.get(data_type, data_type.lower())
+
+
+def _linear_source_event_id(payload: dict[str, Any]) -> str:
+    explicit_id = payload.get("webhookId") or payload.get("id")
+    if explicit_id:
+        return str(explicit_id)
+    data = payload.get("data", {})
+    parts = (
+        payload.get("organizationId", ""),
+        payload.get("type", ""),
+        payload.get("action", ""),
+        data.get("id", ""),
+        payload.get("webhookTimestamp") or data.get("updatedAt") or data.get("createdAt"),
+    )
+    if any(parts):
+        return stable_event_id("linear", *parts)
+    return payload_fingerprint("linear", payload)

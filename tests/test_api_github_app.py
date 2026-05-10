@@ -17,9 +17,10 @@ from neura.server.api_github_app import github_app_router
 class MockUser:
     id: str = "admin-user"
     role: str = "admin"
+    is_active: bool = True
 
 
-def _client() -> TestClient:
+def _client(*, is_active: bool = True) -> TestClient:
     app = FastAPI()
     app.include_router(github_app_router)
     app.dependency_overrides[api_auth_dependency] = lambda: "test"
@@ -27,7 +28,7 @@ def _client() -> TestClient:
 
     class UserMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):
-            request.state.user = MockUser()
+            request.state.user = MockUser(is_active=is_active)
             return await call_next(request)
 
     app.add_middleware(UserMiddleware)
@@ -87,3 +88,21 @@ def test_create_manifest_honors_explicit_hook_url() -> None:
     assert response.status_code == 200
     manifest = response.json()["manifest"]
     assert manifest["hook_attributes"]["url"] == "https://hooks.example.com/webhook/github"
+
+
+def test_create_manifest_rejects_inactive_admin() -> None:
+    client = _client(is_active=False)
+
+    response = client.post(
+        "/api/github-app/admin/manifest",
+        json={
+            "name": "Neura Test",
+            "url": "https://neura.abhirupghosh.com",
+            "redirect_url": (
+                "https://neura-api.up.railway.app/api/github-app/manifest/callback"
+            ),
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Admin account is inactive"

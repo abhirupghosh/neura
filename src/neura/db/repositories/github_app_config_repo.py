@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 _SINGLETON_ID = "github-app-config"
 
@@ -39,19 +40,32 @@ class GitHubAppConfigRepo(BaseRepository):
         existing = await self.get()
         row_id = existing["id"] if existing else _SINGLETON_ID
 
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=[
+                "id",
+                "app_id",
+                "app_name",
+                "app_slug",
+                "client_id",
+                "client_secret",
+                "private_key",
+                "webhook_secret",
+            ],
+            conflict_columns=["id"],
+            update_columns=[
+                "app_id",
+                "app_name",
+                "app_slug",
+                "client_id",
+                "client_secret",
+                "private_key",
+                "webhook_secret",
+            ],
+            dialect=self._dialect,
+        )
         await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(id, app_id, app_name, app_slug, client_id, client_secret,"
-            " private_key, webhook_secret)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE"
-            " app_id=VALUES(app_id),"
-            " app_name=VALUES(app_name),"
-            " app_slug=VALUES(app_slug),"
-            " client_id=VALUES(client_id),"
-            " client_secret=VALUES(client_secret),"
-            " private_key=VALUES(private_key),"
-            " webhook_secret=VALUES(webhook_secret)",
+            sql,
             (
                 row_id,
                 app_id,

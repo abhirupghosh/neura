@@ -35,6 +35,7 @@ def _make_settings(**overrides: Any) -> Settings:
 class MockUser:
     id: str = "test-user-1"
     role: str = "admin"
+    is_active: bool = True
 
 
 @dataclass
@@ -68,22 +69,24 @@ def app(mock_ctx: MockContext) -> Any:
     from fastapi import FastAPI
     from starlette.middleware.base import BaseHTTPMiddleware
 
+    from neura.server.api_auth import api_auth_dependency
     from neura.server.api_linear import linear_public_router, linear_router
     from neura.server.api_projects import project_router
 
     _make_settings()
 
-    with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
-        application = FastAPI()
-        application.include_router(linear_router)
-        application.include_router(linear_public_router)
-        application.include_router(project_router)
-        application.state.ctx = mock_ctx
+    application = FastAPI()
+    application.dependency_overrides[api_auth_dependency] = lambda: "test-api-token"
+    application.include_router(linear_router)
+    application.include_router(linear_public_router)
+    application.include_router(project_router)
+    application.state.ctx = mock_ctx
+    application.state.mock_user = MockUser()
 
     # Inject a mock admin user on every request for testing
     class InjectUserMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):
-            request.state.user = MockUser()
+            request.state.user = application.state.mock_user
             return await call_next(request)
 
     application.add_middleware(InjectUserMiddleware)
@@ -143,6 +146,17 @@ class TestAdminConfig:
         assert data["configured"] is True
         assert data["client_id"] == "cid"
         assert data["webhook_secret_configured"] is True
+
+    def test_get_config_rejects_inactive_admin(
+        self,
+        client: TestClient,
+    ) -> None:
+        client.app.state.mock_user = MockUser(is_active=False)
+
+        response = client.get("/api/linear/admin/config")
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Admin account is inactive"
 
     def test_save_config(self, client: TestClient, mock_ctx: MockContext) -> None:
         from cryptography.fernet import Fernet

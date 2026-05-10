@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PR #{{NUMBER}} — {{TITLE}}</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="inner">
+    <a href="../index.html" class="brand">Neura Docs</a>
+    <span class="crumbs">
+      <span class="sep">›</span><a href="../index.html">Home</a>
+      <span class="sep">›</span><a href="index.html">PR Archive</a>
+      <span class="sep">›</span> #{{NUMBER}}
+    </span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;">
+      <span class="pill">{{INITIATIVE}}</span>
+      <span class="pill pill-blue">{{STEP_OR_LABEL}}</span>
+    </div>
+    <h1>PR #{{NUMBER}} — {{TITLE}}</h1>
+    <p class="subtitle">{{ONE_SENTENCE_SUMMARY}}</p>
+    <div class="meta">
+      <span><a href="https://github.com/abhirupghosh/neura/pull/{{NUMBER}}">github.com/.../pull/{{NUMBER}}</a></span>
+      <span class="sep">·</span>
+      <span>{{N}} commits · <code>{{COMMIT_HASHES}}</code></span>
+      <span class="sep">·</span>
+      <span>{{N}} files · +{{INSERTIONS}} / −{{DELETIONS}}</span>
+      <span class="sep">·</span>
+      <span>Stacked on {{PARENT}}</span>
+    </div>
+  </div>
+</header>
+
+<div class="layout no-sidebar">
+<main>
+
+<h2 id="summary">Summary</h2>
+<p>{{1–3 sentence summary. The 30-second read. What shipped and the one reason it matters.}}</p>
+
+<h2 id="changes">Detailed changes</h2>
+
+<div class="card">
+  <h3>{{Concept name}} <span class="commit-ref">{{file path or commit ref}}</span></h3>
+  <ul>
+    <li>{{Fact 1}}</li>
+    <li>{{Fact 2}}</li>
+  </ul>
+</div>
+
+<!-- Add one .card per concept. Group by concept, not by file. -->
+
+<h2 id="tests">Tests added</h2>
+<ul>
+  <li>{{N tests in path/to/file.py — what they cover}}</li>
+</ul>
+
+<h2 id="verification">Verification</h2>
+<table>
+  <thead><tr><th>Check</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>{{Specific check that was actually run}}</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>{{Another check}}</td><td><span class="warn">PENDING</span> {{why}}</td></tr>
+  </tbody>
+</table>
+
+<!-- Optional: add only if applicable -->
+<!--
+<h2 id="deferred">Deferred / out of scope</h2>
+<ul>
+  <li>{{Item}} — {{reason}}</li>
+</ul>
+-->
+
+<div class="stack-nav">
+  <a href="{{PREV_PR}}.html">
+    <span class="label">← PREVIOUS</span>
+    <span>PR #{{PREV_NUMBER}} — {{PREV_TITLE}}</span>
+  </a>
+  <a href="{{NEXT_PR}}.html" class="next">
+    <span class="label">NEXT IN STACK →</span>
+    <span>PR #{{NEXT_NUMBER}} — {{NEXT_TITLE}}</span>
+  </a>
+</div>
+
+<!-- If standalone (no stack), use this instead:
+<div class="stack-nav">
+  <a href="index.html">
+    <span class="label">↩ BACK TO</span>
+    <span>PR Archive</span>
+  </a>
+</div>
+-->
+
+</main>
+</div>
+
+<footer>
+  Neura Docs — generated {{DATE}}
+</footer>
+
+</body>
+</html>

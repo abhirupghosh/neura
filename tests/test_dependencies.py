@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from neura.server.api_projects_members import delete_project_member
-from neura.server.dependencies import require_project_role_for_request
+from neura.server.dependencies import get_current_user_id, require_project_role_for_request
 
 
 class FakeMemberRepo:
@@ -28,6 +28,30 @@ def _request(role: str | None, user_role: str = "agent") -> SimpleNamespace:
             state=SimpleNamespace(ctx=SimpleNamespace(project_member_repo=FakeMemberRepo(role)))
         ),
     )
+
+
+def test_get_current_user_id_rejects_inactive_object_user() -> None:
+    request = SimpleNamespace(
+        state=SimpleNamespace(user=SimpleNamespace(id="u1", is_active=False)),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        get_current_user_id(request)  # type: ignore[arg-type]
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Account is inactive"
+
+
+def test_get_current_user_id_rejects_inactive_dict_user() -> None:
+    request = SimpleNamespace(
+        state=SimpleNamespace(user={"id": "u1", "isActive": False}),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        get_current_user_id(request)  # type: ignore[arg-type]
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Account is inactive"
 
 
 async def test_require_project_role_allows_sufficient_role() -> None:

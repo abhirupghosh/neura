@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 _SINGLETON_ID = "slack-oauth-config"
 
@@ -57,20 +58,34 @@ class SlackOAuthConfigRepository(BaseRepository):
         existing = await self.get()
         row_id = existing["id"] if existing else _SINGLETON_ID
 
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=[
+                "id",
+                "client_id",
+                "client_secret",
+                "signing_secret",
+                "redirect_uri",
+                "bot_scopes",
+                "user_scopes",
+                "bot_access_token",
+                "app_token",
+            ],
+            conflict_columns=["id"],
+            update_columns=[
+                "client_id",
+                "client_secret",
+                "signing_secret",
+                "redirect_uri",
+                "bot_scopes",
+                "user_scopes",
+                "bot_access_token",
+                "app_token",
+            ],
+            dialect=self._dialect,
+        )
         await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(id, client_id, client_secret, signing_secret, redirect_uri,"
-            " bot_scopes, user_scopes, bot_access_token, app_token)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE"
-            " client_id=VALUES(client_id),"
-            " client_secret=VALUES(client_secret),"
-            " signing_secret=VALUES(signing_secret),"
-            " redirect_uri=VALUES(redirect_uri),"
-            " bot_scopes=VALUES(bot_scopes),"
-            " user_scopes=VALUES(user_scopes),"
-            " bot_access_token=VALUES(bot_access_token),"
-            " app_token=VALUES(app_token)",
+            sql,
             (
                 row_id,
                 client_id,

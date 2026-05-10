@@ -1,0 +1,129 @@
+"""Tests for org-brain entity reads."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from neura.db.repositories.entity_read_repo import EntityReadRepository
+
+
+class FakeDB:
+    dialect = "mysql"
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, query: str, args: tuple = ()) -> list[dict[str, Any]]:
+        self.calls.append((query, args))
+        return self.rows
+
+
+@pytest.mark.asyncio
+async def test_get_entity_exposes_compiled_truth_refresh_state() -> None:
+    refreshed_at = datetime(2026, 5, 10, 12, 0, tzinfo=UTC)
+    db = FakeDB(
+        [
+            {
+                "id": "entity-1",
+                "tenant_id": "platform",
+                "entity_type": "person",
+                "slug": "sapna-g",
+                "display_name": "Sapna G",
+                "aliases": json.dumps(["sapna"]),
+                "properties": {"title": "CEO", "per_asker_addenda": ["private"]},
+                "visibility_scope": "workspace",
+                "compiled_truth_dirty": True,
+                "last_refresh_at": refreshed_at,
+                "created_at": None,
+                "updated_at": None,
+            }
+        ]
+    )
+    repo = EntityReadRepository(db)  # type: ignore[arg-type]
+
+    entity = await repo.get_entity(tenant_id="platform", entity_id="entity-1")
+
+    assert entity is not None
+    assert entity.id == "entity-1"
+    assert entity.aliases == ("sapna",)
+    assert entity.properties == {"title": "CEO"}
+    assert entity.compiled_truth_dirty is True
+    assert entity.last_refresh_at == refreshed_at
+    assert db.calls[0][1] == ("platform", "entity-1")
+
+
+@pytest.mark.asyncio
+async def test_get_entity_returns_none_when_missing() -> None:
+    repo = EntityReadRepository(FakeDB([]))  # type: ignore[arg-type]
+
+    assert await repo.get_entity(tenant_id="platform", entity_id="missing") is None
+
+
+@pytest.mark.asyncio
+async def test_get_entity_hides_restricted_entity_from_wrong_asker() -> None:
+    repo = EntityReadRepository(
+        FakeDB(
+            [
+                {
+                    "id": "entity-1",
+                    "tenant_id": "platform",
+                    "entity_type": "person",
+                    "slug": "sapna-g",
+                    "display_name": "Sapna G",
+                    "aliases": "[]",
+                    "properties": {},
+                    "visibility_scope": {"visible_to_user_ids": ["user-allowed"]},
+                    "compiled_truth_dirty": False,
+                    "last_refresh_at": None,
+                    "created_at": None,
+                    "updated_at": None,
+                }
+            ]
+        )
+    )  # type: ignore[arg-type]
+
+    entity = await repo.get_entity(
+        tenant_id="platform",
+        entity_id="entity-1",
+        asker_user_id="user-other",
+    )
+
+    assert entity is None
+
+
+@pytest.mark.asyncio
+async def test_get_entity_allows_restricted_entity_for_listed_asker() -> None:
+    repo = EntityReadRepository(
+        FakeDB(
+            [
+                {
+                    "id": "entity-1",
+                    "tenant_id": "platform",
+                    "entity_type": "person",
+                    "slug": "sapna-g",
+                    "display_name": "Sapna G",
+                    "aliases": "[]",
+                    "properties": {},
+                    "visibility_scope": json.dumps({"visible_to_user_ids": ["user-allowed"]}),
+                    "compiled_truth_dirty": False,
+                    "last_refresh_at": None,
+                    "created_at": None,
+                    "updated_at": None,
+                }
+            ]
+        )
+    )  # type: ignore[arg-type]
+
+    entity = await repo.get_entity(
+        tenant_id="platform",
+        entity_id="entity-1",
+        asker_user_id="user-allowed",
+    )
+
+    assert entity is not None
+    assert entity.id == "entity-1"

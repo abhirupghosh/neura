@@ -5,9 +5,30 @@ from __future__ import annotations
 from typing import Literal
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 ProjectRole = Literal["owner", "editor", "viewer"]
 ROLE_RANK: dict[str, int] = {"viewer": 1, "editor": 2, "owner": 3}
+
+
+def _add_member_upsert_sql(table: str, dialect: str) -> str:
+    """Build the upsert used by both ``add_member`` and ``add_member_if_not_last_owner``.
+
+    Both call sites refresh ``role`` and ``added_by`` from the inserted row.
+    They also bump ``added_at`` to ``CURRENT_TIMESTAMP`` so the modification
+    is dated. ``upsert_sql`` only knows about ``= EXCLUDED.col`` /
+    ``=VALUES(col)`` patterns, so the ``added_at = CURRENT_TIMESTAMP``
+    fragment is appended after the helper renders the rest.
+    """
+    base = upsert_sql(
+        table=table,
+        insert_columns=["project_id", "user_id", "role", "added_by"],
+        conflict_columns=["project_id", "user_id"],
+        update_columns=["role", "added_by"],
+        dialect=dialect,
+    )
+    # Both dialects accept ``CURRENT_TIMESTAMP`` as the literal for "now".
+    return base + ", added_at = CURRENT_TIMESTAMP"
 
 
 class ProjectMemberRepository(BaseRepository):
@@ -24,13 +45,8 @@ class ProjectMemberRepository(BaseRepository):
         added_by: str,
     ) -> dict:
         """Add or update a member's role."""
-        await self._execute(
-            f"INSERT INTO {self.TABLE} (project_id, user_id, role, added_by) "
-            "VALUES (%s, %s, %s, %s) "
-            "ON DUPLICATE KEY UPDATE role = VALUES(role), added_by = VALUES(added_by), "
-            "added_at = CURRENT_TIMESTAMP",
-            (project_id, user_id, role, added_by),
-        )
+        sql = _add_member_upsert_sql(self.TABLE, self._dialect)
+        await self._execute(sql, (project_id, user_id, role, added_by))
         return await self.get_member(project_id, user_id) or {
             "project_id": project_id,
             "user_id": user_id,
@@ -65,10 +81,7 @@ class ProjectMemberRepository(BaseRepository):
                     return None
 
             await cur.execute(
-                f"INSERT INTO {self.TABLE} (project_id, user_id, role, added_by) "
-                "VALUES (%s, %s, %s, %s) "
-                "ON DUPLICATE KEY UPDATE role = VALUES(role), added_by = VALUES(added_by), "
-                "added_at = CURRENT_TIMESTAMP",
+                _add_member_upsert_sql(self.TABLE, self._dialect),
                 (project_id, user_id, role, added_by),
             )
 
@@ -95,13 +108,20 @@ class ProjectMemberRepository(BaseRepository):
         return bool(role and ROLE_RANK.get(role, 0) >= ROLE_RANK[min_role])
 
     async def list_members(self, project_id: str) -> list[dict]:
+        # MySQL has FIELD(col, ...); Postgres has no direct equivalent. The
+        # CASE expression is portable and produces identical ordering.
+        role_order = (
+            "CASE pm.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 WHEN 'viewer' THEN 2 ELSE 3 END"
+            if self._dialect == "postgres"
+            else "FIELD(pm.role, 'owner', 'editor', 'viewer')"
+        )
         return await self._execute(
             f"SELECT pm.project_id, pm.user_id, pm.role, pm.added_by, pm.added_at, "
             "u.email, u.name "
             f"FROM {self.TABLE} pm "
             "JOIN users u ON u.id = pm.user_id "
             "WHERE pm.project_id = %s "
-            "ORDER BY FIELD(pm.role, 'owner', 'editor', 'viewer'), u.name, u.email",
+            f"ORDER BY {role_order}, u.name, u.email",
             (project_id,),
         )
 

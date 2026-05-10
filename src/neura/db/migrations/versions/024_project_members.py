@@ -21,7 +21,11 @@ def upgrade() -> None:
         "project_members",
         sa.Column("project_id", sa.String(36), nullable=False),
         sa.Column("user_id", sa.String(36), nullable=False),
-        sa.Column("role", sa.Enum("owner", "editor", "viewer"), nullable=False),
+        sa.Column(
+            "role",
+            sa.Enum("owner", "editor", "viewer", name="project_member_role"),
+            nullable=False,
+        ),
         sa.Column("added_by", sa.String(36), nullable=False),
         sa.Column(
             "added_at",
@@ -55,11 +59,14 @@ def upgrade() -> None:
         ["added_by"],
         ["id"],
     )
+    # Backfill: every admin user owns every existing project. The boolean
+    # comparison literal differs by dialect (MySQL TINYINT(1) vs Postgres BOOL).
+    is_active_literal = "TRUE" if op.get_bind().dialect.name == "postgresql" else "1"
     op.execute(
         "INSERT INTO project_members (project_id, user_id, role, added_by) "
         "SELECT p.project_id, u.id, 'owner', u.id "
         "FROM projects p "
-        "JOIN users u ON u.role = 'admin' AND u.is_active = 1"
+        f"JOIN users u ON u.role = 'admin' AND u.is_active = {is_active_literal}"
     )
     op.create_index("idx_members_user", "project_members", ["user_id"])
     op.create_index("idx_members_role", "project_members", ["project_id", "role"])
@@ -77,3 +84,6 @@ def downgrade() -> None:
     if "idx_members_user" in existing_indexes:
         op.drop_index("idx_members_user", table_name="project_members")
     op.drop_table("project_members")
+    # Postgres-only: drop the named ENUM type SQLAlchemy auto-created.
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute("DROP TYPE IF EXISTS project_member_role")

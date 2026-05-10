@@ -1,0 +1,294 @@
+"""Tests for org-brain admin and proxy orchestration API routes."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from neura.server.api import api_router
+from neura.server.api_auth import get_rate_limiter
+
+
+@dataclass
+class MockUser:
+    id: str = "admin-1"
+    email: str = "admin@abhirupghosh.com"
+    role: str = "admin"
+    is_active: bool = True
+
+
+class RecordingAdminService:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def run_now(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("run_now", kwargs))
+        return {"run_id": "cron-run-1", "status": "queued", "cron": kwargs["name"]}
+
+    async def revoke_notion_access(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("revoke_notion_access", kwargs))
+        return {"audit_hits": [{"retrieval_id": "audit-1"}], "refreshed": True}
+
+    async def merge_persons(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("merge_persons", kwargs))
+        return {"merged_person_id": kwargs["winner"], "audit_id": "merge-audit-1"}
+
+    async def get_pr(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("get_pr", kwargs))
+        return {"number": kwargs["number"], "sections": [{"title": "Summary"}]}
+
+    async def get_onboarding_state(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("get_onboarding_state", kwargs))
+        return {"user_id": kwargs["user_id"], "step": "connectors"}
+
+    async def seed_test_data(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("seed_test_data", kwargs))
+        return {"seed_id": "seed-1", "created": {"persons": 2, "edges": 1}}
+
+
+class RecordingProxyService:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def get_entity_projection(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("get_entity_projection", kwargs))
+        return {
+            "id": kwargs["entity_id"],
+            "compiled_truth": {"title": "Sapna G"},
+            "addenda": [{"source": "slack"}],
+        }
+
+    async def get_meeting(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("get_meeting", kwargs))
+        return {"id": kwargs["meeting_id"], "action_items": [], "decisions": []}
+
+
+@pytest.fixture(autouse=True)
+def _mock_auth() -> None:
+    limiter = get_rate_limiter()
+    original_max_requests = limiter.max_requests
+    original_window_seconds = limiter.window_seconds
+    limiter.reset()
+    with patch("neura.server.api_auth._get_api_auth_token", return_value="test-api-token"):
+        yield
+    limiter.max_requests = original_max_requests
+    limiter.window_seconds = original_window_seconds
+    limiter.reset()
+
+
+def _client(
+    ctx: Any | None = None,
+    *,
+    role: str | None = "admin",
+    is_active: bool = True,
+    tenant_id: str = "platform",
+) -> TestClient:
+    app = FastAPI()
+    if ctx is not None:
+        app.state.ctx = ctx
+    app.include_router(api_router)
+
+    if role is not None:
+
+        class InjectUserMiddleware(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                request.state.user = MockUser(role=role, is_active=is_active)
+                request.state.tenant_id = tenant_id
+                return await call_next(request)
+
+        app.add_middleware(InjectUserMiddleware)
+
+    return TestClient(app, headers={"Authorization": "Bearer test-api-token"})
+
+
+def test_run_cron_now_returns_202_and_delegates_to_service() -> None:
+    service = RecordingAdminService()
+    client = _client(SimpleNamespace(admin_orchestration_service=service))
+
+    response = client.post(
+        "/api/admin/cron/pre-meeting-brief/run-now?tenant_id=tenant-e2e",
+        json={"args": {"meeting_id": "meeting-1"}},
+    )
+
+    assert response.status_code == 202
+    assert response.json()["run_id"] == "cron-run-1"
+    assert service.calls[0][0] == "run_now"
+    call = service.calls[0][1]
+    assert call["tenant_id"] == "platform"
+    assert call["name"] == "pre-meeting-brief"
+    assert call["args"] == {"meeting_id": "meeting-1"}
+    assert call["user"].role == "admin"
+
+
+def test_admin_routes_use_request_tenant_over_query_override() -> None:
+    service = RecordingAdminService()
+    client = _client(SimpleNamespace(admin_orchestration_service=service), tenant_id="tenant-auth")
+
+    response = client.post(
+        "/api/admin/cron/pre-meeting-brief/run-now?tenant_id=attacker-tenant",
+        json={"args": {}},
+    )
+
+    assert response.status_code == 202
+    assert service.calls[0][1]["tenant_id"] == "tenant-auth"
+
+
+def test_admin_notion_revoke_person_merge_and_seed_delegate_to_service() -> None:
+    service = RecordingAdminService()
+    client = _client(SimpleNamespace(admin_orchestration_service=service))
+
+    revoke = client.post("/api/admin/notion/revoke?user=user-1&page=page-1")
+    merge = client.post(
+        "/api/admin/persons/merge",
+        json={"a": "person-a", "b": "person-b", "winner": "person-a"},
+    )
+    seed = client.post(
+        "/api/proxy/admin/seed-test-data",
+        json={"scenario": "phase-4-profile", "args": {"fixture": "minimal"}},
+    )
+
+    assert revoke.status_code == 200
+    assert revoke.json()["audit_hits"] == [{"retrieval_id": "audit-1"}]
+    assert merge.status_code == 200
+    assert merge.json()["merged_person_id"] == "person-a"
+    assert seed.status_code == 200
+    assert seed.json()["created"] == {"persons": 2, "edges": 1}
+    assert [name for name, _kwargs in service.calls] == [
+        "revoke_notion_access",
+        "merge_persons",
+        "seed_test_data",
+    ]
+    assert service.calls[0][1]["target_user"] == "user-1"
+    assert service.calls[1][1]["body"] == {"a": "person-a", "b": "person-b", "winner": "person-a"}
+    assert service.calls[2][1]["scenario"] == "phase-4-profile"
+
+
+def test_person_merge_rejects_winner_outside_requested_pair() -> None:
+    service = RecordingAdminService()
+    client = _client(SimpleNamespace(admin_orchestration_service=service))
+
+    response = client.post(
+        "/api/admin/persons/merge",
+        json={"a": "person-a", "b": "person-b", "winner": "person-z"},
+    )
+
+    assert response.status_code == 422
+    assert service.calls == []
+
+
+def test_admin_endpoints_require_admin_role() -> None:
+    client = _client(
+        SimpleNamespace(admin_orchestration_service=RecordingAdminService()), role="viewer"
+    )
+
+    cron = client.post("/api/admin/cron/daily-brief/run-now", json={"args": {}})
+    merge = client.post(
+        "/api/admin/persons/merge",
+        json={"a": "person-a", "b": "person-b", "winner": "person-a"},
+    )
+    seed = client.post("/api/proxy/admin/seed-test-data", json={"args": {}})
+
+    assert cron.status_code == 403
+    assert merge.status_code == 403
+    assert seed.status_code == 403
+
+
+def test_admin_endpoints_reject_inactive_admin() -> None:
+    client = _client(
+        SimpleNamespace(admin_orchestration_service=RecordingAdminService()),
+        is_active=False,
+    )
+
+    response = client.post("/api/admin/cron/daily-brief/run-now", json={"args": {}})
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Account is inactive"
+
+
+def test_proxy_reads_require_authenticated_user_but_not_admin() -> None:
+    admin_service = RecordingAdminService()
+    proxy_service = RecordingProxyService()
+    client = _client(
+        SimpleNamespace(
+            admin_orchestration_service=admin_service, org_brain_proxy_service=proxy_service
+        ),
+        role="viewer",
+    )
+
+    entity = client.get("/api/proxy/entities/entity-1")
+    pr = client.get("/api/proxy/prs/42")
+    onboarding = client.get("/api/proxy/onboarding/admin-1/state")
+    meeting = client.get("/api/proxy/meetings/meeting-1")
+
+    assert entity.status_code == 200
+    assert entity.json()["compiled_truth"] == {"title": "Sapna G"}
+    assert pr.status_code == 200
+    assert pr.json()["number"] == 42
+    assert onboarding.status_code == 200
+    assert onboarding.json()["step"] == "connectors"
+    assert meeting.status_code == 200
+    assert meeting.json()["id"] == "meeting-1"
+    assert proxy_service.calls[0][1]["user"].role == "viewer"
+    assert admin_service.calls[0][0] == "get_pr"
+
+
+def test_proxy_reads_reject_inactive_user() -> None:
+    client = _client(
+        SimpleNamespace(org_brain_proxy_service=RecordingProxyService()),
+        role="viewer",
+        is_active=False,
+    )
+
+    response = client.get("/api/proxy/entities/entity-1")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Account is inactive"
+
+
+def test_onboarding_proxy_rejects_other_users_for_non_admin() -> None:
+    service = RecordingAdminService()
+    client = _client(SimpleNamespace(admin_orchestration_service=service), role="viewer")
+
+    response = client.get("/api/proxy/onboarding/someone-else/state")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Cannot read another user's onboarding state"
+    assert service.calls == []
+
+
+def test_proxy_reads_return_401_without_request_user() -> None:
+    client = _client(SimpleNamespace(org_brain_proxy_service=RecordingProxyService()), role=None)
+
+    response = client.get("/api/proxy/entities/entity-1")
+
+    assert response.status_code == 401
+
+
+def test_missing_service_returns_503() -> None:
+    response = _client(SimpleNamespace()).post(
+        "/api/admin/cron/pre-meeting-brief/run-now",
+        json={"args": {}},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Cron orchestration service unavailable"
+
+
+def test_orchestration_endpoints_are_rate_limited() -> None:
+    limiter = get_rate_limiter()
+    limiter.max_requests = 1
+    limiter.reset()
+    client = _client(SimpleNamespace(admin_orchestration_service=RecordingAdminService()))
+
+    first = client.post("/api/admin/cron/daily-brief/run-now", json={"args": {}})
+    second = client.post("/api/admin/cron/daily-brief/run-now", json={"args": {}})
+
+    assert first.status_code == 202
+    assert second.status_code == 429

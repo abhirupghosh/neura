@@ -1,0 +1,238 @@
+"""Tests for org-brain ingest event queue retrofit."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from neura.ingest.event_processor import EventProcessor
+from neura.ingest.models import IngestEventDraft, IngestEventRecord
+from neura.server.adapters.github import record_github_ingest_event
+from neura.server.adapters.linear import record_linear_ingest_event
+from neura.server.adapters.slack import record_slack_ingest_event
+
+
+class RecordingIngestRepository:
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str, str], IngestEventDraft] = {}
+
+    async def enqueue_event(self, event: IngestEventDraft) -> IngestEventDraft:
+        key = (event.tenant_id, event.source, event.idempotency_key)
+        self.rows.setdefault(key, event)
+        return self.rows[key]
+
+
+@pytest.mark.asyncio
+async def test_slack_signal_writes_one_normalized_ingest_event() -> None:
+    repo = RecordingIngestRepository()
+    event = {
+        "type": "app_mention",
+        "text": "<@UBOT> ship this",
+        "channel": "C001",
+        "user": "U123",
+        "team": "T001",
+        "ts": "1710000000.000001",
+    }
+
+    await record_slack_ingest_event(event, repo)
+
+    row = next(iter(repo.rows.values()))
+    assert row.tenant_id == "platform"
+    assert row.source == "slack"
+    assert row.source_event_id == "slack:T001:C001:1710000000.000001"
+    assert row.event_type == "app_mention"
+    assert row.status == "pending"
+    assert row.payload["normalized_event"]["payload"]["text"] == "ship this"
+    assert row.provenance["adapter"] == "slack"
+
+
+@pytest.mark.asyncio
+async def test_linear_signal_writes_one_normalized_ingest_event() -> None:
+    repo = RecordingIngestRepository()
+    payload = {
+        "webhookId": "lin-delivery-1",
+        "organizationId": "org-1",
+        "type": "Issue",
+        "action": "create",
+        "data": {
+            "id": "issue-1",
+            "title": "Build org brain",
+            "team": {"id": "team-1", "key": "SAI"},
+            "url": "https://linear.app/platform/issue/NEURA-1",
+        },
+    }
+
+    await record_linear_ingest_event(payload, repo)
+
+    row = next(iter(repo.rows.values()))
+    assert row.tenant_id == "platform"
+    assert row.source == "linear"
+    assert row.source_event_id == "lin-delivery-1"
+    assert row.source_ref == "https://linear.app/platform/issue/NEURA-1"
+    assert row.event_type == "issue"
+    assert row.payload["normalized_event"]["payload"]["title"] == "Build org brain"
+    assert row.provenance["organization_id"] == "org-1"
+
+
+@pytest.mark.asyncio
+async def test_github_signal_writes_one_normalized_ingest_event() -> None:
+    repo = RecordingIngestRepository()
+    headers = {"x-github-event": "pull_request", "x-github-delivery": "gh-delivery-1"}
+    payload = {
+        "action": "opened",
+        "repository": {
+            "full_name": "abhirupghosh/neura",
+            "html_url": "https://github.com/abhirupghosh/neura",
+        },
+        "sender": {"login": "alice"},
+        "pull_request": {
+            "id": 123,
+            "number": 42,
+            "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+        },
+    }
+
+    await record_github_ingest_event(headers, payload, repo)
+
+    row = next(iter(repo.rows.values()))
+    assert row.tenant_id == "platform"
+    assert row.source == "github"
+    assert row.source_event_id == "gh-delivery-1"
+    assert row.source_ref == "https://github.com/abhirupghosh/neura/pull/42"
+    assert row.event_type == "pull_request"
+    assert row.payload["normalized_event"]["pr_number"] == 42
+    assert row.provenance["repo_name"] == "neura"
+
+
+@pytest.mark.asyncio
+async def test_adapter_event_writes_are_idempotent_by_source_event_id() -> None:
+    repo = RecordingIngestRepository()
+    headers = {"x-github-event": "pull_request", "x-github-delivery": "same-delivery"}
+    payload = {
+        "action": "opened",
+        "repository": {"full_name": "owner/repo"},
+        "sender": {"login": "alice"},
+        "pull_request": {"number": 1},
+    }
+
+    await record_github_ingest_event(headers, payload, repo)
+    await record_github_ingest_event(headers, payload, repo)
+
+    assert len(repo.rows) == 1
+
+
+class FakeEventStore:
+    def __init__(self, events: list[IngestEventRecord]) -> None:
+        self.events = {event.id: event for event in events}
+        self.enrichment_jobs: list[IngestEventRecord] = []
+
+    async def lease_pending_events(
+        self,
+        *,
+        tenant_id: str,
+        worker_id: str,
+        limit: int = 10,
+    ) -> list[IngestEventRecord]:
+        del worker_id
+        leased = [
+            event
+            for event in self.events.values()
+            if event.tenant_id == tenant_id and event.status in {"pending", "retry"}
+        ]
+        leased = sorted(leased, key=lambda event: event.id)[:limit]
+        for event in leased:
+            self.events[event.id] = replace(event, status="processing")
+        return leased
+
+    async def enqueue_enrichment(self, event: IngestEventRecord) -> int:
+        self.enrichment_jobs.append(event)
+        return len(self.enrichment_jobs)
+
+    async def mark_processed(self, event: IngestEventRecord) -> None:
+        self.events[event.id] = replace(event, status="processed")
+
+    async def mark_failed_or_retry(
+        self,
+        event: IngestEventRecord,
+        *,
+        error_message: str,
+        max_retries: int,
+    ) -> None:
+        attempts = event.attempts + 1
+        status = "failed" if attempts >= max_retries else "retry"
+        self.events[event.id] = replace(
+            event,
+            status=status,
+            attempts=attempts,
+            error_message=error_message,
+        )
+
+
+def _record(
+    event_id: int,
+    *,
+    payload: dict[str, Any] | None = None,
+    attempts: int = 0,
+) -> IngestEventRecord:
+    return IngestEventRecord(
+        id=event_id,
+        tenant_id="platform",
+        source="github",
+        source_event_id=f"event-{event_id}",
+        source_ref=f"https://example.test/{event_id}",
+        event_type="pull_request",
+        idempotency_key=f"event-{event_id}",
+        payload=payload
+        if payload is not None
+        else {
+            "normalized_event": {
+                "source": "github",
+                "event_type": "pull_request",
+                "action": "opened",
+                "payload": {"number": event_id},
+            }
+        },
+        provenance={"adapter": "github"},
+        status="pending",
+        attempts=attempts,
+    )
+
+
+@pytest.mark.asyncio
+async def test_event_processor_enqueues_enrichment_and_marks_processed() -> None:
+    store = FakeEventStore([_record(1)])
+    processor = EventProcessor(store, worker_id="test-worker")
+
+    result = await processor.process_once()
+
+    assert result.leased == 1
+    assert result.processed == 1
+    assert result.failed == 0
+    assert len(store.enrichment_jobs) == 1
+    assert store.events[1].status == "processed"
+
+
+@pytest.mark.asyncio
+async def test_poison_message_reaches_terminal_failure_and_does_not_block_later_events() -> None:
+    store = FakeEventStore(
+        [
+            _record(1, payload={"not_normalized": True}),
+            _record(2),
+        ]
+    )
+    processor = EventProcessor(store, worker_id="test-worker", max_retries=2)
+
+    first = await processor.process_once()
+    second = await processor.process_once()
+
+    assert first.leased == 2
+    assert first.processed == 1
+    assert first.failed == 1
+    assert second.leased == 1
+    assert second.failed == 1
+    assert store.events[1].status == "failed"
+    assert store.events[1].attempts == 2
+    assert store.events[2].status == "processed"
+    assert len(store.enrichment_jobs) == 1

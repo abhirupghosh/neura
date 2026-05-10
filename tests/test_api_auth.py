@@ -11,12 +11,19 @@ import aiomysql
 import pytest
 
 from neura.db.models.user import User
-from neura.server.api_auth import RateLimiter, _populate_user_from_proxy, verify_api_token
+from neura.server.api_auth import (
+    RateLimiter,
+    _populate_user_from_proxy,
+    _verify_user_id_signature,
+    verify_api_token,
+)
 
 
 class TestVerifyApiToken:
-    def test_returns_true_when_auth_disabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When API_AUTH_TOKEN is empty, all tokens are accepted."""
+    def test_returns_false_when_auth_token_unconfigured(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """When API_AUTH_TOKEN is empty, shared-token auth fails closed."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test")
         monkeypatch.setenv("API_AUTH_TOKEN", "")
         from neura.config import Settings
@@ -26,8 +33,8 @@ class TestVerifyApiToken:
             "neura.server.api_auth._get_api_auth_token",
             return_value=settings.API_AUTH_TOKEN,
         ):
-            assert verify_api_token("any-token") is True
-            assert verify_api_token("") is True
+            assert verify_api_token("any-token") is False
+            assert verify_api_token("") is False
 
     def test_returns_true_for_matching_token(self) -> None:
         """Correct token returns True."""
@@ -43,6 +50,23 @@ class TestVerifyApiToken:
         """Empty token is rejected when a secret is configured."""
         with patch("neura.server.api_auth._get_api_auth_token", return_value="secret-token"):
             assert verify_api_token("") is False
+
+    def test_proxy_signature_rejects_fallback_key_when_auth_token_unconfigured(self) -> None:
+        """Proxy identity headers are ignored if the signing key is missing."""
+        import hmac
+
+        user_id = "admin-1"
+        fallback_signature = hmac.new(b"no-auth-token", user_id.encode(), "sha256").hexdigest()
+        request = SimpleNamespace(
+            headers={
+                "x-user-id": user_id,
+                "x-user-id-signature": fallback_signature,
+                "x-user-role": "admin",
+            }
+        )
+
+        with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
+            assert _verify_user_id_signature(request) is None
 
 
 class TestRateLimiter:
@@ -147,6 +171,51 @@ class TestPopulateUserFromProxy:
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_proxy_role_overrides_existing_user_by_id(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        user.role = "viewer"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "legacy-id")
+
+        assert request.state.user is user
+        assert request.state.user.role == "admin"
+        repo.get_by_email_any_status.assert_not_awaited()
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_proxy_inactive_flag_overrides_existing_user_by_id(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+                "x-user-is-active": "false",
+            }
+        )
+        user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        user.role = "viewer"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "legacy-id")
+
+        assert request.state.user is user
+        assert request.state.user.role == "admin"
+        assert request.state.user.is_active is False
+        repo.reactivate.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_reuses_existing_user_by_email_when_proxy_id_differs(self) -> None:
         request = self._request(
             {
@@ -166,6 +235,30 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
         assert request.state.user == legacy_user
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_proxy_role_overrides_existing_user_by_email(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        legacy_user = self._user(
+            "a0000000-0000-0000-0000-000000000001", "abhirup.ghosh@abhirupghosh.com"
+        )
+        legacy_user.role = "viewer"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = legacy_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user is legacy_user
+        assert request.state.user.role == "admin"
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -190,6 +283,32 @@ class TestPopulateUserFromProxy:
 
         assert request.state.user == active_user
         repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="admin")
+        repo.create.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_proxy_inactive_flag_prevents_reactivation_by_email(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+                "x-user-is-active": "false",
+            }
+        )
+        inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        inactive_user.is_active = False
+        inactive_user.role = "viewer"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = inactive_user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user == inactive_user
+        assert request.state.user.role == "admin"
+        assert request.state.user.is_active is False
+        repo.reactivate.assert_not_awaited()
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -243,6 +362,7 @@ class TestPopulateUserFromProxy:
         assert inserted.email == "new.person@abhirupghosh.com"
         assert inserted.name == "New Person"
         assert inserted.role == "viewer"
+        assert inserted.is_active is True
 
     @pytest.mark.asyncio
     async def test_recovers_when_concurrent_create_wins_race(self) -> None:
@@ -268,6 +388,32 @@ class TestPopulateUserFromProxy:
         repo.create.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_recovers_when_postgres_concurrent_create_wins_race(self) -> None:
+        class PostgresDuplicateKeyError(Exception):
+            sqlstate = "23505"
+
+        request = self._request(
+            {
+                "x-user-email": "new.person@abhirupghosh.com",
+                "x-user-name": "New Person",
+                "x-user-role": "viewer",
+            }
+        )
+        repo = AsyncMock()
+        repo.get_by_id.side_effect = [
+            None,
+            self._user("better-auth-user-id", "new.person@abhirupghosh.com", "New Person"),
+        ]
+        repo.get_by_email_any_status.return_value = None
+        repo.create.side_effect = PostgresDuplicateKeyError("duplicate key value")
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user.id == "better-auth-user-id"
+        repo.create.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_sets_dict_user_when_no_db_pool(self) -> None:
         request = self._request(
             {
@@ -285,4 +431,21 @@ class TestPopulateUserFromProxy:
             "email": "proxy@abhirupghosh.com",
             "name": "Proxy User",
             "role": "viewer",
+            "is_active": True,
         }
+
+    @pytest.mark.asyncio
+    async def test_sets_inactive_dict_user_from_proxy_header_without_db_pool(self) -> None:
+        request = self._request(
+            {
+                "x-user-email": "proxy@abhirupghosh.com",
+                "x-user-name": "Proxy User",
+                "x-user-role": "admin",
+                "x-user-is-active": "false",
+            },
+            db_pool=None,
+        )
+
+        await _populate_user_from_proxy(request, "proxy-uid")
+
+        assert request.state.user["is_active"] is False

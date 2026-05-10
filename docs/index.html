@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Neura Docs</title>
+<link rel="stylesheet" href="_assets/style.css">
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="inner">
+    <a href="index.html" class="brand">Neura Docs</a>
+    <span class="crumbs"><span class="sep">›</span> Home</span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="inner">
+    <h1>Neura Documentation</h1>
+    <p class="subtitle">Runbooks, per-PR change documentation, and architecture references for the Neura multi-source agent platform.</p>
+    <div class="meta">
+      <span><span class="pill pill-blue">DOCS</span></span>
+      <span class="sep">·</span>
+      <span>Updated 2026-05-10</span>
+    </div>
+  </div>
+</header>
+
+<div class="layout no-sidebar">
+<main>
+
+<h2 id="runbooks">Operational runbooks</h2>
+<p>Step-by-step procedures for running production changes against Neura's services on Railway.</p>
+<div class="hub-grid">
+  <a class="hub-card" href="railway-postgres-cutover.md">
+    <span class="label">RUNBOOK</span>
+    <span class="title">Railway Postgres Cutover</span>
+    <span class="desc">Provision Railway Postgres, wire env vars, run migrations, run Better Auth migrate, re-seed users. Covers managed-plugin and pgvector-image paths.</span>
+  </a>
+  <a class="hub-card" href="agent-e2e-testing.md">
+    <span class="label">RUNBOOK</span>
+    <span class="title">Agent End-to-End Frontend Testing</span>
+    <span class="desc">Codex/Claude Code harness for validating UI changes. Local frontend pointed at production neura-auth + neura-api with an ephemeral Better Auth user.</span>
+  </a>
+</div>
+
+<h2 id="archives">PR archive</h2>
+<p>Per-PR documentation of significant changes — what shipped, why, and how to verify it.</p>
+<div class="hub-grid">
+  <a class="hub-card" href="pr/index.html">
+    <span class="label">ARCHIVE</span>
+    <span class="title">Pull Request Documentation</span>
+    <span class="desc">Browseable index of every documented PR. Currently covers the Phase 0a Postgres cutover stack (#66–#69). Future PRs land here as they're documented.</span>
+  </a>
+</div>
+
+<h2 id="initiatives">Cross-cutting initiatives</h2>
+<p>When a single effort spans multiple PRs, the initiative summary ties them together — architecture, sequencing, and the "why" behind the stack.</p>
+<div class="hub-grid">
+  <a class="hub-card" href="postgres-cutover-changelog.md">
+    <span class="label">INITIATIVE</span>
+    <span class="title">Phase 0a Postgres Cutover</span>
+    <span class="desc">The four-PR stack (#66–#69) that turned Neura into a dialect-aware MySQL-or-Postgres deployment. Architecture diagram, full file-by-file breakdown, and verification matrix.</span>
+  </a>
+</div>
+
+<h2 id="conventions">Conventions for adding docs</h2>
+<ul>
+  <li><strong>Runbooks</strong> live at the top level (<code>docs/*.md</code>) — operational procedures that an on-call engineer or agent should be able to follow.</li>
+  <li><strong>Per-PR pages</strong> live in <code>docs/pr/</code> — one HTML file per documented PR, named <code>{pr-number}-{slug}.html</code>. Add the PR to <code>pr/index.html</code> when you create the page.</li>
+  <li><strong>Initiative summaries</strong> live alongside this index when they cover multiple PRs (e.g. <code>postgres-cutover-changelog.md</code>).</li>
+  <li><strong>Shared styling</strong> is in <code>_assets/style.css</code> — every HTML page should link to it via <code>&lt;link rel="stylesheet" href="_assets/style.css"&gt;</code> from the root, or <code>../_assets/style.css</code> from <code>docs/pr/</code>.</li>
+  <li>Both markdown and HTML are first-class. Markdown for narrative, HTML for browseable artifacts that reviewers can open without rendering.</li>
+</ul>
+
+</main>
+</div>
+
+<footer>
+  Neura Docs — generated 2026-05-10
+</footer>
+
+</body>
+</html>

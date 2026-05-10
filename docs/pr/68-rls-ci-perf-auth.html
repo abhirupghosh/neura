@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PR #68 — RLS + CI + Perf + Better Auth</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="inner">
+    <a href="../index.html" class="brand">Neura Docs</a>
+    <span class="crumbs">
+      <span class="sep">›</span><a href="../index.html">Home</a>
+      <span class="sep">›</span><a href="index.html">PR Archive</a>
+      <span class="sep">›</span> #68
+    </span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;">
+      <span class="pill">PHASE 0a</span>
+      <span class="pill pill-blue">STEPS 4, 5, 6, 8</span>
+    </div>
+    <h1>PR #68 — RLS scaffolding + CI + perf gate + Better Auth</h1>
+    <p class="subtitle">Four small, independent additions bundled because they're all infrastructure and none block each other: tenant scope, CI Postgres container, perf regression gate, Better Auth dialect detection.</p>
+    <div class="meta">
+      <span><a href="https://github.com/abhirupghosh/neura/pull/68">github.com/.../pull/68</a></span>
+      <span class="sep">·</span>
+      <span>4 commits · <code>83c3c43</code>, <code>ed9e021</code>, <code>69b9010</code>, <code>4bac9e9</code></span>
+      <span class="sep">·</span>
+      <span>13 files · +585 / −9</span>
+      <span class="sep">·</span>
+      <span>Stacked on #67</span>
+    </div>
+  </div>
+</header>
+
+<div class="layout no-sidebar">
+<main>
+
+<h2 id="step-4">Step 4 — Tenant scope <span class="commit-ref">commit 83c3c43</span></h2>
+
+<div class="card">
+  <h3>New module — <code>src/neura/db/tenant_context.py</code></h3>
+  <ul>
+    <li><code>DEFAULT_TENANT_ID = "platform"</code> — single-tenant default for v1.</li>
+    <li><code>tenant_scope(conn, tenant_id)</code> async context manager — binds the GUC via <code>set_config(name, value, is_local=true)</code>. The setting clears on transaction commit/rollback (safe to return the connection to the pool).</li>
+    <li><code>with_tenant(pool, tenant_id)</code> — acquires a connection, opens a transaction, applies the scope. No-op on MySQL so call sites work on both dialects during the cutover window.</li>
+  </ul>
+</div>
+
+<div class="callout"><strong>Why <code>set_config(..., is_local=true)</code> instead of <code>SET LOCAL</code>:</strong> Postgres' <code>SET LOCAL</code> doesn't accept bound parameters. <code>set_config</code> does, which keeps <code>tenant_id</code> outside the SQL string and immune to injection.</div>
+
+<div class="card">
+  <h3><code>src/neura/server/middleware.py</code></h3>
+  <p><code>TenantContextMiddleware</code> stashes <code>request.state.tenant_id</code> (defaults to <code>DEFAULT_TENANT_ID</code>). Wired into the FastAPI middleware stack in <code>main.py</code>.</p>
+</div>
+
+<div class="callout"><strong>Why this lands now, not later:</strong> RLS policies arrive when entity tables ship in Phase 0b — Phase 0a only installs the convention so the first entity migration can <code>CREATE POLICY tenant_isolation ON entities USING (tenant_id = current_setting('app.current_tenant_id'))</code> as a one-liner.</div>
+
+<h4>Tests</h4>
+<ul>
+  <li>9 tests in <code>tests/test_tenant_context.py</code>: GUC bind, empty-tenant guard, MySQL no-op, pool-not-connected error, default-tenant pickup, middleware request-state contract.</li>
+</ul>
+
+<h2 id="step-6">Step 6 — CI <span class="commit-ref">commit ed9e021</span></h2>
+
+<div class="card">
+  <h3><code>.github/workflows/ci.yml</code></h3>
+  <ul>
+    <li>New <code>pgvector/pgvector:pg16</code> service alongside MySQL on port 5432.</li>
+    <li>Test step exposes <code>POSTGRES_*</code> env vars alongside <code>MYSQL_*</code> so dialect-aware tests can reach either store.</li>
+    <li>New "Verify Alembic migrations apply on Postgres" step runs <code>alembic upgrade head</code> against Postgres on every PR — catches Postgres-only DDL regressions before they reach prod.</li>
+  </ul>
+</div>
+
+<h2 id="step-8">Step 8 — Perf baseline harness <span class="commit-ref">commit 69b9010</span></h2>
+
+<div class="card">
+  <h3><code>scripts/perf_baseline.py</code></h3>
+  <p>Synthetic load against the 10 hot endpoints listed in the cutover plan. Writes <code>{endpoint: {p50_ms, p95_ms, p99_ms, samples}}</code> JSON. Webhook POSTs are off by default (need valid HMAC); <code>--include-webhooks</code> enables them.</p>
+</div>
+
+<div class="card">
+  <h3><code>tests/test_spike_postgres_perf.py</code> (D11 gate)</h3>
+  <p>Fails when any endpoint's Postgres p95 exceeds 110% of MySQL baseline. Skips inert until <code>POSTGRES_PERF_CURRENT</code> env var points at a current measurement.</p>
+</div>
+
+<div class="card">
+  <h3><code>tests/fixtures/mysql_perf_baseline.json</code></h3>
+  <p>Placeholder fixture with <code>null</code> baselines — replace pre-cutover with real numbers from production MySQL via:</p>
+  <pre><code>uv run python scripts/perf_baseline.py \
+  --base-url https://neura-api.up.railway.app \
+  --auth-cookie better-auth.session_token=... \
+  --ids project_id=...,chat_id=... \
+  --output tests/fixtures/mysql_perf_baseline.json</code></pre>
+</div>
+
+<h2 id="step-5">Step 5 — Better Auth dialect detection <span class="commit-ref">commit 4bac9e9</span></h2>
+
+<div class="card">
+  <h3><code>auth-server/src/auth.ts</code></h3>
+  <ul>
+    <li><code>isPostgresUrl(url)</code> classifier and <code>createDbPool(databaseUrl)</code> factory.</li>
+    <li><code>postgres://</code> and <code>postgresql://</code> URLs are routed through <code>pg.Pool</code> via dynamic import (so MySQL-only deploys don't need <code>pg</code> resolved at startup).</li>
+    <li><code>mysql://</code> URLs continue to use <code>mysql2/promise</code>.</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>Other</h3>
+  <ul>
+    <li><code>auth-server/package.json</code> — adds <code>pg ^8.13.1</code> and <code>@types/pg ^8.11.10</code>.</li>
+    <li><code>docker-compose.yml</code> — <code>AUTH_DATABASE_URL</code> env var lets local dev point auth-server at Postgres while keeping MySQL as the default.</li>
+    <li>4 new <code>bun:test</code> cases for the URL-scheme classifier.</li>
+  </ul>
+</div>
+
+<h2 id="cutover-runbook">Cutover-day runbook for Better Auth</h2>
+<ol>
+  <li>Set <code>AUTH_DATABASE_URL=postgres://...</code> on the auth-server deployment.</li>
+  <li>Run <code>bun x auth@latest migrate</code> against Postgres to create the <code>user</code>, <code>session</code>, <code>account</code>, <code>verification</code> tables.</li>
+  <li>Re-seed admin users via <code>uv run python scripts/seed_users.py</code> against the new <code>DATABASE_URL</code>.</li>
+  <li>Verify sign-up + sign-in end-to-end via the standard Better Auth E2E flow.</li>
+</ol>
+
+<h2 id="verification">Verification</h2>
+<table>
+  <thead><tr><th>Check</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td><code>uv run ruff check src tests scripts</code></td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>uv run pytest tests/test_tenant_context.py tests/test_spike_postgres_perf.py</code> — 9 pass + 1 skip</td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>bun test</code> — 8 pass including 4 new <code>isPostgresUrl</code> cases</td><td><span class="check">PASS</span></td></tr>
+  </tbody>
+</table>
+
+<div class="stack-nav">
+  <a href="67-migrations-and-repos.html">
+    <span class="label">← PREVIOUS</span>
+    <span>PR #67 — Migrations + Repos</span>
+  </a>
+  <a href="69-railway-ssl.html" class="next">
+    <span class="label">NEXT IN STACK →</span>
+    <span>PR #69 — Railway SSL + runbook</span>
+  </a>
+</div>
+
+</main>
+</div>
+
+<footer>
+  Neura Docs — generated 2026-05-10
+</footer>
+
+</body>
+</html>

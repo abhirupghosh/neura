@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from neura.events.normalized import NormalizedEvent
+from neura.ingest.models import IngestEventDraft, payload_fingerprint, stable_event_id
 
 
 def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> NormalizedEvent:
@@ -62,3 +63,96 @@ def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> Norm
         sender=sender,
         payload=event_payload,
     )
+
+
+def build_github_ingest_event(
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    *,
+    normalized: NormalizedEvent | None = None,
+    tenant_id: str = "platform",
+) -> IngestEventDraft:
+    """Build the org-brain ingest queue row for a GitHub webhook signal."""
+    normalized = normalized or parse_github_event(headers, payload)
+    source_event_id = _github_source_event_id(headers, payload, normalized)
+    source_ref = _github_source_ref(payload, normalized)
+    return IngestEventDraft(
+        tenant_id=tenant_id,
+        source="github",
+        source_event_id=source_event_id,
+        source_ref=source_ref,
+        event_type=normalized.event_type,
+        payload={
+            "normalized_event": normalized.model_dump(mode="json"),
+            "raw_event": payload,
+            "headers": {
+                "x-github-event": headers.get("x-github-event", ""),
+                "x-github-delivery": headers.get("x-github-delivery", ""),
+            },
+        },
+        provenance={
+            "adapter": "github",
+            "source_event_id": source_event_id,
+            "source_ref": source_ref,
+            "delivery": headers.get("x-github-delivery", ""),
+            "repo_owner": normalized.repo_owner,
+            "repo_name": normalized.repo_name,
+            "sender": normalized.sender,
+        },
+    )
+
+
+async def record_github_ingest_event(
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    repository: Any,
+    *,
+    normalized: NormalizedEvent | None = None,
+    tenant_id: str = "platform",
+) -> Any:
+    """Write a GitHub signal to ``ingest_events`` using the supplied repository."""
+    return await repository.enqueue_event(
+        build_github_ingest_event(headers, payload, normalized=normalized, tenant_id=tenant_id)
+    )
+
+
+def _github_source_event_id(
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    normalized: NormalizedEvent,
+) -> str:
+    delivery = headers.get("x-github-delivery")
+    if delivery:
+        return delivery
+    repo_full = payload.get("repository", {}).get("full_name", "")
+    object_id = (
+        payload.get("comment", {}).get("id")
+        or payload.get("pull_request", {}).get("id")
+        or payload.get("issue", {}).get("id")
+    )
+    if repo_full or object_id:
+        return stable_event_id(
+            "github",
+            normalized.event_type,
+            normalized.action,
+            repo_full,
+            object_id or normalized.pr_number,
+        )
+    return payload_fingerprint("github", payload)
+
+
+def _github_source_ref(payload: dict[str, Any], normalized: NormalizedEvent) -> str:
+    html_url = (
+        payload.get("comment", {}).get("html_url")
+        or payload.get("pull_request", {}).get("html_url")
+        or payload.get("issue", {}).get("html_url")
+        or payload.get("repository", {}).get("html_url")
+    )
+    if html_url:
+        return str(html_url)
+    repo = f"{normalized.repo_owner}/{normalized.repo_name}".strip("/")
+    if repo and normalized.pr_number:
+        return f"https://github.com/{repo}/pull/{normalized.pr_number}"
+    if repo:
+        return f"https://github.com/{repo}"
+    return stable_event_id("github", normalized.event_type, normalized.action)

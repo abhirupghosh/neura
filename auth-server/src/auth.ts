@@ -1,11 +1,17 @@
 /**
  * Better Auth server configuration for the standalone Neura auth service.
  *
- * - MySQL for persistence (shared Railway MySQL instance)
+ * - Persistence backend selected by DATABASE_URL scheme:
+ *     mysql:// → mysql2 pool (legacy default)
+ *     postgres:// or postgresql:// → node-postgres pool (Phase 0a cutover)
  * - Magic link as primary auth, email/password as fallback
  * - All signups restricted to @abhirupghosh.com emails
  * - Custom user fields: role, agentSlot, isActive
  * - trustedOrigins allows the Neura frontend to proxy auth requests
+ *
+ * After switching DATABASE_URL to Postgres, run ``bun x auth@latest migrate``
+ * once to create Better Auth's tables (user, session, account, verification)
+ * on the new database.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
@@ -28,7 +34,26 @@ export { getMagicLinkFrontendOrigin, isTrustedOrigin, trustedOrigins } from "./o
  */
 export const frontendOriginStore = new AsyncLocalStorage<string>();
 
-const pool = mysql.createPool(process.env.DATABASE_URL!);
+function isPostgresUrl(url: string): boolean {
+  try {
+    const scheme = new URL(url).protocol.replace(":", "");
+    return scheme === "postgres" || scheme === "postgresql";
+  } catch {
+    return false;
+  }
+}
+
+async function createDbPool(databaseUrl: string): Promise<unknown> {
+  if (isPostgresUrl(databaseUrl)) {
+    // Dynamic import so MySQL-only deploys don't need ``pg`` in node_modules.
+    const pg = (await import("pg")) as typeof import("pg");
+    const PgPool = pg.default?.Pool ?? pg.Pool;
+    return new PgPool({ connectionString: databaseUrl });
+  }
+  return mysql.createPool(databaseUrl);
+}
+
+const pool = await createDbPool(process.env.DATABASE_URL!);
 
 export const auth = betterAuth({
   // baseURL must point to the FRONTEND (not the auth server) because the
@@ -71,7 +96,7 @@ export const auth = betterAuth({
         type: "string",
         required: false,
         defaultValue: "viewer",
-        input: true,
+        input: false,
       },
       agentSlot: {
         type: "string",

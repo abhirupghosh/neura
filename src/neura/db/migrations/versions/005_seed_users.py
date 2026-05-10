@@ -63,13 +63,26 @@ def upgrade() -> None:
     from sqlalchemy import text
 
     conn = op.get_bind()
+    is_postgres = conn.dialect.name == "postgresql"
+    # MySQL: ``INSERT IGNORE`` swallows duplicate-key errors silently.
+    # Postgres: ``INSERT ... ON CONFLICT DO NOTHING`` is the equivalent.
+    # Boolean ``is_active`` literal also differs (TINYINT(1)=1 vs BOOLEAN=true).
+    if is_postgres:
+        sql = (
+            "INSERT INTO users "
+            "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
+            "VALUES (:id, :email, :name, :password_hash, :api_token, :role, :agent_slot, true) "
+            "ON CONFLICT (id) DO NOTHING"
+        )
+    else:
+        sql = (
+            "INSERT IGNORE INTO users "
+            "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
+            "VALUES (:id, :email, :name, :password_hash, :api_token, :role, :agent_slot, 1)"
+        )
     for u in _USERS:
         conn.execute(
-            text(
-                "INSERT IGNORE INTO users "
-                "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
-                "VALUES (:id, :email, :name, :password_hash, :api_token, :role, :agent_slot, 1)"
-            ),
+            text(sql),
             {
                 "id": u["id"],
                 "email": u["email"],
