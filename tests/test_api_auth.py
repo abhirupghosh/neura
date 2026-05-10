@@ -9,12 +9,14 @@ from unittest.mock import AsyncMock, patch
 
 import aiomysql
 import pytest
+from fastapi import HTTPException
 
 from neura.db.models.user import User
 from neura.server.api_auth import (
     RateLimiter,
     _populate_user_from_proxy,
     _verify_user_id_signature,
+    api_auth_dependency,
     verify_api_token,
 )
 
@@ -448,4 +450,32 @@ class TestPopulateUserFromProxy:
 
         await _populate_user_from_proxy(request, "proxy-uid")
 
+        assert request.state.user["is_active"] is False
+
+    @pytest.mark.asyncio
+    async def test_shared_token_rejects_inactive_proxy_user_without_db_pool(self) -> None:
+        import hmac
+
+        user_id = "inactive-better-auth-user"
+        secret = "secret-token"
+        signature = hmac.new(secret.encode(), user_id.encode(), "sha256").hexdigest()
+        request = self._request(
+            {
+                "x-user-id": user_id,
+                "x-user-id-signature": signature,
+                "x-user-email": "inactive@abhirupghosh.com",
+                "x-user-role": "viewer",
+                "x-user-is-active": "false",
+            },
+            db_pool=None,
+        )
+        credentials = SimpleNamespace(credentials=secret)
+
+        with (
+            patch("neura.server.api_auth._get_api_auth_token", return_value=secret),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await api_auth_dependency(request, credentials)
+
+        assert exc_info.value.status_code == 403
         assert request.state.user["is_active"] is False

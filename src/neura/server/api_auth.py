@@ -90,6 +90,20 @@ def _proxy_user_is_active(request: Request) -> bool:
     return raw.strip().lower() not in {"0", "false", "no"}
 
 
+def _user_value(user: object, key: str) -> object | None:
+    if isinstance(user, dict):
+        return user.get(key)
+    return getattr(user, key, None)
+
+
+def _raise_if_inactive_user(user: object) -> None:
+    is_active = _user_value(user, "is_active")
+    if is_active is None:
+        is_active = _user_value(user, "isActive")
+    if is_active is False:
+        raise HTTPException(status_code=403, detail="Account is inactive")
+
+
 async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     """Set request.state.user from a proxy-forwarded Better Auth user ID.
 
@@ -216,6 +230,7 @@ async def api_auth_dependency(
         forwarded_uid = _verify_user_id_signature(request)
         if forwarded_uid:
             await _populate_user_from_proxy(request, forwarded_uid)
+            _raise_if_inactive_user(getattr(request.state, "user", None))
         return token
 
     # 2. Check per-user API tokens via the database
@@ -227,6 +242,7 @@ async def api_auth_dependency(
         user = await user_repo.get_by_api_token(token)
         if user:
             request.state.user = user
+            _raise_if_inactive_user(user)
             return user.id
 
     logger.warning("api.auth_failed", token_prefix=token[:8] if len(token) >= 8 else "***")
