@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -9,6 +10,10 @@ from typing import Any
 
 import pytest
 
+from neura.entities.compiled_truth import (
+    COMPILED_TRUTH_REGEN_DEBOUNCE_SECONDS,
+    PHASE_1_COMPILED_TRUTH_REGEN_SOURCES,
+)
 from neura.ingest.event_processor import EventProcessor
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.ingest.repository import PROCESSING_STATUS, IngestEventRepository
@@ -286,6 +291,19 @@ class RecordingIngestEventRepository(IngestEventRepository):
         return []
 
 
+class RecordingEnrichmentRepository(IngestEventRepository):
+    def __init__(self) -> None:
+        self.inserts: list[tuple[str, tuple[Any, ...]]] = []
+
+    @property
+    def _dialect(self) -> str:
+        return "mysql"
+
+    async def _execute_insert(self, query: str, args: tuple = ()) -> int:
+        self.inserts.append((query, args))
+        return len(self.inserts)
+
+
 class RecordingLeaseCursor:
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -332,6 +350,27 @@ async def test_repository_schedules_retry_in_the_future() -> None:
 
 
 @pytest.mark.asyncio
+async def test_phase_1_sources_schedule_compiled_truth_regen_with_same_debounce() -> None:
+    repo = RecordingEnrichmentRepository()
+
+    for event_id, source in enumerate(sorted(PHASE_1_COMPILED_TRUTH_REGEN_SOURCES), start=1):
+        await repo.enqueue_enrichment(_phase_1_record(event_id, source=source))
+
+    assert len(repo.inserts) == len(PHASE_1_COMPILED_TRUTH_REGEN_SOURCES)
+    for _, args in repo.inserts:
+        payload = json.loads(args[6])
+        metadata = json.loads(args[7])
+
+        assert args[2] == "source_event_enrichment"
+        assert payload["source"] in PHASE_1_COMPILED_TRUTH_REGEN_SOURCES
+        assert metadata["compiled_truth_regen"] == {
+            "enabled": True,
+            "source": payload["source"],
+            "debounce_seconds": COMPILED_TRUTH_REGEN_DEBOUNCE_SECONDS,
+        }
+
+
+@pytest.mark.asyncio
 async def test_repository_reclaims_stale_processing_leases() -> None:
     repo = RecordingLeaseRepository()
     before = datetime.now(UTC).replace(tzinfo=None)
@@ -350,3 +389,25 @@ async def test_repository_reclaims_stale_processing_leases() -> None:
     assert isinstance(args[4], datetime)
     assert args[4] < before
     assert args[5] == PROCESSING_STATUS
+
+
+def _phase_1_record(event_id: int, *, source: str) -> IngestEventRecord:
+    return IngestEventRecord(
+        id=event_id,
+        tenant_id="platform",
+        source=source,
+        source_event_id=f"{source}-event-{event_id}",
+        source_ref=f"{source}/event/{event_id}",
+        event_type="source_signal",
+        idempotency_key=f"{source}-event-{event_id}",
+        payload={
+            "normalized_event": {
+                "source": source,
+                "event_type": "source_signal",
+                "action": "changed",
+                "payload": {"id": event_id},
+            }
+        },
+        provenance={"adapter": source},
+        status="pending",
+    )
