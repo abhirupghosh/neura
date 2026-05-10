@@ -16,6 +16,10 @@ from neura.server.adapters.outlook_calendar import (
     build_outlook_calendar_ingest_event,
     parse_outlook_calendar_notification,
 )
+from neura.server.adapters.outlook_mailbox import (
+    build_outlook_mailbox_ingest_event,
+    parse_outlook_mailbox_notification,
+)
 from neura.server.adapters.teams import build_teams_ingest_event, parse_teams_notification
 from neura.server.webhook_fanout import fanout_webhook
 
@@ -42,10 +46,25 @@ def _get_ingest_repository(ctx: Any) -> Any | None:
 
 async def _safe_enqueue_ingest_event(repository: Any, event: IngestEventDraft) -> None:
     try:
-        await repository.enqueue_event(event)
+        stored_event = await repository.enqueue_event(event)
     except Exception:
         logger.warning(
             "ingest.enqueue_failed",
+            extra={"source": event.source, "event_type": event.event_type},
+            exc_info=True,
+        )
+        return
+
+    db_pool = getattr(repository, "_db", None)
+    if db_pool is None:
+        return
+    try:
+        from neura.ingest.materializer import SourceEventMaterializer
+
+        await SourceEventMaterializer(db_pool).materialize(stored_event)
+    except Exception:
+        logger.warning(
+            "ingest.materialization_failed",
             extra={"source": event.source, "event_type": event.event_type},
             exc_info=True,
         )
@@ -284,3 +303,41 @@ async def outlook_calendar_webhook(
         event_types,
     )
     return {"status": "accepted", "source": "outlook_calendar", "queued": queued}
+
+
+@router.post("/outlook/mailbox", response_model=None)
+async def outlook_mailbox_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    validation_token: str | None = Query(default=None, alias="validationToken"),
+) -> dict[str, Any] | PlainTextResponse:
+    """Receive Microsoft Graph Outlook mailbox change notifications."""
+    if validation_token is not None:
+        return PlainTextResponse(validation_token)
+
+    payload: dict = await request.json()
+    raw_notifications = payload.get("value", [])
+    notifications = raw_notifications if isinstance(raw_notifications, list) else []
+
+    tenant_id = _get_tenant_id(request)
+    queued = 0
+    event_types: list[str] = []
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            continue
+        event = parse_outlook_mailbox_notification(notification)
+        ingest_event = build_outlook_mailbox_ingest_event(
+            notification,
+            normalized=event,
+            tenant_id=tenant_id,
+        )
+        _schedule_ingest_event(request, background_tasks, ingest_event)
+        event_types.append(event.event_type)
+        queued += 1
+
+    logger.info(
+        "Received Outlook Mailbox notifications: count=%s event_types=%s",
+        queued,
+        event_types,
+    )
+    return {"status": "accepted", "source": "outlook_mailbox", "queued": queued}

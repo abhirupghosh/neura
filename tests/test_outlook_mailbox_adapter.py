@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from neura.ingest.models import IngestEventDraft
 from neura.server.adapters.outlook_mailbox import (
     build_outlook_mailbox_ingest_event,
     parse_outlook_mailbox_notification,
     record_outlook_mailbox_ingest_event,
 )
+from neura.server.app import router as webhook_router
 
 
 class RecordingIngestRepository:
@@ -17,6 +21,12 @@ class RecordingIngestRepository:
     async def enqueue_event(self, event: IngestEventDraft) -> IngestEventDraft:
         self.rows.append(event)
         return event
+
+
+class AppContext:
+    def __init__(self, repo: RecordingIngestRepository) -> None:
+        self.ingest_event_repo = repo
+        self.db_pool = None
 
 
 def _message_resource_data() -> dict:
@@ -128,3 +138,48 @@ async def test_record_outlook_mailbox_ingest_event_uses_repository() -> None:
     assert len(repo.rows) == 1
     assert repo.rows[0].tenant_id == "tenant-1"
     assert repo.rows[0].source == "outlook_mailbox"
+
+
+def test_outlook_mailbox_webhook_validation_token_returns_plain_text() -> None:
+    app = FastAPI()
+    app.include_router(webhook_router)
+    client = TestClient(app)
+
+    response = client.post("/webhook/outlook/mailbox?validationToken=abc123")
+
+    assert response.status_code == 200
+    assert response.text == "abc123"
+    assert response.headers["content-type"].startswith("text/plain")
+
+
+def test_outlook_mailbox_webhook_queues_each_notification() -> None:
+    repo = RecordingIngestRepository()
+    app = FastAPI()
+    app.state.ctx = AppContext(repo)
+    app.include_router(webhook_router)
+    client = TestClient(app)
+
+    response = client.post(
+        "/webhook/outlook/mailbox",
+        json={
+            "value": [
+                {
+                    "subscriptionId": "sub-1",
+                    "changeType": "created",
+                    "resource": "users/mailbox-user-1/messages/message-1",
+                    "resourceData": _message_resource_data(),
+                },
+                {
+                    "subscriptionId": "sub-2",
+                    "changeType": "updated",
+                    "resource": "users/mailbox-user-1/messages/message-2",
+                    "resourceData": {"id": "message-2", "@odata.type": "#Microsoft.Graph.Message"},
+                },
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "accepted", "source": "outlook_mailbox", "queued": 2}
+    assert [row.source for row in repo.rows] == ["outlook_mailbox", "outlook_mailbox"]
+    assert repo.rows[0].provenance["visibility_scope"]["scope"] == "outlook_mailbox"
