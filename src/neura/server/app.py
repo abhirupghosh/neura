@@ -12,6 +12,10 @@ from neura.events.normalized import NormalizedEvent
 from neura.ingest.models import IngestEventDraft
 from neura.server.adapters.github import build_github_ingest_event, parse_github_event
 from neura.server.adapters.linear import build_linear_ingest_event, parse_linear_webhook
+from neura.server.adapters.outlook_calendar import (
+    build_outlook_calendar_ingest_event,
+    parse_outlook_calendar_notification,
+)
 from neura.server.adapters.teams import build_teams_ingest_event, parse_teams_notification
 from neura.server.webhook_fanout import fanout_webhook
 
@@ -242,3 +246,41 @@ async def teams_webhook(
 
     logger.info("Received Teams notifications: count=%s event_types=%s", queued, event_types)
     return {"status": "accepted", "source": "teams", "queued": queued}
+
+
+@router.post("/outlook/calendar", response_model=None)
+async def outlook_calendar_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    validation_token: str | None = Query(default=None, alias="validationToken"),
+) -> dict[str, Any] | PlainTextResponse:
+    """Receive Microsoft Graph Outlook Calendar change notifications."""
+    if validation_token is not None:
+        return PlainTextResponse(validation_token)
+
+    payload: dict = await request.json()
+    raw_notifications = payload.get("value", [])
+    notifications = raw_notifications if isinstance(raw_notifications, list) else []
+
+    tenant_id = _get_tenant_id(request)
+    queued = 0
+    event_types: list[str] = []
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            continue
+        event = parse_outlook_calendar_notification(notification)
+        ingest_event = build_outlook_calendar_ingest_event(
+            notification,
+            normalized=event,
+            tenant_id=tenant_id,
+        )
+        _schedule_ingest_event(request, background_tasks, ingest_event)
+        event_types.append(event.event_type)
+        queued += 1
+
+    logger.info(
+        "Received Outlook Calendar notifications: count=%s event_types=%s",
+        queued,
+        event_types,
+    )
+    return {"status": "accepted", "source": "outlook_calendar", "queued": queued}
