@@ -37,9 +37,11 @@ class EntityReadRepository(BaseRepository):
                 created_at,
                 updated_at
             FROM entities
-            WHERE tenant_id = %s AND id = %s
+            WHERE tenant_id = %s AND (id = %s OR slug = %s)
+            ORDER BY CASE WHEN id = %s THEN 0 ELSE 1 END
+            LIMIT 1
             """,
-            (tenant_id, entity_id),
+            (tenant_id, entity_id, entity_id, entity_id),
             tenant_id=tenant_id,
         )
         if not rows:

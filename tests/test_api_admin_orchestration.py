@@ -70,6 +70,27 @@ class RecordingProxyService:
         return {"id": kwargs["meeting_id"], "action_items": [], "decisions": []}
 
 
+class RecordingEntityReadRepository:
+    def __init__(self, entity: dict[str, Any] | None) -> None:
+        self.entity = entity
+        self.calls: list[dict[str, Any]] = []
+
+    async def get_entity(self, **kwargs: Any) -> dict[str, Any] | None:
+        self.calls.append(kwargs)
+        return self.entity
+
+
+class RecordingSeedDb:
+    dialect = "mysql"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        self.calls.append((query, args))
+        return []
+
+
 @pytest.fixture(autouse=True)
 def _mock_auth() -> None:
     limiter = get_rate_limiter()
@@ -170,6 +191,24 @@ def test_admin_notion_revoke_person_merge_and_seed_delegate_to_service() -> None
     assert service.calls[2][1]["scenario"] == "phase-4-profile"
 
 
+def test_seed_test_data_falls_back_to_db_fixture_when_service_is_unavailable() -> None:
+    db = RecordingSeedDb()
+    client = _client(SimpleNamespace(db_pool=db))
+
+    response = client.post(
+        "/api/proxy/admin/seed-test-data",
+        json={"scenario": "phase-1-profile", "args": {"seed_id": "phase-1-e2e"}},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["seed_id"] == "phase-1-e2e"
+    assert data["created"] == {"persons": 1, "artifacts": 2, "meetings": 1, "edges": 3}
+    assert data["result"]["profile_slug"] == "sapna-g"
+    assert len(db.calls) == 7
+    assert db.calls[0][1][3] == "sapna-g"
+
+
 def test_person_merge_rejects_winner_outside_requested_pair() -> None:
     service = RecordingAdminService()
     client = _client(SimpleNamespace(admin_orchestration_service=service))
@@ -237,6 +276,40 @@ def test_proxy_reads_require_authenticated_user_but_not_admin() -> None:
     assert meeting.json()["id"] == "meeting-1"
     assert proxy_service.calls[0][1]["user"].role == "viewer"
     assert admin_service.calls[0][0] == "get_pr"
+
+
+def test_proxy_entity_falls_back_to_db_reader_when_service_is_unavailable() -> None:
+    repo = RecordingEntityReadRepository(
+        {
+            "id": "person-sapna-g",
+            "slug": "sapna-g",
+            "compiled_truth": {"display_name": "Sapna G"},
+            "addenda": [],
+        }
+    )
+    client = _client(SimpleNamespace(entity_read_repo=repo), role="viewer", tenant_id="tenant-e2e")
+
+    response = client.get("/api/proxy/entities/sapna-g")
+
+    assert response.status_code == 200
+    assert response.json()["slug"] == "sapna-g"
+    assert repo.calls == [
+        {
+            "tenant_id": "tenant-e2e",
+            "entity_id": "sapna-g",
+            "asker_user_id": "admin-1",
+        }
+    ]
+
+
+def test_proxy_entity_db_reader_fallback_returns_404_when_missing() -> None:
+    repo = RecordingEntityReadRepository(None)
+    client = _client(SimpleNamespace(entity_read_repo=repo), role="viewer")
+
+    response = client.get("/api/proxy/entities/missing-person")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Entity not found"
 
 
 def test_proxy_reads_reject_inactive_user() -> None:

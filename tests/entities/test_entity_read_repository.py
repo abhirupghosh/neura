@@ -54,7 +54,7 @@ async def test_get_entity_exposes_compiled_truth_refresh_state() -> None:
     assert entity.properties == {"title": "CEO"}
     assert entity.compiled_truth_dirty is True
     assert entity.last_refresh_at == refreshed_at
-    assert db.calls[0][1] == ("platform", "entity-1")
+    assert db.calls[0][1] == ("platform", "entity-1", "entity-1", "entity-1")
 
 
 @pytest.mark.asyncio
