@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from neura.db.connection import looks_like_select, translate_placeholders
@@ -12,6 +13,8 @@ from neura.db.tenant_context import set_tenant_context, with_tenant
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 
 PENDING_STATUSES: tuple[str, str] = ("pending", "retry")
+RETRY_BACKOFF_BASE_SECONDS = 5 * 60
+RETRY_BACKOFF_MAX_SECONDS = 2 * 60 * 60
 
 
 class IngestEventRepository(BaseRepository):
@@ -203,19 +206,27 @@ class IngestEventRepository(BaseRepository):
         terminal = attempts >= max_retries
         status = "failed" if terminal else "retry"
         processed_expr = "CURRENT_TIMESTAMP" if terminal else "NULL"
+        next_attempt_at = None if terminal else _next_retry_at(attempts)
         await self._execute_scoped(
             f"""
             UPDATE ingest_events
             SET status = %s,
                 attempts = %s,
-                next_attempt_at = CURRENT_TIMESTAMP,
+                next_attempt_at = %s,
                 locked_at = NULL,
                 locked_by = NULL,
                 processed_at = {processed_expr},
                 error_message = %s
             WHERE tenant_id = %s AND id = %s
             """,
-            (status, attempts, error_message[:4000], event.tenant_id, event.id),
+            (
+                status,
+                attempts,
+                next_attempt_at,
+                error_message[:4000],
+                event.tenant_id,
+                event.id,
+            ),
             tenant_id=event.tenant_id,
         )
 
@@ -285,9 +296,18 @@ def _row_to_ingest_event(row: dict[str, Any]) -> IngestEventRecord:
         attempts=int(row.get("attempts") or 0),
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
+        next_attempt_at=row.get("next_attempt_at"),
         error_message=row.get("error_message"),
         metadata=metadata,
     )
+
+
+def _next_retry_at(attempts: int) -> datetime:
+    backoff_seconds = min(
+        RETRY_BACKOFF_BASE_SECONDS * (5 ** max(attempts - 1, 0)),
+        RETRY_BACKOFF_MAX_SECONDS,
+    )
+    return datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=backoff_seconds)
 
 
 class EnrichmentQueueRepository(IngestEventRepository):

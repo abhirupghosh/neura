@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from neura.ingest.event_processor import EventProcessor
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
+from neura.ingest.repository import IngestEventRepository
 from neura.server.adapters.github import record_github_ingest_event
 from neura.server.adapters.linear import record_linear_ingest_event
 from neura.server.adapters.slack import record_slack_ingest_event
@@ -136,10 +138,13 @@ class FakeEventStore:
         limit: int = 10,
     ) -> list[IngestEventRecord]:
         del worker_id
+        now = datetime.now(UTC).replace(tzinfo=None)
         leased = [
             event
             for event in self.events.values()
-            if event.tenant_id == tenant_id and event.status in {"pending", "retry"}
+            if event.tenant_id == tenant_id
+            and event.status in {"pending", "retry"}
+            and (event.next_attempt_at is None or event.next_attempt_at <= now)
         ]
         leased = sorted(leased, key=lambda event: event.id)[:limit]
         for event in leased:
@@ -161,11 +166,15 @@ class FakeEventStore:
         max_retries: int,
     ) -> None:
         attempts = event.attempts + 1
-        status = "failed" if attempts >= max_retries else "retry"
+        terminal = attempts >= max_retries
+        status = "failed" if terminal else "retry"
         self.events[event.id] = replace(
             event,
             status=status,
             attempts=attempts,
+            next_attempt_at=None
+            if terminal
+            else datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=5),
             error_message=error_message,
         )
 
@@ -225,14 +234,73 @@ async def test_poison_message_reaches_terminal_failure_and_does_not_block_later_
     processor = EventProcessor(store, worker_id="test-worker", max_retries=2)
 
     first = await processor.process_once()
-    second = await processor.process_once()
 
     assert first.leased == 2
     assert first.processed == 1
     assert first.failed == 1
-    assert second.leased == 1
-    assert second.failed == 1
-    assert store.events[1].status == "failed"
-    assert store.events[1].attempts == 2
+    assert store.events[1].status == "retry"
+    assert store.events[1].attempts == 1
+    assert store.events[1].next_attempt_at is not None
+    assert store.events[1].next_attempt_at > datetime.now(UTC).replace(tzinfo=None)
     assert store.events[2].status == "processed"
     assert len(store.enrichment_jobs) == 1
+
+    second = await processor.process_once()
+
+    assert second.leased == 0
+    assert second.failed == 0
+    assert store.events[1].status == "retry"
+
+
+@pytest.mark.asyncio
+async def test_event_processor_terminal_failure_clears_retry_schedule() -> None:
+    store = FakeEventStore([_record(1, payload={"not_normalized": True}, attempts=1)])
+    processor = EventProcessor(store, worker_id="test-worker", max_retries=2)
+
+    result = await processor.process_once()
+
+    assert result.leased == 1
+    assert result.failed == 1
+    assert store.events[1].status == "failed"
+    assert store.events[1].attempts == 2
+    assert store.events[1].next_attempt_at is None
+
+
+class RecordingIngestEventRepository(IngestEventRepository):
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...], str]] = []
+
+    @property
+    def _dialect(self) -> str:
+        return "mysql"
+
+    async def _execute_scoped(
+        self,
+        query: str,
+        args: tuple = (),
+        *,
+        tenant_id: str,
+    ) -> list[dict[str, Any]]:
+        self.calls.append((query, args, tenant_id))
+        return []
+
+
+@pytest.mark.asyncio
+async def test_repository_schedules_retry_in_the_future() -> None:
+    repo = RecordingIngestEventRepository()
+    before = datetime.now(UTC).replace(tzinfo=None)
+
+    await repo.mark_failed_or_retry(
+        _record(1),
+        error_message="transient database timeout",
+        max_retries=3,
+    )
+
+    query, args, tenant_id = repo.calls[0]
+    assert "next_attempt_at = %s" in query
+    assert tenant_id == "platform"
+    assert args[0] == "retry"
+    assert args[1] == 1
+    assert isinstance(args[2], datetime)
+    assert args[2] > before
+    assert args[3] == "transient database timeout"

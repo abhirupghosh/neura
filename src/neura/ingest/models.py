@@ -61,5 +61,6 @@ class IngestEventRecord:
     attempts: int = 0
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    next_attempt_at: datetime | None = None
     error_message: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
