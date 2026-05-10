@@ -431,28 +431,36 @@ async def test_microsoft_upn_match_resolves_outlook_mailbox_email_and_teams_upn(
 
 
 @pytest.mark.asyncio
-async def test_shared_mailbox_email_does_not_reuse_microsoft_upn_match() -> None:
+async def test_shared_outlook_mailbox_email_is_not_treated_as_upn() -> None:
     store = InMemoryPersonIdentityStore()
     resolver = IdentityResolver(store)
     existing = await resolver.resolve_person(
-        _record(
-            IdentitySource.OUTLOOK_MAILBOX,
-            "shared-mailbox-1",
-            "Support Inbox",
-            email="support@abhirupghosh.com",
-        )
+        _record(IdentitySource.TEAMS, "teams-1", "Support User", upn="person.support@abhirupghosh.com")
     )
 
     result = await resolver.resolve_person(
-        _record(IdentitySource.TEAMS, "teams-support-1", "Support User", upn="support@abhirupghosh.com")
+        _record(
+            IdentitySource.OUTLOOK_MAILBOX,
+            "mailbox-1",
+            "Support Mailbox",
+            email="support@abhirupghosh.com",
+        )
     )
 
     assert result.person_id != existing.person_id
     assert result.action == IdentityResolutionAction.CREATED
     assert result.predicate == IdentityPredicate.CREATED
-    assert store.identifiers[("platform", "microsoft_upn", "support@abhirupghosh.com")] == (
-        result.person_id
+    assert result.shared_mailbox == "support@abhirupghosh.com"
+    assert (
+        store.identifiers[("platform", "microsoft_upn", "person.support@abhirupghosh.com")]
+        == existing.person_id
     )
+    assert ("platform", "microsoft_upn", "support@abhirupghosh.com") not in store.identifiers
+    assert not any(
+        key[1] == "email" and key[2] == "support@abhirupghosh.com" for key in store.identifiers
+    )
+    assert len(store.people) == 2
+    assert _record("teams", "teams-2", "Support", upn="support@abhirupghosh.com").normalized_upn is None
 
 
 @pytest.mark.asyncio
@@ -476,6 +484,14 @@ async def test_phase_1_sources_bind_person_identifier_source_rows() -> None:
         assert store.source_identifiers[("platform", source, f"{source}-user-{index}")] == (
             result.person_id
         )
+
+
+def test_phase_1_identity_sources_are_enumerated() -> None:
+    assert IdentitySource.OUTLOOK_CALENDAR.value == "outlook_calendar"
+    assert IdentitySource.OUTLOOK_MAILBOX.value == "outlook_mailbox"
+    assert IdentitySource.TEAMS.value == "teams"
+    assert IdentitySource.FIGMA.value == "figma"
+    assert IdentitySource.RAILWAY.value == "railway"
 
 
 @pytest.mark.asyncio

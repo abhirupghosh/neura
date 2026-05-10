@@ -27,10 +27,10 @@ class IdentitySource(StrEnum):
 
 MICROSOFT_UPN_IDENTITY_SOURCES: frozenset[str] = frozenset(
     {
-        IdentitySource.OUTLOOK,
-        IdentitySource.OUTLOOK_CALENDAR,
-        IdentitySource.OUTLOOK_MAILBOX,
-        IdentitySource.TEAMS,
+        IdentitySource.OUTLOOK.value,
+        IdentitySource.OUTLOOK_CALENDAR.value,
+        IdentitySource.OUTLOOK_MAILBOX.value,
+        IdentitySource.TEAMS.value,
     }
 )
 
@@ -102,9 +102,9 @@ class PersonIdentityRecord:
     @property
     def normalized_upn(self) -> str | None:
         explicit_upn = normalize_email(self.microsoft_upn)
-        if explicit_upn:
+        if explicit_upn and not is_shared_mailbox(explicit_upn):
             return explicit_upn
-        if self.source_name in MICROSOFT_UPN_IDENTITY_SOURCES and not is_shared_mailbox(self.email):
+        if is_microsoft_identity_source(self.source_name) and not is_shared_mailbox(self.email):
             return self.normalized_email
         return None
 
@@ -194,6 +194,10 @@ def normalize_display_name(value: str | None) -> str:
 def normalize_workspace_key(source: str, workspace_id: str) -> str:
     del source
     return workspace_id.strip().lower()
+
+
+def is_microsoft_identity_source(source: str) -> bool:
+    return source in MICROSOFT_UPN_IDENTITY_SOURCES
 
 
 def slugify_person(display_name: str) -> str:
