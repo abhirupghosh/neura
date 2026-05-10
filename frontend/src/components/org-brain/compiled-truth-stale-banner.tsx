@@ -52,7 +52,7 @@ export function CompiledTruthStaleBanner({
       className={cn(
         "rounded-md border border-surface-info-border bg-surface-info px-3 py-2",
         "text-sm text-surface-info-foreground shadow-sm",
-        "animate-pulse transition-colors duration-100 motion-reduce:animate-none motion-reduce:transition-none",
+        "transition-colors duration-100 motion-reduce:transition-none",
         className
       )}
     >
