@@ -19,7 +19,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from neura.server.api_admin_orchestration import admin_orchestration_router
+from neura.server.api_admin_purge import admin_purge_router
 from neura.server.api_auth import rate_limit_dependency
+from neura.server.api_entities import entity_router
 
 logger = structlog.get_logger(__name__)
 
@@ -1184,6 +1187,9 @@ async def stream_cli_session(
     )
 
 
+api_router.include_router(entity_router)
+api_router.include_router(admin_orchestration_router)
+api_router.include_router(admin_purge_router)
 api_router.include_router(cli_router)
 
 

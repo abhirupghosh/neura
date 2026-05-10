@@ -15,6 +15,12 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from neura.db.migrations.dialect_helpers import (
+    drop_updated_at_trigger,
+    install_updated_at_trigger,
+    updated_at_default,
+)
+
 revision = "020"
 down_revision = "019"
 branch_labels = None
@@ -22,6 +28,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    drop_updated_at_trigger("user_github_tokens")
+    drop_updated_at_trigger("github_oauth_config")
     op.drop_constraint("fk_ugt_user", "user_github_tokens", type_="foreignkey")
     op.drop_index("idx_ugt_github_user_id", table_name="user_github_tokens")
     op.drop_index("idx_ugt_user_id", table_name="user_github_tokens")
@@ -52,7 +60,7 @@ def downgrade() -> None:
             "updated_at",
             sa.DateTime,
             nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"),
+            server_default=updated_at_default(),
         ),
     )
     op.create_table(
@@ -73,7 +81,7 @@ def downgrade() -> None:
             "updated_at",
             sa.DateTime,
             nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"),
+            server_default=updated_at_default(),
         ),
     )
     op.create_index("idx_ugt_user_id", "user_github_tokens", ["user_id"], unique=True)
@@ -91,3 +99,5 @@ def downgrade() -> None:
         ["id"],
         ondelete="CASCADE",
     )
+    install_updated_at_trigger("github_oauth_config")
+    install_updated_at_trigger("user_github_tokens")

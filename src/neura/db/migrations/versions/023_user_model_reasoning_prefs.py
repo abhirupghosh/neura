@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision = "023_user_model_reasoning_prefs"
 down_revision = "022_conversations_messages"
@@ -19,7 +20,11 @@ depends_on = None
 def upgrade() -> None:
     op.add_column(
         "users",
-        sa.Column("model_reasoning_prefs", sa.JSON, nullable=True),
+        sa.Column(
+            "model_reasoning_prefs",
+            sa.JSON().with_variant(postgresql.JSONB(), "postgresql"),
+            nullable=True,
+        ),
     )
 
 

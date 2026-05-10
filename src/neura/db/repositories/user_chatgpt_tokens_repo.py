@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 
 class UserChatGPTTokensRepository(BaseRepository):
@@ -42,15 +43,27 @@ class UserChatGPTTokensRepository(BaseRepository):
                 )
 
         row_id = str(uuid.uuid4())
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=[
+                "id",
+                "user_id",
+                "chatgpt_user_id",
+                "id_token",
+                "access_token",
+                "token_expires_at",
+            ],
+            conflict_columns=["user_id"],
+            update_columns=[
+                "chatgpt_user_id",
+                "id_token",
+                "access_token",
+                "token_expires_at",
+            ],
+            dialect=self._dialect,
+        )
         await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(id, user_id, chatgpt_user_id, id_token, access_token, token_expires_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE"
-            " chatgpt_user_id=VALUES(chatgpt_user_id),"
-            " id_token=VALUES(id_token),"
-            " access_token=VALUES(access_token),"
-            " token_expires_at=VALUES(token_expires_at)",
+            sql,
             # Store None (SQL NULL) instead of empty string so the unique index
             # doesn't collide when multiple users have no chatgpt_user_id.
             (row_id, user_id, chatgpt_user_id or None, id_token, access_token, token_expires_at),

@@ -10,12 +10,13 @@ from neura.db.repositories.project_member_repo import ProjectMemberRepository
 
 
 class FakeDatabasePool:
-    def __init__(self) -> None:
+    def __init__(self, dialect: str = "mysql") -> None:
         self._rows: list[dict[str, Any]] = []
         self.queries: list[tuple[str, tuple[Any, ...]]] = []
         self.last_query = ""
         self.last_args: tuple[Any, ...] = ()
         self.pool = None
+        self.dialect = dialect
 
     async def execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.last_query = query

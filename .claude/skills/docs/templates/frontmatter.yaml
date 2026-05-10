@@ -1,0 +1,70 @@
+# Frontmatter quick-reference. See `.claude/skills/docs/reference/frontmatter.md` for the full
+# schema. Copy the block for your page type and fill in the {{placeholders}}.
+
+# ───────────────────────────────────────────────────────────────────────────
+# Universal (every page)
+# ───────────────────────────────────────────────────────────────────────────
+doc_id: {{type}}.{{slug}}
+title: {{Human title}}
+type: {{feature_spec | adr | runbook | system | capability | how_to | reference | pr_page}}
+status: {{see status lifecycle in reference/frontmatter.md}}
+owners:
+  - team: {{team-handle}}
+  # - person: alex@example.com    # optional
+created_at: {{YYYY-MM-DD}}
+last_reviewed_at: {{YYYY-MM-DD}}
+review_due_at: {{YYYY-MM-DD + 90 days}}
+human_summary: >
+  Two sentences in plain language.
+machine_summary: >
+  One sentence with retrieval entities.
+canonical_url: /docs/{{path}}.html
+markdown_url: /docs/{{path}}.md          # omit for HTML-only pages
+
+# ───────────────────────────────────────────────────────────────────────────
+# Feature spec extras
+# ───────────────────────────────────────────────────────────────────────────
+audiences:
+  - engineering
+  - product
+  - security
+systems:
+  - {{system-id}}
+capabilities:
+  - {{capability-id}}
+related_docs:
+  implements:
+    - capability.{{id}}
+  depends_on:
+    - api.{{id}}
+    - data_model.{{id}}
+    - component.{{id}}
+  governed_by:
+    - adr.{{NNNN}}.{{slug}}
+  verified_by:
+    - testplan.{{slug}}
+  operated_by:
+    - runbook.{{slug}}
+  introduces_risk:
+    - risk.{{slug}}
+decision_required: >
+  One-paragraph statement of what reviewers must approve.
+
+# ───────────────────────────────────────────────────────────────────────────
+# ADR extras
+# ───────────────────────────────────────────────────────────────────────────
+decision_date: {{YYYY-MM-DD}}
+supersedes:
+  - adr.{{NNNN}}.{{slug}}
+superseded_by:
+  - adr.{{NNNN}}.{{slug}}
+related_features:
+  - feature.{{slug}}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Runbook extras
+# ───────────────────────────────────────────────────────────────────────────
+last_validated_at: {{YYYY-MM-DD}}
+last_validated_by: {{name}}
+estimated_duration: {{e.g. 30m, 2h}}
+destructive: {{true | false}}

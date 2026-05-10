@@ -31,9 +31,9 @@ def _make_user(**overrides) -> User:
 class TestVerifyApiTokenWithPerUser:
     """verify_api_token only checks the shared token -- no change in behavior."""
 
-    def test_returns_true_when_auth_disabled(self) -> None:
+    def test_returns_false_when_shared_auth_unconfigured(self) -> None:
         with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
-            assert verify_api_token("any-token") is True
+            assert verify_api_token("any-token") is False
 
     def test_returns_true_for_matching_shared_token(self) -> None:
         with patch("neura.server.api_auth._get_api_auth_token", return_value="shared-secret"):
@@ -59,12 +59,17 @@ class TestApiAuthDependencyPerUser:
         assert result == "shared-token"
 
     @pytest.mark.asyncio
-    async def test_auth_disabled_returns_empty(self) -> None:
+    async def test_auth_unconfigured_without_user_token_raises_401(self) -> None:
+        from fastapi import HTTPException
+
         request = MagicMock()
         request.headers.get.return_value = None  # no X-User-Id header
-        with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
-            result = await api_auth_dependency(request, None)
-        assert result == ""
+        with (
+            patch("neura.server.api_auth._get_api_auth_token", return_value=""),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await api_auth_dependency(request, None)
+        assert exc_info.value.status_code == 401
 
     @pytest.mark.asyncio
     async def test_per_user_token_via_db(self) -> None:

@@ -13,7 +13,9 @@ from arq.connections import RedisSettings
 
 from neura.browser.executor import execute_browser_test
 from neura.config import get_settings
+from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
+from neura.ingest.event_processor import EventProcessor
 from neura.redis_keys import _prefix
 from neura.router.router import EventRouter
 
@@ -67,6 +69,34 @@ async def process_webhook_event(ctx: dict[str, Any], *, _event: dict[str, Any]) 
     return {"status": "processed", "event_type": event.event_type, "pr": event.pr_number}
 
 
+async def process_ingest_events(
+    ctx: dict[str, Any],
+    *,
+    tenant_id: str = DEFAULT_TENANT_ID,
+    batch_size: int = 10,
+) -> dict[str, Any]:
+    """Lease normalized ingest rows and enqueue enrichment jobs."""
+    repo = ctx.get("ingest_event_repo")
+    if repo is None:
+        db_pool = ctx.get("db_pool")
+        if db_pool is not None:
+            from neura.ingest.repository import IngestEventRepository
+
+            repo = IngestEventRepository(db_pool)
+            ctx["ingest_event_repo"] = repo
+    if repo is None:
+        return {"status": "unavailable", "reason": "ingest_event_repo_missing"}
+
+    processor = EventProcessor(repo, tenant_id=tenant_id, batch_size=batch_size)
+    result = await processor.process_once()
+    return {
+        "status": "processed",
+        "leased": result.leased,
+        "processed": result.processed,
+        "failed": result.failed,
+    }
+
+
 class _LazyRedisSettings:
     """Descriptor that defers Redis settings resolution until first access."""
 
@@ -75,27 +105,42 @@ class _LazyRedisSettings:
 
 
 async def _on_startup(ctx: dict[str, Any]) -> None:
-    """Wire DB repos into worker context when MySQL is configured."""
+    """Wire DB repos into worker context when a supported DB is configured."""
     settings = get_settings()
-    if settings.MYSQL_PASSWORD:
+    db_dialect = settings.database_dialect
+    db_configured = _is_database_configured(settings)
+    if db_configured:
         try:
             from neura.db.connection import DatabasePool
             from neura.db.repositories.browser_test_credentials import (
                 BrowserTestCredentialRepository,
             )
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
+            from neura.ingest.repository import IngestEventRepository
 
-            db_pool = DatabasePool(
-                host=settings.MYSQL_HOST,
-                port=settings.MYSQL_PORT,
-                user=settings.MYSQL_USER,
-                password=settings.MYSQL_PASSWORD,
-                db=settings.MYSQL_DATABASE,
-            )
+            if db_dialect == "postgres":
+                db_pool = DatabasePool(
+                    host=settings.POSTGRES_HOST,
+                    port=settings.POSTGRES_PORT,
+                    user=settings.POSTGRES_USER,
+                    password=settings.POSTGRES_PASSWORD,
+                    db=settings.POSTGRES_DATABASE,
+                    dialect="postgres",
+                    ssl=settings.postgres_ssl_mode,
+                )
+            else:
+                db_pool = DatabasePool(
+                    host=settings.MYSQL_HOST,
+                    port=settings.MYSQL_PORT,
+                    user=settings.MYSQL_USER,
+                    password=settings.MYSQL_PASSWORD,
+                    db=settings.MYSQL_DATABASE,
+                )
             await db_pool.connect()
             ctx["db_pool"] = db_pool
             ctx["browser_test_run_repo"] = BrowserTestRunRepository(db_pool)
             ctx["browser_test_credential_repo"] = BrowserTestCredentialRepository(db_pool)
+            ctx["ingest_event_repo"] = IngestEventRepository(db_pool)
             logger.info("Worker DB repos initialised")
         except Exception:
             logger.warning("Worker DB repos unavailable", exc_info=True)
@@ -113,13 +158,24 @@ def _get_queue_name() -> str:
     return _prefix("arq:queue")
 
 
+def _is_database_configured(settings: Any) -> bool:
+    """Return whether settings carry enough DB config to attempt pool wiring."""
+    if settings.database_dialect == "mysql":
+        return bool(settings.MYSQL_PASSWORD)
+    return bool(
+        settings.DATABASE_URL
+        or settings.MYSQL_URL
+        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE)
+    )
+
+
 class WorkerSettings:
     """arq worker configuration.
 
     Start with: ``arq neura.queue.worker.WorkerSettings``
     """
 
-    functions = [process_webhook_event, execute_browser_test]
+    functions = [process_webhook_event, process_ingest_events, execute_browser_test]
     queue_name = _get_queue_name()
     redis_settings = _LazyRedisSettings()
     max_jobs = 10

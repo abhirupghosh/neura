@@ -162,7 +162,7 @@ export function SlackOAuthSetupWizard() {
             value={botScopes}
             onChange={(e) => setBotScopes(e.target.value)}
             className="w-full rounded-md border px-3 py-2 text-sm"
-            placeholder="channels:read,chat:write,reactions:write,users:read,users:read.email,im:write,im:history,im:read"
+            placeholder="channels:read,chat:write,groups:read,im:history,im:read,im:write,mpim:read,reactions:write,users:read,users:read.email"
           />
           <p className="mt-1 text-xs text-muted-foreground">
             Comma-separated bot token scopes requested during OAuth.

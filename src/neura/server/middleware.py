@@ -4,6 +4,7 @@ Provides:
 - HMAC signature verification (GitHub and Linear webhooks)
 - IP allowlisting (GitHub webhook source IPs)
 - Basic rate limiting per IP
+- Tenant context resolution (Phase 0a RLS scaffolding)
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from collections import defaultdict
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+
+from neura.db.tenant_context import DEFAULT_TENANT_ID
 
 logger = logging.getLogger(__name__)
 
@@ -238,4 +241,26 @@ class HMACMiddleware(BaseHTTPMiddleware):
         # Signal to downstream handlers that HMAC was verified
         request.state.hmac_verified = True
 
+        return await call_next(request)
+
+
+class TenantContextMiddleware(BaseHTTPMiddleware):
+    """Resolve and stash the current tenant id on ``request.state``.
+
+    v1 is single-tenant: every request uses :data:`DEFAULT_TENANT_ID`. When
+    multi-tenant lands the resolution will read the session/JWT, but the
+    request-state contract (``request.state.tenant_id``) stays the same so
+    downstream code (repositories, RLS scope helpers) doesn't need updates.
+
+    Repositories don't currently consume this — the value is set so Phase 0b
+    entity tables can wire in ``tenant_scope`` via FastAPI dependencies
+    without retrofitting middleware again.
+    """
+
+    def __init__(self, app, default_tenant_id: str = DEFAULT_TENANT_ID) -> None:  # noqa: ANN001
+        super().__init__(app)
+        self._default_tenant_id = default_tenant_id
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        request.state.tenant_id = self._default_tenant_id
         return await call_next(request)

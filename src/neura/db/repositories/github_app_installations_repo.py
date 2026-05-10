@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 
 class GitHubAppInstallationsRepo(BaseRepository):
@@ -38,18 +39,30 @@ class GitHubAppInstallationsRepo(BaseRepository):
         ``permissions`` is a dict and is JSON-serialized inside this method.
         """
         permissions_json = json.dumps(permissions)
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=[
+                "installation_id",
+                "account_login",
+                "account_type",
+                "account_id",
+                "repository_selection",
+                "permissions",
+                "suspended_at",
+            ],
+            conflict_columns=["installation_id"],
+            update_columns=[
+                "account_login",
+                "account_type",
+                "account_id",
+                "repository_selection",
+                "permissions",
+                "suspended_at",
+            ],
+            dialect=self._dialect,
+        )
         await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(installation_id, account_login, account_type, account_id,"
-            " repository_selection, permissions, suspended_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE"
-            " account_login=VALUES(account_login),"
-            " account_type=VALUES(account_type),"
-            " account_id=VALUES(account_id),"
-            " repository_selection=VALUES(repository_selection),"
-            " permissions=VALUES(permissions),"
-            " suspended_at=VALUES(suspended_at)",
+            sql,
             (
                 installation_id,
                 account_login,

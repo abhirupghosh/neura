@@ -204,6 +204,7 @@ All agents use `permissionMode: bypassPermissions` (sandboxed environment) and p
 |-------|----------|---------|
 | `neura-dev-workflow` | `.claude/skills/workflow/SKILL.md` | Encodes golden rules: no direct main commits, one commit per phase, tests before PR, Linear always current, Greptile >= 4/5 |
 | `config-summary` | `.claude/skills/workflow/CONFIG-SUMMARY.md` | Full system reference: file map, MCP subagent patterns, how-to-modify recipes for self-maintenance |
+| `docs` | `.claude/skills/docs/SKILL.md` | Router for documentation work. Reads as a small routing table that points to focused sub-skills (`pr-page`, `feature-spec`, `adr`, `runbook`) and references (`frontmatter`, `html-components`, `agent-context-pack`, `governance`). Designed for progressive disclosure — agents load only what they need |
 
 ### MCP Servers (`.mcp.json`)
 

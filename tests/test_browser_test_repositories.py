@@ -14,7 +14,8 @@ from neura.db.repositories.browser_tests import BrowserTestRepository
 class FakeDatabasePool:
     """Minimal mock of DatabasePool for repository tests."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, dialect: str = "mysql") -> None:
+        self.dialect = dialect
         self._rows: list[dict] = []
         self.last_query: str = ""
         self.last_args: tuple = ()
@@ -71,12 +72,24 @@ class TestBrowserTestRepository:
         result = await repo.list_all()
         assert len(result) == 2
 
-    async def test_list_all_with_tag(
+    async def test_list_all_with_tag_uses_mysql_json_function(
         self, repo: BrowserTestRepository, db: FakeDatabasePool
     ) -> None:
         db.set_rows([{"id": "t1"}])
         await repo.list_all(tag="smoke")
         assert "JSON_CONTAINS" in db.last_query
+        assert db.last_args == ('"smoke"',)
+
+    async def test_list_all_with_tag_uses_postgres_jsonb_operator(self) -> None:
+        db = FakeDatabasePool(dialect="postgres")
+        repo = BrowserTestRepository(db)
+        db.set_rows([{"id": "t1"}])
+
+        await repo.list_all(tag="smoke")
+
+        assert "tags_json::jsonb ? %s" in db.last_query
+        assert "JSON_CONTAINS" not in db.last_query
+        assert db.last_args == ("smoke",)
 
 
 class TestBrowserTestRunRepository:

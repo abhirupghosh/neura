@@ -11,7 +11,8 @@ from neura.db.repositories.artifact_repo import ArtifactRepository
 
 
 class RecordingArtifactRepository(ArtifactRepository):
-    def __init__(self) -> None:
+    def __init__(self, *, dialect: str = "mysql") -> None:
+        self._dialect_value = dialect
         self.queries: list[tuple[str, tuple[Any, ...]]] = []
         self.rows: dict[int, dict[str, Any]] = {
             1: {
@@ -26,6 +27,10 @@ class RecordingArtifactRepository(ArtifactRepository):
             }
         }
         self.next_id = 2
+
+    @property
+    def _dialect(self) -> str:
+        return self._dialect_value
 
     async def _execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.queries.append((query, args))
@@ -94,8 +99,8 @@ async def test_promote_user_to_project_copy_semantics() -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_rejected_when_referenced() -> None:
-    repo = RecordingArtifactRepository()
+async def test_referenced_conversation_ids_uses_mysql_json_function() -> None:
+    repo = RecordingArtifactRepository(dialect="mysql")
 
     conversation_ids = await repo.referenced_conversation_ids(1)
 
@@ -103,3 +108,17 @@ async def test_delete_rejected_when_referenced() -> None:
     query, args = repo.queries[-1]
     assert "JSON_CONTAINS(JSON_EXTRACT(attachments, '$[*].artifact_id'), CAST(%s AS JSON))" in query
     assert args == (1,)
+
+
+@pytest.mark.asyncio
+async def test_referenced_conversation_ids_uses_postgres_jsonb_array_elements() -> None:
+    repo = RecordingArtifactRepository(dialect="postgres")
+
+    conversation_ids = await repo.referenced_conversation_ids(1)
+
+    assert conversation_ids == [7]
+    query, args = repo.queries[-1]
+    assert "jsonb_array_elements(attachments)" in query
+    assert "attachment->>'artifact_id' = %s" in query
+    assert "JSON_CONTAINS" not in query
+    assert args == ("1",)

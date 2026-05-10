@@ -20,6 +20,16 @@ interface ProjectPickerProps {
   onNewProject?: () => void;
 }
 
+function getRepoName(project: Project): string | null {
+  const ghIntegration = project.integrations?.find(
+    (i) => i.integration_type === "github"
+  );
+  if (ghIntegration && ghIntegration.config.type === "github") {
+    return ghIntegration.config.repo_full_name;
+  }
+  return null;
+}
+
 export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
   const router = useRouter();
   const params = useParams();
@@ -50,32 +60,31 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
   }, [projects, search]);
 
   useEffect(() => {
-    if (open) {
-      setLoading(true);
-      listProjects()
-        .then(setProjects)
-        .catch(() => {})
-        .finally(() => setLoading(false));
-      // Focus search input after popover animation
-      setTimeout(() => searchRef.current?.focus(), 100);
-    } else {
-      setSearch("");
-      setHighlightIndex(0);
+    if (!open) {
+      return;
     }
+
+    listProjects()
+      .then(setProjects)
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, [open]);
 
-  useEffect(() => {
-    setHighlightIndex(0);
-  }, [search]);
-
-  function getRepoName(project: Project): string | null {
-    const ghIntegration = project.integrations?.find(
-      (i) => i.integration_type === "github"
-    );
-    if (ghIntegration && ghIntegration.config.type === "github") {
-      return ghIntegration.config.repo_full_name;
+  function handleOpenChange(nextOpen: boolean) {
+    setOpen(nextOpen);
+    if (nextOpen) {
+      setLoading(true);
+      setTimeout(() => searchRef.current?.focus(), 100);
+      return;
     }
-    return null;
+
+    setSearch("");
+    setHighlightIndex(0);
+  }
+
+  function handleSearchChange(value: string) {
+    setSearch(value);
+    setHighlightIndex(0);
   }
 
   function selectProject(projectId: string) {
@@ -112,7 +121,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
   const displaySub = currentProject ? getRepoName(currentProject) : null;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
@@ -141,7 +150,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
             ref={searchRef}
             placeholder="Search projects..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={handleKeyDown}
             className="h-8 border-0 p-0 shadow-none focus-visible:ring-0"
           />

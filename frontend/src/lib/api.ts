@@ -69,6 +69,11 @@ import type {
   GitHubAppAdminConfig,
   GitHubAppInstallation,
   DevinConnectionStatus,
+  OrgBrainEntity,
+  AdminPurgeExecuteResponse,
+  AdminPurgeLegalBasis,
+  AdminPurgeMode,
+  AdminPurgePreviewResponse,
   SlackChannel,
 } from "./types";
 
@@ -166,6 +171,44 @@ export async function listWorkspaces(): Promise<Workspace[]> {
 
 export async function getWorkspace(id: string): Promise<Workspace> {
   return apiFetch<Workspace>(`/api/workspaces/${id}`);
+}
+
+// ---------- Org Brain ----------
+
+export async function getOrgBrainEntity(
+  entityId: string,
+  tenantId?: string
+): Promise<OrgBrainEntity> {
+  const qs = tenantId ? `?${new URLSearchParams({ tenant_id: tenantId })}` : "";
+  return apiFetch<OrgBrainEntity>(`/api/entities/${entityId}${qs}`);
+}
+
+// ---------- Admin Purge ----------
+
+export async function previewAdminPurge(data: {
+  user_id: string;
+  mode: AdminPurgeMode;
+  legal_basis?: AdminPurgeLegalBasis;
+  legal_basis_text?: string;
+}): Promise<AdminPurgePreviewResponse> {
+  return apiFetch<AdminPurgePreviewResponse>("/api/admin/purge/preview", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function executeAdminPurge(data: {
+  user_id: string;
+  mode: AdminPurgeMode;
+  legal_basis: AdminPurgeLegalBasis;
+  legal_basis_text: string;
+  confirm_email: string;
+  admin_password: string;
+}): Promise<AdminPurgeExecuteResponse> {
+  return apiFetch<AdminPurgeExecuteResponse>("/api/admin/purge/execute", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
 }
 
 // ---------- Live Chat ----------

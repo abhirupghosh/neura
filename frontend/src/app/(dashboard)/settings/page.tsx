@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { OAuthSetupWizard } from "@/components/linear/oauth-setup-wizard";
 import { ConnectButton } from "@/components/linear/connect-button";
@@ -39,13 +39,15 @@ function LinearToast({ onConnected }: { onConnected?: () => void }) {
           });
       }
     } else if (linear === "connected") {
-      setToast({ type: "success", message: "Linear account connected successfully." });
-      onConnected?.();
+      queueMicrotask(() => {
+        setToast({ type: "success", message: "Linear account connected successfully." });
+        onConnected?.();
+      });
     } else if (linear === "error") {
       const msg = searchParams.get("message") || "Connection failed";
-      setToast({ type: "error", message: msg });
+      queueMicrotask(() => setToast({ type: "error", message: msg }));
     }
-  }, [searchParams]);
+  }, [onConnected, searchParams]);
 
   if (!toast) return null;
 
@@ -149,13 +151,15 @@ function SlackToast({ onConnected }: { onConnected?: () => void }) {
           });
       }
     } else if (slack === "connected") {
-      setToast({ type: "success", message: "Slack workspace connected successfully." });
-      onConnected?.();
+      queueMicrotask(() => {
+        setToast({ type: "success", message: "Slack workspace connected successfully." });
+        onConnected?.();
+      });
     } else if (slack === "error") {
       const msg = searchParams.get("message") || "Connection failed";
-      setToast({ type: "error", message: msg });
+      queueMicrotask(() => setToast({ type: "error", message: msg }));
     }
-  }, [searchParams]);
+  }, [onConnected, searchParams]);
 
   if (!toast) return null;
 
@@ -182,19 +186,22 @@ export default function SettingsPage() {
   const [linearKey, setLinearKey] = useState(0);
   const [slackKey, setSlackKey] = useState(0);
   const [githubKey, setGithubKey] = useState(0);
+  const handleLinearConnected = useCallback(() => setLinearKey((k) => k + 1), []);
+  const handleSlackConnected = useCallback(() => setSlackKey((k) => k + 1), []);
+  const handleGitHubConnected = useCallback(() => setGithubKey((k) => k + 1), []);
 
   return (
     <div className="space-y-8">
       <h1 className="text-2xl font-bold">Settings</h1>
 
       <Suspense>
-        <LinearToast onConnected={() => setLinearKey((k) => k + 1)} />
+        <LinearToast onConnected={handleLinearConnected} />
       </Suspense>
       <Suspense>
-        <SlackToast onConnected={() => setSlackKey((k) => k + 1)} />
+        <SlackToast onConnected={handleSlackConnected} />
       </Suspense>
       <Suspense>
-        <GitHubAppToast onConnected={() => setGithubKey((k) => k + 1)} />
+        <GitHubAppToast onConnected={handleGitHubConnected} />
       </Suspense>
 
       <section className="space-y-4">

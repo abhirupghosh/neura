@@ -3,17 +3,60 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Header, Request
 
 from neura.events.normalized import NormalizedEvent
-from neura.server.adapters.github import parse_github_event
-from neura.server.adapters.linear import parse_linear_webhook
+from neura.ingest.models import IngestEventDraft
+from neura.server.adapters.github import build_github_ingest_event, parse_github_event
+from neura.server.adapters.linear import build_linear_ingest_event, parse_linear_webhook
 from neura.server.webhook_fanout import fanout_webhook
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhook", tags=["webhooks"])
+
+
+def _get_tenant_id(request: Request) -> str:
+    return getattr(request.state, "tenant_id", "platform")
+
+
+def _get_ingest_repository(ctx: Any) -> Any | None:
+    repo = getattr(ctx, "ingest_event_repo", None)
+    if repo is not None:
+        return repo
+    db_pool = getattr(ctx, "db_pool", None)
+    if db_pool is None:
+        return None
+    from neura.ingest.repository import IngestEventRepository
+
+    return IngestEventRepository(db_pool)
+
+
+async def _safe_enqueue_ingest_event(repository: Any, event: IngestEventDraft) -> None:
+    try:
+        await repository.enqueue_event(event)
+    except Exception:
+        logger.warning(
+            "ingest.enqueue_failed",
+            extra={"source": event.source, "event_type": event.event_type},
+            exc_info=True,
+        )
+
+
+def _schedule_ingest_event(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    event: IngestEventDraft,
+) -> None:
+    ctx = getattr(request.app.state, "ctx", None)
+    if ctx is None:
+        return
+    repository = _get_ingest_repository(ctx)
+    if repository is None:
+        return
+    background_tasks.add_task(_safe_enqueue_ingest_event, repository, event)
 
 
 @router.post("/github")
@@ -38,6 +81,13 @@ async def github_webhook(
     }
 
     event: NormalizedEvent = parse_github_event(headers, payload)
+    ingest_event = build_github_ingest_event(
+        headers,
+        payload,
+        normalized=event,
+        tenant_id=_get_tenant_id(request),
+    )
+    _schedule_ingest_event(request, background_tasks, ingest_event)
 
     logger.info(
         "Received GitHub event: type=%s action=%s repo=%s/%s pr=%s sender=%s",
@@ -103,6 +153,12 @@ async def linear_webhook(
     payload: dict = await request.json()
 
     event = parse_linear_webhook(payload)
+    ingest_event = build_linear_ingest_event(
+        payload,
+        normalized=event,
+        tenant_id=_get_tenant_id(request),
+    )
+    _schedule_ingest_event(request, background_tasks, ingest_event)
 
     logger.info(
         "Received Linear event: type=%s action=%s team=%s title=%s",

@@ -14,10 +14,21 @@ ROLE_RANK: dict[str, int] = {"viewer": 1, "editor": 2, "owner": 3}
 def get_current_user_id(request: Request) -> str:
     """Return the authenticated user id from request.state.user."""
     user = getattr(request.state, "user", None)
+    is_active = _user_value(user, "is_active")
+    if is_active is None:
+        is_active = _user_value(user, "isActive")
+    if is_active is False:
+        raise HTTPException(403, "Account is inactive")
     user_id = getattr(user, "id", None) or (user.get("id") if isinstance(user, dict) else None)
     if not user_id:
         raise HTTPException(401, "Not authenticated")
     return str(user_id)
+
+
+def _user_value(user: object, key: str) -> object | None:
+    if isinstance(user, dict):
+        return user.get(key)
+    return getattr(user, key, None)
 
 
 def _ctx(request: Request):

@@ -15,6 +15,13 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from neura.db.migrations.dialect_helpers import (
+    boolean_default,
+    drop_updated_at_trigger,
+    install_updated_at_trigger,
+    updated_at_default,
+)
+
 revision = "019"
 down_revision = "018"
 branch_labels = None
@@ -43,9 +50,10 @@ def upgrade() -> None:
             "updated_at",
             sa.DateTime,
             nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"),
+            server_default=updated_at_default(),
         ),
     )
+    install_updated_at_trigger("github_app_config")
 
     # One row per GitHub App installation we have observed.
     op.create_table(
@@ -72,9 +80,10 @@ def upgrade() -> None:
             "updated_at",
             sa.DateTime,
             nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"),
+            server_default=updated_at_default(),
         ),
     )
+    install_updated_at_trigger("github_app_installations")
     op.create_index(
         "idx_gai_account",
         "github_app_installations",
@@ -92,7 +101,7 @@ def upgrade() -> None:
             "is_primary",
             sa.Boolean,
             nullable=False,
-            server_default=sa.text("0"),
+            server_default=boolean_default(False),
         ),
         sa.Column(
             "created_at",
@@ -135,7 +144,9 @@ def downgrade() -> None:
     op.drop_index("idx_ugi_user_id", table_name="user_github_installations")
     op.drop_table("user_github_installations")
 
+    drop_updated_at_trigger("github_app_installations")
     op.drop_index("idx_gai_account", table_name="github_app_installations")
     op.drop_table("github_app_installations")
 
+    drop_updated_at_trigger("github_app_config")
     op.drop_table("github_app_config")

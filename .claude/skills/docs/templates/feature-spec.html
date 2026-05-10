@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{Feature Title}} — Feature Spec</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="inner">
+    <a href="../index.html" class="brand">Neura Docs</a>
+    <span class="crumbs">
+      <span class="sep">›</span><a href="../index.html">Home</a>
+      <span class="sep">›</span><a href="index.html">Feature Specs</a>
+      <span class="sep">›</span> {{Feature Title}}
+    </span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;">
+      <span class="pill">FEATURE SPEC</span>
+      <span class="pill pill-blue">{{STATUS — e.g. IN REVIEW}}</span>
+    </div>
+    <h1>{{Feature Title}}</h1>
+    <p class="subtitle">{{Two-sentence summary matching human_summary in frontmatter.}}</p>
+    <div class="meta">
+      <span>Owner: {{team}}</span>
+      <span class="sep">·</span>
+      <span>Last reviewed {{YYYY-MM-DD}}</span>
+      <span class="sep">·</span>
+      <span>Review due {{YYYY-MM-DD}}</span>
+      <span class="sep">·</span>
+      <span><a href="{{slug}}.md">Markdown view</a></span>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+
+<aside class="sidebar">
+  <h3>Contents</h3>
+  <ul>
+    <li><a href="#decision">Decision required</a></li>
+    <li><a href="#problem">Problem and user need</a></li>
+    <li><a href="#current">Current behavior</a></li>
+    <li><a href="#proposed">Proposed behavior</a></li>
+    <li><a href="#systems">Affected systems</a></li>
+    <li><a href="#api">API changes</a></li>
+    <li><a href="#architecture">Architecture</a></li>
+    <li><a href="#alternatives">Alternatives</a></li>
+    <li><a href="#risks">Risks</a></li>
+    <li><a href="#rollout">Rollout</a></li>
+    <li><a href="#tests">Test plan</a></li>
+    <li><a href="#observability">Observability</a></li>
+    <li><a href="#security">Security & privacy</a></li>
+    <li><a href="#open">Open questions</a></li>
+    <li><a href="#reviewers">Reviewer prompts</a></li>
+    <li><a href="#related">Related</a></li>
+  </ul>
+</aside>
+
+<main>
+
+<div class="callout">
+  <strong>Decision required:</strong> {{One-paragraph statement of what reviewers must approve.}}
+</div>
+
+<h2 id="decision">Decision required</h2>
+<p>{{Same as the callout above, with any extra context.}}</p>
+
+<h2 id="problem">Problem and user need</h2>
+<p>{{Why does this need to exist? Who is affected and how?}}</p>
+
+<h2 id="current">Current behavior</h2>
+<p>{{What happens today.}}</p>
+
+<h2 id="proposed">Proposed behavior</h2>
+<p>{{What will happen instead.}}</p>
+
+<h2 id="systems">Affected systems and components</h2>
+<table>
+  <thead><tr><th>System</th><th>Component</th><th>Impact</th></tr></thead>
+  <tbody>
+    <tr><td><code>system.{{id}}</code></td><td><code>component.{{id}}</code></td><td>{{Impact}}</td></tr>
+  </tbody>
+</table>
+
+<h2 id="api">API and data model changes</h2>
+<pre><code>{{Specific API signatures before and after.}}</code></pre>
+
+<h2 id="architecture">Architecture diagrams</h2>
+<div class="arch">
+<pre>{{ASCII diagram OR embed an SVG render of the Mermaid source from the .md file.}}</pre>
+</div>
+
+<h2 id="alternatives">Alternatives considered</h2>
+<ol>
+  <li><strong>{{Alternative}}</strong> — {{why rejected}}</li>
+</ol>
+
+<h2 id="risks">Risks and mitigations</h2>
+<table>
+  <thead><tr><th>Risk</th><th>Severity</th><th>Likelihood</th><th>Mitigation</th></tr></thead>
+  <tbody>
+    <tr><td>{{Risk}}</td><td>{{High/Med/Low}}</td><td>{{High/Med/Low}}</td><td>{{Mitigation}}</td></tr>
+  </tbody>
+</table>
+
+<h2 id="rollout">Rollout and migration plan</h2>
+<p>{{Phased rollout. Feature flags. Timeline.}}</p>
+
+<h3>Rollback plan</h3>
+<p>{{Specific commands or env-var flips.}}</p>
+
+<h2 id="tests">Test plan</h2>
+<ul>
+  <li>{{Unit tests}}</li>
+  <li>{{Integration tests}}</li>
+</ul>
+
+<h2 id="observability">Observability and operations</h2>
+<ul>
+  <li>{{Dashboard URL}}</li>
+  <li>{{Alert names}}</li>
+</ul>
+
+<h2 id="security">Security and privacy review</h2>
+<p>{{Data classification. Auth. Compliance.}}</p>
+
+<h2 id="open">Open questions</h2>
+<ul>
+  <li>[ ] {{Question}}</li>
+</ul>
+
+<h2 id="reviewers">Reviewer prompts</h2>
+
+<h3>Architecture reviewer</h3>
+<ul>
+  <li>{{Specific question}}</li>
+</ul>
+
+<h3>API reviewer</h3>
+<ul>
+  <li>{{Specific question}}</li>
+</ul>
+
+<h3>Security reviewer</h3>
+<ul>
+  <li>{{Specific question}}</li>
+</ul>
+
+<h3>Operations reviewer</h3>
+<ul>
+  <li>{{Specific question}}</li>
+</ul>
+
+<h2 id="related">Related ADRs, runbooks, tickets, PRs</h2>
+<ul>
+  <li>ADR: <a href="../adrs/{{id}}.html">{{adr.id}}</a> — {{title}}</li>
+  <li>Runbook: <a href="../{{id}}-runbook.html">{{runbook.id}}</a> — {{title}}</li>
+  <li>Linear: {{TICKET-ID}}</li>
+  <li>PRs: <a href="../pr/{{nn}}-{{slug}}.html">#{{NN}}</a></li>
+</ul>
+
+<details>
+  <summary>Appendix</summary>
+  <p>{{Detailed evidence, raw data, prior art.}}</p>
+</details>
+
+</main>
+</div>
+
+<footer>
+  Neura Docs — generated {{DATE}}
+</footer>
+
+</body>
+</html>

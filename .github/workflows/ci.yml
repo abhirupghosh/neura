@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  schedule:
+    - cron: "17 10 * * *"
 
 env:
   GITHUB_WEBHOOK_SECRET: ci-test-secret
@@ -52,6 +53,18 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=3
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: neura
+          POSTGRES_PASSWORD: neura
+          POSTGRES_DB: neura_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U neura"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
     steps:
       - uses: actions/checkout@v4
 
@@ -88,8 +101,44 @@ jobs:
           MYSQL_USER: root
           MYSQL_PASSWORD: test
           MYSQL_DATABASE: neura_test
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: "5432"
+          POSTGRES_USER: neura
+          POSTGRES_PASSWORD: neura
+          POSTGRES_DATABASE: neura_test
           REDIS_URL: redis://localhost:6379
         run: uv run pytest --tb=short -v --timeout=60 --timeout-method=signal
+
+      - name: Verify Alembic migrations apply on Postgres
+        env:
+          DATABASE_URL: postgresql+asyncpg://neura:neura@127.0.0.1:5432/neura_test
+        run: uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head
+
+  frontend-a11y:
+    name: Frontend Accessibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.18"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: bun run e2e:install
+
+      - name: Run accessibility gate
+        working-directory: frontend
+        env:
+          CI: "true"
+        run: bun run a11y
 
   gitnexus-impact:
     name: GitNexus Impact Analysis

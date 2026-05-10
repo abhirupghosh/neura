@@ -12,6 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from neura.agents.openrouter_chat import DoneEvent
 from neura.db.models.user import User
 from neura.server import api_chats
+from neura.server.api_auth import api_auth_dependency
 
 
 class FakeRepo:
@@ -196,6 +197,7 @@ def _client(
         },
     )()
     app.add_middleware(UserMiddleware, user_id=user_id)
+    app.dependency_overrides[api_auth_dependency] = lambda: "test-api-token"
     app.include_router(api_chats.chat_router)
     return TestClient(app)
 

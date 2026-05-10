@@ -41,6 +41,13 @@ class BrowserTestRepository(BaseRepository):
 
     async def list_all(self, tag: str | None = None) -> list[dict]:
         if tag:
+            if self._dialect == "postgres":
+                return await self._execute(
+                    f"SELECT * FROM {self.TABLE} "
+                    "WHERE tags_json IS NOT NULL AND tags_json::jsonb ? %s "
+                    "ORDER BY created_at DESC",
+                    (tag,),
+                )
             return await self._execute(
                 f"SELECT * FROM {self.TABLE} WHERE JSON_CONTAINS(tags_json, %s)"
                 " ORDER BY created_at DESC",

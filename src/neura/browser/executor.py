@@ -18,6 +18,15 @@ from neura.errors import BrowserTestError, CredentialDecryptionError
 logger = structlog.get_logger(__name__)
 
 
+def _credential_owner_id(credential: dict[str, Any]) -> str:
+    return str(credential.get("user_id") or credential.get("created_by") or "")
+
+
+def _credential_belongs_to_test(credential: dict[str, Any], test_config: dict[str, Any]) -> bool:
+    test_owner_id = str(test_config.get("created_by") or test_config.get("user_id") or "")
+    return bool(test_owner_id and _credential_owner_id(credential) == test_owner_id)
+
+
 def _build_translation_prompt(
     target_url: str,
     credentials: dict[str, str] | None = None,
@@ -127,7 +136,15 @@ async def _resolve_credentials(
     if not credential_data and test_config.get("credential_id"):
         cred_repo = ctx.get("browser_test_credential_repo")
         if cred_repo:
-            credential_data = await cred_repo.get(test_config["credential_id"])
+            loaded = await cred_repo.get(test_config["credential_id"])
+            if loaded and _credential_belongs_to_test(loaded, test_config):
+                credential_data = loaded
+            elif loaded:
+                logger.warning(
+                    "browser_test.credential_owner_mismatch",
+                    credential_id=test_config["credential_id"],
+                    created_by=test_config.get("created_by", ""),
+                )
 
     if not credential_data:
         return None

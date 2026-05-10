@@ -155,9 +155,7 @@ class OpenRouterProxy:
         while "\n\n" in buffer:
             event, buffer = buffer.split("\n\n", 1)
             data_lines = [
-                line[5:].strip()
-                for line in event.splitlines()
-                if line.startswith("data:")
+                line[5:].strip() for line in event.splitlines() if line.startswith("data:")
             ]
             if not data_lines:
                 continue

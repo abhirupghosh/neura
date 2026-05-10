@@ -88,14 +88,15 @@ def mock_ctx() -> MockContext:
 
 @pytest.fixture()
 def app(mock_ctx: MockContext) -> FastAPI:
+    from neura.server.api_auth import api_auth_dependency
     from neura.server.api_projects import project_router
 
     _make_settings()
 
-    with patch("neura.server.api_auth._get_api_auth_token", return_value=""):
-        application = FastAPI()
-        application.include_router(project_router)
-        application.state.ctx = mock_ctx
+    application = FastAPI()
+    application.dependency_overrides[api_auth_dependency] = lambda: "test-api-token"
+    application.include_router(project_router)
+    application.state.ctx = mock_ctx
 
     class InjectUserMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):

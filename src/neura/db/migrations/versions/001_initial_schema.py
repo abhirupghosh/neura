@@ -9,6 +9,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from neura.db.migrations.dialect_helpers import boolean_default
+
 revision = "001"
 down_revision = None
 branch_labels = None
@@ -118,7 +120,7 @@ def upgrade() -> None:
         sa.Column("name", sa.String(100), nullable=False),
         sa.Column("default_branch", sa.String(100), server_default="main"),
         sa.Column("default_provider", sa.String(50), nullable=True),
-        sa.Column("auto_merge", sa.Boolean, server_default=sa.text("0")),
+        sa.Column("auto_merge", sa.Boolean, server_default=boolean_default(False)),
         sa.Column("config_json", sa.Text, nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime, server_default=sa.func.now(), onupdate=sa.func.now()),

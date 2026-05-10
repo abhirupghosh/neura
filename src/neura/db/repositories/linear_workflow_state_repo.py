@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 
 class LinearWorkflowStateRepository(BaseRepository):
@@ -19,18 +20,20 @@ class LinearWorkflowStateRepository(BaseRepository):
 
     async def bulk_upsert(self, states: list[dict]) -> int:
         """Insert or update multiple workflow states (atomic). Returns count processed."""
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=["id", "team_id", "name", "type", "position", "color"],
+            conflict_columns=["id"],
+            update_columns=["team_id", "name", "type", "position", "color"],
+            dialect=self._dialect,
+        )
         count = 0
         for state in states:
             state_id = state.get("id", "")
             if not state_id:
                 continue
-
             await self._execute(
-                f"INSERT INTO {self.TABLE} (id, team_id, name, type, position, color)"
-                " VALUES (%s, %s, %s, %s, %s, %s)"
-                " ON DUPLICATE KEY UPDATE team_id=VALUES(team_id),"
-                " name=VALUES(name), type=VALUES(type),"
-                " position=VALUES(position), color=VALUES(color)",
+                sql,
                 (
                     state_id,
                     state.get("team_id", ""),

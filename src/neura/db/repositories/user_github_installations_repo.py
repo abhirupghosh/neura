@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 
 class UserGithubInstallationsRepo(BaseRepository):
@@ -48,12 +49,14 @@ class UserGithubInstallationsRepo(BaseRepository):
         preserved.
         """
         row_id = str(uuid.uuid4())
-        await self._execute(
-            f"INSERT INTO {self.TABLE} (id, user_id, installation_id, is_primary)"
-            " VALUES (%s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE is_primary=VALUES(is_primary)",
-            (row_id, user_id, installation_id, is_primary),
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=["id", "user_id", "installation_id", "is_primary"],
+            conflict_columns=["user_id", "installation_id"],
+            update_columns=["is_primary"],
+            dialect=self._dialect,
         )
+        await self._execute(sql, (row_id, user_id, installation_id, is_primary))
 
     async def unlink(self, *, user_id: str, installation_id: int) -> None:
         """Remove the link between a user and an installation."""

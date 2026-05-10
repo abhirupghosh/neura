@@ -13,6 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.db.models.user import User
 from neura.server import api
+from neura.server.api_auth import api_auth_dependency
 
 
 class LegacyRepo:
@@ -107,6 +108,7 @@ def _client(repo: LegacyRepo) -> TestClient:
     app = FastAPI()
     app.state.ctx = type("Ctx", (), {"conversation_repo": repo})()
     app.add_middleware(UserMiddleware)
+    app.dependency_overrides[api_auth_dependency] = lambda: "test-api-token"
     app.include_router(api.api_router)
     return TestClient(app)
 

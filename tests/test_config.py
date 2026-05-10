@@ -75,6 +75,8 @@ class TestSettings:
             "REPO_OWNER",
             "REPO_NAME",
             "MYSQL_HOST",
+            "POSTGRES_HOST",
+            "DATABASE_DIALECT",
             "LINEAR_API_KEY",
             "SENTRY_DSN",
         ]:
@@ -220,3 +222,231 @@ class TestSettings:
         assert "user%40corp" in settings.database_url_sqlalchemy
         assert "p%40ss%3Aw%2Frd" in settings.database_url_sqlalchemy
         assert "my%2Fdb" in settings.database_url_sqlalchemy
+
+
+class TestPostgresSettings:
+    """Phase 0a — Postgres dialect support; see docs/designs/neura-postgres-cutover.md."""
+
+    def test_postgres_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Postgres settings have sensible defaults (port 5432, user/db 'neura')."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        for var in (
+            "DATABASE_URL",
+            "MYSQL_URL",
+            "POSTGRES_HOST",
+            "POSTGRES_PORT",
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+            "POSTGRES_DATABASE",
+        ):
+            monkeypatch.delenv(var, raising=False)
+        settings = Settings(_env_file=None)
+        assert settings.POSTGRES_HOST == "localhost"
+        assert settings.POSTGRES_PORT == 5432
+        assert settings.POSTGRES_USER == "neura"
+        assert settings.POSTGRES_PASSWORD == ""
+        assert settings.POSTGRES_DATABASE == "neura"
+
+    def test_postgres_settings_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Postgres settings can be overridden via individual env vars."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
+        monkeypatch.setenv("POSTGRES_HOST", "pg.example.com")
+        monkeypatch.setenv("POSTGRES_PORT", "5433")
+        monkeypatch.setenv("POSTGRES_USER", "pg_user")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pg-secret")
+        monkeypatch.setenv("POSTGRES_DATABASE", "pg_prod")
+        settings = Settings(_env_file=None)
+        assert settings.POSTGRES_HOST == "pg.example.com"
+        assert settings.POSTGRES_PORT == 5433
+        assert settings.POSTGRES_USER == "pg_user"
+        assert settings.POSTGRES_PASSWORD == "pg-secret"
+        assert settings.POSTGRES_DATABASE == "pg_prod"
+
+    def test_postgres_database_url_parsing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A postgresql+asyncpg DATABASE_URL populates POSTGRES_* fields."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv(
+            "DATABASE_URL",
+            "postgresql+asyncpg://pg_user:pg_pass@pg.host:5433/pg_db",
+        )
+        settings = Settings(_env_file=None)
+        assert settings.POSTGRES_HOST == "pg.host"
+        assert settings.POSTGRES_PORT == 5433
+        assert settings.POSTGRES_USER == "pg_user"
+        assert settings.POSTGRES_PASSWORD == "pg_pass"
+        assert settings.POSTGRES_DATABASE == "pg_db"
+
+    def test_bare_postgresql_scheme_parses_to_postgres(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both `postgresql://` and `postgres://` are recognised as Postgres URLs."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "postgres://u:p@h:5432/d")
+        settings = Settings(_env_file=None)
+        assert settings.database_dialect == "postgres"
+        assert settings.POSTGRES_HOST == "h"
+        assert settings.POSTGRES_USER == "u"
+
+    def test_postgres_url_does_not_clobber_mysql_fields(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A Postgres DATABASE_URL leaves MYSQL_* defaults intact."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@h:5432/d")
+        for var in ("MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE"):
+            monkeypatch.delenv(var, raising=False)
+        settings = Settings(_env_file=None)
+        assert settings.MYSQL_HOST == "localhost"
+        assert settings.MYSQL_PORT == 3306
+        assert settings.MYSQL_USER == "neura"
+
+    def test_database_dialect_default_is_mysql(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """With no URL and no explicit dialect, the active dialect is 'mysql'."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        for var in ("DATABASE_URL", "MYSQL_URL", "DATABASE_DIALECT"):
+            monkeypatch.delenv(var, raising=False)
+        settings = Settings(_env_file=None)
+        assert settings.database_dialect == "mysql"
+
+    def test_database_dialect_inferred_from_mysql_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A `mysql://` URL resolves dialect to 'mysql'."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "mysql://u:p@h:3306/d")
+        monkeypatch.delenv("DATABASE_DIALECT", raising=False)
+        settings = Settings(_env_file=None)
+        assert settings.database_dialect == "mysql"
+
+    def test_database_dialect_inferred_from_postgres_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A `postgresql+asyncpg://` URL resolves dialect to 'postgres'."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@h:5432/d")
+        monkeypatch.delenv("DATABASE_DIALECT", raising=False)
+        settings = Settings(_env_file=None)
+        assert settings.database_dialect == "postgres"
+
+    def test_database_dialect_explicit_override_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`DATABASE_DIALECT=postgres` overrides URL scheme inference."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "mysql://u:p@h:3306/d")
+        monkeypatch.setenv("DATABASE_DIALECT", "postgres")
+        settings = Settings(_env_file=None)
+        assert settings.database_dialect == "postgres"
+
+    def test_database_url_sqlalchemy_for_mysql(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """For MySQL, database_url_sqlalchemy returns the sync pymysql URL."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("MYSQL_URL", raising=False)
+        monkeypatch.delenv("DATABASE_DIALECT", raising=False)
+        monkeypatch.setenv("MYSQL_HOST", "myhost")
+        monkeypatch.setenv("MYSQL_PORT", "3306")
+        monkeypatch.setenv("MYSQL_USER", "myuser")
+        monkeypatch.setenv("MYSQL_PASSWORD", "mypass")
+        monkeypatch.setenv("MYSQL_DATABASE", "mydb")
+        settings = Settings(_env_file=None)
+        assert settings.database_url_sqlalchemy.startswith("mysql+pymysql://")
+
+    def test_database_url_sqlalchemy_for_postgres(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """For Postgres, database_url_sqlalchemy returns the async asyncpg URL."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://pg:pass@pghost:5432/pgdb")
+        settings = Settings(_env_file=None)
+        assert settings.database_url_sqlalchemy == "postgresql+asyncpg://pg:pass@pghost:5432/pgdb"
+
+    def test_database_url_postgres_async_encodes_special_chars(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """database_url_postgres_async percent-encodes credentials."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("POSTGRES_HOST", "host")
+        monkeypatch.setenv("POSTGRES_PORT", "5432")
+        monkeypatch.setenv("POSTGRES_USER", "user@corp")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "p@ss:w/rd")
+        monkeypatch.setenv("POSTGRES_DATABASE", "my/db")
+        settings = Settings(_env_file=None)
+        url = settings.database_url_postgres_async
+        assert url.startswith("postgresql+asyncpg://")
+        assert "user%40corp" in url
+        assert "p%40ss%3Aw%2Frd" in url
+        assert "my%2Fdb" in url
+
+
+class TestPostgresSslMode:
+    """Resolution rules for ``Settings.postgres_ssl_mode``."""
+
+    def _clean_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        for var in (
+            "DATABASE_URL",
+            "MYSQL_URL",
+            "DATABASE_DIALECT",
+            "POSTGRES_SSL",
+            "POSTGRES_HOST",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+    def test_explicit_postgres_ssl_env_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``POSTGRES_SSL`` env value is returned as-is."""
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("POSTGRES_SSL", "verify-full")
+        monkeypatch.setenv("POSTGRES_HOST", "neura.railway.app")
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode == "verify-full"
+
+    def test_query_string_ssl_param(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``?ssl=require`` in the URL falls through to the resolved mode."""
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv(
+            "DATABASE_URL", "postgresql+asyncpg://u:p@db.railway.app:5432/d?ssl=require"
+        )
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode == "require"
+
+    def test_query_string_sslmode_param(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``?sslmode=verify-ca`` (libpq style) is honoured."""
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv(
+            "DATABASE_URL",
+            "postgresql+asyncpg://u:p@db.railway.app:5432/d?sslmode=verify-ca",
+        )
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode == "verify-ca"
+
+    def test_auto_require_for_remote_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Non-localhost POSTGRES_HOST defaults to ``"require"``."""
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("POSTGRES_HOST", "containers-us-west-1.railway.app")
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode == "require"
+
+    def test_auto_none_for_localhost(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Localhost gets no SSL by default — local docker doesn't run TLS."""
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("POSTGRES_HOST", "localhost")
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode is None
+
+    def test_auto_none_for_127001(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("POSTGRES_HOST", "127.0.0.1")
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode is None
+
+    def test_explicit_postgres_ssl_overrides_url_query(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Explicit env wins even when URL also carries ``?ssl=``."""
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("POSTGRES_SSL", "disable")
+        monkeypatch.setenv(
+            "DATABASE_URL", "postgresql+asyncpg://u:p@db.railway.app:5432/d?ssl=require"
+        )
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode == "disable"

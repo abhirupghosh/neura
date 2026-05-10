@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.sql_dialect import upsert_sql
 
 # Fixed ID for the singleton row. Using a well-known value lets
 # INSERT ... ON DUPLICATE KEY UPDATE work atomically.
@@ -54,16 +55,28 @@ class LinearOAuthConfigRepository(BaseRepository):
         existing = await self.get()
         row_id = existing["id"] if existing else _SINGLETON_ID
 
+        sql = upsert_sql(
+            table=self.TABLE,
+            insert_columns=[
+                "id",
+                "client_id",
+                "client_secret",
+                "webhook_secret",
+                "redirect_uri",
+                "workspace_api_key",
+            ],
+            conflict_columns=["id"],
+            update_columns=[
+                "client_id",
+                "client_secret",
+                "webhook_secret",
+                "redirect_uri",
+                "workspace_api_key",
+            ],
+            dialect=self._dialect,
+        )
         await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(id, client_id, client_secret, webhook_secret, redirect_uri, workspace_api_key)"
-            " VALUES (%s, %s, %s, %s, %s, %s)"
-            " ON DUPLICATE KEY UPDATE"
-            " client_id=VALUES(client_id),"
-            " client_secret=VALUES(client_secret),"
-            " webhook_secret=VALUES(webhook_secret),"
-            " redirect_uri=VALUES(redirect_uri),"
-            " workspace_api_key=VALUES(workspace_api_key)",
+            sql,
             (row_id, client_id, client_secret, webhook_secret, redirect_uri, workspace_api_key),
         )
         return {

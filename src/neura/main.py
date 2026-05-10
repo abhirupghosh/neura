@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import dotenv
 import structlog
 from fastapi import FastAPI
@@ -19,7 +21,12 @@ from neura.server.api_projects_members import project_members_router
 from neura.server.api_slack_oauth import slack_oauth_public_router, slack_oauth_router
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
-from neura.server.middleware import HMACMiddleware, IPAllowlistMiddleware, RateLimitMiddleware
+from neura.server.middleware import (
+    HMACMiddleware,
+    IPAllowlistMiddleware,
+    RateLimitMiddleware,
+    TenantContextMiddleware,
+)
 
 # Load .env into os.environ so that MCP config resolvers (which use
 # os.environ.get) can access API keys like LINEAR_API_KEY, GREPTILE_API_KEY, etc.
@@ -57,6 +64,7 @@ def create_app() -> FastAPI:
     )
     application.add_middleware(RateLimitMiddleware, max_requests=60, window_seconds=60)
     application.add_middleware(IPAllowlistMiddleware, allowed_ips=settings.ALLOWED_IPS)
+    application.add_middleware(TenantContextMiddleware)
 
     application.include_router(webhook_router)
     application.include_router(api_router)
@@ -89,6 +97,8 @@ def create_app() -> FastAPI:
         if not isinstance(event, NormalizedEvent):
             logger.warning("slack.unexpected_event_type", type=type(event).__name__)
             return
+
+        _schedule_slack_ingest_event(ctx, event)
 
         flow = ctx.event_router.route(event)
         if flow is None:
@@ -208,6 +218,35 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     return application
+
+
+def _schedule_slack_ingest_event(ctx: object, event: object) -> None:
+    """Persist Slack signals without blocking Slack's acknowledgement path."""
+    from neura.events.normalized import NormalizedEvent
+    from neura.server.adapters.slack import build_slack_ingest_event
+    from neura.server.app import _get_ingest_repository
+
+    if not isinstance(event, NormalizedEvent):
+        return
+    repository = _get_ingest_repository(ctx)
+    if repository is None:
+        return
+    raw_event = event.payload if isinstance(event.payload, dict) else {}
+    ingest_event = build_slack_ingest_event(raw_event, normalized=event)
+    task = asyncio.create_task(repository.enqueue_event(ingest_event))
+
+    def _log_result(done: asyncio.Task[object]) -> None:
+        try:
+            done.result()
+        except Exception:
+            logger.warning(
+                "slack.ingest_enqueue_failed",
+                source=event.source,
+                event_type=event.event_type,
+                exc_info=True,
+            )
+
+    task.add_done_callback(_log_result)
 
 
 # Built eagerly on import for `uvicorn neura.main:app`

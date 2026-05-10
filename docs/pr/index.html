@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PR Archive — Neura Docs</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="inner">
+    <a href="../index.html" class="brand">Neura Docs</a>
+    <span class="crumbs">
+      <span class="sep">›</span><a href="../index.html">Home</a>
+      <span class="sep">›</span> PR Archive
+    </span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;"><span class="pill">ARCHIVE</span></div>
+    <h1>Pull Request Documentation</h1>
+    <p class="subtitle">Per-PR breakdowns of significant changes shipped to <code>main</code>. Each entry captures what landed, why, and the verification evidence.</p>
+  </div>
+</header>
+
+<div class="layout no-sidebar">
+<main>
+
+<h2 id="phase-0a">Phase 0a — Postgres cutover</h2>
+<p>Four stacked PRs that turned Neura into a dialect-aware MySQL-or-Postgres deployment. Sequencing matters — each PR builds on the previous one. Cross-cutting summary: <a href="../postgres-cutover-changelog.md">postgres-cutover-changelog.md</a>.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>PR</th>
+      <th>Title</th>
+      <th>Steps</th>
+      <th>Stacked on</th>
+      <th>Doc</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/abhirupghosh/neura/pull/66">#66</a></td>
+      <td>Driver + URL + Alembic config scaffolding</td>
+      <td>1</td>
+      <td><code>main</code></td>
+      <td><a href="66-driver-config.html">66-driver-config.html</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/abhirupghosh/neura/pull/67">#67</a></td>
+      <td>Dialect-aware migrations + repository audit</td>
+      <td>2, 3</td>
+      <td>#66</td>
+      <td><a href="67-migrations-and-repos.html">67-migrations-and-repos.html</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/abhirupghosh/neura/pull/68">#68</a></td>
+      <td>RLS scaffolding + CI Postgres + perf gate + Better Auth dialect</td>
+      <td>4, 5, 6, 8</td>
+      <td>#67</td>
+      <td><a href="68-rls-ci-perf-auth.html">68-rls-ci-perf-auth.html</a></td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/abhirupghosh/neura/pull/69">#69</a></td>
+      <td>Railway SSL support + cutover runbook + auth-server fix</td>
+      <td>7</td>
+      <td>#68</td>
+      <td><a href="69-railway-ssl.html">69-railway-ssl.html</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="conventions">Adding a new PR doc</h2>
+<ol>
+  <li>Create <code>docs/pr/{pr-number}-{slug}.html</code>. Use one of the existing PR pages as a template — they share the same structure (Hero, Summary, Detailed changes, Tests, Verification, Stack-nav at bottom).</li>
+  <li>Link to <code>../_assets/style.css</code> for styling.</li>
+  <li>Add a row to the relevant initiative table above. If the PR isn't part of an existing initiative, create a new <code>&lt;h2&gt;</code> section for it.</li>
+  <li>Use the breadcrumb pattern: <code>Home › PR Archive › #{number}</code>.</li>
+  <li>If the PR belongs to an initiative summary, link both ways: from the PR page back to the initiative, and from the initiative summary down to the PR page.</li>
+</ol>
+
+</main>
+</div>
+
+<footer>
+  Neura Docs — PR Archive — generated 2026-05-10
+</footer>
+
+</body>
+</html>

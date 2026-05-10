@@ -17,11 +17,7 @@ def _plain(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         return _plain(value.model_dump())
     if hasattr(value, "__dict__"):
-        return {
-            key: _plain(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_")
-        }
+        return {key: _plain(item) for key, item in vars(value).items() if not key.startswith("_")}
     return value
 
 
@@ -74,9 +70,7 @@ class LLMUsage(BaseModel):
             completion_details = {}
 
         prompt_tokens = _int(raw_usage.get("prompt_tokens", raw_usage.get("input_tokens")))
-        completion_tokens = _int(
-            raw_usage.get("completion_tokens", raw_usage.get("output_tokens"))
-        )
+        completion_tokens = _int(raw_usage.get("completion_tokens", raw_usage.get("output_tokens")))
         reasoning_tokens = _int(
             raw_usage.get("reasoning_tokens", completion_details.get("reasoning_tokens"))
         )

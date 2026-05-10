@@ -656,6 +656,11 @@ def _require_admin(request: Request) -> None:
     role = getattr(user, "role", None) or (user.get("role") if isinstance(user, dict) else None)
     if role != "admin":
         raise HTTPException(403, "Admin access required")
+    is_active = getattr(user, "is_active", None)
+    if is_active is None and isinstance(user, dict):
+        is_active = user.get("is_active", True)
+    if is_active is False:
+        raise HTTPException(403, "Admin account is inactive")
 
 
 @linear_router.get("/admin/config", response_model=AdminConfigResponse)

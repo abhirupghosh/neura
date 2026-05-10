@@ -275,7 +275,14 @@ def create_app_context(settings: Settings) -> AppContext:
     github_app_installations_repo = None
     user_github_installations_repo = None
 
-    if settings.MYSQL_PASSWORD:
+    # Boot the DB pool when either MySQL or Postgres connection settings are configured.
+    # The dialect is sourced from settings.database_dialect (URL scheme +
+    # DATABASE_DIALECT override, see config.py). MYSQL_PASSWORD remains the
+    # primary "database is configured" gate for MySQL deployments; Postgres
+    # can be configured by URL or explicit host/database even without a password.
+    _db_dialect = settings.database_dialect
+    _db_configured = _is_database_configured(settings)
+    if _db_configured:
         try:
             from neura.db.connection import DatabasePool
             from neura.db.repositories.artifact_repo import ArtifactRepository
@@ -325,13 +332,24 @@ def create_app_context(settings: Settings) -> AppContext:
                 UserSlackTokensRepository,
             )
 
-            db_pool = DatabasePool(
-                host=settings.MYSQL_HOST,
-                port=settings.MYSQL_PORT,
-                user=settings.MYSQL_USER,
-                password=settings.MYSQL_PASSWORD,
-                db=settings.MYSQL_DATABASE,
-            )
+            if _db_dialect == "postgres":
+                db_pool = DatabasePool(
+                    host=settings.POSTGRES_HOST,
+                    port=settings.POSTGRES_PORT,
+                    user=settings.POSTGRES_USER,
+                    password=settings.POSTGRES_PASSWORD,
+                    db=settings.POSTGRES_DATABASE,
+                    dialect="postgres",
+                    ssl=settings.postgres_ssl_mode,
+                )
+            else:
+                db_pool = DatabasePool(
+                    host=settings.MYSQL_HOST,
+                    port=settings.MYSQL_PORT,
+                    user=settings.MYSQL_USER,
+                    password=settings.MYSQL_PASSWORD,
+                    db=settings.MYSQL_DATABASE,
+                )
             browser_test_repo = BrowserTestRepository(db_pool)
             browser_test_run_repo = BrowserTestRunRepository(db_pool)
             browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
@@ -427,4 +445,15 @@ def create_app_context(settings: Settings) -> AppContext:
         github_app_config_repo=github_app_config_repo,
         github_app_installations_repo=github_app_installations_repo,
         user_github_installations_repo=user_github_installations_repo,
+    )
+
+
+def _is_database_configured(settings: Settings) -> bool:
+    """Return whether settings carry enough DB config to attempt pool wiring."""
+    if settings.database_dialect == "mysql":
+        return bool(settings.MYSQL_PASSWORD)
+    return bool(
+        settings.DATABASE_URL
+        or settings.MYSQL_URL
+        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE)
     )

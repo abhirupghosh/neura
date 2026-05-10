@@ -1,0 +1,407 @@
+openapi: 3.1.0
+info:
+  title: Neura Admin and Orchestration API
+  version: phase-0
+  description: Admin-gated and authenticated proxy endpoints used by org-brain E2E orchestration.
+servers:
+  - url: /api
+security:
+  - bearerAuth: []
+paths:
+  /admin/cron/{name}/run-now:
+    post:
+      tags: [admin-orchestration]
+      summary: Trigger a cron manually
+      description: Admin-only endpoint that queues a cron run through the backend orchestration service.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CronRunNowRequest'
+      responses:
+        '202':
+          description: Cron run accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CronRunNowResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/purge/preview:
+    post:
+      tags: [admin-purge]
+      summary: Preview purge impact
+      description: Existing admin purge endpoint. Returns impact counts without mutating data.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurgePreviewRequest'
+      responses:
+        '200':
+          description: Purge impact preview.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/purge/execute:
+    post:
+      tags: [admin-purge]
+      summary: Execute confirmed purge
+      description: Existing admin purge endpoint. Requires double-confirm fields and records redaction.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/PurgePreviewRequest'
+                - type: object
+                  required: [confirm_email, admin_password, legal_basis, legal_basis_text]
+                  properties:
+                    confirm_email:
+                      type: string
+                    admin_password:
+                      type: string
+                    legal_basis:
+                      type: string
+                    legal_basis_text:
+                      type: string
+      responses:
+        '200':
+          description: Confirmed purge execution result.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/notion/revoke:
+    post:
+      tags: [admin-orchestration]
+      summary: Revoke and audit a Notion page ACL pair
+      description: Admin-only escape hatch that refreshes ACL state and surfaces recent retrieval audit hits.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: user
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ACL refresh and retrieval-audit result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotionRevokeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/persons/merge:
+    post:
+      tags: [admin-orchestration]
+      summary: Merge two person identities
+      description: Admin-only manual merge endpoint that delegates to the identity-resolution service.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonMergeRequest'
+      responses:
+        '200':
+          description: Merge result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonMergeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/entities/{id}:
+    get:
+      tags: [proxy]
+      summary: Read an entity projection
+      description: Authenticated caller-scoped entity payload with compiled truth and per-asker addenda.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Service-defined entity projection payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/prs/{number}:
+    get:
+      tags: [proxy]
+      summary: Read a PR Companion payload
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: number
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Service-defined PR payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/onboarding/{user_id}/state:
+    get:
+      tags: [proxy]
+      summary: Read onboarding state
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Service-defined onboarding state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/meetings/{id}:
+    get:
+      tags: [proxy]
+      summary: Read a meeting payload
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Service-defined meeting payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/admin/seed-test-data:
+    post:
+      tags: [admin-orchestration]
+      summary: Seed sandbox E2E data
+      description: Admin-only endpoint that delegates sandbox fixture creation to an injected backend service.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SeedTestDataRequest'
+      responses:
+        '200':
+          description: Seed result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeedTestDataResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    TenantId:
+      name: tenant_id
+      in: query
+      required: false
+      schema:
+        type: string
+        default: platform
+  responses:
+    Unauthenticated:
+      description: Missing authenticated request user or API token.
+    AdminRequired:
+      description: The authenticated user is not an admin.
+    RateLimited:
+      description: Too many requests.
+    ServiceUnavailable:
+      description: Required backend service is not available in app context.
+  schemas:
+    CronRunNowRequest:
+      type: object
+      properties:
+        args:
+          type: object
+          additionalProperties: true
+          default: {}
+    CronRunNowResponse:
+      type: object
+      required: [run_id, status, result]
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+        result:
+          type: object
+          additionalProperties: true
+    PurgePreviewRequest:
+      type: object
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+        mode:
+          type: string
+          enum: [crypto_shred, tombstone, both]
+          default: both
+        legal_basis:
+          type: string
+          nullable: true
+        legal_basis_text:
+          type: string
+          nullable: true
+    NotionRevokeResponse:
+      type: object
+      required: [user, page, audit_hits, result]
+      properties:
+        user:
+          type: string
+        page:
+          type: string
+        audit_hits:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        result:
+          type: object
+          additionalProperties: true
+    PersonMergeRequest:
+      type: object
+      required: [a, b, winner]
+      properties:
+        a:
+          type: string
+        b:
+          type: string
+        winner:
+          type: string
+    PersonMergeResponse:
+      type: object
+      required: [merged_person_id, result]
+      properties:
+        merged_person_id:
+          type: string
+        result:
+          type: object
+          additionalProperties: true
+    SeedTestDataRequest:
+      type: object
+      properties:
+        scenario:
+          type: string
+          nullable: true
+        args:
+          type: object
+          additionalProperties: true
+          default: {}
+    SeedTestDataResponse:
+      type: object
+      required: [created, result]
+      properties:
+        seed_id:
+          type: string
+          nullable: true
+        created:
+          type: object
+          additionalProperties: true
+        result:
+          type: object
+          additionalProperties: true
