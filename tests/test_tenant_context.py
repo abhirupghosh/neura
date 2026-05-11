@@ -25,6 +25,7 @@ from neura.server.middleware import TenantContextMiddleware
 async def test_tenant_scope_sets_guc_via_set_config():
     conn = MagicMock()
     conn.fetchval = AsyncMock(return_value="acme")
+    conn.is_in_transaction = MagicMock(return_value=True)
 
     async with tenant_scope(conn, "acme"):
         pass
@@ -58,6 +59,7 @@ async def test_set_owner_user_context_sets_named_guc():
 async def test_tenant_scope_yields_under_normal_conditions():
     conn = MagicMock()
     conn.fetchval = AsyncMock(return_value="acme")
+    conn.is_in_transaction = MagicMock(return_value=True)
 
     yielded = False
     async with tenant_scope(conn, "acme"):
@@ -69,8 +71,20 @@ async def test_tenant_scope_yields_under_normal_conditions():
 async def test_tenant_scope_rejects_empty_tenant():
     conn = MagicMock()
     conn.fetchval = AsyncMock()
+    conn.is_in_transaction = MagicMock(return_value=True)
     with pytest.raises(ValueError, match="non-empty"):
         async with tenant_scope(conn, ""):
+            pass
+    conn.fetchval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_tenant_scope_rejects_no_active_transaction():
+    conn = MagicMock()
+    conn.fetchval = AsyncMock()
+    conn.is_in_transaction = MagicMock(return_value=False)
+    with pytest.raises(RuntimeError, match="active transaction"):
+        async with tenant_scope(conn, "acme"):
             pass
     conn.fetchval.assert_not_awaited()
 
@@ -79,6 +93,7 @@ async def test_tenant_scope_rejects_empty_tenant():
 async def test_tenant_scope_sets_optional_owner_context():
     conn = MagicMock()
     conn.fetchval = AsyncMock(side_effect=["acme", "user-1"])
+    conn.is_in_transaction = MagicMock(return_value=True)
 
     async with tenant_scope(conn, "acme", owner_user_id="user-1"):
         pass
@@ -92,6 +107,7 @@ async def test_tenant_scope_sets_optional_owner_context():
 async def test_owner_user_scope_sets_owner_guc():
     conn = MagicMock()
     conn.fetchval = AsyncMock(return_value="user-1")
+    conn.is_in_transaction = MagicMock(return_value=True)
 
     async with owner_user_scope(conn, "user-1"):
         pass
@@ -105,6 +121,7 @@ async def test_owner_user_scope_sets_owner_guc():
 async def test_owner_user_scope_rejects_empty_owner():
     conn = MagicMock()
     conn.fetchval = AsyncMock()
+    conn.is_in_transaction = MagicMock(return_value=True)
 
     with pytest.raises(ValueError, match="owner_user_id"):
         async with owner_user_scope(conn, ""):

@@ -5,16 +5,9 @@
  * Deployed to Railway alongside PostgreSQL and Redis.
  */
 
-const port = Number(process.env.PORT) || 4000;
+import { isPostgresUrl, resolvePostgresSsl } from "./db-utils";
 
-function isPostgresUrl(url: string): boolean {
-  try {
-    const scheme = new URL(url).protocol.replace(":", "");
-    return scheme === "postgres" || scheme === "postgresql";
-  } catch {
-    return false;
-  }
-}
+const port = Number(process.env.PORT) || 4000;
 
 const VERIFICATION_DDL_MYSQL = `
   CREATE TABLE IF NOT EXISTS verification (
@@ -50,7 +43,11 @@ async function ensureVerificationTable(databaseUrl: string): Promise<void> {
     if (isPostgresUrl(databaseUrl)) {
       const pg = (await import("pg")) as typeof import("pg");
       const PgPool = pg.default?.Pool ?? pg.Pool;
-      const pool = new PgPool({ connectionString: databaseUrl });
+      const sslOption = resolvePostgresSsl(databaseUrl);
+      const pool = new PgPool({
+        connectionString: databaseUrl,
+        ...(sslOption !== undefined ? { ssl: sslOption } : {}),
+      });
       try {
         await pool.query(VERIFICATION_DDL_POSTGRES);
         console.log("[auth] Ensured verification table exists (postgres).");

@@ -26,12 +26,16 @@ logger = structlog.get_logger(__name__)
 
 _VALID_DIALECTS: frozenset[str] = frozenset({"mysql", "postgres"})
 
-# Match ``%s`` placeholders that are NOT inside string literals. asyncpg uses
-# native $N placeholders; we re-number repository SQL written against MySQL
-# (``%s``) so the same query string works under both drivers. The negative
-# lookbehind/lookahead avoid touching ``%s`` inside ``LIKE '%substr%'`` style
-# literals — but those are exceedingly rare and already use bound params in
-# our codebase, so a simple sequential replacement is correct.
+# Naive substring match for ``%s`` placeholders. asyncpg requires positional
+# ``$N`` placeholders; repositories are written against MySQL (``%s``) and this
+# regex rewrites them in order. It is a simple match — it will rewrite *every*
+# ``%s`` it encounters, including any that appear inside a ``LIKE '%s%'`` string
+# literal. This is safe today because all percent literals in LIKE patterns in
+# this codebase are passed as bound parameters (e.g. ``WHERE x LIKE :pattern``
+# or a ``%s`` arg whose *value* contains the percent), never inlined directly
+# into SQL. If you ever write an inline ``LIKE '%substr%'`` query with a literal
+# ``%s`` inside the SQL string, this translator will silently renumber it as a
+# positional arg.
 _PERCENT_S_RE = re.compile(r"%s")
 _DOLLAR_N_RE = re.compile(r"\$\d+")
 

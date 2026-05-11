@@ -14,8 +14,9 @@ Usage:
 
 The script makes synthetic, idempotent reads where possible. Webhook POSTs
 are skipped unless ``--include-webhooks`` is passed (they require valid HMAC
-signatures and a project context). Endpoints that 401/404/422 are recorded
-as ``null`` and skipped by the regression gate.
+signatures and a project context). Endpoints that return 4xx or 5xx are
+recorded as ``null`` and skipped by the regression gate; only 2xx/3xx
+responses contribute to the latency percentiles.
 """
 
 from __future__ import annotations
@@ -67,6 +68,8 @@ def _parse_ids(raw: str) -> dict[str, str]:
 def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
+    if len(values) < 2:
+        return values[0]
     return statistics.quantiles(values, n=100, method="inclusive")[int(pct) - 1]
 
 
@@ -92,7 +95,7 @@ def _measure(
         samples.append(elapsed_ms)
         statuses.append(resp.status_code)
 
-    valid = [s for s, st in zip(samples, statuses, strict=True) if 200 <= st < 500]
+    valid = [s for s, st in zip(samples, statuses, strict=True) if 200 <= st < 400]
     if not valid:
         return {"p50_ms": None, "p95_ms": None, "p99_ms": None, "samples": iterations}
     return {

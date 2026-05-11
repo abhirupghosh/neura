@@ -450,3 +450,30 @@ class TestPostgresSslMode:
         )
         settings = Settings(_env_file=None)
         assert settings.postgres_ssl_mode == "disable"
+
+    def test_invalid_postgres_ssl_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An unrecognised ``POSTGRES_SSL`` value raises ``ValueError`` on access."""
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("POSTGRES_SSL", "not-a-valid-mode")
+        settings = Settings(_env_file=None)
+        with pytest.raises(ValueError, match="POSTGRES_SSL must be one of"):
+            _ = settings.postgres_ssl_mode
+
+    def test_mysql_url_ssl_does_not_bleed_into_postgres_ssl(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``MYSQL_URL`` with ``?ssl=require`` must NOT affect ``postgres_ssl_mode``."""
+        self._clean_env(monkeypatch)
+        # MYSQL_URL carries ?ssl=require but DATABASE_URL is unset.
+        monkeypatch.setenv("MYSQL_URL", "mysql://u:p@db.railway.app:3306/d?ssl=require")
+        # POSTGRES_HOST defaults to localhost → should yield None, not "require".
+        settings = Settings(_env_file=None)
+        assert settings.postgres_ssl_mode is None
+
+    def test_postgres_ssl_valid_modes_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """All documented asyncpg SSL mode strings are accepted without error."""
+        self._clean_env(monkeypatch)
+        for mode in ("require", "prefer", "allow", "disable", "verify-ca", "verify-full"):
+            monkeypatch.setenv("POSTGRES_SSL", mode)
+            settings = Settings(_env_file=None)
+            assert settings.postgres_ssl_mode == mode

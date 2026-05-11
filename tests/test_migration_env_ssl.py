@@ -94,11 +94,27 @@ class TestResolvePostgresSsl:
 
 
 class TestStripQuery:
-    def test_drops_query_string(self, env_module) -> None:
+    def test_drops_only_ssl_params(self, env_module) -> None:
+        # ssl=/sslmode= are passed via connect_args; non-SSL params (e.g.
+        # application_name) must survive so asyncpg sees them.
         assert (
             env_module._strip_query(
                 "postgresql+asyncpg://u:p@h:5432/d?ssl=require&application_name=neura"
             )
+            == "postgresql+asyncpg://u:p@h:5432/d?application_name=neura"
+        )
+
+    def test_drops_sslmode_alias(self, env_module) -> None:
+        assert (
+            env_module._strip_query(
+                "postgresql+asyncpg://u:p@h:5432/d?sslmode=require&connect_timeout=5"
+            )
+            == "postgresql+asyncpg://u:p@h:5432/d?connect_timeout=5"
+        )
+
+    def test_strips_trailing_question_mark_when_only_ssl(self, env_module) -> None:
+        assert (
+            env_module._strip_query("postgresql+asyncpg://u:p@h:5432/d?ssl=require")
             == "postgresql+asyncpg://u:p@h:5432/d"
         )
 

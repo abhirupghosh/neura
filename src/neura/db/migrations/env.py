@@ -9,26 +9,21 @@ The dialect is selected from the URL scheme; see _get_database_url.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from logging.config import fileConfig
 from urllib.parse import parse_qs, quote, urlparse
 
 from alembic import context
 
+from neura.db._dialects import _MYSQL_SCHEMES, _POSTGRES_SCHEMES
+
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-
-_MYSQL_SCHEMES = {"mysql", "mysql+pymysql", "mysql+aiomysql"}
-_POSTGRES_SCHEMES = {
-    "postgres",
-    "postgresql",
-    "postgresql+asyncpg",
-    "postgresql+psycopg",
-    "postgresql+psycopg2",
-}
+logger = logging.getLogger(__name__)
 
 
 def _normalize_url(url: str) -> str:
@@ -49,34 +44,87 @@ def _normalize_url(url: str) -> str:
     return url
 
 
+def _build_postgres_url() -> str:
+    host = os.environ.get("POSTGRES_HOST", "")
+    if not host:
+        return ""
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    user = os.environ.get("POSTGRES_USER", "neura")
+    password = os.environ.get("POSTGRES_PASSWORD", "")
+    database = os.environ.get("POSTGRES_DATABASE", "neura")
+    u, p, d = quote(user, safe=""), quote(password, safe=""), quote(database, safe="")
+    return f"postgresql+asyncpg://{u}:{p}@{host}:{port}/{d}"
+
+
+def _build_mysql_url() -> str:
+    host = os.environ.get("MYSQL_HOST", "")
+    if not host:
+        return ""
+    port = os.environ.get("MYSQL_PORT", "3306")
+    user = os.environ.get("MYSQL_USER", "neura")
+    password = os.environ.get("MYSQL_PASSWORD", "")
+    database = os.environ.get("MYSQL_DATABASE", "neura")
+    u, p, d = quote(user, safe=""), quote(password, safe=""), quote(database, safe="")
+    return f"mysql+pymysql://{u}:{p}@{host}:{port}/{d}"
+
+
 def _get_database_url(fallback_url: str = "") -> str:
     """Resolve the database URL from environment or a fallback.
 
-    Priority: DATABASE_URL env → MYSQL_URL env → individual MYSQL_*/POSTGRES_*
-    env vars → *fallback_url* (typically from alembic.ini).
-    The returned URL is normalized to the sync (MySQL) or async (Postgres) driver
-    Alembic uses for execution.
+    Priority:
+        1. Composite `DATABASE_URL` / `MYSQL_URL` env (scheme determines dialect).
+        2. Explicit ``DATABASE_DIALECT`` env (``"mysql"`` or ``"postgres"``) +
+           the matching ``MYSQL_*`` / ``POSTGRES_*`` vars. The dialect is
+           authoritative — if the matching vars are missing this raises
+           ``RuntimeError`` rather than silently routing to the other dialect
+           (the whole point of the explicit setting is to override the
+           heuristic, so a misconfiguration must fail loudly).
+        3. Host-based inference: if ``MYSQL_HOST`` is set, use MySQL; otherwise
+           if ``POSTGRES_HOST`` is set, use Postgres. (MySQL wins on tie so
+           legacy deploys that have both vars exported keep their behaviour.)
+        4. ``fallback_url`` (typically from ``alembic.ini``).
+
+    Resolution-2 was added in response to a Greptile review on PR #66 — without
+    it, a developer who sources the new ``.env.example`` (which exports
+    ``POSTGRES_HOST=localhost``) in a MySQL deployment would have Alembic
+    silently route to Postgres because Pydantic's ``MYSQL_HOST`` default does
+    not propagate to ``os.environ``.
+
+    The returned URL is normalized to the sync (MySQL) or async (Postgres)
+    driver Alembic uses for execution.
     """
     url = os.environ.get("DATABASE_URL") or os.environ.get("MYSQL_URL") or ""
     if not url:
-        # Prefer Postgres if POSTGRES_HOST is explicitly set; otherwise MySQL.
-        pg_host = os.environ.get("POSTGRES_HOST", "")
-        if pg_host and not os.environ.get("MYSQL_HOST"):
-            port = os.environ.get("POSTGRES_PORT", "5432")
-            user = os.environ.get("POSTGRES_USER", "neura")
-            password = os.environ.get("POSTGRES_PASSWORD", "")
-            database = os.environ.get("POSTGRES_DATABASE", "neura")
-            u, p, d = quote(user, safe=""), quote(password, safe=""), quote(database, safe="")
-            url = f"postgresql+asyncpg://{u}:{p}@{pg_host}:{port}/{d}"
+        explicit_dialect = os.environ.get("DATABASE_DIALECT", "").strip().lower()
+        if explicit_dialect == "postgres":
+            url = _build_postgres_url()
+            if not url:
+                raise RuntimeError(
+                    "DATABASE_DIALECT=postgres but POSTGRES_HOST is unset. Set POSTGRES_HOST "
+                    "(plus POSTGRES_USER/POSTGRES_PASSWORD/POSTGRES_DATABASE) or unset "
+                    "DATABASE_DIALECT to fall back to host-based inference."
+                )
+        elif explicit_dialect == "mysql":
+            url = _build_mysql_url()
+            if not url:
+                raise RuntimeError(
+                    "DATABASE_DIALECT=mysql but MYSQL_HOST is unset. Set MYSQL_HOST "
+                    "(plus MYSQL_USER/MYSQL_PASSWORD/MYSQL_DATABASE) or unset "
+                    "DATABASE_DIALECT to fall back to host-based inference."
+                )
         else:
-            host = os.environ.get("MYSQL_HOST", "")
-            if host:
-                port = os.environ.get("MYSQL_PORT", "3306")
-                user = os.environ.get("MYSQL_USER", "neura")
-                password = os.environ.get("MYSQL_PASSWORD", "")
-                database = os.environ.get("MYSQL_DATABASE", "neura")
-                u, p, d = quote(user, safe=""), quote(password, safe=""), quote(database, safe="")
-                url = f"mysql+pymysql://{u}:{p}@{host}:{port}/{d}"
+            # No explicit dialect — fall back to host-based inference.
+            # Prefer MySQL when both hosts are set so legacy deployments that
+            # also export POSTGRES_* during the cutover do not silently flip.
+            mysql_url = _build_mysql_url()
+            postgres_url = _build_postgres_url()
+            if mysql_url and postgres_url:
+                logger.warning(
+                    "Both MYSQL_HOST and POSTGRES_HOST are set; defaulting Alembic "
+                    "to MySQL. Set DATABASE_DIALECT=postgres or unset MYSQL_HOST to "
+                    "target Postgres."
+                )
+            url = mysql_url or postgres_url
     if not url:
         url = fallback_url
     return _normalize_url(url)
@@ -131,13 +179,18 @@ def _resolve_postgres_ssl(url: str) -> str | None:
 
 
 def _strip_query(url: str) -> str:
-    """Drop the query string from *url*.
+    """Remove SSL-related query params from *url*, leaving all others intact.
 
-    SQLAlchemy's asyncpg dialect doesn't translate ``?ssl=`` to a connect arg,
-    so we pass it explicitly via ``connect_args`` and feed a clean URL to the
-    engine factory.
+    SQLAlchemy's asyncpg dialect doesn't translate ``?ssl=`` / ``?sslmode=``
+    to connect args, so we pass them explicitly via ``connect_args`` and feed
+    a sanitised URL to the engine factory.  Other valid asyncpg options such
+    as ``application_name`` or ``connect_timeout`` are preserved.
     """
-    return url.split("?", 1)[0] if "?" in url else url
+    if "?" not in url:
+        return url
+    base, qs = url.split("?", 1)
+    remaining = "&".join(p for p in qs.split("&") if not p.startswith(("ssl=", "sslmode=")))
+    return f"{base}?{remaining}" if remaining else base
 
 
 async def _run_migrations_online_postgres(url: str) -> None:
