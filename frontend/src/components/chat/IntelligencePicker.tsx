@@ -320,7 +320,6 @@ function FullView({
             <button
               key={entry.id}
               type="button"
-              aria-label={entry.id}
               onClick={() => onEffortChange(entry.id)}
               className={cn(
                 "flex items-start gap-2.5 rounded-md border border-transparent px-2 py-2 text-left transition-colors",
