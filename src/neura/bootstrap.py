@@ -424,6 +424,7 @@ def create_app_context(settings: Settings) -> AppContext:
 
     meeting_intelligence_service = MeetingIntelligenceService(
         slack_client=slack_client,
+        db_pool=db_pool,
         linear_oauth_config_repo=linear_oauth_config_repo,
     )
 

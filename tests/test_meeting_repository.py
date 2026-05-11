@@ -1,0 +1,100 @@
+"""Tests for the Phase 3 meeting repository."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from neura.meetings.repository import MeetingRepository
+
+
+class RecordingDb:
+    dialect = "mysql"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.rows: list[dict[str, Any]] = []
+
+    async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        self.calls.append((query, args))
+        if query.lstrip().upper().startswith("SELECT"):
+            return self.rows
+        return []
+
+
+@pytest.mark.asyncio
+async def test_upsert_meeting_writes_entity_payload() -> None:
+    db = RecordingDb()
+    repo = MeetingRepository(db)  # type: ignore[arg-type]
+
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "phase3-identity-resolver",
+            "title": "Identity resolver ship review",
+            "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+            "action_items": [{"id": "action-1", "title": "Sapna to ship"}],
+            "source_links": [
+                {
+                    "label": "Notion meeting notes",
+                    "url": "https://notion.so/platform/phase3-identity-resolver",
+                }
+            ],
+        },
+    )
+
+    query, args = db.calls[0]
+    assert "INSERT INTO entities" in query
+    assert args[1:5] == (
+        "tenant-e2e",
+        "meeting",
+        "phase3-identity-resolver",
+        "Identity resolver ship review",
+    )
+    properties = json.loads(args[6])
+    assert properties["id"] == "phase3-identity-resolver"
+    assert properties["action_items"][0]["title"] == "Sapna to ship"
+    assert args[10] == "https://notion.so/platform/phase3-identity-resolver"
+    assert json.loads(args[11]) == {"scope": "workspace"}
+
+
+@pytest.mark.asyncio
+async def test_get_meeting_decodes_payload_and_enforces_visibility() -> None:
+    db = RecordingDb()
+    db.rows = [
+        {
+            "id": "entity-1",
+            "tenant_id": "tenant-e2e",
+            "slug": "phase3-identity-resolver",
+            "display_name": "Identity resolver ship review",
+            "properties": json.dumps(
+                {
+                    "id": "phase3-identity-resolver",
+                    "title": "Identity resolver ship review",
+                    "action_items": [],
+                }
+            ),
+            "visibility_scope": json.dumps({"visible_to_user_ids": ["user-1"]}),
+            "source_ref": "https://notion.so/platform/phase3-identity-resolver",
+            "updated_at": "2026-05-11T08:00:00Z",
+        }
+    ]
+    repo = MeetingRepository(db)  # type: ignore[arg-type]
+
+    visible = await repo.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+        asker_user_id="user-1",
+    )
+    hidden = await repo.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+        asker_user_id="user-2",
+    )
+
+    assert visible is not None
+    assert visible["title"] == "Identity resolver ship review"
+    assert visible["source_ref"] == "https://notion.so/platform/phase3-identity-resolver"
+    assert hidden is None

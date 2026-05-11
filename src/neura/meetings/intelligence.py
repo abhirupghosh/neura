@@ -8,6 +8,8 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.meetings.repository import MeetingRepository
 from neura.meetings.slack_templates import (
     build_pre_meeting_brief_blocks,
     pre_meeting_brief_fallback_text,
@@ -27,10 +29,15 @@ class MeetingIntelligenceService:
         self,
         *,
         slack_client: Any | None = None,
+        db_pool: Any | None = None,
+        meeting_repository: Any | None = None,
         linear_oauth_config_repo: Any | None = None,
         linear_client_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self._slack_client = slack_client
+        self._repository = meeting_repository or (
+            MeetingRepository(db_pool) if db_pool is not None else None
+        )
         self._linear_oauth_config_repo = linear_oauth_config_repo
         self._linear_client_factory = linear_client_factory
         self._meetings: dict[str, dict[str, Any]] = {}
@@ -39,6 +46,7 @@ class MeetingIntelligenceService:
     async def seed_test_data(
         self,
         *,
+        tenant_id: str = DEFAULT_TENANT_ID,
         scenario: str | None = None,
         args: dict[str, Any] | None = None,
         **_: Any,
@@ -46,10 +54,11 @@ class MeetingIntelligenceService:
         """Seed deterministic meeting data for E2E and local dogfood."""
         args = args or {}
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
-        meeting = self._ensure_meeting(meeting_id)
+        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
         if scenario in {"phase-3-opt-out", "pre-meeting-brief-opt-out"}:
             user_id = str(args.get("user_id") or "user-opted-out")
             self._opted_out_user_ids.add(user_id)
+        await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {
             "seed_id": meeting_id,
             "created": {"meetings": 1, "action_items": len(meeting["action_items"])},
@@ -78,15 +87,28 @@ class MeetingIntelligenceService:
             "reason": "unsupported_meeting_intelligence_cron",
         }
 
-    async def get_meeting(self, *, meeting_id: str, **_: Any) -> dict[str, Any]:
+    async def get_meeting(
+        self,
+        *,
+        meeting_id: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
+        user: Any | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
         """Return a caller-scoped meeting page payload."""
-        return deepcopy(self._ensure_meeting(meeting_id))
+        meeting = await self._load_or_ensure_meeting(
+            tenant_id=tenant_id,
+            meeting_id=meeting_id,
+            asker_user_id=_user_value(user, "id"),
+        )
+        return deepcopy(meeting)
 
     async def approve_action_item(
         self,
         *,
         meeting_id: str,
         action_item_id: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
         linear_team_id: str | None = None,
         linear_project_id: str | None = None,
         linear_label_ids: list[str] | None = None,
@@ -94,7 +116,7 @@ class MeetingIntelligenceService:
         **_: Any,
     ) -> dict[str, Any]:
         """Approve a draft action item and return the Linear draft payload."""
-        meeting = self._ensure_meeting(meeting_id)
+        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
         action = self._find_action(meeting, action_item_id)
         action["status"] = "approved"
         linear_issue = await self._create_linear_issue(
@@ -113,6 +135,7 @@ class MeetingIntelligenceService:
             "labels": ["from-neura"],
             "state": "draft",
         }
+        await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {"meeting_id": meeting_id, "action_item": deepcopy(action)}
 
     async def discard_action_item(
@@ -120,12 +143,14 @@ class MeetingIntelligenceService:
         *,
         meeting_id: str,
         action_item_id: str,
+        tenant_id: str = DEFAULT_TENANT_ID,
         **_: Any,
     ) -> dict[str, Any]:
         """Discard a draft action item."""
-        meeting = self._ensure_meeting(meeting_id)
+        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
         action = self._find_action(meeting, action_item_id)
         action["status"] = "discarded"
+        await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {"meeting_id": meeting_id, "action_item": deepcopy(action)}
 
     async def _run_meeting_ingest(
@@ -135,8 +160,24 @@ class MeetingIntelligenceService:
         args: dict[str, Any],
     ) -> dict[str, Any]:
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
-        meeting = self._ensure_meeting(meeting_id)
+        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
         meeting["tenant_id"] = tenant_id
+        if args.get("title"):
+            meeting["title"] = str(args["title"])
+        if args.get("starts_at"):
+            meeting["starts_at"] = str(args["starts_at"])
+        if args.get("duration_minutes"):
+            meeting["duration_minutes"] = int(args["duration_minutes"])
+        if args.get("location"):
+            meeting["location"] = str(args["location"])
+        if isinstance(args.get("attendees"), list):
+            meeting["attendees"] = list(args["attendees"])
+        if isinstance(args.get("decisions"), list):
+            meeting["decisions"] = list(args["decisions"])
+        if isinstance(args.get("action_items"), list):
+            meeting["action_items"] = list(args["action_items"])
+        if isinstance(args.get("source_links"), list):
+            meeting["source_links"] = list(args["source_links"])
         meeting["source"] = {
             "notion_page_id": args.get("notion_page_id") or "notion-phase3-meeting",
             "slack_canvas_id": args.get("slack_canvas_id") or "canvas-phase3-meeting",
@@ -145,6 +186,7 @@ class MeetingIntelligenceService:
             meeting["minutes"] = str(args["minutes"])
         if args.get("action_text"):
             meeting["action_items"][0]["title"] = str(args["action_text"])
+        await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {
             "run_id": f"meeting-ingest-{uuid.uuid4()}",
             "status": "completed",
@@ -171,7 +213,7 @@ class MeetingIntelligenceService:
                 "reason": "user_opted_out",
             }
 
-        meeting = self._ensure_meeting(meeting_id)
+        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
         low_data = bool(args.get("low_data"))
         brief = self._brief_payload(meeting, user_id=user_id, low_data=low_data)
         slack_response: dict[str, Any] | None = None
@@ -195,7 +237,33 @@ class MeetingIntelligenceService:
             "slack_response": slack_response,
         }
 
-    def _ensure_meeting(self, meeting_id: str) -> dict[str, Any]:
+    async def _load_or_ensure_meeting(
+        self,
+        *,
+        tenant_id: str,
+        meeting_id: str,
+        asker_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self._repository is not None:
+            meeting = await self._repository.get_meeting(
+                tenant_id=tenant_id,
+                meeting_id=meeting_id,
+                asker_user_id=asker_user_id,
+            )
+            if meeting is not None:
+                return meeting
+        return self._ensure_meeting(meeting_id, tenant_id=tenant_id)
+
+    async def _persist_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
+        if self._repository is not None:
+            await self._repository.upsert_meeting(tenant_id=tenant_id, meeting=meeting)
+
+    def _ensure_meeting(
+        self,
+        meeting_id: str,
+        *,
+        tenant_id: str = DEFAULT_TENANT_ID,
+    ) -> dict[str, Any]:
         meeting = self._meetings.get(meeting_id)
         if meeting is not None:
             return meeting
@@ -203,7 +271,7 @@ class MeetingIntelligenceService:
         starts_at = (datetime.now(UTC) + timedelta(minutes=6)).isoformat()
         meeting = {
             "id": meeting_id,
-            "tenant_id": "platform",
+            "tenant_id": tenant_id,
             "title": "Identity resolver ship review",
             "starts_at": starts_at,
             "duration_minutes": 30,
@@ -359,3 +427,11 @@ class MeetingIntelligenceService:
             f"Due: {action.get('due') or 'Unspecified'}\n\n"
             f"Minutes excerpt:\n{meeting.get('minutes') or ''}"
         )
+
+
+def _user_value(user: Any | None, key: str) -> Any:
+    if user is None:
+        return None
+    if isinstance(user, dict):
+        return user.get(key)
+    return getattr(user, key, None)

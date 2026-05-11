@@ -64,6 +64,36 @@ class RecordingLinearClient:
         }
 
 
+class RecordingMeetingRepository:
+    def __init__(self) -> None:
+        self.meetings: dict[tuple[str, str], dict[str, Any]] = {}
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def get_meeting(
+        self,
+        *,
+        tenant_id: str,
+        meeting_id: str,
+        asker_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        self.calls.append(
+            (
+                "get_meeting",
+                {
+                    "tenant_id": tenant_id,
+                    "meeting_id": meeting_id,
+                    "asker_user_id": asker_user_id,
+                },
+            )
+        )
+        meeting = self.meetings.get((tenant_id, meeting_id))
+        return json.loads(json.dumps(meeting)) if meeting is not None else None
+
+    async def upsert_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
+        self.calls.append(("upsert_meeting", {"tenant_id": tenant_id, "meeting": meeting}))
+        self.meetings[(tenant_id, str(meeting["id"]))] = json.loads(json.dumps(meeting))
+
+
 @pytest.mark.asyncio
 async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
     service = MeetingIntelligenceService()
@@ -85,6 +115,38 @@ async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
     assert meeting["minutes"] == "Sapna owns identity resolver follow-up."
     assert meeting["action_items"][0]["title"] == "Sapna to ship identity resolver by Friday"
     assert {link["source_system"] for link in meeting["source_links"]} == {"notion", "slack"}
+
+
+@pytest.mark.asyncio
+async def test_meeting_state_persists_through_repository() -> None:
+    repo = RecordingMeetingRepository()
+    service = MeetingIntelligenceService(meeting_repository=repo)
+
+    await service.run_now(
+        name="meeting-ingest",
+        tenant_id="tenant-e2e",
+        args={
+            "meeting_id": "phase3-identity-resolver",
+            "title": "Repository-backed meeting",
+            "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+            "source_links": [{"label": "Slack canvas", "source_system": "slack"}],
+        },
+    )
+    approved = await service.approve_action_item(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+    reloaded = await MeetingIntelligenceService(meeting_repository=repo).get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+    )
+
+    assert approved["action_item"]["status"] == "approved"
+    assert reloaded["title"] == "Repository-backed meeting"
+    assert reloaded["action_items"][0]["status"] == "approved"
+    assert reloaded["action_items"][0]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert [name for name, _payload in repo.calls].count("upsert_meeting") == 2
 
 
 @pytest.mark.asyncio

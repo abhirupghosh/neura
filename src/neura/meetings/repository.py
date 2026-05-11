@@ -1,0 +1,187 @@
+"""DB repository for Phase 3 Meeting Intelligence payloads."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any
+
+from neura.db.connection import looks_like_select, translate_placeholders
+from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.entity_read_repo import _visible_to_asker
+from neura.db.sql_dialect import upsert_sql
+from neura.db.tenant_context import with_tenant
+
+
+class MeetingRepository(BaseRepository):
+    """Persist meeting page payloads in the org-brain entities table."""
+
+    async def get_meeting(
+        self,
+        *,
+        tenant_id: str,
+        meeting_id: str,
+        asker_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        rows = await self._execute_scoped(
+            """
+            SELECT
+                id,
+                tenant_id,
+                slug,
+                display_name,
+                properties,
+                visibility_scope,
+                source_ref,
+                updated_at
+            FROM entities
+            WHERE tenant_id = %s
+              AND entity_type = %s
+              AND (id = %s OR slug = %s OR source_id = %s)
+            ORDER BY CASE WHEN slug = %s THEN 0 ELSE 1 END
+            LIMIT 1
+            """,
+            (
+                tenant_id,
+                "meeting",
+                meeting_id,
+                meeting_id,
+                f"meeting:{meeting_id}",
+                meeting_id,
+            ),
+            tenant_id=tenant_id,
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        if not _visible_to_asker(row.get("visibility_scope"), asker_user_id):
+            return None
+        return _row_to_meeting(row)
+
+    async def upsert_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
+        meeting_id = str(meeting.get("id") or meeting.get("slug") or "meeting")
+        title = str(meeting.get("title") or meeting.get("display_name") or meeting_id)
+        visibility_scope = meeting.get("visibility_scope") or {"scope": "workspace"}
+        source = str(
+            meeting.get("source_system") or meeting.get("source") or "meeting_intelligence"
+        )
+        source_ref = _source_ref(meeting)
+
+        columns = (
+            "id",
+            "tenant_id",
+            "entity_type",
+            "slug",
+            "display_name",
+            "aliases",
+            "properties",
+            "metadata",
+            "source",
+            "source_id",
+            "source_ref",
+            "visibility_scope",
+            "compiled_truth_dirty",
+        )
+        query = upsert_sql(
+            table="entities",
+            insert_columns=columns,
+            conflict_columns=("tenant_id", "entity_type", "slug"),
+            update_columns=(
+                "display_name",
+                "properties",
+                "metadata",
+                "source",
+                "source_id",
+                "source_ref",
+                "visibility_scope",
+                "compiled_truth_dirty",
+            ),
+            dialect=self._dialect,
+        )
+        await self._execute_scoped(
+            query,
+            (
+                _meeting_entity_id(tenant_id, meeting_id),
+                tenant_id,
+                "meeting",
+                meeting_id,
+                title,
+                _json_dumps(()),
+                _json_dumps({**meeting, "id": meeting_id, "title": title}),
+                _json_dumps({"phase": "3", "writer": "meeting_intelligence"}),
+                source,
+                f"meeting:{meeting_id}",
+                source_ref,
+                _json_dumps(visibility_scope),
+                True,
+            ),
+            tenant_id=tenant_id,
+        )
+
+    async def _execute_scoped(
+        self,
+        query: str,
+        args: tuple[Any, ...] = (),
+        *,
+        tenant_id: str,
+    ) -> list[dict[str, Any]]:
+        if self._dialect != "postgres":
+            return await self._execute(query, args)
+        async with with_tenant(self._db, tenant_id) as conn:
+            if conn is None:
+                return []
+            pg_query = translate_placeholders(query, len(args))
+            if looks_like_select(pg_query):
+                records = await conn.fetch(pg_query, *args)
+                return [dict(row) for row in records]
+            await conn.execute(pg_query, *args)
+            return []
+
+
+def _row_to_meeting(row: dict[str, Any]) -> dict[str, Any]:
+    properties = _json_loads(row.get("properties"), {})
+    meeting = properties if isinstance(properties, dict) else {}
+    meeting.setdefault("id", str(row.get("slug") or row["id"]))
+    meeting.setdefault("title", str(row.get("display_name") or meeting["id"]))
+    meeting.setdefault("source_ref", row.get("source_ref"))
+    meeting.setdefault("updated_at", _timestamp_value(row.get("updated_at")))
+    return meeting
+
+
+def _source_ref(meeting: dict[str, Any]) -> Any:
+    if meeting.get("source_ref"):
+        return meeting["source_ref"]
+    source_links = meeting.get("source_links")
+    if isinstance(source_links, list) and source_links:
+        first = source_links[0]
+        if isinstance(first, dict):
+            return first.get("url")
+    return None
+
+
+def _meeting_entity_id(tenant_id: str, meeting_id: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{tenant_id}:meeting:{meeting_id}"))
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _json_loads(value: Any, default: Any) -> Any:
+    if value is None:
+        return default
+    if isinstance(value, dict | list):
+        return value
+    if isinstance(value, str):
+        parsed = json.loads(value)
+        return parsed if parsed is not None else default
+    return default
+
+
+def _timestamp_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return str(isoformat())
+    return str(value)

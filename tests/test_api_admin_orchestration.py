@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from neura.meetings import MeetingIntelligenceService
 from neura.server.api import api_router
 from neura.server.api_admin_orchestration import _json_loads, _proxy_visible_to_asker
 from neura.server.api_auth import get_rate_limiter
@@ -415,6 +416,47 @@ def test_meeting_action_loop_mutations_delegate_to_service() -> None:
     ]
     assert service.calls[0][1]["tenant_id"] == "platform"
     assert service.calls[0][1]["user"].role == "viewer"
+
+
+def test_meeting_intelligence_cron_to_proxy_action_loop() -> None:
+    service = MeetingIntelligenceService()
+    client = _client(
+        SimpleNamespace(
+            cron_orchestration_service=service,
+            meeting_proxy_service=service,
+            meeting_action_service=service,
+        ),
+        role="admin",
+        tenant_id="tenant-e2e",
+    )
+
+    ingest = client.post(
+        "/api/admin/cron/meeting-ingest/run-now",
+        json={
+            "args": {
+                "meeting_id": "phase3-identity-resolver",
+                "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+                "notion_page_id": "notion-page-1",
+                "slack_canvas_id": "canvas-1",
+            }
+        },
+    )
+    meeting = client.get("/api/proxy/meetings/phase3-identity-resolver")
+    approved = client.post(
+        "/api/proxy/meetings/phase3-identity-resolver/action-items/action-identity-resolver/approve",
+        json={},
+    )
+
+    assert ingest.status_code == 202
+    assert ingest.json()["result"]["processed"] == 1
+    assert meeting.status_code == 200
+    assert meeting.json()["source"] == {
+        "notion_page_id": "notion-page-1",
+        "slack_canvas_id": "canvas-1",
+    }
+    assert approved.status_code == 200
+    assert approved.json()["action_item"]["status"] == "approved"
+    assert approved.json()["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
 
 
 def test_proxy_entity_falls_back_to_db_reader_when_service_is_unavailable() -> None:
