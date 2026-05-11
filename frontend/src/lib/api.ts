@@ -70,6 +70,7 @@ import type {
   GitHubAppInstallation,
   DevinConnectionStatus,
   OrgBrainEntity,
+  PrCompanion,
   AdminPurgeExecuteResponse,
   AdminPurgeLegalBasis,
   AdminPurgeMode,
@@ -181,6 +182,10 @@ export async function getOrgBrainEntity(
 ): Promise<OrgBrainEntity> {
   const qs = tenantId ? `?${new URLSearchParams({ tenant_id: tenantId })}` : "";
   return apiFetch<OrgBrainEntity>(`/api/entities/${entityId}${qs}`);
+}
+
+export async function getPrCompanion(prNumber: number | string): Promise<PrCompanion> {
+  return apiFetch<PrCompanion>(`/api/prs/${prNumber}`);
 }
 
 // ---------- Admin Purge ----------

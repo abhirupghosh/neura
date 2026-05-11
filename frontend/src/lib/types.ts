@@ -71,6 +71,107 @@ export interface OrgBrainEntity {
   updated_at: string | null;
 }
 
+export type PrCompanionReadinessStatus =
+  | "ready"
+  | "approved_with_comments"
+  | "awaiting_approval"
+  | "not_ready"
+  | "blocked";
+
+export interface PrCompanionSource {
+  id: string;
+  source_system: string;
+  source_label?: string | null;
+  metadata?: string | null;
+  timestamp?: string | null;
+  excerpt: string;
+  source_url?: string | null;
+  confidence?: number | null;
+  status?: "default" | "low-confidence" | "contradicted";
+}
+
+export interface PrCompanionClaim {
+  id: string;
+  text: string;
+  sources: PrCompanionSource[];
+}
+
+export interface PrCompanionReadiness {
+  status: PrCompanionReadinessStatus;
+  title: string;
+  blockers: string[];
+  approvals: number;
+  changes_requested: number;
+  merge_conflicts: boolean;
+  greptile_score: number | null;
+  browser_test_status: string | null;
+}
+
+export interface PrCompanionTimelineEvent {
+  id: string;
+  occurred_at: string | null;
+  title: string;
+  description: string | null;
+  source: PrCompanionSource | null;
+}
+
+export interface PrCompanionLinkedItem {
+  id: string;
+  title: string;
+  description: string | null;
+  status: string | null;
+  url: string | null;
+  sources: PrCompanionSource[];
+}
+
+export interface PrCompanionTestMedia {
+  id: string;
+  title: string;
+  status: string | null;
+  caption: string | null;
+  media_url: string | null;
+  greptile_score: number | null;
+  sources: PrCompanionSource[];
+}
+
+export interface PrCompanionDiscussion {
+  id: string;
+  title: string;
+  location: string | null;
+  occurred_at: string | null;
+  url: string | null;
+  sources: PrCompanionSource[];
+}
+
+export interface PrCompanionAddendum {
+  id: string;
+  text: string;
+  reason: string | null;
+  sources: PrCompanionSource[];
+}
+
+export interface PrCompanion {
+  number: number;
+  title: string;
+  repository: string | null;
+  author: string | null;
+  state: string;
+  base_branch: string | null;
+  head_branch: string | null;
+  opened_at: string | null;
+  updated_at: string | null;
+  commit_count: number | null;
+  github_url: string | null;
+  readiness: PrCompanionReadiness | null;
+  evidence_timeline: PrCompanionTimelineEvent[];
+  linked_work: PrCompanionLinkedItem[];
+  artifacts: PrCompanionLinkedItem[];
+  test_media: PrCompanionTestMedia[];
+  discussed_in: PrCompanionDiscussion[];
+  compiled_summary: PrCompanionClaim[];
+  per_asker_addenda: PrCompanionAddendum[];
+}
+
 export type AdminPurgeMode = "crypto_shred" | "tombstone" | "both";
 
 export type AdminPurgeLegalBasis =
