@@ -709,7 +709,10 @@ def _json_loads(value: Any, default: Any) -> Any:
     if isinstance(value, dict | list):
         return value
     if isinstance(value, str):
-        parsed = json.loads(value)
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return default
         return parsed if parsed is not None else default
     return default
 

@@ -563,6 +563,19 @@ class TestIPAllowlistBypass:
 
         assert resp.status_code == 403
 
+    def test_forwarded_chain_uses_proxy_appended_client_ip(self) -> None:
+        """Trusted proxy traffic uses the rightmost public XFF hop."""
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self._make_ip_allowlist_app(), client=("100.64.0.5", 50000))
+        resp = client.post(
+            "/webhook/github",
+            content=b"{}",
+            headers={"x-forwarded-for": "140.82.112.1, 8.8.8.8"},
+        )
+
+        assert resp.status_code == 403
+
     def test_spoofed_header_from_external_ip_blocked(self) -> None:
         """External IPs can't bypass by setting the fanout header."""
         from neura.server.middleware import IPAllowlistMiddleware

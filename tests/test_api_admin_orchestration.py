@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.server.api import api_router
+from neura.server.api_admin_orchestration import _json_loads
 from neura.server.api_auth import get_rate_limiter
 
 
@@ -78,6 +79,10 @@ class RecordingEntityReadRepository:
     async def get_entity(self, **kwargs: Any) -> dict[str, Any] | None:
         self.calls.append(kwargs)
         return self.entity
+
+
+def test_admin_proxy_json_loads_falls_back_on_malformed_json() -> None:
+    assert _json_loads("{", {"safe": True}) == {"safe": True}
 
 
 class RecordingSeedDb:

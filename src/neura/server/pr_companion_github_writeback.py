@@ -107,6 +107,11 @@ async def process_pr_companion_github_writeback(
     try:
         comment = await github.post_issue_comment(owner, repo, number, body)
     except GitHubAPIError:
+        await _mark_writeback_failed(
+            db_pool,
+            tenant_id=event.tenant_id,
+            marker_source_id=marker_source_id,
+        )
         logger.warning(
             "pr_companion.github_writeback_failed",
             repo=repo_full_name,
@@ -116,6 +121,11 @@ async def process_pr_companion_github_writeback(
         )
         return GitHubWritebackResult(attempted=1, failed=1)
     except Exception:
+        await _mark_writeback_failed(
+            db_pool,
+            tenant_id=event.tenant_id,
+            marker_source_id=marker_source_id,
+        )
         logger.warning(
             "pr_companion.github_writeback_unexpected_error",
             repo=repo_full_name,
@@ -210,6 +220,36 @@ async def _claim_writeback_marker(
     event: IngestEventRecord,
 ) -> bool:
     marker_id = _stable_uuid(tenant_id, marker_source_id, pr_entity_id)
+    marker_entity = await _ensure_github_writeback_entity(
+        db_pool,
+        tenant_id=tenant_id,
+        marker_source_id=marker_source_id,
+        companion_url=companion_url,
+        body=body,
+    )
+    existing = await _select_writeback_marker(
+        db_pool,
+        tenant_id=tenant_id,
+        marker_source_id=marker_source_id,
+    )
+    if existing:
+        stored_properties = _json_loads(existing.get("properties"), {})
+        if stored_properties.get("status") != "failed":
+            return False
+        stored_properties.update(
+            {
+                "status": "claimed",
+                "claim_nonce": claim_nonce,
+                "body": body,
+                "companion_url": companion_url,
+            }
+        )
+        await db_pool.execute(
+            "UPDATE edges SET properties = %s WHERE id = %s",
+            (_json_dumps(stored_properties), existing["id"]),
+        )
+        return True
+
     properties = {
         "status": "claimed",
         "claim_nonce": claim_nonce,
@@ -254,7 +294,7 @@ async def _claim_writeback_marker(
             marker_id,
             tenant_id,
             pr_entity_id,
-            pr_entity_id,
+            marker_entity["id"],
             _MARKER_EDGE_TYPE,
             "1.0000",
             _MARKER_SOURCE,
@@ -264,6 +304,84 @@ async def _claim_writeback_marker(
             _json_dumps(metadata),
         ),
     )
+    row = await _select_writeback_marker(
+        db_pool,
+        tenant_id=tenant_id,
+        marker_source_id=marker_source_id,
+    )
+    if not row:
+        return False
+    stored_properties = _json_loads(row.get("properties"), {})
+    return stored_properties.get("claim_nonce") == claim_nonce
+
+
+async def _ensure_github_writeback_entity(
+    db_pool: Any,
+    *,
+    tenant_id: str,
+    marker_source_id: str,
+    companion_url: str,
+    body: str,
+) -> dict[str, str]:
+    entity_id = _stable_uuid(tenant_id, marker_source_id, "github-writeback-entity")
+    display_name = "GitHub PR Companion writeback"
+    properties = {
+        "subtype": "github_pr_companion_writeback",
+        "body": body,
+        "companion_url": companion_url,
+    }
+    metadata = {
+        "materialized_from": "pr_companion_github_writeback",
+        "phase": "phase_2a_pr_companion",
+    }
+    sql = upsert_sql(
+        table="entities",
+        insert_columns=(
+            "id",
+            "tenant_id",
+            "entity_type",
+            "slug",
+            "display_name",
+            "aliases",
+            "properties",
+            "metadata",
+            "source",
+            "source_id",
+            "source_ref",
+            "visibility_scope",
+            "compiled_truth_dirty",
+        ),
+        conflict_columns=("tenant_id", "entity_type", "slug"),
+        update_columns=("display_name", "properties", "metadata", "source_ref"),
+        dialect=db_pool.dialect,
+    )
+    await db_pool.execute(
+        sql,
+        (
+            entity_id,
+            tenant_id,
+            "writeback_marker",
+            _slug("github-writeback", marker_source_id),
+            display_name,
+            _json_dumps(()),
+            _json_dumps(properties),
+            _json_dumps(metadata),
+            _MARKER_SOURCE,
+            marker_source_id,
+            companion_url,
+            _json_dumps({"scope": "workspace", "source": "github"}),
+            True,
+        ),
+    )
+    return {"id": entity_id}
+
+
+async def _select_writeback_marker(
+    db_pool: Any,
+    *,
+    tenant_id: str,
+    marker_source_id: str,
+) -> dict[str, Any] | None:
     rows = await db_pool.execute(
         """
         SELECT id, properties
@@ -276,10 +394,7 @@ async def _claim_writeback_marker(
         """,
         (tenant_id, _MARKER_SOURCE, marker_source_id, _MARKER_EDGE_TYPE),
     )
-    if not rows:
-        return False
-    stored_properties = _json_loads(rows[0].get("properties"), {})
-    return stored_properties.get("claim_nonce") == claim_nonce
+    return rows[0] if rows else None
 
 
 async def _mark_writeback_posted(
@@ -306,6 +421,35 @@ async def _mark_writeback_posted(
     properties = _json_loads(rows[0].get("properties"), {})
     properties["status"] = "posted"
     properties["github_comment"] = comment
+    await db_pool.execute(
+        "UPDATE edges SET properties = %s WHERE id = %s",
+        (_json_dumps(properties), rows[0]["id"]),
+    )
+
+
+async def _mark_writeback_failed(
+    db_pool: Any,
+    *,
+    tenant_id: str,
+    marker_source_id: str,
+) -> None:
+    rows = await db_pool.execute(
+        """
+        SELECT id, properties
+        FROM edges
+        WHERE tenant_id = %s
+          AND source = %s
+          AND source_id = %s
+          AND edge_type = %s
+        LIMIT 1
+        """,
+        (tenant_id, _MARKER_SOURCE, marker_source_id, _MARKER_EDGE_TYPE),
+    )
+    if not rows:
+        return
+    properties = _json_loads(rows[0].get("properties"), {})
+    properties["status"] = "failed"
+    properties.pop("claim_nonce", None)
     await db_pool.execute(
         "UPDATE edges SET properties = %s WHERE id = %s",
         (_json_dumps(properties), rows[0]["id"]),
@@ -354,6 +498,11 @@ def _github_pr_source_key(repo_full_name: str, number: int) -> str:
 def _marker_source_id(pr_source_id: str) -> str:
     digest = hashlib.sha256(pr_source_id.encode()).hexdigest()
     return f"pr-companion-github-comment:{digest}"
+
+
+def _slug(prefix: str, value: str) -> str:
+    digest = hashlib.sha256(value.encode()).hexdigest()[:16]
+    return f"{prefix}-{digest}"[:255]
 
 
 def _stable_uuid(*parts: str) -> str:

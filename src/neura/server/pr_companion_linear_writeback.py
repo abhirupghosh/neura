@@ -246,6 +246,11 @@ async def _writeback_one(
         issue_id = str(issue.get("id") or reference.issue_id or reference.lookup)
         comment = await client.create_comment(issue_id, body)
     except (LinearAPIError, LinearAuthError, LinearRateLimitError):
+        await _mark_writeback_failed(
+            db_pool,
+            tenant_id=tenant_id,
+            marker_source_id=marker_source_id,
+        )
         logger.warning(
             "pr_companion.linear_writeback_failed",
             issue_lookup=reference.lookup,
@@ -254,6 +259,11 @@ async def _writeback_one(
         )
         return "failed"
     except Exception:
+        await _mark_writeback_failed(
+            db_pool,
+            tenant_id=tenant_id,
+            marker_source_id=marker_source_id,
+        )
         logger.warning(
             "pr_companion.linear_writeback_unexpected_error",
             issue_lookup=reference.lookup,
@@ -385,6 +395,34 @@ async def _claim_writeback_marker(
     event: IngestEventRecord,
 ) -> bool:
     marker_id = _stable_uuid(tenant_id, marker_source_id, pr_entity_id, issue_entity_id)
+    existing = await _select_writeback_marker(
+        db_pool,
+        tenant_id=tenant_id,
+        marker_source_id=marker_source_id,
+    )
+    if existing:
+        stored_properties = _json_loads(existing.get("properties"), {})
+        if stored_properties.get("status") != "failed":
+            return False
+        stored_properties.update(
+            {
+                "status": "claimed",
+                "claim_nonce": claim_nonce,
+                "body": body,
+                "linear_issue": {
+                    "lookup": reference.lookup,
+                    "identifier": reference.identifier,
+                    "issue_id": reference.issue_id,
+                    "url": reference.url,
+                },
+            }
+        )
+        await db_pool.execute(
+            "UPDATE edges SET properties = %s WHERE id = %s",
+            (_json_dumps(stored_properties), existing["id"]),
+        )
+        return True
+
     properties = {
         "status": "claimed",
         "claim_nonce": claim_nonce,
@@ -446,6 +484,23 @@ async def _claim_writeback_marker(
             _json_dumps(metadata),
         ),
     )
+    row = await _select_writeback_marker(
+        db_pool,
+        tenant_id=tenant_id,
+        marker_source_id=marker_source_id,
+    )
+    if not row:
+        return False
+    stored_properties = _json_loads(row.get("properties"), {})
+    return stored_properties.get("claim_nonce") == claim_nonce
+
+
+async def _select_writeback_marker(
+    db_pool: Any,
+    *,
+    tenant_id: str,
+    marker_source_id: str,
+) -> dict[str, Any] | None:
     rows = await db_pool.execute(
         """
         SELECT id, properties
@@ -458,10 +513,7 @@ async def _claim_writeback_marker(
         """,
         (tenant_id, _MARKER_SOURCE, marker_source_id, _MARKER_EDGE_TYPE),
     )
-    if not rows:
-        return False
-    stored_properties = _json_loads(rows[0].get("properties"), {})
-    return stored_properties.get("claim_nonce") == claim_nonce
+    return rows[0] if rows else None
 
 
 async def _mark_writeback_posted(
@@ -488,6 +540,35 @@ async def _mark_writeback_posted(
     properties = _json_loads(rows[0].get("properties"), {})
     properties["status"] = "posted"
     properties["linear_comment"] = comment.get("comment") if isinstance(comment, dict) else comment
+    await db_pool.execute(
+        "UPDATE edges SET properties = %s WHERE id = %s",
+        (_json_dumps(properties), rows[0]["id"]),
+    )
+
+
+async def _mark_writeback_failed(
+    db_pool: Any,
+    *,
+    tenant_id: str,
+    marker_source_id: str,
+) -> None:
+    rows = await db_pool.execute(
+        """
+        SELECT id, properties
+        FROM edges
+        WHERE tenant_id = %s
+          AND source = %s
+          AND source_id = %s
+          AND edge_type = %s
+        LIMIT 1
+        """,
+        (tenant_id, _MARKER_SOURCE, marker_source_id, _MARKER_EDGE_TYPE),
+    )
+    if not rows:
+        return
+    properties = _json_loads(rows[0].get("properties"), {})
+    properties["status"] = "failed"
+    properties.pop("claim_nonce", None)
     await db_pool.execute(
         "UPDATE edges SET properties = %s WHERE id = %s",
         (_json_dumps(properties), rows[0]["id"]),

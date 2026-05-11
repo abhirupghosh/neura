@@ -158,7 +158,7 @@ async def test_writeback_posts_top_level_pr_comment_once_on_replay(
     assert all(client.closed for client in FakeGitHubClient.instances)
     marker = next(iter(db.edges_by_marker.values()))
     assert marker["from_entity_id"] == "pr-entity-42"
-    assert marker["to_entity_id"] == "pr-entity-42"
+    assert marker["to_entity_id"] != "pr-entity-42"
     assert marker["properties"]["status"] == "posted"
     assert marker["metadata"]["writeback"] == "github_pr_comment"
 

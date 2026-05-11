@@ -55,17 +55,16 @@ def _is_global_ip(value: str) -> bool:
 
 
 def _forwarded_global_client_ip(request: Request) -> str | None:
-    forwarded_values = [
-        request.headers.get("x-forwarded-for", ""),
-        request.headers.get("x-real-ip", ""),
-        request.headers.get("cf-connecting-ip", ""),
-        request.headers.get("fly-client-ip", ""),
-    ]
-    for header_value in forwarded_values:
-        for candidate in header_value.split(","):
-            candidate = candidate.strip()
-            if candidate and _is_global_ip(candidate):
-                return candidate
+    x_forwarded_for = request.headers.get("x-forwarded-for", "")
+    for candidate in reversed(x_forwarded_for.split(",")):
+        candidate = candidate.strip()
+        if candidate and _is_global_ip(candidate):
+            return candidate
+
+    for header_name in ("x-real-ip", "cf-connecting-ip", "fly-client-ip"):
+        candidate = request.headers.get(header_name, "").strip()
+        if candidate and _is_global_ip(candidate):
+            return candidate
     return None
 
 

@@ -11,6 +11,7 @@ import pytest
 
 from neura.config import get_settings
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
+from neura.linear.errors import LinearAPIError
 from neura.server.adapters.github import build_github_ingest_event
 from neura.server.app import _safe_enqueue_ingest_event
 from neura.server.pr_companion_linear_writeback import (
@@ -105,6 +106,7 @@ class SuccessfulIngestRepository:
 
 class FakeLinearClient:
     instances: list[FakeLinearClient] = []
+    fail_next_comment = False
 
     def __init__(self, token: str) -> None:
         self.token = token
@@ -124,6 +126,9 @@ class FakeLinearClient:
 
     async def create_comment(self, issue_id: str, body: str) -> dict[str, Any]:
         self.create_comment_calls.append((issue_id, body))
+        if FakeLinearClient.fail_next_comment:
+            FakeLinearClient.fail_next_comment = False
+            raise LinearAPIError("temporary outage")
         return {"success": True, "comment": {"id": f"comment-{issue_id}", "body": body}}
 
 
@@ -187,6 +192,36 @@ async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
         )
     ]
     marker = next(iter(db.edges_by_marker.values()))
+    assert marker["properties"]["status"] == "posted"
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_failed_writeback_marker_can_be_reclaimed_on_retry(monkeypatch) -> None:
+    monkeypatch.setenv("FRONTEND_URL", "https://neura.abhirupghosh.com")
+    get_settings.cache_clear()
+    db = RecordingWritebackDb()
+    config_repo = SimpleNamespace(get_workspace_api_key=AsyncMock(return_value="linear-token"))
+    ctx = SimpleNamespace(db_pool=db, linear_oauth_config_repo=config_repo)
+    draft = _github_pr_draft()
+
+    FakeLinearClient.instances = []
+    FakeLinearClient.fail_next_comment = True
+    monkeypatch.setattr(
+        "neura.server.pr_companion_linear_writeback.LinearGraphQLClient",
+        FakeLinearClient,
+    )
+
+    await _safe_enqueue_ingest_event(SuccessfulIngestRepository(db), draft, ctx)
+    marker = next(iter(db.edges_by_marker.values()))
+    assert marker["properties"]["status"] == "failed"
+
+    await _safe_enqueue_ingest_event(SuccessfulIngestRepository(db), draft, ctx)
+
+    create_calls = [
+        call for client in FakeLinearClient.instances for call in client.create_comment_calls
+    ]
+    assert len(create_calls) == 2
     assert marker["properties"]["status"] == "posted"
     get_settings.cache_clear()
 
