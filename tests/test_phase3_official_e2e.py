@@ -358,6 +358,7 @@ async def test_meeting_action_flow_resolves_and_sends_from_neura_label() -> None
                 },
             )
         if request.url.host == "api.linear.app":
+            assert request.headers["authorization"] == "lin-test"
             return httpx.Response(
                 200,
                 json={

@@ -552,7 +552,7 @@ async def _linear_label_id(
     response = await client.post(
         "https://api.linear.app/graphql",
         headers={
-            "Authorization": f"Bearer {config.linear_api_key}",
+            "Authorization": config.linear_api_key,
             "Content-Type": "application/json",
         },
         json={
