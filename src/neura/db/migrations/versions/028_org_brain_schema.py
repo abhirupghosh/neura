@@ -24,6 +24,23 @@ branch_labels = None
 depends_on = None
 
 TENANT_DEFAULT = "platform"
+ORG_BRAIN_TABLES = (
+    "source_acl_state",
+    "entities",
+    "entities_personal",
+    "edges",
+    "edges_personal",
+    "entity_audit_log",
+    "person_identifier",
+    "projection_dependency",
+    "ambiguous_reference",
+    "retrieval_audit_log",
+    "redactions",
+    "fact_schema",
+    "typed_facts",
+    "ingest_events",
+    "enrich_queue",
+)
 
 
 def _jsonb() -> sa.JSON:
@@ -65,7 +82,27 @@ def _table_exists(table_name: str) -> bool:
     return table_name in inspector.get_table_names()
 
 
+def _drop_empty_partial_tables() -> None:
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    existing = set(inspector.get_table_names())
+    if not any(table in existing for table in ORG_BRAIN_TABLES):
+        return
+
+    for table in reversed(ORG_BRAIN_TABLES):
+        if table not in existing:
+            continue
+        row_count = bind.execute(sa.text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+        if row_count:
+            raise RuntimeError(
+                f"Refusing to repair partial org-brain migration: {table} has {row_count} rows"
+            )
+        op.drop_table(table)
+
+
 def upgrade() -> None:
+    _drop_empty_partial_tables()
+
     if not _table_exists("source_acl_state"):
         op.create_table(
             "source_acl_state",
