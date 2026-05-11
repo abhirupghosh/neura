@@ -615,7 +615,7 @@ def test_actual_pre_meeting_brief_template_meets_mobile_contract() -> None:
     assert "*Know this:*" in rendered_text
     assert sum(1 for line in section_text.splitlines() if line.startswith("- ")) == 3
     assert actions[0]["text"]["text"] == "Open brief"
-    assert actions[1]["text"]["text"] == "Opt out"
+    assert actions[1]["text"]["text"] == "Brief settings"
     assert _RAW_MARKDOWN_LINK.search(rendered_text) is None
 
 

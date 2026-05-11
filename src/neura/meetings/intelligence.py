@@ -17,6 +17,10 @@ from neura.meetings.slack_templates import (
 )
 
 
+class MeetingNotFoundError(LookupError):
+    """Raised when a meeting is missing or hidden from the caller."""
+
+
 class MeetingIntelligenceService:
     """In-process Phase 3 service with production-shaped seams.
 
@@ -47,6 +51,7 @@ class MeetingIntelligenceService:
         self._linear_client_factory = linear_client_factory
         self._meetings: dict[str, dict[str, Any]] = {}
         self._opted_out_user_ids: set[str] = set()
+        self._delivered_brief_keys: set[tuple[str, str, str, str]] = set()
 
     async def seed_test_data(
         self,
@@ -59,7 +64,11 @@ class MeetingIntelligenceService:
         """Seed deterministic meeting data for E2E and local dogfood."""
         args = args or {}
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
-        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
+        meeting = await self._load_or_ensure_meeting(
+            tenant_id=tenant_id,
+            meeting_id=meeting_id,
+            create_if_missing=True,
+        )
         if scenario in {
             "phase-3-calendar-event",
             "pre-meeting-brief-calendar-event",
@@ -149,10 +158,15 @@ class MeetingIntelligenceService:
         linear_project_id: str | None = None,
         linear_label_ids: list[str] | None = None,
         description: str | None = None,
+        user: Any | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         """Approve a draft action item and return the Linear draft payload."""
-        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
+        meeting = await self._load_or_ensure_meeting(
+            tenant_id=tenant_id,
+            meeting_id=meeting_id,
+            asker_user_id=_user_value(user, "id"),
+        )
         action = self._find_action(meeting, action_item_id)
         action["status"] = "approved"
         linear_issue = await self._create_linear_issue(
@@ -180,10 +194,15 @@ class MeetingIntelligenceService:
         meeting_id: str,
         action_item_id: str,
         tenant_id: str = DEFAULT_TENANT_ID,
+        user: Any | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         """Discard a draft action item."""
-        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
+        meeting = await self._load_or_ensure_meeting(
+            tenant_id=tenant_id,
+            meeting_id=meeting_id,
+            asker_user_id=_user_value(user, "id"),
+        )
         action = self._find_action(meeting, action_item_id)
         action["status"] = "discarded"
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
@@ -257,11 +276,7 @@ class MeetingIntelligenceService:
                 user_id = attendee.get("user_id") or attendee.get("id")
                 if not user_id:
                     continue
-                slack_channel = _optional_str(
-                    attendee.get("slack_channel")
-                    or attendee.get("slack_dm_channel")
-                    or args.get("slack_channel")
-                )
+                slack_channel = await self._slack_channel_for_attendee(attendee, args=args)
                 if not slack_channel:
                     continue
                 targets.append(
@@ -280,7 +295,11 @@ class MeetingIntelligenceService:
         args: dict[str, Any],
     ) -> dict[str, Any]:
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
-        meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
+        meeting = await self._load_or_ensure_meeting(
+            tenant_id=tenant_id,
+            meeting_id=meeting_id,
+            create_if_missing=True,
+        )
         meeting["tenant_id"] = tenant_id
         if args.get("title"):
             meeting["title"] = str(args["title"])
@@ -378,6 +397,25 @@ class MeetingIntelligenceService:
         delivered = 0
         delivery_status = "missing_slack_channel"
         channel = args.get("slack_channel")
+        delivery_key = (
+            tenant_id,
+            str(meeting.get("id") or meeting_id),
+            user_id,
+            str(meeting.get("starts_at") or ""),
+        )
+        if not args.get("force") and delivery_key in self._delivered_brief_keys:
+            return {
+                "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
+                "status": "completed",
+                "cron": "pre-meeting-brief",
+                "tenant_id": tenant_id,
+                "delivered": 0,
+                "suppressed": 1,
+                "delivery_status": "already_delivered",
+                "brief": brief,
+                "blocks": blocks,
+                "slack_response": None,
+            }
         if channel:
             delivery_status = "missing_slack_client"
         if channel and self._slack_client is not None:
@@ -387,6 +425,8 @@ class MeetingIntelligenceService:
                 slack_response = await post_blocks(channel=str(channel), text=text, blocks=blocks)
                 delivered = 1 if slack_response.get("ok") is not False else 0
                 delivery_status = "delivered" if delivered else "failed"
+                if delivered:
+                    self._delivered_brief_keys.add(delivery_key)
 
         return {
             "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
@@ -407,6 +447,7 @@ class MeetingIntelligenceService:
         tenant_id: str,
         meeting_id: str,
         asker_user_id: str | None = None,
+        create_if_missing: bool = False,
     ) -> dict[str, Any]:
         if self._repository is not None:
             meeting = await self._repository.get_meeting(
@@ -416,7 +457,41 @@ class MeetingIntelligenceService:
             )
             if meeting is not None:
                 return meeting
+            if not create_if_missing:
+                raise MeetingNotFoundError(f"Meeting not found: {meeting_id}")
+        if self._repository is not None and create_if_missing:
+            return self._ensure_meeting(meeting_id, tenant_id=tenant_id)
         return self._ensure_meeting(meeting_id, tenant_id=tenant_id)
+
+    async def _slack_channel_for_attendee(
+        self,
+        attendee: dict[str, Any],
+        *,
+        args: dict[str, Any],
+    ) -> str | None:
+        explicit_channel = _optional_str(
+            attendee.get("slack_channel")
+            or attendee.get("slack_dm_channel")
+            or args.get("slack_channel")
+        )
+        if explicit_channel:
+            return explicit_channel
+        if self._slack_client is None:
+            return None
+
+        slack_user_id = _optional_str(
+            attendee.get("slack_user_id") or attendee.get("slack_id") or attendee.get("slack_user")
+        )
+        if not slack_user_id and attendee.get("email"):
+            lookup = getattr(self._slack_client, "lookup_user_by_email", None)
+            if callable(lookup):
+                slack_user_id = await lookup(str(attendee["email"]))
+        if not slack_user_id:
+            return None
+        open_dm = getattr(self._slack_client, "open_dm", None)
+        if not callable(open_dm):
+            return None
+        return await open_dm(slack_user_id)
 
     async def _persist_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
         if self._repository is not None:
@@ -518,15 +593,28 @@ class MeetingIntelligenceService:
                 "Use the meeting notes to confirm context live",
             ]
         else:
-            bullets = list(meeting["brief"]["bullets"])
+            brief = meeting.get("brief") if isinstance(meeting.get("brief"), dict) else {}
+            raw_bullets = brief.get("bullets") if isinstance(brief, dict) else None
+            bullets = [str(item) for item in raw_bullets or [] if item]
+            if not bullets:
+                bullets = _fallback_brief_bullets(meeting)
+        brief = meeting.get("brief") if isinstance(meeting.get("brief"), dict) else {}
+        opener = str(
+            brief.get("opener")
+            or _fallback_opener(meeting)
+            or "Start by confirming the latest open ask."
+        )
         return {
             "meeting_id": meeting["id"],
             "user_id": user_id,
             "title": f"{meeting['title']} starts soon",
-            "context": f":calendar: {meeting['duration_minutes']} min - {meeting['location']}",
-            "opener": meeting["brief"]["opener"],
+            "context": (
+                f":calendar: {meeting.get('duration_minutes') or 30} min - "
+                f"{meeting.get('location') or 'Location TBD'}"
+            ),
+            "opener": opener,
             "bullets": bullets[:3],
-            "source_links": ":page_facing_up: Notion notes - :speech_balloon: Slack canvas",
+            "source_links": _format_source_links(meeting),
             "meeting_url": f"https://neura.abhirupghosh.com/meetings/{meeting['id']}",
             "low_data": low_data,
         }
@@ -674,6 +762,43 @@ def _infer_action_assignee(title: str) -> str | None:
 def _infer_action_due(title: str) -> str | None:
     match = re.search(r"\bby\s+(?P<due>[A-Za-z][A-Za-z0-9 -]*)$", title)
     return match.group("due") if match else None
+
+
+def _fallback_brief_bullets(meeting: dict[str, Any]) -> list[str]:
+    bullets: list[str] = []
+    for action in meeting.get("action_items") or []:
+        if isinstance(action, dict) and action.get("title"):
+            bullets.append(str(action["title"]))
+    for decision in meeting.get("decisions") or []:
+        if len(bullets) >= 3:
+            break
+        if isinstance(decision, dict) and decision.get("title"):
+            bullets.append(str(decision["title"]))
+    if meeting.get("minutes") and len(bullets) < 3:
+        bullets.append("Review the latest meeting notes before opening")
+    while len(bullets) < 3:
+        bullets.append("Confirm attendees, desired outcome, and open asks")
+    return bullets[:3]
+
+
+def _fallback_opener(meeting: dict[str, Any]) -> str:
+    action_items = meeting.get("action_items") or []
+    for action in action_items:
+        if isinstance(action, dict) and action.get("title"):
+            return f"Can we start with {str(action['title']).rstrip('.')}?"
+    return "What outcome should we make sure this meeting drives?"
+
+
+def _format_source_links(meeting: dict[str, Any]) -> str:
+    source_links = meeting.get("source_links")
+    if not isinstance(source_links, list) or not source_links:
+        return "Sources: calendar and meeting notes"
+    labels = [
+        str(source.get("label") or source.get("source_system") or "source")
+        for source in source_links
+        if isinstance(source, dict)
+    ]
+    return " - ".join(labels[:3]) or "Sources: calendar and meeting notes"
 
 
 def _parse_datetime(value: Any) -> datetime | None:

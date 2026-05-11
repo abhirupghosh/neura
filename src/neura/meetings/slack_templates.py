@@ -15,7 +15,6 @@ def build_pre_meeting_brief_blocks(brief: dict[str, Any]) -> list[dict[str, Any]
         bullets = ["No prior touchpoints yet", "Confirm attendees and desired outcome"]
     source_links = str(brief.get("source_links") or "Sources: calendar and meeting notes")
     meeting_url = str(brief.get("meeting_url") or "https://neura.abhirupghosh.com/meetings/phase3")
-    opt_out_value = str(brief.get("opt_out_value") or "opt_out_pre_meeting_briefs")
 
     bullet_text = "\n".join(f"- {bullet}" for bullet in bullets)
     return [
@@ -43,9 +42,9 @@ def build_pre_meeting_brief_blocks(brief: dict[str, Any]) -> list[dict[str, Any]
                 },
                 {
                     "type": "button",
-                    "text": {"type": "plain_text", "text": "Opt out"},
-                    "value": opt_out_value,
-                    "action_id": "opt_out_pre_meeting_briefs",
+                    "text": {"type": "plain_text", "text": "Brief settings"},
+                    "url": meeting_url,
+                    "action_id": "open_brief_settings",
                 },
             ],
         },

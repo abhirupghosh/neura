@@ -319,20 +319,23 @@ async def get_proxy_meeting(
 ) -> dict[str, Any]:
     """Read a meeting payload scoped to the authenticated caller."""
     user = _require_authenticated_user(request)
-    result = await _call_ctx_service(
-        request,
-        service_attrs=(
-            "meeting_proxy_service",
-            "org_brain_proxy_service",
-            "admin_orchestration_service",
-        ),
-        method_names=("get_meeting",),
-        unavailable_detail="Meeting proxy service unavailable",
-        tenant_id=_tenant_id(request, tenant_id),
-        user=user,
-        meeting_id=meeting_id,
-        id=meeting_id,
-    )
+    try:
+        result = await _call_ctx_service(
+            request,
+            service_attrs=(
+                "meeting_proxy_service",
+                "org_brain_proxy_service",
+                "admin_orchestration_service",
+            ),
+            method_names=("get_meeting",),
+            unavailable_detail="Meeting proxy service unavailable",
+            tenant_id=_tenant_id(request, tenant_id),
+            user=user,
+            meeting_id=meeting_id,
+            id=meeting_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Meeting not found") from exc
     return _as_mapping(result)
 
 
@@ -349,24 +352,27 @@ async def approve_meeting_action_item(
 ) -> MeetingActionResponse:
     """Approve a meeting action item and create a Linear draft through the service seam."""
     user = _require_authenticated_user(request)
-    result = await _call_ctx_service(
-        request,
-        service_attrs=(
-            "meeting_action_service",
-            "meeting_intelligence_service",
-            "admin_orchestration_service",
-        ),
-        method_names=("approve_action_item", "approve_meeting_action_item"),
-        unavailable_detail="Meeting action service unavailable",
-        tenant_id=_tenant_id(request, tenant_id),
-        user=user,
-        meeting_id=meeting_id,
-        action_item_id=action_item_id,
-        linear_team_id=body.linear_team_id,
-        linear_project_id=body.linear_project_id,
-        linear_label_ids=body.linear_label_ids,
-        description=body.description,
-    )
+    try:
+        result = await _call_ctx_service(
+            request,
+            service_attrs=(
+                "meeting_action_service",
+                "meeting_intelligence_service",
+                "admin_orchestration_service",
+            ),
+            method_names=("approve_action_item", "approve_meeting_action_item"),
+            unavailable_detail="Meeting action service unavailable",
+            tenant_id=_tenant_id(request, tenant_id),
+            user=user,
+            meeting_id=meeting_id,
+            action_item_id=action_item_id,
+            linear_team_id=body.linear_team_id,
+            linear_project_id=body.linear_project_id,
+            linear_label_ids=body.linear_label_ids,
+            description=body.description,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Meeting not found") from exc
     payload = _as_mapping(result)
     return MeetingActionResponse(
         meeting_id=str(payload.get("meeting_id") or meeting_id),
@@ -386,20 +392,23 @@ async def discard_meeting_action_item(
 ) -> MeetingActionResponse:
     """Discard a meeting action item without creating a Linear issue."""
     user = _require_authenticated_user(request)
-    result = await _call_ctx_service(
-        request,
-        service_attrs=(
-            "meeting_action_service",
-            "meeting_intelligence_service",
-            "admin_orchestration_service",
-        ),
-        method_names=("discard_action_item", "discard_meeting_action_item"),
-        unavailable_detail="Meeting action service unavailable",
-        tenant_id=_tenant_id(request, tenant_id),
-        user=user,
-        meeting_id=meeting_id,
-        action_item_id=action_item_id,
-    )
+    try:
+        result = await _call_ctx_service(
+            request,
+            service_attrs=(
+                "meeting_action_service",
+                "meeting_intelligence_service",
+                "admin_orchestration_service",
+            ),
+            method_names=("discard_action_item", "discard_meeting_action_item"),
+            unavailable_detail="Meeting action service unavailable",
+            tenant_id=_tenant_id(request, tenant_id),
+            user=user,
+            meeting_id=meeting_id,
+            action_item_id=action_item_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Meeting not found") from exc
     payload = _as_mapping(result)
     return MeetingActionResponse(
         meeting_id=str(payload.get("meeting_id") or meeting_id),

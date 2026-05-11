@@ -88,6 +88,24 @@ class SlackClient:
         logger.info("slack.message_updated", channel=channel, ts=ts)
         return response.data  # type: ignore[return-value]
 
+    async def lookup_user_by_email(self, email: str) -> str | None:
+        """Resolve a Slack user ID for a workspace email address."""
+        response = await self._client.users_lookupByEmail(email=email)
+        user = response.get("user")
+        if not isinstance(user, dict):
+            return None
+        user_id = user.get("id")
+        return str(user_id) if user_id else None
+
+    async def open_dm(self, user_id: str) -> str | None:
+        """Open or reuse a DM channel for a Slack user."""
+        response = await self._client.conversations_open(users=user_id)
+        channel = response.get("channel")
+        if not isinstance(channel, dict):
+            return None
+        channel_id = channel.get("id")
+        return str(channel_id) if channel_id else None
+
     async def add_reaction(
         self,
         channel: str,

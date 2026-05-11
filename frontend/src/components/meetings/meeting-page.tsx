@@ -44,12 +44,32 @@ export function MeetingPage() {
     );
   }
 
-  const meeting = data ?? buildFallbackMeeting(meetingId);
+  if (error) {
+    return (
+      <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm">
+        <h1 className="text-base font-semibold text-destructive">Meeting unavailable</h1>
+        <p className="text-muted-foreground">
+          This meeting could not be loaded. It may not exist yet, or your account may not have
+          access to it.
+        </p>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 rounded-md border p-4 text-sm">
+        <h1 className="text-base font-semibold">No meeting data</h1>
+        <p className="text-muted-foreground">
+          Neura has not populated this meeting page yet.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <MeetingSurface
-      meeting={meeting}
-      backendPending={Boolean(error)}
+      meeting={data}
       onRefresh={() => mutate()}
     />
   );
@@ -57,11 +77,9 @@ export function MeetingPage() {
 
 export function MeetingSurface({
   meeting,
-  backendPending = false,
   onRefresh,
 }: {
   meeting: MeetingPayload;
-  backendPending?: boolean;
   onRefresh?: () => void;
 }) {
   const actionItems = meeting.action_items ?? [];
@@ -114,12 +132,6 @@ export function MeetingSurface({
           </Button>
         </div>
       </header>
-
-      {backendPending ? (
-        <div className="rounded-md border border-dashed bg-muted/40 p-3 text-sm text-muted-foreground">
-          Meeting service is still syncing; showing the deterministic Phase 3 fixture.
-        </div>
-      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
         <section className={SECTION_CLASS} aria-labelledby="action-items-heading">
@@ -291,38 +303,6 @@ function ActionItemRow({
       </div>
     </div>
   );
-}
-
-function buildFallbackMeeting(meetingId: string): MeetingPayload {
-  return {
-    id: meetingId || "phase3-identity-resolver",
-    title: "Identity resolver ship review",
-    duration_minutes: 30,
-    location: "Zoom",
-    attendees: [
-      { id: "person-sapna-g", name: "Sapna G", role: "owner" },
-      { id: "person-priya-acme", name: "Priya from Acme", role: "guest" },
-    ],
-    minutes: "TODO: Sapna to ship identity resolver by Friday.",
-    decisions: [
-      {
-        id: "decision-meeting-action-loop",
-        title: "Linear drafts require approval before write-back",
-        status: "accepted",
-      },
-    ],
-    action_items: [
-      {
-        id: "action-identity-resolver",
-        title: "Sapna to ship identity resolver by Friday",
-        assignee: "Sapna G",
-        due: "Friday",
-        status: "draft",
-      },
-    ],
-    source_links: [{ label: "Notion meeting notes", source_system: "notion" }],
-    preferences: { briefs_enabled: true },
-  };
 }
 
 function formatDate(value?: string) {

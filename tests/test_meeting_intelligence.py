@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from neura.meetings import MeetingIntelligenceService
+from neura.meetings.intelligence import MeetingNotFoundError
 from neura.meetings.slack_templates import (
     build_pre_meeting_brief_blocks,
     pre_meeting_brief_fallback_text,
@@ -19,6 +20,8 @@ from neura.meetings.slack_templates import (
 class RecordingSlackClient:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.email_to_user = {"priya@abhirupghosh.com": "U123"}
+        self.opened_dms: list[str] = []
 
     async def post_blocks(
         self,
@@ -37,6 +40,13 @@ class RecordingSlackClient:
             }
         )
         return {"ok": True, "channel": channel, "ts": "1710000000.000100"}
+
+    async def lookup_user_by_email(self, email: str) -> str | None:
+        return self.email_to_user.get(email)
+
+    async def open_dm(self, user_id: str) -> str | None:
+        self.opened_dms.append(user_id)
+        return f"D-{user_id}"
 
 
 class RecordingLinearConfigRepo:
@@ -88,6 +98,8 @@ class RecordingMeetingRepository:
             )
         )
         meeting = self.meetings.get((tenant_id, meeting_id))
+        if meeting is not None and _hidden_from_asker(meeting, asker_user_id):
+            return None
         return json.loads(json.dumps(meeting)) if meeting is not None else None
 
     async def upsert_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
@@ -116,10 +128,19 @@ class RecordingMeetingRepository:
             if row_tenant_id != tenant_id:
                 continue
             meeting = self.meetings[(row_tenant_id, _meeting_id)]
+            if _hidden_from_asker(meeting, None):
+                continue
             starts_at = datetime.fromisoformat(str(meeting["starts_at"]))
             if starts_after <= starts_at <= starts_before:
                 meetings.append(json.loads(json.dumps(meeting)))
         return meetings
+
+
+def _hidden_from_asker(meeting: dict[str, Any], asker_user_id: str | None) -> bool:
+    visibility = meeting.get("visibility_scope")
+    if not isinstance(visibility, dict) or visibility.get("scope") != "private_dm":
+        return False
+    return asker_user_id not in set(visibility.get("user_ids") or [])
 
 
 class RecordingMeetingPreferencesRepository:
@@ -326,13 +347,17 @@ async def test_pre_meeting_brief_cron_scans_repository_backed_meetings() -> None
                 {
                     "id": "person-priya-acme",
                     "name": "Priya from Acme",
-                    "slack_channel": "D456",
+                    "email": "priya@abhirupghosh.com",
                 }
             ],
-            "brief": {
-                "opener": "Quick context check before the meeting?",
-                "bullets": ["Repository-backed event", "Slack DM fan-out", "Brief scan"],
-            },
+            "minutes": "TODO: Priya to confirm pricing by Tuesday.",
+            "action_items": [
+                {
+                    "id": "action-pricing",
+                    "title": "Priya to confirm pricing by Tuesday",
+                    "status": "draft",
+                }
+            ],
             "source_links": [],
         },
     )
@@ -346,8 +371,29 @@ async def test_pre_meeting_brief_cron_scans_repository_backed_meetings() -> None
 
     assert result["delivered"] == 1
     assert result["results"][0]["brief"]["meeting_id"] == "repo-calendar-event"
-    assert slack.calls[0]["channel"] == "D456"
+    assert "Priya to confirm pricing by Tuesday" in result["blocks"][2]["text"]["text"]
+    assert slack.opened_dms == ["U123"]
+    assert slack.calls[0]["channel"] == "D-U123"
     assert "list_meetings_starting_between" in [name for name, _payload in repo.calls]
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_delivery_is_idempotent_per_meeting_user_window() -> None:
+    slack = RecordingSlackClient()
+    service = MeetingIntelligenceService(slack_client=slack)
+    args = {
+        "meeting_id": "phase3-identity-resolver",
+        "user_id": "person-priya-acme",
+        "slack_channel": "D123",
+    }
+
+    first = await service.run_now(name="pre-meeting-brief", tenant_id="tenant-e2e", args=args)
+    second = await service.run_now(name="pre-meeting-brief", tenant_id="tenant-e2e", args=args)
+
+    assert first["delivery_status"] == "delivered"
+    assert second["delivery_status"] == "already_delivered"
+    assert second["suppressed"] == 1
+    assert len(slack.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -479,6 +525,40 @@ async def test_action_item_approval_and_discard_are_review_gated() -> None:
 
 
 @pytest.mark.asyncio
+async def test_repository_backed_meeting_missing_or_hidden_fails_closed() -> None:
+    repo = RecordingMeetingRepository()
+    service = MeetingIntelligenceService(meeting_repository=repo)
+
+    with pytest.raises(MeetingNotFoundError):
+        await service.get_meeting(tenant_id="tenant-e2e", meeting_id="missing-meeting")
+
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "private-meeting",
+            "title": "Private meeting",
+            "visibility_scope": {"scope": "private_dm", "user_ids": ["allowed-user"]},
+            "action_items": [{"id": "action-1", "title": "Private action", "status": "draft"}],
+        },
+    )
+
+    with pytest.raises(MeetingNotFoundError):
+        await service.approve_action_item(
+            tenant_id="tenant-e2e",
+            meeting_id="private-meeting",
+            action_item_id="action-1",
+            user={"id": "blocked-user"},
+        )
+
+    visible = await service.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="private-meeting",
+        user={"id": "allowed-user"},
+    )
+    assert visible["id"] == "private-meeting"
+
+
+@pytest.mark.asyncio
 async def test_action_item_approval_can_create_real_linear_issue() -> None:
     RecordingLinearClient.calls = []
     service = MeetingIntelligenceService(
@@ -544,4 +624,4 @@ def test_pre_meeting_brief_template_snapshot() -> None:
     assert pre_meeting_brief_fallback_text(brief).startswith(
         "Identity resolver ship review starts soon"
     )
-    assert hashlib.sha256(payload).hexdigest()[:32] == "24ac00d9a3b685b61485b57f430ff21d"
+    assert hashlib.sha256(payload).hexdigest()[:32] == "499af4dc1b6debbe70073b192aa6551b"
