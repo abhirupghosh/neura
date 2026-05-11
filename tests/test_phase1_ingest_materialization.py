@@ -95,6 +95,9 @@ async def test_phase_1_materializer_creates_calendar_meeting_people_and_edges() 
                 "id": "event-1",
                 "@odata.type": "#Microsoft.Graph.Event",
                 "subject": "Launch review",
+                "start": {"dateTime": "2030-01-01T18:00:00", "timeZone": "UTC"},
+                "end": {"dateTime": "2030-01-01T18:30:00", "timeZone": "UTC"},
+                "webLink": "https://outlook.office.com/calendar/item/event-1",
                 "organizer": {"emailAddress": {"address": "Sapna@Neura.ai"}},
                 "attendees": [
                     {"emailAddress": {"address": "abhirup@abhirupghosh.com"}},
@@ -110,8 +113,107 @@ async def test_phase_1_materializer_creates_calendar_meeting_people_and_edges() 
     edges = _edge_args(db)
     assert [args[2] for args in entities].count("meeting") == 1
     assert [args[2] for args in entities].count("person") == 3
+    meeting = next(args for args in entities if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert properties["starts_at"] == "2030-01-01T18:00:00Z"
+    assert properties["ends_at"] == "2030-01-01T18:30:00Z"
+    assert properties["duration_minutes"] == 30
+    assert properties["web_link"] == "https://outlook.office.com/calendar/item/event-1"
+    assert [attendee["email"] for attendee in properties["attendees"]] == [
+        "sapna@abhirupghosh.com",
+        "abhirup@abhirupghosh.com",
+        "codex-e2e@abhirupghosh.com",
+    ]
     assert {args[4] for args in edges} == {"CALENDAR_INVITEE"}
     assert len(edges) == 3
+
+
+@pytest.mark.asyncio
+async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_attendees() -> None:
+    db = RecordingDb()
+    draft = IngestEventDraft(
+        source="notion",
+        source_event_id="notion-page-1",
+        source_ref="https://notion.so/platform/notion-page-1",
+        event_type="page_updated",
+        payload={
+            "normalized_event": {
+                "payload": {
+                    "page_id": "notion-page-1",
+                    "title": "Identity resolver design review",
+                    "minutes": "Decision: keep write-back gated.\nTODO: Sapna to ship resolver.",
+                    "attendees": [
+                        {"name": "Sapna Gupta", "email": "sapna@abhirupghosh.com"},
+                        {"name": "Priya Shah", "email": "priya@acme.example"},
+                    ],
+                }
+            }
+        },
+        provenance={"adapter": "notion"},
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    meeting = next(args for args in entities if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert meeting[8] == "notion"
+    assert meeting[9] == "notion-page-1"
+    assert meeting[10] == "https://notion.so/platform/notion-page-1"
+    assert properties["subtype"] == "notion_meeting_notes"
+    assert properties["minutes"].startswith("Decision: keep write-back gated")
+    assert [attendee["email"] for attendee in properties["attendees"]] == [
+        "sapna@abhirupghosh.com",
+        "priya@acme.example",
+    ]
+    assert properties["source"] == {"notion_page_id": "notion-page-1"}
+    assert properties["source_links"][0]["source_system"] == "notion"
+    assert [args[2] for args in entities].count("person") == 2
+    assert {args[4] for args in edges} == {"ATTENDED"}
+
+
+@pytest.mark.asyncio
+async def test_phase_3_materializer_creates_slack_canvas_meeting_with_channel_scope() -> None:
+    db = RecordingDb()
+    draft = IngestEventDraft(
+        source="slack",
+        source_event_id="canvas-1",
+        source_ref="https://neuraworkspace.slack.com/docs/T0/F0/canvas-1",
+        event_type="canvas_updated",
+        payload={
+            "normalized_event": {
+                "payload": {
+                    "canvas_id": "canvas-1",
+                    "title": "Customer kickoff notes",
+                    "text": "TODO: Priya to confirm procurement owner.",
+                    "channel": "C123",
+                    "attendees": [
+                        {"name": "Priya Shah", "slack_user_id": "U123"},
+                        "sapna@abhirupghosh.com",
+                    ],
+                }
+            }
+        },
+        provenance={"adapter": "slack", "channel": "C123"},
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    meeting = next(args for args in entities if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    visibility_scope = json.loads(meeting[11])
+    assert meeting[8] == "slack"
+    assert meeting[9] == "canvas-1"
+    assert properties["subtype"] == "slack_canvas_meeting_notes"
+    assert properties["minutes"] == "TODO: Priya to confirm procurement owner."
+    assert properties["source"] == {"slack_canvas_id": "canvas-1"}
+    assert properties["source_links"][0]["label"] == "Slack canvas"
+    assert visibility_scope == {"scope": "slack_channel", "channel": "C123"}
+    assert [args[2] for args in entities].count("person") == 2
+    assert {args[4] for args in edges} == {"ATTENDED"}
 
 
 @pytest.mark.asyncio
