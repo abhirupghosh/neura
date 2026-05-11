@@ -62,9 +62,7 @@ class MeetingRepository(BaseRepository):
         meeting_id = str(meeting.get("id") or meeting.get("slug") or "meeting")
         title = str(meeting.get("title") or meeting.get("display_name") or meeting_id)
         visibility_scope = meeting.get("visibility_scope") or {"scope": "workspace"}
-        source = str(
-            meeting.get("source_system") or meeting.get("source") or "meeting_intelligence"
-        )
+        source = _source_system(meeting)
         source_ref = _source_ref(meeting)
 
         columns = (
@@ -157,6 +155,14 @@ def _source_ref(meeting: dict[str, Any]) -> Any:
         if isinstance(first, dict):
             return first.get("url")
     return None
+
+
+def _source_system(meeting: dict[str, Any]) -> str:
+    for key in ("source_system", "source"):
+        value = meeting.get(key)
+        if isinstance(value, str) and value:
+            return value[:64]
+    return "meeting_intelligence"
 
 
 def _meeting_entity_id(tenant_id: str, meeting_id: str) -> str:

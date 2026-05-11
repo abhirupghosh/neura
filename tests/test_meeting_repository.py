@@ -42,6 +42,7 @@ async def test_upsert_meeting_writes_entity_payload() -> None:
                     "url": "https://notion.so/platform/phase3-identity-resolver",
                 }
             ],
+            "source": {"notion_page_id": "notion-page-1", "slack_canvas_id": "canvas-1"},
         },
     )
 
@@ -56,6 +57,7 @@ async def test_upsert_meeting_writes_entity_payload() -> None:
     properties = json.loads(args[6])
     assert properties["id"] == "phase3-identity-resolver"
     assert properties["action_items"][0]["title"] == "Sapna to ship"
+    assert args[8] == "meeting_intelligence"
     assert args[10] == "https://notion.so/platform/phase3-identity-resolver"
     assert json.loads(args[11]) == {"scope": "workspace"}
 
