@@ -91,6 +91,19 @@ async def _safe_enqueue_ingest_event(
             exc_info=True,
         )
 
+    try:
+        from neura.server.pr_companion_github_writeback import (
+            process_pr_companion_github_writeback,
+        )
+
+        await process_pr_companion_github_writeback(ctx, stored_event)
+    except Exception:
+        logger.warning(
+            "pr_companion.github_writeback_task_failed",
+            extra={"source": event.source, "event_type": event.event_type},
+            exc_info=True,
+        )
+
 
 def _schedule_ingest_event(
     request: Request,
