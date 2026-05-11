@@ -21,7 +21,7 @@ import { ChatSidebar } from "./ChatSidebar";
 import { Composer } from "./Composer";
 import { ErrorBanner } from "./ErrorBanner";
 import { MessageList } from "./MessageList";
-import type { ReasoningEffort } from "./ModelReasoningPicker";
+import type { ReasoningEffort } from "./IntelligencePicker";
 
 const DEFAULT_REASONING: ReasoningEffort = "medium";
 
