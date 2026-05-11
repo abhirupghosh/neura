@@ -163,6 +163,13 @@ def create_app() -> FastAPI:
                 logger.warning("workspace_tokens.slack_load_failed", exc_info=True)
 
     @application.on_event("startup")
+    async def _start_phase1_pollers() -> None:
+        """Wire Figma and Railway Phase 1 pollers into the live app lifecycle."""
+        from neura.ingest.phase1_polling import start_phase1_polling_tasks
+
+        application.state.phase1_polling_tasks = start_phase1_polling_tasks(ctx, settings)
+
+    @application.on_event("startup")
     async def _init_slack_bolt() -> None:
         """Create and mount Slack Bolt app using DB tokens with env fallback."""
         from neura.server.slack import create_slack_bolt_app, mount_slack, start_socket_mode
@@ -196,6 +203,13 @@ def create_app() -> FastAPI:
             logger.info("slack.enabled", mode="socket+http")
         else:
             logger.info("slack.enabled", mode="http")
+
+    @application.on_event("shutdown")
+    async def _stop_phase1_pollers() -> None:
+        from neura.ingest.phase1_polling import stop_phase1_polling_tasks
+
+        tasks = getattr(application.state, "phase1_polling_tasks", [])
+        await stop_phase1_polling_tasks(tasks)
 
     @application.on_event("shutdown")
     async def _disconnect_db_pool() -> None:

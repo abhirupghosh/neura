@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from neura.config import get_settings
 from neura.ingest.models import IngestEventDraft
 from neura.server.adapters.outlook_mailbox import (
     build_outlook_mailbox_ingest_event,
@@ -27,6 +28,12 @@ class AppContext:
     def __init__(self, repo: RecordingIngestRepository) -> None:
         self.ingest_event_repo = repo
         self.db_pool = None
+
+
+def _enable_graph_client_state(monkeypatch) -> str:
+    get_settings.cache_clear()
+    monkeypatch.setenv("MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE", "test-client-state")
+    return "test-client-state"
 
 
 def _message_resource_data() -> dict:
@@ -152,7 +159,8 @@ def test_outlook_mailbox_webhook_validation_token_returns_plain_text() -> None:
     assert response.headers["content-type"].startswith("text/plain")
 
 
-def test_outlook_mailbox_webhook_queues_each_notification() -> None:
+def test_outlook_mailbox_webhook_queues_each_notification(monkeypatch) -> None:
+    client_state = _enable_graph_client_state(monkeypatch)
     repo = RecordingIngestRepository()
     app = FastAPI()
     app.state.ctx = AppContext(repo)
@@ -165,12 +173,14 @@ def test_outlook_mailbox_webhook_queues_each_notification() -> None:
             "value": [
                 {
                     "subscriptionId": "sub-1",
+                    "clientState": client_state,
                     "changeType": "created",
                     "resource": "users/mailbox-user-1/messages/message-1",
                     "resourceData": _message_resource_data(),
                 },
                 {
                     "subscriptionId": "sub-2",
+                    "clientState": client_state,
                     "changeType": "updated",
                     "resource": "users/mailbox-user-1/messages/message-2",
                     "resourceData": {"id": "message-2", "@odata.type": "#Microsoft.Graph.Message"},

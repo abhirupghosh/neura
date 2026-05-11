@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Header, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 
 from neura.events.normalized import NormalizedEvent
@@ -82,6 +82,24 @@ def _schedule_ingest_event(
     if repository is None:
         return
     background_tasks.add_task(_safe_enqueue_ingest_event, repository, event)
+
+
+def _verify_microsoft_graph_client_state(notifications: list[Any]) -> None:
+    """Reject normal Microsoft Graph notifications without the subscription clientState."""
+    from neura.config import get_settings
+
+    expected = get_settings().MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Microsoft Graph webhook client state is not configured",
+        )
+
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            continue
+        if notification.get("clientState") != expected:
+            raise HTTPException(status_code=401, detail="Invalid Microsoft Graph clientState")
 
 
 @router.post("/github")
@@ -246,6 +264,7 @@ async def teams_webhook(
     payload: dict = await request.json()
     raw_notifications = payload.get("value", [])
     notifications = raw_notifications if isinstance(raw_notifications, list) else []
+    _verify_microsoft_graph_client_state(notifications)
 
     tenant_id = _get_tenant_id(request)
     queued = 0
@@ -280,6 +299,7 @@ async def outlook_calendar_webhook(
     payload: dict = await request.json()
     raw_notifications = payload.get("value", [])
     notifications = raw_notifications if isinstance(raw_notifications, list) else []
+    _verify_microsoft_graph_client_state(notifications)
 
     tenant_id = _get_tenant_id(request)
     queued = 0
@@ -318,6 +338,7 @@ async def outlook_mailbox_webhook(
     payload: dict = await request.json()
     raw_notifications = payload.get("value", [])
     notifications = raw_notifications if isinstance(raw_notifications, list) else []
+    _verify_microsoft_graph_client_state(notifications)
 
     tenant_id = _get_tenant_id(request)
     queued = 0

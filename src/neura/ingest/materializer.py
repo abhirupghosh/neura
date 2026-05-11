@@ -8,12 +8,16 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from neura.db.connection import translate_placeholders
 from neura.db.repositories.base import BaseRepository
 from neura.db.sql_dialect import upsert_sql
+from neura.db.tenant_context import with_tenant
 from neura.identity.models import normalize_email
 from neura.ingest.models import IngestEventRecord
 
-PHASE_1_MATERIALIZED_SOURCES = frozenset({"teams", "outlook_calendar", "outlook_mailbox"})
+PHASE_1_MATERIALIZED_SOURCES = frozenset(
+    {"teams", "outlook_calendar", "outlook_mailbox", "figma", "railway"}
+)
 _NAMESPACE = uuid.UUID("399c5f28-8d72-4e62-9be7-7091d8372367")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -56,12 +60,20 @@ class SourceEventMaterializer(BaseRepository):
             return
 
         entities, edges = _materialized_rows(event)
+        if self._dialect == "postgres":
+            async with with_tenant(self._db, event.tenant_id) as conn:
+                for entity in entities:
+                    await self._upsert_entity(entity, conn=conn)
+                for edge in edges:
+                    await self._upsert_edge(edge, conn=conn)
+            return
+
         for entity in entities:
             await self._upsert_entity(entity)
         for edge in edges:
             await self._upsert_edge(edge)
 
-    async def _upsert_entity(self, entity: MaterializedEntity) -> None:
+    async def _upsert_entity(self, entity: MaterializedEntity, *, conn: Any | None = None) -> None:
         columns = (
             "id",
             "tenant_id",
@@ -77,7 +89,7 @@ class SourceEventMaterializer(BaseRepository):
             "visibility_scope",
             "compiled_truth_dirty",
         )
-        await self._execute(
+        await self._execute_materializer_query(
             upsert_sql(
                 table="entities",
                 insert_columns=columns,
@@ -109,9 +121,10 @@ class SourceEventMaterializer(BaseRepository):
                 _json_dumps(entity.visibility_scope or {}),
                 True,
             ),
+            conn=conn,
         )
 
-    async def _upsert_edge(self, edge: MaterializedEdge) -> None:
+    async def _upsert_edge(self, edge: MaterializedEdge, *, conn: Any | None = None) -> None:
         columns = (
             "id",
             "tenant_id",
@@ -125,7 +138,7 @@ class SourceEventMaterializer(BaseRepository):
             "properties",
             "metadata",
         )
-        await self._execute(
+        await self._execute_materializer_query(
             upsert_sql(
                 table="edges",
                 insert_columns=columns,
@@ -153,7 +166,20 @@ class SourceEventMaterializer(BaseRepository):
                 _json_dumps(edge.properties),
                 _json_dumps(edge.metadata),
             ),
+            conn=conn,
         )
+
+    async def _execute_materializer_query(
+        self,
+        query: str,
+        args: tuple[Any, ...],
+        *,
+        conn: Any | None = None,
+    ) -> None:
+        if conn is not None:
+            await conn.execute(translate_placeholders(query, len(args)), *args)
+            return
+        await self._execute(query, args)
 
 
 def _materialized_rows(
@@ -170,6 +196,10 @@ def _materialized_rows(
         return _outlook_calendar_rows(event, payload)
     if event.source == "outlook_mailbox":
         return _outlook_mailbox_rows(event, payload)
+    if event.source == "figma":
+        return _figma_rows(event, payload)
+    if event.source == "railway":
+        return _railway_rows(event, payload)
     return (), ()
 
 
@@ -279,6 +309,71 @@ def _outlook_mailbox_rows(
             person.id,
             artifact.id,
             "EMAIL_PARTICIPANT",
+            {"visibility_scope": visibility_scope},
+        )
+        for person in people
+    )
+    return (artifact, *people), edges
+
+
+def _figma_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    visibility_scope = _visibility_scope(event, payload)
+    file_key = str(payload.get("file_key") or "unknown-file")
+    event_kind = event.event_type.removeprefix("figma_") or "update"
+    resource = payload.get("resource")
+    display_name = f"Figma {event_kind} {file_key}"
+    if isinstance(resource, dict):
+        display_name = str(resource.get("name") or resource.get("message") or display_name)
+    artifact = _source_entity(
+        event,
+        entity_type="artifact",
+        slug_prefix=f"figma-{event_kind}",
+        source_key=str(payload.get("comment_id") or payload.get("version_id") or file_key),
+        display_name=display_name,
+        subtype=f"figma_{event_kind}",
+        visibility_scope=visibility_scope,
+    )
+    people = _actor_people(event, payload)
+    edges = tuple(
+        _edge(
+            event,
+            person.id,
+            artifact.id,
+            "FIGMA_TOUCHPOINT",
+            {"visibility_scope": visibility_scope},
+        )
+        for person in people
+    )
+    return (artifact, *people), edges
+
+
+def _railway_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    visibility_scope = _visibility_scope(event, payload)
+    deployment_id = str(payload.get("deployment_id") or event.source_event_id)
+    service_name = str(payload.get("service_name") or payload.get("service_id") or "service")
+    status = str(payload.get("status") or "unknown")
+    artifact = _source_entity(
+        event,
+        entity_type="artifact",
+        slug_prefix="railway-deployment",
+        source_key=deployment_id,
+        display_name=f"Railway {service_name} {status}",
+        subtype="railway_deployment",
+        visibility_scope=visibility_scope,
+    )
+    people = _actor_people(event, payload)
+    edges = tuple(
+        _edge(
+            event,
+            person.id,
+            artifact.id,
+            "RAILWAY_DEPLOYED",
             {"visibility_scope": visibility_scope},
         )
         for person in people
@@ -407,6 +502,17 @@ def _mailbox_participant_emails(payload: dict[str, Any]) -> tuple[str, ...]:
         emails.extend(_email_values(visibility_scope.get("participant_addresses")))
         emails.extend(_email_values(visibility_scope.get("mailbox_address")))
     return _unique_emails(emails)
+
+
+def _actor_people(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[MaterializedEntity, ...]:
+    actor = payload.get("actor")
+    if not isinstance(actor, dict):
+        return ()
+    emails = _email_values(actor.get("email"))
+    return tuple(_person_entity(event, email) for email in _unique_emails(emails))
 
 
 def _visibility_scope(event: IngestEventRecord, payload: dict[str, Any]) -> dict[str, Any]:

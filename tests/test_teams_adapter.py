@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from neura.config import get_settings
 from neura.ingest.models import IngestEventDraft
 from neura.server.adapters.teams import (
     build_teams_ingest_event,
@@ -27,6 +28,12 @@ class AppContext:
     def __init__(self, repo: RecordingIngestRepository) -> None:
         self.ingest_event_repo = repo
         self.db_pool = None
+
+
+def _enable_graph_client_state(monkeypatch) -> str:
+    get_settings.cache_clear()
+    monkeypatch.setenv("MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE", "test-client-state")
+    return "test-client-state"
 
 
 def test_parse_channel_message_notification_keeps_channel_visibility() -> None:
@@ -133,7 +140,8 @@ def test_teams_webhook_validation_token_returns_plain_text() -> None:
     assert response.headers["content-type"].startswith("text/plain")
 
 
-def test_teams_webhook_queues_each_notification() -> None:
+def test_teams_webhook_queues_each_notification(monkeypatch) -> None:
+    client_state = _enable_graph_client_state(monkeypatch)
     repo = RecordingIngestRepository()
     app = FastAPI()
     app.state.ctx = AppContext(repo)
@@ -146,12 +154,14 @@ def test_teams_webhook_queues_each_notification() -> None:
             "value": [
                 {
                     "subscriptionId": "sub-1",
+                    "clientState": client_state,
                     "changeType": "created",
                     "resource": "chats('chat-1')/messages('message-1')",
                     "resourceData": {"id": "message-1"},
                 },
                 {
                     "subscriptionId": "sub-2",
+                    "clientState": client_state,
                     "changeType": "created",
                     "resource": "teams('team-1')/channels('channel-1')/messages('message-2')",
                     "resourceData": {"id": "message-2"},
@@ -165,3 +175,30 @@ def test_teams_webhook_queues_each_notification() -> None:
     assert [row.source for row in repo.rows] == ["teams", "teams"]
     assert repo.rows[0].provenance["visibility_scope"]["scope"] == "teams_chat"
     assert repo.rows[1].provenance["visibility_scope"]["scope"] == "teams_channel"
+
+
+def test_teams_webhook_rejects_invalid_client_state(monkeypatch) -> None:
+    _enable_graph_client_state(monkeypatch)
+    repo = RecordingIngestRepository()
+    app = FastAPI()
+    app.state.ctx = AppContext(repo)
+    app.include_router(webhook_router)
+    client = TestClient(app)
+
+    response = client.post(
+        "/webhook/teams",
+        json={
+            "value": [
+                {
+                    "subscriptionId": "sub-1",
+                    "clientState": "wrong",
+                    "changeType": "created",
+                    "resource": "chats('chat-1')/messages('message-1')",
+                    "resourceData": {"id": "message-1"},
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 401
+    assert repo.rows == []
