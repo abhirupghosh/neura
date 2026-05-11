@@ -85,7 +85,14 @@ jobs:
         run: uv sync --extra dev
 
       - name: Install GitNexus
-        run: npm install -g gitnexus@1.6.3
+        run: |
+          for attempt in 1 2 3; do
+            npm install -g gitnexus@1.6.3 && exit 0
+            if [ "$attempt" = "3" ]; then
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
 
       - name: Build GitNexus graph
         run: gitnexus analyze --skip-agents-md
@@ -155,7 +162,14 @@ jobs:
           node-version: "22"
 
       - name: Install GitNexus
-        run: npm install -g gitnexus@1.6.3
+        run: |
+          for attempt in 1 2 3; do
+            npm install -g gitnexus@1.6.3 && exit 0
+            if [ "$attempt" = "3" ]; then
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
 
       - name: Build GitNexus graph
         run: gitnexus analyze --skip-agents-md
