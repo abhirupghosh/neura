@@ -94,6 +94,25 @@ class RecordingMeetingRepository:
         self.meetings[(tenant_id, str(meeting["id"]))] = json.loads(json.dumps(meeting))
 
 
+class RecordingMeetingPreferencesRepository:
+    def __init__(self) -> None:
+        self.preferences: dict[tuple[str, str], bool] = {}
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def get_briefs_enabled(self, *, tenant_id: str, user_id: str) -> bool | None:
+        self.calls.append(("get_briefs_enabled", {"tenant_id": tenant_id, "user_id": user_id}))
+        return self.preferences.get((tenant_id, user_id))
+
+    async def set_briefs_enabled(self, *, tenant_id: str, user_id: str, enabled: bool) -> None:
+        self.calls.append(
+            (
+                "set_briefs_enabled",
+                {"tenant_id": tenant_id, "user_id": user_id, "enabled": enabled},
+            )
+        )
+        self.preferences[(tenant_id, user_id)] = enabled
+
+
 @pytest.mark.asyncio
 async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
     service = MeetingIntelligenceService()
@@ -191,6 +210,35 @@ async def test_pre_meeting_brief_respects_opt_out() -> None:
     assert result["delivered"] == 0
     assert result["suppressed"] == 1
     assert result["reason"] == "user_opted_out"
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_persists_opt_out_through_repository() -> None:
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    service = MeetingIntelligenceService(meeting_preferences_repository=preferences_repo)
+    await service.seed_test_data(
+        tenant_id="tenant-e2e",
+        scenario="pre-meeting-brief-opt-out",
+        args={"user_id": "person-priya-acme"},
+    )
+
+    restarted = MeetingIntelligenceService(meeting_preferences_repository=preferences_repo)
+    result = await restarted.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"user_id": "person-priya-acme", "slack_channel": "D123"},
+    )
+    meeting = await restarted.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+        user={"id": "person-priya-acme"},
+    )
+
+    assert result["delivered"] == 0
+    assert result["suppressed"] == 1
+    assert result["reason"] == "user_opted_out"
+    assert meeting["preferences"]["briefs_enabled"] is False
+    assert ("tenant-e2e", "person-priya-acme") in preferences_repo.preferences
 
 
 @pytest.mark.asyncio

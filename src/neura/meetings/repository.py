@@ -136,6 +136,57 @@ class MeetingRepository(BaseRepository):
             return []
 
 
+class MeetingPreferenceRepository(BaseRepository):
+    """Persist per-user Meeting Intelligence preferences."""
+
+    TABLE = "meeting_user_preferences"
+
+    async def get_briefs_enabled(self, *, tenant_id: str, user_id: str) -> bool | None:
+        rows = await self._execute_scoped(
+            f"SELECT briefs_enabled FROM {self.TABLE} WHERE tenant_id = %s AND user_id = %s",
+            (tenant_id, user_id),
+            tenant_id=tenant_id,
+        )
+        if not rows:
+            return None
+        return bool(rows[0].get("briefs_enabled"))
+
+    async def set_briefs_enabled(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        enabled: bool,
+    ) -> None:
+        query = upsert_sql(
+            table=self.TABLE,
+            insert_columns=("tenant_id", "user_id", "briefs_enabled"),
+            conflict_columns=("tenant_id", "user_id"),
+            update_columns=("briefs_enabled",),
+            dialect=self._dialect,
+        )
+        await self._execute_scoped(query, (tenant_id, user_id, enabled), tenant_id=tenant_id)
+
+    async def _execute_scoped(
+        self,
+        query: str,
+        args: tuple[Any, ...] = (),
+        *,
+        tenant_id: str,
+    ) -> list[dict[str, Any]]:
+        if self._dialect != "postgres":
+            return await self._execute(query, args)
+        async with with_tenant(self._db, tenant_id) as conn:
+            if conn is None:
+                return []
+            pg_query = translate_placeholders(query, len(args))
+            if looks_like_select(pg_query):
+                records = await conn.fetch(pg_query, *args)
+                return [dict(row) for row in records]
+            await conn.execute(pg_query, *args)
+            return []
+
+
 def _row_to_meeting(row: dict[str, Any]) -> dict[str, Any]:
     properties = _json_loads(row.get("properties"), {})
     meeting = properties if isinstance(properties, dict) else {}

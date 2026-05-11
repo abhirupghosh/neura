@@ -93,6 +93,7 @@ class AppContext:
     ingest_event_repo: Any | None = None
     graph_grounding_service: Any | None = None
     meeting_intelligence_service: Any | None = None
+    meeting_preferences_repo: Any | None = None
     meeting_proxy_service: Any | None = None
     cron_orchestration_service: Any | None = None
     e2e_seed_service: Any | None = None
@@ -276,6 +277,7 @@ def create_app_context(settings: Settings) -> AppContext:
     artifact_repo = None
     llm_usage_repo = None
     ingest_event_repo = None
+    meeting_preferences_repo = None
     slack_oauth_config_repo = None
     user_slack_tokens_repo = None
     user_devin_tokens_repo = None
@@ -341,6 +343,7 @@ def create_app_context(settings: Settings) -> AppContext:
                 UserSlackTokensRepository,
             )
             from neura.ingest.repository import IngestEventRepository
+            from neura.meetings import MeetingPreferenceRepository
 
             if _db_dialect == "postgres":
                 db_pool = DatabasePool(
@@ -378,6 +381,7 @@ def create_app_context(settings: Settings) -> AppContext:
             artifact_repo = ArtifactRepository(db_pool)
             llm_usage_repo = LLMUsageRepository(db_pool)
             ingest_event_repo = IngestEventRepository(db_pool)
+            meeting_preferences_repo = MeetingPreferenceRepository(db_pool)
 
             # Slack OAuth repos
             slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
@@ -425,6 +429,7 @@ def create_app_context(settings: Settings) -> AppContext:
     meeting_intelligence_service = MeetingIntelligenceService(
         slack_client=slack_client,
         db_pool=db_pool,
+        meeting_preferences_repository=meeting_preferences_repo,
         linear_oauth_config_repo=linear_oauth_config_repo,
     )
 
@@ -458,6 +463,7 @@ def create_app_context(settings: Settings) -> AppContext:
         ingest_event_repo=ingest_event_repo,
         graph_grounding_service=DeterministicGraphGroundingService(),
         meeting_intelligence_service=meeting_intelligence_service,
+        meeting_preferences_repo=meeting_preferences_repo,
         meeting_proxy_service=meeting_intelligence_service,
         cron_orchestration_service=meeting_intelligence_service,
         e2e_seed_service=meeting_intelligence_service,

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from neura.meetings.repository import MeetingRepository
+from neura.meetings.repository import MeetingPreferenceRepository, MeetingRepository
 
 
 class RecordingDb:
@@ -100,3 +100,27 @@ async def test_get_meeting_decodes_payload_and_enforces_visibility() -> None:
     assert visible["title"] == "Identity resolver ship review"
     assert visible["source_ref"] == "https://notion.so/platform/phase3-identity-resolver"
     assert hidden is None
+
+
+@pytest.mark.asyncio
+async def test_meeting_preference_repository_reads_and_writes_brief_opt_out() -> None:
+    db = RecordingDb()
+    repo = MeetingPreferenceRepository(db)  # type: ignore[arg-type]
+
+    await repo.set_briefs_enabled(
+        tenant_id="tenant-e2e",
+        user_id="person-priya-acme",
+        enabled=False,
+    )
+
+    query, args = db.calls[0]
+    assert "INSERT INTO meeting_user_preferences" in query
+    assert args == ("tenant-e2e", "person-priya-acme", False)
+
+    db.rows = [{"briefs_enabled": False}]
+    enabled = await repo.get_briefs_enabled(
+        tenant_id="tenant-e2e",
+        user_id="person-priya-acme",
+    )
+
+    assert enabled is False

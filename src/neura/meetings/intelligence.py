@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
-from neura.meetings.repository import MeetingRepository
+from neura.meetings.repository import MeetingPreferenceRepository, MeetingRepository
 from neura.meetings.slack_templates import (
     build_pre_meeting_brief_blocks,
     pre_meeting_brief_fallback_text,
@@ -31,12 +31,16 @@ class MeetingIntelligenceService:
         slack_client: Any | None = None,
         db_pool: Any | None = None,
         meeting_repository: Any | None = None,
+        meeting_preferences_repository: Any | None = None,
         linear_oauth_config_repo: Any | None = None,
         linear_client_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self._slack_client = slack_client
         self._repository = meeting_repository or (
             MeetingRepository(db_pool) if db_pool is not None else None
+        )
+        self._preferences_repository = meeting_preferences_repository or (
+            MeetingPreferenceRepository(db_pool) if db_pool is not None else None
         )
         self._linear_oauth_config_repo = linear_oauth_config_repo
         self._linear_client_factory = linear_client_factory
@@ -58,6 +62,7 @@ class MeetingIntelligenceService:
         if scenario in {"phase-3-opt-out", "pre-meeting-brief-opt-out"}:
             user_id = str(args.get("user_id") or "user-opted-out")
             self._opted_out_user_ids.add(user_id)
+            await self._set_briefs_enabled(tenant_id=tenant_id, user_id=user_id, enabled=False)
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {
             "seed_id": meeting_id,
@@ -101,7 +106,14 @@ class MeetingIntelligenceService:
             meeting_id=meeting_id,
             asker_user_id=_user_value(user, "id"),
         )
-        return deepcopy(meeting)
+        payload = deepcopy(meeting)
+        user_id = _user_value(user, "id")
+        if user_id:
+            payload.setdefault("preferences", {})["briefs_enabled"] = await self._briefs_enabled(
+                tenant_id=tenant_id,
+                user_id=str(user_id),
+            )
+        return payload
 
     async def approve_action_item(
         self,
@@ -204,7 +216,8 @@ class MeetingIntelligenceService:
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
         user_id = str(args.get("user_id") or "user-phase3-attendee")
         run_opt_out_user_ids = set(args.get("opt_out_user_ids") or [])
-        if user_id in self._opted_out_user_ids or user_id in run_opt_out_user_ids:
+        briefs_enabled = await self._briefs_enabled(tenant_id=tenant_id, user_id=user_id)
+        if not briefs_enabled or user_id in run_opt_out_user_ids:
             return {
                 "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
                 "status": "completed",
@@ -265,6 +278,23 @@ class MeetingIntelligenceService:
     async def _persist_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
         if self._repository is not None:
             await self._repository.upsert_meeting(tenant_id=tenant_id, meeting=meeting)
+
+    async def _briefs_enabled(self, *, tenant_id: str, user_id: str) -> bool:
+        if user_id in self._opted_out_user_ids:
+            return False
+        repo = self._preferences_repository
+        get_briefs_enabled = getattr(repo, "get_briefs_enabled", None) if repo else None
+        if callable(get_briefs_enabled):
+            enabled = await get_briefs_enabled(tenant_id=tenant_id, user_id=user_id)
+            if enabled is not None:
+                return bool(enabled)
+        return True
+
+    async def _set_briefs_enabled(self, *, tenant_id: str, user_id: str, enabled: bool) -> None:
+        repo = self._preferences_repository
+        set_briefs_enabled = getattr(repo, "set_briefs_enabled", None) if repo else None
+        if callable(set_briefs_enabled):
+            await set_briefs_enabled(tenant_id=tenant_id, user_id=user_id, enabled=enabled)
 
     def _ensure_meeting(
         self,

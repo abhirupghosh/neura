@@ -12,7 +12,7 @@ from neura.agents.registry import AgentRegistry
 from neura.bootstrap import AppContext, create_app_context
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
-from neura.meetings import MeetingIntelligenceService
+from neura.meetings import MeetingIntelligenceService, MeetingPreferenceRepository
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
 from neura.slack.client import SlackClient
@@ -177,6 +177,7 @@ class TestCreateAppContext:
 
         assert ctx.db_pool is not None
         assert ctx.db_pool.dialect == "postgres"
+        assert isinstance(ctx.meeting_preferences_repo, MeetingPreferenceRepository)
 
     def test_pr_tracker_created(
         self,
