@@ -419,28 +419,41 @@ class MeetingIntelligenceService:
             text = pre_meeting_brief_fallback_text(brief)
             post_blocks = getattr(self._slack_client, "post_blocks", None)
             if post_blocks is not None:
-                already_delivered = not args.get("force") and (
-                    delivery_key in self._delivered_brief_keys
-                    or not await self._claim_brief_delivery(delivery_key)
-                )
-                if already_delivered:
-                    return {
-                        "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
-                        "status": "completed",
-                        "cron": "pre-meeting-brief",
-                        "tenant_id": tenant_id,
-                        "delivered": 0,
-                        "suppressed": 1,
-                        "delivery_status": "already_delivered",
-                        "brief": brief,
-                        "blocks": blocks,
-                        "slack_response": None,
-                    }
-                slack_response = await post_blocks(channel=str(channel), text=text, blocks=blocks)
+                claimed_delivery = False
+                if not args.get("force"):
+                    already_delivered = delivery_key in self._delivered_brief_keys
+                    if not already_delivered:
+                        claimed_delivery = await self._claim_brief_delivery(delivery_key)
+                        already_delivered = not claimed_delivery
+                    if already_delivered:
+                        return {
+                            "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
+                            "status": "completed",
+                            "cron": "pre-meeting-brief",
+                            "tenant_id": tenant_id,
+                            "delivered": 0,
+                            "suppressed": 1,
+                            "delivery_status": "already_delivered",
+                            "brief": brief,
+                            "blocks": blocks,
+                            "slack_response": None,
+                        }
+                try:
+                    slack_response = await post_blocks(
+                        channel=str(channel),
+                        text=text,
+                        blocks=blocks,
+                    )
+                except Exception:
+                    if claimed_delivery:
+                        await self._release_brief_delivery_claim(delivery_key)
+                    raise
                 delivered = 1 if slack_response.get("ok") is not False else 0
                 delivery_status = "delivered" if delivered else "failed"
                 if delivered:
                     self._delivered_brief_keys.add(delivery_key)
+                elif claimed_delivery:
+                    await self._release_brief_delivery_claim(delivery_key)
 
         return {
             "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
@@ -540,6 +553,17 @@ class MeetingIntelligenceService:
                 starts_at=delivery_key[3],
             )
         return delivery_key not in self._delivered_brief_keys
+
+    async def _release_brief_delivery_claim(self, delivery_key: tuple[str, str, str, str]) -> None:
+        repo = self._preferences_repository
+        release = getattr(repo, "release_brief_delivery_claim", None) if repo else None
+        if callable(release):
+            await release(
+                tenant_id=delivery_key[0],
+                meeting_id=delivery_key[1],
+                user_id=delivery_key[2],
+                starts_at=delivery_key[3],
+            )
 
     async def _persist_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
         if self._repository is not None:

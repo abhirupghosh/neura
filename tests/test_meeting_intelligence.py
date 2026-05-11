@@ -49,6 +49,39 @@ class RecordingSlackClient:
         return f"D-{user_id}"
 
 
+class FlakySlackClient(RecordingSlackClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self._remaining_failures = 1
+
+    async def post_blocks(
+        self,
+        *,
+        channel: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        thread_ts: str | None = None,
+    ) -> dict[str, Any]:
+        await super().post_blocks(channel=channel, text=text, blocks=blocks, thread_ts=thread_ts)
+        if self._remaining_failures:
+            self._remaining_failures -= 1
+            return {"ok": False, "channel": channel}
+        return {"ok": True, "channel": channel, "ts": "1710000000.000200"}
+
+
+class ExplodingSlackClient(RecordingSlackClient):
+    async def post_blocks(
+        self,
+        *,
+        channel: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        thread_ts: str | None = None,
+    ) -> dict[str, Any]:
+        await super().post_blocks(channel=channel, text=text, blocks=blocks, thread_ts=thread_ts)
+        raise RuntimeError("slack unavailable")
+
+
 class RecordingLinearConfigRepo:
     async def get_workspace_api_key(self) -> str:
         return "linear-token"
@@ -222,6 +255,27 @@ class RecordingMeetingPreferencesRepository:
             return False
         self.delivery_claims.add(key)
         return True
+
+    async def release_brief_delivery_claim(
+        self,
+        *,
+        tenant_id: str,
+        meeting_id: str,
+        user_id: str,
+        starts_at: str,
+    ) -> None:
+        self.calls.append(
+            (
+                "release_brief_delivery_claim",
+                {
+                    "tenant_id": tenant_id,
+                    "meeting_id": meeting_id,
+                    "user_id": user_id,
+                    "starts_at": starts_at,
+                },
+            )
+        )
+        self.delivery_claims.discard((tenant_id, meeting_id, user_id, starts_at))
 
 
 @pytest.mark.asyncio
@@ -503,6 +557,88 @@ async def test_pre_meeting_brief_delivery_claim_persists_across_service_restart(
     assert second["delivery_status"] == "already_delivered"
     assert len(slack.calls) == 1
     assert len(preferences_repo.delivery_claims) == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_retries_after_failed_slack_delivery() -> None:
+    slack = FlakySlackClient()
+    repo = RecordingMeetingRepository()
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    starts_at = datetime(2030, 1, 1, 18, 0, tzinfo=UTC).isoformat()
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "retry-safe-meeting",
+            "title": "Retry safe meeting",
+            "starts_at": starts_at,
+            "duration_minutes": 30,
+            "location": "Zoom",
+            "attendees": [],
+            "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+            "action_items": [
+                {
+                    "id": "action-identity-resolver",
+                    "title": "Sapna to ship identity resolver by Friday",
+                    "status": "draft",
+                }
+            ],
+        },
+    )
+    service = MeetingIntelligenceService(
+        slack_client=slack,
+        meeting_repository=repo,
+        meeting_preferences_repository=preferences_repo,
+    )
+    args = {
+        "meeting_id": "retry-safe-meeting",
+        "user_id": "person-priya-acme",
+        "slack_channel": "D123",
+    }
+
+    failed = await service.run_now(name="pre-meeting-brief", tenant_id="tenant-e2e", args=args)
+    retried = await service.run_now(name="pre-meeting-brief", tenant_id="tenant-e2e", args=args)
+
+    assert failed["delivery_status"] == "failed"
+    assert retried["delivery_status"] == "delivered"
+    assert len(slack.calls) == 2
+    assert "release_brief_delivery_claim" in [name for name, _payload in preferences_repo.calls]
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_releases_claim_when_slack_delivery_raises() -> None:
+    slack = ExplodingSlackClient()
+    repo = RecordingMeetingRepository()
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    starts_at = datetime(2030, 1, 1, 18, 0, tzinfo=UTC).isoformat()
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "raise-safe-meeting",
+            "title": "Raise safe meeting",
+            "starts_at": starts_at,
+            "duration_minutes": 30,
+            "location": "Zoom",
+            "attendees": [],
+            "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+            "action_items": [],
+        },
+    )
+    service = MeetingIntelligenceService(
+        slack_client=slack,
+        meeting_repository=repo,
+        meeting_preferences_repository=preferences_repo,
+    )
+    args = {
+        "meeting_id": "raise-safe-meeting",
+        "user_id": "person-priya-acme",
+        "slack_channel": "D123",
+    }
+
+    with pytest.raises(RuntimeError, match="slack unavailable"):
+        await service.run_now(name="pre-meeting-brief", tenant_id="tenant-e2e", args=args)
+
+    assert not preferences_repo.delivery_claims
+    assert "release_brief_delivery_claim" in [name for name, _payload in preferences_repo.calls]
 
 
 @pytest.mark.asyncio

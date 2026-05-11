@@ -296,6 +296,26 @@ class MeetingPreferenceRepository(BaseRepository):
             )
             return int(getattr(cur, "rowcount", 0) or 0) > 0
 
+    async def release_brief_delivery_claim(
+        self,
+        *,
+        tenant_id: str,
+        meeting_id: str,
+        user_id: str,
+        starts_at: str,
+    ) -> None:
+        await self._execute_scoped(
+            """
+            DELETE FROM meeting_brief_deliveries
+            WHERE tenant_id = %s
+              AND meeting_id = %s
+              AND user_id = %s
+              AND starts_at = %s
+            """,
+            (tenant_id, meeting_id, user_id, starts_at),
+            tenant_id=tenant_id,
+        )
+
     async def _execute_scoped(
         self,
         query: str,

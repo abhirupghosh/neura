@@ -210,6 +210,48 @@ async def test_get_entity_allows_restricted_entity_for_listed_asker() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_entity_allows_calendar_participant_scope_for_participant_user() -> None:
+    repo = EntityReadRepository(
+        FakeDB(
+            [
+                {
+                    "id": "meeting-1",
+                    "tenant_id": "platform",
+                    "entity_type": "meeting",
+                    "slug": "customer-call",
+                    "display_name": "Customer call",
+                    "aliases": "[]",
+                    "properties": {},
+                    "visibility_scope": {
+                        "scope": "calendar_participants",
+                        "participant_user_ids": ["user-priya"],
+                        "attendee_emails": ["priya@abhirupghosh.com"],
+                    },
+                    "compiled_truth_dirty": False,
+                    "last_refresh_at": None,
+                    "created_at": None,
+                    "updated_at": None,
+                }
+            ]
+        )
+    )  # type: ignore[arg-type]
+
+    allowed = await repo.get_entity(
+        tenant_id="platform",
+        entity_id="meeting-1",
+        asker_user_id="user-priya",
+    )
+    denied = await repo.get_entity(
+        tenant_id="platform",
+        entity_id="meeting-1",
+        asker_user_id="user-other",
+    )
+
+    assert allowed is not None
+    assert denied is None
+
+
+@pytest.mark.asyncio
 async def test_get_entity_strips_acl_filtered_profile_state_buckets() -> None:
     repo = EntityReadRepository(
         FakeDB(

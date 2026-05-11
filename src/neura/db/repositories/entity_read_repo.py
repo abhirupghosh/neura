@@ -143,6 +143,7 @@ def _scope_allows_user(scope: Any, asker_user_id: str) -> bool:
         "members",
         "users",
         "owner_user_ids",
+        "participant_user_ids",
     ):
         values = scope.get(key)
         if values is None:
