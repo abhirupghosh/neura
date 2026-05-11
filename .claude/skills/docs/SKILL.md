@@ -35,6 +35,7 @@ These few rules apply across all doc types. The sub-skills don't repeat them —
 5. **Link via typed edges.** Use the schema vocabulary (`implements`, `depends_on`, `governed_by`, `verified_by`, `supersedes`, etc.) instead of free-form prose links. See `reference/frontmatter.md`.
 6. **HTML lives under `docs/`.** Per-PR pages go in `docs/pr/{number}-{slug}.html`. Feature specs in `docs/features/`. ADRs in `docs/adrs/`. Runbooks at the top level of `docs/`. The styling sheet at `docs/_assets/style.css` is shared — link to it via relative path.
 7. **Index everything.** Every new HTML page gets a row in the relevant index (`docs/index.html`, `docs/pr/index.html`). Orphan pages are invisible.
+8. **Run the parity check before committing.** `bash scripts/check-docs-parity.sh` exits 1 if any `.html` lacks a `.md` sibling (or vice versa) under `docs/`. Both surfaces must move together — when you create or update one, create or update the other in the same commit.
 
 ## When in doubt
 

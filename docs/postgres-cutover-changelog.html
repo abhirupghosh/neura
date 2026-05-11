@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Postgres Cutover Changelog (Phase 0a)</title>
+<link rel="stylesheet" href="_assets/style.css">
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="inner">
+    <a href="index.html" class="brand">Neura Docs</a>
+    <span class="crumbs">
+      <span class="sep">›</span><a href="index.html">Home</a>
+      <span class="sep">›</span> Phase 0a Postgres Cutover
+    </span>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;"><span class="pill">PHASE 0a</span></div>
+    <h1>Postgres Cutover Changelog</h1>
+    <p class="subtitle">Cross-cutting summary of the four-PR stack that turned Neura into a dialect-aware MySQL-or-Postgres deployment. Architecture, per-PR breakdown, verification matrix, and what's still out of scope.</p>
+    <div class="meta">
+      <span>4 PRs · 9 commits · 60 files · +3,125 / −247 lines · 2,510 tests passing</span>
+      <span class="sep">·</span>
+      <span><a href="postgres-cutover-changelog.md">Markdown view</a></span>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+
+<aside class="sidebar">
+  <h3>Contents</h3>
+  <ul>
+    <li><a href="#why">Why this exists</a></li>
+    <li><a href="#stack">The stack at a glance</a></li>
+    <li><a href="#architecture">Architecture</a></li>
+    <li><a href="#pr-66">PR #66 — Driver + Alembic</a></li>
+    <li><a href="#pr-67">PR #67 — Migrations + Repos</a></li>
+    <li><a href="#pr-68">PR #68 — RLS + CI + Perf + Auth</a></li>
+    <li><a href="#pr-69">PR #69 — Railway SSL + runbook</a></li>
+    <li><a href="#new-modules">New code surfaces</a></li>
+    <li><a href="#operations">Operational state</a></li>
+    <li><a href="#out-of-scope">Out of scope</a></li>
+    <li><a href="#verification">Verification matrix</a></li>
+    <li><a href="#refs">Cross-references</a></li>
+  </ul>
+</aside>
+
+<main>
+
+<p>This document catalogs every code change introduced by the four-PR Phase 0a cutover stack that turns Neura into a dialect-aware, MySQL-or-Postgres deployment. Pairs with the <a href="railway-postgres-cutover.html">Railway cutover runbook</a> and the <a href="../.context/attachments/pasted_text_2026-05-09_23-10-56.txt">Phase 0a plan</a>.</p>
+
+<div class="callout">
+  <strong>Looking for per-PR detail?</strong> Each PR has its own browseable HTML page under <code>docs/pr/</code>:
+  <ul>
+    <li><a href="pr/66-driver-config.html">PR #66 — Driver + URL + Alembic config</a></li>
+    <li><a href="pr/67-migrations-and-repos.html">PR #67 — Dialect-aware migrations + repository audit</a></li>
+    <li><a href="pr/68-rls-ci-perf-auth.html">PR #68 — RLS + CI + Perf gate + Better Auth dialect</a></li>
+    <li><a href="pr/69-railway-ssl.html">PR #69 — Railway SSL + runbook + auth-server fix</a></li>
+  </ul>
+</div>
+
+<h2 id="why">Why this exists</h2>
+<p>Phase 0a is the prerequisite for everything else in Phase 0 — entity-graph schema, RLS, hybrid retrieval, the event queue. Three constraints shaped the work:</p>
+<ol>
+  <li><strong>Engine swap is invasive.</strong> 27 Alembic migrations, ~28 repository files, the existing <code>DatabasePool</code>, the auth-server, and Better Auth all had to switch dialect together.</li>
+  <li><strong>Production has live data.</strong> Cutover cannot drop reads or duplicate-write — the code now supports running both engines simultaneously.</li>
+  <li><strong>RLS lands here, not later.</strong> Adding Row-Level Security after Phase 0b/c/d ships would be a per-repository retrofit. The scaffolding goes in now so Phase 0b's first migration can <code>CREATE POLICY</code> as a one-liner.</li>
+</ol>
+
+<h2 id="stack">The stack at a glance</h2>
+<table>
+  <thead>
+    <tr><th>PR</th><th>Branch</th><th>Step(s)</th><th>Commits</th><th>Stacked on</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><a href="https://github.com/abhirupghosh/neura/pull/66">#66</a></td><td><code>feat/postgres-cutover-step-1-driver-config-v1</code></td><td>1 — driver + URL + Alembic config</td><td><code>a757da3</code></td><td><code>main</code></td></tr>
+    <tr><td><a href="https://github.com/abhirupghosh/neura/pull/67">#67</a></td><td><code>feat/postgres-cutover-step-2-migrations</code></td><td>2 — dialect-aware migrations + 027_pgvector + docker-compose; 3 — repo audit + DatabasePool execute() Postgres path</td><td><code>7715710</code>, <code>916a244</code></td><td>#66</td></tr>
+    <tr><td><a href="https://github.com/abhirupghosh/neura/pull/68">#68</a></td><td><code>feat/postgres-cutover-step-4-rls-scaffolding</code></td><td>4 — RLS tenant scope; 6 — CI Postgres container; 8 — perf baseline harness; 5 — Better Auth dialect detection</td><td><code>83c3c43</code>, <code>ed9e021</code>, <code>69b9010</code>, <code>4bac9e9</code></td><td>#67</td></tr>
+    <tr><td><a href="https://github.com/abhirupghosh/neura/pull/69">#69</a></td><td><code>feat/postgres-cutover-step-7-railway-ssl</code></td><td>Railway SSL support + cutover runbook + <code>index.ts</code> dialect fix</td><td><code>734a2f0</code>, <code>375a6e6</code></td><td>#68</td></tr>
+  </tbody>
+</table>
+<p><strong>Aggregate diff vs <code>main</code>:</strong> 60 files changed, +3,125 / −247.</p>
+
+<h2 id="architecture">Architecture: how dialect routing works</h2>
+<div class="arch">
+<pre>                         DATABASE_URL=postgresql+asyncpg://...
+                                or
+                         DATABASE_URL=mysql+pymysql://...
+                                │
+                                ▼
+                    ┌───────────────────────┐
+                    │ Settings.database_    │
+                    │ dialect (config.py)   │  resolves: explicit env →
+                    │                       │             URL scheme →
+                    └──────────┬────────────┘             default "mysql"
+                               │
+              ┌────────────────┼────────────────┐
+              ▼                ▼                ▼
+       ┌────────────┐    ┌──────────┐    ┌──────────────┐
+       │DatabasePool│    │ Alembic  │    │ Better Auth  │
+       │(connection │    │ env.py   │    │ (auth-server)│
+       │   .py)     │    │          │    │              │
+       └─────┬──────┘    └─────┬────┘    └──────┬───────┘
+             │                 │                │
+       ┌─────┴─────┐     ┌─────┴────┐     ┌─────┴─────┐
+       ▼           ▼     ▼          ▼     ▼           ▼
+   asyncpg     aiomysql  asyncpg   pymysql  pg.Pool   mysql2
+                         (async)   (sync)</pre>
+</div>
+<p>Every entry point reads the same <code>database_dialect</code> value, so flipping <code>DATABASE_DIALECT=postgres</code> (or just changing the URL scheme) reroutes the runtime, the migrator, and the auth server in lockstep.</p>
+
+<h2 id="pr-66">PR #66 — Driver + URL + Alembic config (Step 1)</h2>
+<p>Purely additive scaffolding. No behavior change for MySQL deploys. Full per-PR detail: <a href="pr/66-driver-config.html">PR #66 page</a>.</p>
+<ul>
+  <li><code>pyproject.toml</code> — adds <code>asyncpg&gt;=0.29.0</code>. Keeps <code>aiomysql</code> for the cutover window.</li>
+  <li><code>src/neura/config.py</code> — <code>Settings</code> gains <code>POSTGRES_HOST</code>, <code>POSTGRES_PORT</code>, <code>POSTGRES_USER</code>, <code>POSTGRES_PASSWORD</code>, <code>POSTGRES_DATABASE</code>, <code>POSTGRES_SSL</code>. New <code>database_dialect</code> property resolves from explicit env → URL scheme → defaults to <code>"mysql"</code>.</li>
+  <li><code>src/neura/db/connection.py</code> — <code>DatabasePool(dialect="mysql")</code> constructor arg; <code>dialect="postgres"</code> routes through <code>asyncpg.create_pool</code>.</li>
+  <li><code>src/neura/db/migrations/env.py</code> — URL-scheme detection: MySQL paths stay sync (pymysql); Postgres runs <code>async_engine_from_config</code> + <code>connection.run_sync</code>.</li>
+  <li>23 new tests (10 settings + 13 pool).</li>
+</ul>
+
+<h2 id="pr-67">PR #67 — Dialect-aware migrations + repo audit (Steps 2 + 3)</h2>
+<p>The big one. Migrations and every repository now run cleanly on both engines. Full per-PR detail: <a href="pr/67-migrations-and-repos.html">PR #67 page</a>.</p>
+
+<h3>Step 2 — Migrations (commit <code>7715710</code>)</h3>
+<ul>
+  <li>New <code>src/neura/db/migrations/dialect_helpers.py</code> with <code>updated_at_default()</code>, <code>install_updated_at_trigger()</code>, <code>boolean_default()</code>.</li>
+  <li>New migration <code>027_pgvector_extension.py</code> installs <code>vector</code> + <code>pg_trgm</code> on Postgres only.</li>
+  <li>14 migrations rewritten: <code>sa.JSON</code> → JSONB via <code>with_variant</code>, named <code>sa.Enum(name=...)</code>, <code>boolean_default(...)</code>, <code>install_updated_at_trigger</code> replaces MySQL <code>ON UPDATE CURRENT_TIMESTAMP</code>, <code>INSERT IGNORE</code> → <code>ON CONFLICT DO NOTHING</code>.</li>
+  <li><code>docker-compose.yml</code> — adds <code>pgvector/pgvector:pg16</code> service alongside MySQL on port <code>5433</code>.</li>
+</ul>
+
+<h3>Step 3 — Repositories + DatabasePool execute (commit <code>916a244</code>)</h3>
+<ul>
+  <li>New <code>src/neura/db/sql_dialect.py</code> with <code>placeholder</code>, <code>placeholders</code>, <code>quote_ident</code>, <code>upsert_sql</code>.</li>
+  <li>Postgres <code>execute()</code> / <code>execute_many()</code> on <code>DatabasePool</code> via asyncpg; auto-translates <code>%s</code> → <code>$N</code>.</li>
+  <li><code>BaseRepository._execute_insert</code> uses <code>RETURNING id</code> on Postgres.</li>
+  <li>13 repositories refactored to route upserts through <code>sql_dialect.upsert_sql</code>.</li>
+  <li>51 new unit tests (23 in <code>test_sql_dialect.py</code> + 28 in <code>test_repository_dialect.py</code>).</li>
+</ul>
+
+<h2 id="pr-68">PR #68 — RLS scaffolding + CI + perf gate + Better Auth (Steps 4, 6, 8, 5)</h2>
+<p>Four small, independent additions bundled because they're all infrastructure and none of them block each other. Full per-PR detail: <a href="pr/68-rls-ci-perf-auth.html">PR #68 page</a>.</p>
+
+<h3>Step 4 — Tenant scope (commit <code>83c3c43</code>)</h3>
+<p>New <code>src/neura/db/tenant_context.py</code>: <code>DEFAULT_TENANT_ID = "platform"</code>, <code>tenant_scope(conn, tenant_id)</code> binding the GUC via <code>set_config(name, value, is_local=true)</code>, <code>with_tenant(pool, tenant_id)</code> async ctx mgr. <code>TenantContextMiddleware</code> stashes <code>request.state.tenant_id</code>.</p>
+<div class="callout">
+  <strong>Why <code>set_config(..., is_local=true)</code> instead of <code>SET LOCAL</code>:</strong> Postgres' <code>SET LOCAL</code> doesn't accept bound parameters. <code>set_config</code> does, which keeps tenant_id outside the SQL string and immune to injection.
+</div>
+
+<h3>Step 6 — CI (commit <code>ed9e021</code>)</h3>
+<p>Adds <code>pgvector/pgvector:pg16</code> service alongside MySQL in <code>.github/workflows/ci.yml</code>. New "Verify Alembic migrations apply on Postgres" step runs <code>alembic upgrade head</code> against Postgres on every PR.</p>
+
+<h3>Step 8 — Perf baseline (commit <code>69b9010</code>)</h3>
+<p><code>scripts/perf_baseline.py</code> hits the 10 hot endpoints; <code>tests/test_spike_postgres_perf.py</code> (D11 gate) fails when any p95 exceeds 110% of MySQL baseline.</p>
+
+<h3>Step 5 — Better Auth dialect detection (commit <code>4bac9e9</code>)</h3>
+<p><code>auth-server/src/auth.ts</code> gains <code>isPostgresUrl(url)</code> + <code>createDbPool(databaseUrl)</code> that dynamically imports <code>pg.Pool</code> for <code>postgres://</code> URLs. <code>auth-server/package.json</code> adds <code>pg ^8.13.1</code> + <code>@types/pg ^8.11.10</code>.</p>
+
+<h2 id="pr-69">PR #69 — Railway SSL + runbook + <code>index.ts</code> fix</h2>
+<p>Closes the SSL gap that local validation surfaced. Full per-PR detail: <a href="pr/69-railway-ssl.html">PR #69 page</a>.</p>
+<ul>
+  <li><code>src/neura/config.py</code> — new <code>POSTGRES_SSL</code> field + <code>postgres_ssl_mode</code> property.</li>
+  <li><code>src/neura/db/connection.py</code> — <code>_create_pool_postgres()</code> passes <code>ssl=</code> to asyncpg.</li>
+  <li><code>src/neura/db/migrations/env.py</code> — strips <code>?ssl=</code> from URL before SQLAlchemy parses, then injects <code>connect_args</code>.</li>
+  <li><a href="railway-postgres-cutover.html">Railway runbook</a> (this doc's sibling).</li>
+  <li>Auth-server fix (<code>375a6e6</code>): <code>ensureVerificationTable(url)</code> dialect-aware bootstrap.</li>
+</ul>
+
+<h2 id="new-modules">New code surfaces</h2>
+<table>
+  <thead><tr><th>Module</th><th>Purpose</th></tr></thead>
+  <tbody>
+    <tr><td><code>src/neura/db/sql_dialect.py</code></td><td>Portable <code>placeholder</code>, <code>quote_ident</code>, <code>upsert_sql</code> helpers.</td></tr>
+    <tr><td><code>src/neura/db/tenant_context.py</code></td><td><code>tenant_scope</code> + <code>with_tenant</code> for Phase 0b RLS.</td></tr>
+    <tr><td><code>src/neura/db/migrations/dialect_helpers.py</code></td><td><code>updated_at_default</code>, trigger install/drop, <code>boolean_default</code>.</td></tr>
+    <tr><td><code>src/neura/db/migrations/versions/027_pgvector_extension.py</code></td><td><code>vector</code> + <code>pg_trgm</code> extension install on Postgres.</td></tr>
+    <tr><td><code>scripts/perf_baseline.py</code></td><td>p95 harness for the 10 hot endpoints.</td></tr>
+    <tr><td><code>tests/db/test_sql_dialect.py</code></td><td>23 unit tests.</td></tr>
+    <tr><td><code>tests/db/test_repository_dialect.py</code></td><td>28 dialect-matrix tests.</td></tr>
+    <tr><td><code>tests/test_tenant_context.py</code></td><td>9 tests for <code>tenant_scope</code> + <code>TenantContextMiddleware</code>.</td></tr>
+    <tr><td><code>tests/test_migration_env_ssl.py</code></td><td>~10 tests for the asyncpg SSL strip/reinject.</td></tr>
+    <tr><td><code>tests/test_spike_postgres_perf.py</code></td><td>D11 perf regression gate.</td></tr>
+    <tr><td><code>tests/fixtures/mysql_perf_baseline.json</code></td><td>Placeholder baseline (regen pre-cutover).</td></tr>
+    <tr><td><a href="railway-postgres-cutover.html"><code>docs/railway-postgres-cutover.md</code></a></td><td>Operational runbook.</td></tr>
+    <tr><td><a href="postgres-cutover-changelog.html"><code>docs/postgres-cutover-changelog.md</code></a></td><td>This document.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="operations">Operational state</h2>
+<h3>What flips production to Postgres</h3>
+<pre><code># On the backend + worker services:
+DATABASE_URL=postgresql+asyncpg://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?ssl=require
+DATABASE_DIALECT=postgres
+
+# On the auth-server service:
+DATABASE_URL=postgres://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?sslmode=require</code></pre>
+<p>Then once: <code>railway run --service backend uv run alembic upgrade head</code>, <code>railway run --service auth-server bun x auth@latest migrate</code>, <code>railway run --service backend uv run python scripts/seed_users.py</code>.</p>
+<p>Full runbook: <a href="railway-postgres-cutover.html">railway-postgres-cutover.html</a>.</p>
+
+<h2 id="out-of-scope">What is <em>not</em> in scope</h2>
+<table>
+  <thead><tr><th>Item</th><th>Why deferred</th></tr></thead>
+  <tbody>
+    <tr><td>Step 7 — staged production cutover (read-shadow → dual-write → switch → single-write over 14 days)</td><td>Operational, not code. The codebase supports a hard cutover; the staged variant requires <code>DATABASE_DUAL_WRITE</code> / <code>DATABASE_READ_FROM</code> flags + a <code>scripts/read_shadow.py</code> worker. Skip if you're OK with a maintenance window.</td></tr>
+    <tr><td>Step 9 — cleanup (remove <code>aiomysql</code>, drop the MySQL branch in <code>connection.py</code>, remove dual-write flag)</td><td>Depends on Step 7 + 14-day decommission window.</td></tr>
+    <tr><td><code>BaseRepository._transaction</code> Postgres path</td><td>Currently <code>NotImplementedError</code>; 3 callers (<code>project_member_repo</code>, <code>user_github_installations_repo</code>) keep using the MySQL transaction path. Wire up asyncpg transactions in Phase 0b.</td></tr>
+    <tr><td>RLS policies on existing tables</td><td>Phase 0a installs the scaffolding only. Pre-entity tables (<code>users</code>, <code>projects</code>, <code>chats</code>, <code>conversations</code>) get RLS in a focused follow-up after Phase 0b's entity-graph tables prove the pattern.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="verification">Verification matrix</h2>
+<p>Local end-to-end run on <code>pgvector/pgvector:pg16</code>:</p>
+<table>
+  <thead><tr><th>Check</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td><code>alembic upgrade head</code> against MySQL — 27 migrations</td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>alembic upgrade head</code> against Postgres — 27 migrations</td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>alembic downgrade base</code> against Postgres</td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>vector</code> 0.8.2 + <code>pg_trgm</code> 1.6 extensions installed</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>5 <code>BEFORE UPDATE</code> triggers replace <code>ON UPDATE CURRENT_TIMESTAMP</code></td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>tool_calls</code>, <code>attachments</code> columns are JSONB on Postgres</td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>role</code>, <code>status</code> named ENUM types on Postgres</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>Live <code>ON CONFLICT … DO UPDATE</code> upsert via <code>sql_dialect.upsert_sql</code></td><td><span class="check">PASS</span></td></tr>
+    <tr><td>Seed users (3 rows) materialize via <code>INSERT … ON CONFLICT DO NOTHING</code></td><td><span class="check">PASS</span></td></tr>
+    <tr><td>Full pytest against MySQL: 2510 pass, 8 skip, 4 fail (all pre-existing on <code>main</code>)</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>139 Phase 0a-specific tests</td><td><span class="check">PASS</span></td></tr>
+    <tr><td><code>bun test</code> in auth-server</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>Auth-server boots against Postgres URL and creates <code>verification</code> table</td><td><span class="check">PASS</span></td></tr>
+    <tr><td>SSL code path against Railway-style cert</td><td><span class="warn">PENDING</span> needs Railway preview env</td></tr>
+  </tbody>
+</table>
+<p>The 4 pre-existing test failures (<code>test_get_empty</code> flake + 3 GitNexus index-missing tests) were verified against <code>origin/main</code> to confirm they're not regressions.</p>
+
+<h2 id="refs">Cross-references</h2>
+<ul>
+  <li><a href="railway-postgres-cutover.html">Railway cutover runbook</a> — operational steps for the production flip.</li>
+  <li><a href="../.context/attachments/pasted_text_2026-05-09_23-10-56.txt">Phase 0a plan</a> — the design doc this work implements.</li>
+  <li><a href="agent-e2e-testing.html">Agent E2E testing</a> — UI smoke harness; relevant because Better Auth lives on the same auth-server that flips dialect here.</li>
+</ul>
+
+</main>
+</div>
+
+<footer>
+  Neura Docs — generated 2026-05-10
+</footer>
+
+</body>
+</html>
