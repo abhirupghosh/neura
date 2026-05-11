@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import importlib.util
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -328,6 +329,115 @@ async def test_neura_meeting_waiter_returns_materialized_meeting() -> None:
 
     assert meeting == {"id": "phase3-official-phase3-test"}
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_meeting_action_flow_resolves_and_sends_from_neura_label() -> None:
+    approve_body: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal approve_body
+        if request.url.host == "api.notion.com":
+            return httpx.Response(200, json={"id": "notion-page-1"})
+        if request.url.path == "/api/admin/cron/meeting-ingest/run-now":
+            return httpx.Response(202, json={"run_id": "ingest-1"})
+        if (
+            request.method == "GET"
+            and request.url.path == "/api/proxy/meetings/phase3-official-phase3-test"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "phase3-official-phase3-test",
+                    "action_items": [
+                        {
+                            "id": "action-identity-resolver",
+                            "title": "Sapna to ship identity resolver by Friday",
+                        }
+                    ],
+                },
+            )
+        if request.url.host == "api.linear.app":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "issueLabels": {
+                            "nodes": [
+                                {"id": "label-from-neura", "name": "from-neura"},
+                            ]
+                        }
+                    }
+                },
+            )
+        if request.url.path.endswith("/action-items/action-identity-resolver/approve"):
+            approve_body = json.loads(request.read().decode())
+            return httpx.Response(
+                200,
+                json={
+                    "action_item": {
+                        "status": "approved",
+                        "linear_issue": {
+                            "identifier": "NEURA-123",
+                            "url": "https://linear.app/platform/issue/NEURA-123/e2e",
+                            "labels": ["from-neura"],
+                        },
+                    }
+                },
+            )
+        return httpx.Response(404, json={"detail": "unexpected"})
+
+    config = phase3.Phase3Config.from_env(_env(), run_id="phase3-test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await phase3._flow_meeting_action_loop(client, config)
+
+    assert result["status"] == "passed"
+    assert approve_body == {
+        "linear_team_id": "linear-team",
+        "linear_label_ids": ["label-from-neura"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_meeting_action_flow_fails_closed_when_from_neura_label_is_missing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.notion.com":
+            return httpx.Response(200, json={"id": "notion-page-1"})
+        if request.url.path == "/api/admin/cron/meeting-ingest/run-now":
+            return httpx.Response(202, json={"run_id": "ingest-1"})
+        if (
+            request.method == "GET"
+            and request.url.path == "/api/proxy/meetings/phase3-official-phase3-test"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "phase3-official-phase3-test",
+                    "action_items": [
+                        {
+                            "id": "action-identity-resolver",
+                            "title": "Sapna to ship identity resolver by Friday",
+                        }
+                    ],
+                },
+            )
+        if request.url.host == "api.linear.app":
+            return httpx.Response(
+                200,
+                json={"data": {"issueLabels": {"nodes": [{"id": "label-1", "name": "triage"}]}}},
+            )
+        return httpx.Response(404, json={"detail": "unexpected"})
+
+    config = phase3.Phase3Config.from_env(_env(), run_id="phase3-test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await phase3._flow_meeting_action_loop(client, config)
+
+    assert result == {
+        "flow": "3.2",
+        "status": "failed",
+        "reason": "linear_label_missing",
+        "label": "from-neura",
+    }
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,7 @@ import httpx
 DEFAULT_TENANT_ID = "platform"
 RESULT_FILENAME = "phase3-official-e2e-result.json"
 LOCAL_SLACK_PREVIEW_URL = "local://slack-mobile-contract"
+FROM_NEURA_LINEAR_LABEL_NAME = "from-neura"
 SLACK_MOBILE_LINE_CHARS = 46
 SLACK_MOBILE_MAX_LINES = 14
 SLACK_MOBILE_LINE_HEIGHT_PX = 54
@@ -406,11 +407,22 @@ async def _flow_meeting_action_loop(
     if not action:
         return {"flow": "3.2", "status": "failed", "reason": "action_draft_missing"}
 
+    label_id, label_failure = await _linear_label_id(
+        client,
+        config=config,
+        label_name=FROM_NEURA_LINEAR_LABEL_NAME,
+    )
+    if label_failure is not None:
+        return label_failure
+
     approve_response = await client.post(
         f"{config.backend_url}/api/proxy/meetings/{config.meeting_id}/action-items/{action['id']}/approve",
         params={"tenant_id": config.tenant_id},
         headers=auth_headers(config),
-        json={"linear_team_id": config.linear_team_id},
+        json={
+            "linear_team_id": config.linear_team_id,
+            "linear_label_ids": [label_id],
+        },
     )
     if approve_response.status_code >= 300:
         return _failed("3.2", "action_approve_failed", approve_response)
@@ -529,6 +541,65 @@ async def _wait_for_neura_meeting(
             return response.json()
         await asyncio.sleep(2)
     return None
+
+
+async def _linear_label_id(
+    client: httpx.AsyncClient,
+    *,
+    config: Phase3Config,
+    label_name: str,
+) -> tuple[str | None, dict[str, Any] | None]:
+    response = await client.post(
+        "https://api.linear.app/graphql",
+        headers={
+            "Authorization": f"Bearer {config.linear_api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "query": """
+query Labels($teamId: ID!) {
+  issueLabels(filter: { team: { id: { eq: $teamId } } }) {
+    nodes {
+      id
+      name
+    }
+  }
+}
+""",
+            "variables": {"teamId": config.linear_team_id},
+        },
+    )
+    if response.status_code >= 300:
+        return None, _failed("3.2", "linear_label_lookup_failed", response)
+
+    payload = response.json()
+    if payload.get("errors"):
+        return (
+            None,
+            {
+                "flow": "3.2",
+                "status": "failed",
+                "reason": "linear_label_lookup_failed",
+                "errors": payload.get("errors"),
+            },
+        )
+
+    labels = ((payload.get("data") or {}).get("issueLabels") or {}).get("nodes") or []
+    for label in labels:
+        if not isinstance(label, dict):
+            continue
+        if str(label.get("name") or "").lower() == label_name.lower() and label.get("id"):
+            return str(label["id"]), None
+
+    return (
+        None,
+        {
+            "flow": "3.2",
+            "status": "failed",
+            "reason": "linear_label_missing",
+            "label": label_name,
+        },
+    )
 
 
 async def _verify_mobile_preview(
