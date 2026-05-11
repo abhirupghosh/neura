@@ -139,10 +139,6 @@ class RailwayGraphQLDeployClient:
             )
             if not _has_next_page(payload):
                 return matching
-            if deployments and all(
-                _deployment_updated_at(deployment) < updated_since for deployment in deployments
-            ):
-                return matching
             after = _end_cursor(payload)
             if not after:
                 return matching

@@ -91,3 +91,46 @@ async def test_railway_graphql_client_paginates_until_response_is_exhausted() ->
     assert [deployment["id"] for deployment in deployments] == ["deploy-1", "deploy-2", "deploy-3"]
     assert [request["after"] for request in requests] == [None, "cursor-deploy-2"]
     assert all(request["first"] == 2 for request in requests)
+
+
+@pytest.mark.asyncio
+async def test_railway_graphql_client_does_not_stop_after_old_page() -> None:
+    requests: list[dict[str, Any]] = []
+    pages = [
+        _page(
+            [_deployment("deploy-old", "2026-05-10T11:59:00Z")],
+            has_next_page=True,
+            end_cursor="cursor-deploy-old",
+        ),
+        _page(
+            [_deployment("deploy-recent", "2026-05-10T12:05:00Z")],
+            has_next_page=False,
+            end_cursor=None,
+        ),
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload["variables"])
+        return httpx.Response(200, json=pages.pop(0))
+
+    client = RailwayGraphQLDeployClient(
+        api_token="test-token",
+        base_url="https://railway.test/graphql",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        deployments = await client.fetch_deployments(
+            RailwayPollingPartition(
+                project_id="project-1",
+                environment_id="env-1",
+                service_id="service-1",
+            ),
+            updated_since=datetime(2026, 5, 10, 12, 0, tzinfo=UTC),
+            limit=1,
+        )
+    finally:
+        await client.aclose()
+
+    assert [deployment["id"] for deployment in deployments] == ["deploy-recent"]
+    assert [request["after"] for request in requests] == [None, "cursor-deploy-old"]
