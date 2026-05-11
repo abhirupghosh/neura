@@ -162,6 +162,39 @@ async def test_phase_1_materializer_normalizes_outlook_windows_timezone() -> Non
 
 
 @pytest.mark.asyncio
+async def test_phase_1_materializer_preserves_negative_utc_offset() -> None:
+    db = RecordingDb()
+    draft = build_outlook_calendar_ingest_event(
+        {
+            "subscriptionId": "sub-1",
+            "changeType": "created",
+            "resource": "users/sapna-g/events/event-1",
+            "resourceData": {
+                "id": "event-1",
+                "@odata.type": "#Microsoft.Graph.Event",
+                "subject": "Explicit offset review",
+                "start": {
+                    "dateTime": "2030-06-01T10:00:00-05:00",
+                    "timeZone": "Eastern Standard Time",
+                },
+                "end": {
+                    "dateTime": "2030-06-01T10:45:00-05:00",
+                    "timeZone": "Eastern Standard Time",
+                },
+            },
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    meeting = next(args for args in _entity_args(db) if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert properties["starts_at"] == "2030-06-01T10:00:00-05:00"
+    assert properties["ends_at"] == "2030-06-01T10:45:00-05:00"
+    assert properties["duration_minutes"] == 45
+
+
+@pytest.mark.asyncio
 async def test_phase_1_materializer_marks_unknown_outlook_timezone_explicitly() -> None:
     db = RecordingDb()
     draft = build_outlook_calendar_ingest_event(

@@ -1175,7 +1175,7 @@ def _calendar_datetime_value(value: Any) -> str | None:
         candidate = value.get("dateTime") or value.get("date_time")
         timezone = str(value.get("timeZone") or value.get("timezone") or "UTC")
         if isinstance(candidate, str) and candidate:
-            if candidate.endswith("Z") or "+" in candidate[-6:]:
+            if _has_explicit_utc_offset(candidate):
                 return candidate
             if timezone.upper() == "UTC":
                 return f"{candidate}Z"
@@ -1183,6 +1183,15 @@ def _calendar_datetime_value(value: Any) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
+
+
+def _has_explicit_utc_offset(candidate: str) -> bool:
+    suffix = candidate[-6:]
+    return (
+        candidate.endswith("Z")
+        or "+" in suffix
+        or (len(suffix) == 6 and suffix[0] == "-" and suffix[3] == ":")
+    )
 
 
 def _normalize_calendar_local_datetime(candidate: str, timezone: str) -> str | None:
