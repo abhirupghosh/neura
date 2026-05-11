@@ -18,6 +18,7 @@ from neura.flows.review_response import ReviewResponseFlow
 from neura.flows.slack_mention import SlackMentionFlow
 from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 from neura.github.pr_tracker import PRTracker
+from neura.meetings import MeetingIntelligenceService
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
 from neura.slack.client import SlackClient
@@ -91,6 +92,11 @@ class AppContext:
     llm_usage_repo: Any | None = None
     ingest_event_repo: Any | None = None
     graph_grounding_service: Any | None = None
+    meeting_intelligence_service: Any | None = None
+    meeting_preferences_repo: Any | None = None
+    meeting_proxy_service: Any | None = None
+    cron_orchestration_service: Any | None = None
+    e2e_seed_service: Any | None = None
 
     # Slack OAuth Integration
     slack_oauth_config_repo: Any | None = None
@@ -271,6 +277,7 @@ def create_app_context(settings: Settings) -> AppContext:
     artifact_repo = None
     llm_usage_repo = None
     ingest_event_repo = None
+    meeting_preferences_repo = None
     slack_oauth_config_repo = None
     user_slack_tokens_repo = None
     user_devin_tokens_repo = None
@@ -336,6 +343,7 @@ def create_app_context(settings: Settings) -> AppContext:
                 UserSlackTokensRepository,
             )
             from neura.ingest.repository import IngestEventRepository
+            from neura.meetings import MeetingPreferenceRepository
 
             if _db_dialect == "postgres":
                 db_pool = DatabasePool(
@@ -373,6 +381,7 @@ def create_app_context(settings: Settings) -> AppContext:
             artifact_repo = ArtifactRepository(db_pool)
             llm_usage_repo = LLMUsageRepository(db_pool)
             ingest_event_repo = IngestEventRepository(db_pool)
+            meeting_preferences_repo = MeetingPreferenceRepository(db_pool)
 
             # Slack OAuth repos
             slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
@@ -417,6 +426,14 @@ def create_app_context(settings: Settings) -> AppContext:
         _resolved_installations_repo = github_app_installations_repo
         set_installations_repo_getter(lambda: _resolved_installations_repo)
 
+    meeting_intelligence_service = MeetingIntelligenceService(
+        slack_client=slack_client,
+        db_pool=db_pool,
+        meeting_preferences_repository=meeting_preferences_repo,
+        linear_oauth_config_repo=linear_oauth_config_repo,
+        default_linear_team_id=settings.LINEAR_TEAM_ID,
+    )
+
     logger.info("bootstrap.complete")
     return AppContext(
         agent_registry=registry,
@@ -446,6 +463,11 @@ def create_app_context(settings: Settings) -> AppContext:
         llm_usage_repo=llm_usage_repo,
         ingest_event_repo=ingest_event_repo,
         graph_grounding_service=DeterministicGraphGroundingService(),
+        meeting_intelligence_service=meeting_intelligence_service,
+        meeting_preferences_repo=meeting_preferences_repo,
+        meeting_proxy_service=meeting_intelligence_service,
+        cron_orchestration_service=meeting_intelligence_service,
+        e2e_seed_service=meeting_intelligence_service,
         slack_oauth_config_repo=slack_oauth_config_repo,
         user_slack_tokens_repo=user_slack_tokens_repo,
         user_devin_tokens_repo=user_devin_tokens_repo,

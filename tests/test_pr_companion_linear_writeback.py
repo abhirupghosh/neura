@@ -118,8 +118,9 @@ class FakeLinearClient:
     instances: list[FakeLinearClient] = []
     fail_next_comment = False
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, **kwargs: Any) -> None:
         self.token = token
+        self.kwargs = kwargs
         self.get_issue_calls: list[str] = []
         self.create_comment_calls: list[tuple[str, str]] = []
         FakeLinearClient.instances.append(self)
@@ -188,6 +189,7 @@ async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
     await _safe_enqueue_ingest_event(SuccessfulIngestRepository(db), draft, ctx)
 
     assert len(FakeLinearClient.instances) == 2
+    assert FakeLinearClient.instances[0].kwargs == {"authorization_scheme": "raw"}
     create_calls = [
         call for client in FakeLinearClient.instances for call in client.create_comment_calls
     ]

@@ -12,6 +12,7 @@ from neura.agents.registry import AgentRegistry
 from neura.bootstrap import AppContext, create_app_context
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
+from neura.meetings import MeetingIntelligenceService, MeetingPreferenceRepository
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
 from neura.slack.client import SlackClient
@@ -115,6 +116,16 @@ class TestCreateAppContext:
         ctx = create_app_context(settings)
         assert isinstance(ctx.graph_grounding_service, DeterministicGraphGroundingService)
 
+    def test_meeting_intelligence_service_wired_to_phase_3_seams(
+        self,
+        settings: Settings,
+    ) -> None:
+        ctx = create_app_context(settings)
+        assert isinstance(ctx.meeting_intelligence_service, MeetingIntelligenceService)
+        assert ctx.meeting_proxy_service is ctx.meeting_intelligence_service
+        assert ctx.cron_orchestration_service is ctx.meeting_intelligence_service
+        assert ctx.e2e_seed_service is ctx.meeting_intelligence_service
+
     def test_neura_agent_registered(
         self,
         settings: Settings,
@@ -166,6 +177,7 @@ class TestCreateAppContext:
 
         assert ctx.db_pool is not None
         assert ctx.db_pool.dialect == "postgres"
+        assert isinstance(ctx.meeting_preferences_repo, MeetingPreferenceRepository)
 
     def test_pr_tracker_created(
         self,

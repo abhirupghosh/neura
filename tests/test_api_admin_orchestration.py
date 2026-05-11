@@ -12,6 +12,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from neura.meetings import MeetingIntelligenceService
+from neura.meetings.intelligence import ActionItemStateConflictError
 from neura.server.api import api_router
 from neura.server.api_admin_orchestration import _json_loads, _proxy_visible_to_asker
 from neura.server.api_auth import get_rate_limiter
@@ -69,6 +71,57 @@ class RecordingProxyService:
     async def get_meeting(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("get_meeting", kwargs))
         return {"id": kwargs["meeting_id"], "action_items": [], "decisions": []}
+
+    async def approve_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("approve_action_item", kwargs))
+        return {
+            "meeting_id": kwargs["meeting_id"],
+            "action_item": {
+                "id": kwargs["action_item_id"],
+                "status": "approved",
+                "linear_issue": {"identifier": f"NEURA-DRAFT-{kwargs['action_item_id']}"},
+            },
+        }
+
+    async def discard_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("discard_action_item", kwargs))
+        return {
+            "meeting_id": kwargs["meeting_id"],
+            "action_item": {"id": kwargs["action_item_id"], "status": "discarded"},
+        }
+
+    async def set_brief_preference(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("set_brief_preference", kwargs))
+        return {
+            "meeting_id": kwargs["meeting_id"],
+            "preferences": {"briefs_enabled": kwargs["enabled"]},
+        }
+
+
+class ConflictProxyService(RecordingProxyService):
+    async def approve_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("approve_action_item", kwargs))
+        raise ActionItemStateConflictError("Discarded action items cannot be approved")
+
+    async def discard_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("discard_action_item", kwargs))
+        raise ActionItemStateConflictError("Approved action items cannot be discarded")
+
+
+class UnknownActionProxyService(RecordingProxyService):
+    async def approve_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("approve_action_item", kwargs))
+        raise KeyError(f"Unknown action item: {kwargs['action_item_id']}")
+
+    async def discard_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("discard_action_item", kwargs))
+        raise KeyError(f"Unknown action item: {kwargs['action_item_id']}")
+
+
+class MissingMeetingPreferenceService(RecordingProxyService):
+    async def set_brief_preference(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("set_brief_preference", kwargs))
+        raise LookupError(f"Meeting not found: {kwargs['meeting_id']}")
 
 
 class RecordingEntityReadRepository:
@@ -373,6 +426,155 @@ def test_proxy_reads_require_authenticated_user_but_not_admin() -> None:
     assert meeting.json()["id"] == "meeting-1"
     assert proxy_service.calls[0][1]["user"].role == "viewer"
     assert admin_service.calls[0][0] == "get_pr"
+
+
+def test_meeting_action_loop_mutations_delegate_to_service() -> None:
+    service = RecordingProxyService()
+    client = _client(SimpleNamespace(meeting_action_service=service), role="viewer")
+
+    approved = client.post(
+        "/api/proxy/meetings/meeting-1/action-items/action-1/approve",
+    )
+    discarded = client.post(
+        "/api/proxy/meetings/meeting-1/action-items/action-1/discard",
+    )
+
+    assert approved.status_code == 200
+    assert approved.json()["action_item"]["status"] == "approved"
+    assert approved.json()["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-action-1"
+    assert discarded.status_code == 200
+    assert discarded.json()["action_item"]["status"] == "discarded"
+    assert [name for name, _kwargs in service.calls] == [
+        "approve_action_item",
+        "discard_action_item",
+    ]
+    assert service.calls[0][1]["tenant_id"] == "platform"
+    assert service.calls[0][1]["user"].role == "viewer"
+
+
+@pytest.mark.parametrize(
+    ("action", "detail"),
+    [
+        ("approve", "Discarded action items cannot be approved"),
+        ("discard", "Approved action items cannot be discarded"),
+    ],
+)
+def test_meeting_action_loop_conflict_returns_409(action: str, detail: str) -> None:
+    service = ConflictProxyService()
+    client = _client(SimpleNamespace(meeting_action_service=service), role="viewer")
+
+    response = client.post(
+        f"/api/proxy/meetings/meeting-1/action-items/action-1/{action}",
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == detail
+    assert service.calls[0][0] == f"{action}_action_item"
+
+
+@pytest.mark.parametrize("action", ["approve", "discard"])
+def test_meeting_action_loop_unknown_action_returns_specific_404(action: str) -> None:
+    service = UnknownActionProxyService()
+    client = _client(SimpleNamespace(meeting_action_service=service), role="viewer")
+
+    response = client.post(
+        f"/api/proxy/meetings/meeting-1/action-items/missing-action/{action}",
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Action item not found"
+    assert service.calls[0][0] == f"{action}_action_item"
+
+
+def test_meeting_brief_preference_mutation_delegates_to_service() -> None:
+    service = RecordingProxyService()
+    client = _client(SimpleNamespace(meeting_preferences_service=service), role="viewer")
+
+    response = client.post(
+        "/api/proxy/meetings/meeting-1/preferences/briefs",
+        json={"enabled": False},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "meeting_id": "meeting-1",
+        "preferences": {"briefs_enabled": False},
+    }
+    assert service.calls == [
+        (
+            "set_brief_preference",
+            {
+                "tenant_id": "platform",
+                "user": service.calls[0][1]["user"],
+                "user_id": "admin-1",
+                "meeting_id": "meeting-1",
+                "enabled": False,
+            },
+        )
+    ]
+    assert service.calls[0][1]["user"].role == "viewer"
+
+
+def test_meeting_brief_preference_missing_meeting_returns_404() -> None:
+    service = MissingMeetingPreferenceService()
+    client = _client(SimpleNamespace(meeting_preferences_service=service), role="viewer")
+
+    response = client.post(
+        "/api/proxy/meetings/missing-meeting/preferences/briefs",
+        json={"enabled": False},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Meeting not found"
+    assert service.calls[0][0] == "set_brief_preference"
+
+
+def test_meeting_intelligence_cron_to_proxy_action_loop() -> None:
+    service = MeetingIntelligenceService()
+    client = _client(
+        SimpleNamespace(
+            cron_orchestration_service=service,
+            meeting_proxy_service=service,
+            meeting_action_service=service,
+        ),
+        role="admin",
+        tenant_id="tenant-e2e",
+    )
+
+    ingest = client.post(
+        "/api/admin/cron/meeting-ingest/run-now",
+        json={
+            "args": {
+                "meeting_id": "phase3-identity-resolver",
+                "minutes": (
+                    "Decision: keep write-back gated.\nTODO: Priya to confirm pricing by Tuesday."
+                ),
+                "notion_page_id": "notion-page-1",
+                "slack_canvas_id": "canvas-1",
+            }
+        },
+    )
+    meeting = client.get("/api/proxy/meetings/phase3-identity-resolver")
+    action_id = meeting.json()["action_items"][0]["id"]
+    approved = client.post(
+        f"/api/proxy/meetings/phase3-identity-resolver/action-items/{action_id}/approve",
+        json={},
+    )
+
+    assert ingest.status_code == 202
+    assert ingest.json()["result"]["processed"] == 1
+    assert meeting.status_code == 200
+    assert meeting.json()["source"] == {
+        "notion_page_id": "notion-page-1",
+        "slack_canvas_id": "canvas-1",
+    }
+    assert meeting.json()["action_items"][0]["title"] == "Priya to confirm pricing by Tuesday"
+    assert approved.status_code == 200
+    assert approved.json()["action_item"]["status"] == "approved"
+    assert (
+        approved.json()["action_item"]["linear_issue"]["identifier"]
+        == "NEURA-DRAFT-action-priya-to-confirm-pricing-by-tuesday"
+    )
 
 
 def test_proxy_entity_falls_back_to_db_reader_when_service_is_unavailable() -> None:

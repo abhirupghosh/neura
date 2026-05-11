@@ -302,6 +302,69 @@ export interface BrowserTestCredential {
   created_at: string;
 }
 
+// ---------- Meeting Intelligence ----------
+
+export interface MeetingAttendee {
+  id: string;
+  name: string;
+  role?: string;
+}
+
+export interface MeetingDecision {
+  id: string;
+  title: string;
+  status?: string;
+}
+
+export interface MeetingSourceLink {
+  label: string;
+  url?: string;
+  source_system?: string;
+}
+
+export interface MeetingLinearIssue {
+  id: string;
+  identifier: string;
+  title: string;
+  url?: string;
+  labels?: string[];
+  state?: string;
+}
+
+export interface MeetingActionItem {
+  id: string;
+  title: string;
+  assignee?: string;
+  due?: string;
+  status: "draft" | "approved" | "discarded";
+  source?: string;
+  linear_issue?: MeetingLinearIssue | null;
+}
+
+export interface MeetingPayload {
+  id: string;
+  title: string;
+  starts_at?: string;
+  duration_minutes?: number;
+  location?: string;
+  attendees?: MeetingAttendee[];
+  minutes?: string;
+  decisions?: MeetingDecision[];
+  action_items?: MeetingActionItem[];
+  source_links?: MeetingSourceLink[];
+  preferences?: { briefs_enabled?: boolean };
+}
+
+export interface MeetingActionMutationResponse {
+  meeting_id: string;
+  action_item: MeetingActionItem;
+}
+
+export interface MeetingBriefPreferenceMutationResponse {
+  meeting_id: string;
+  preferences: { briefs_enabled?: boolean };
+}
+
 // Chat playground message with intermediate outputs
 export interface PlaygroundMessage {
   id: string;

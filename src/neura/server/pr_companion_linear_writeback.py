@@ -123,7 +123,7 @@ async def process_pr_companion_linear_writeback(
         _github_pr_link(pull_request),
         _companion_link(raw_event, number=number),
     )
-    async with LinearGraphQLClient(access_token) as client:
+    async with LinearGraphQLClient(access_token, authorization_scheme="raw") as client:
         posted = skipped = failed = 0
         for reference in references:
             outcome = await _writeback_one(

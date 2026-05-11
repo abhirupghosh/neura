@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import structlog
+from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
 logger = structlog.get_logger(__name__)
@@ -50,6 +51,28 @@ class SlackClient:
         )
         return response.data  # type: ignore[return-value]
 
+    async def post_blocks(
+        self,
+        channel: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        thread_ts: str | None = None,
+    ) -> dict[str, Any]:
+        """Post a pre-built Block Kit message to a channel or DM."""
+        response = await self._client.chat_postMessage(
+            channel=channel,
+            text=text,
+            blocks=blocks,
+            thread_ts=thread_ts,
+        )
+        logger.info(
+            "slack.blocks_posted",
+            channel=channel,
+            thread_ts=thread_ts,
+            ok=response.get("ok"),
+        )
+        return response.data  # type: ignore[return-value]
+
     async def update_message(
         self,
         channel: str,
@@ -65,6 +88,40 @@ class SlackClient:
         )
         logger.info("slack.message_updated", channel=channel, ts=ts)
         return response.data  # type: ignore[return-value]
+
+    async def lookup_user_by_email(self, email: str) -> str | None:
+        """Resolve a Slack user ID for a workspace email address."""
+        try:
+            response = await self._client.users_lookupByEmail(email=email)
+        except SlackApiError as exc:
+            logger.warning(
+                "slack.user_lookup_failed",
+                email=email,
+                error=exc.response.get("error") if exc.response is not None else None,
+            )
+            return None
+        user = response.get("user")
+        if not isinstance(user, dict):
+            return None
+        user_id = user.get("id")
+        return str(user_id) if user_id else None
+
+    async def open_dm(self, user_id: str) -> str | None:
+        """Open or reuse a DM channel for a Slack user."""
+        try:
+            response = await self._client.conversations_open(users=user_id)
+        except SlackApiError as exc:
+            logger.warning(
+                "slack.dm_open_failed",
+                user_id=user_id,
+                error=exc.response.get("error") if exc.response is not None else None,
+            )
+            return None
+        channel = response.get("channel")
+        if not isinstance(channel, dict):
+            return None
+        channel_id = channel.get("id")
+        return str(channel_id) if channel_id else None
 
     async def add_reaction(
         self,

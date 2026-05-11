@@ -7,7 +7,11 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import structlog
 
 from neura.db.connection import translate_placeholders
 from neura.db.repositories.base import BaseRepository
@@ -16,9 +20,156 @@ from neura.db.tenant_context import with_tenant
 from neura.identity.models import normalize_email
 from neura.ingest.models import IngestEventRecord
 
+logger = structlog.get_logger(__name__)
+
 PHASE_1_MATERIALIZED_SOURCES = frozenset(
-    {"teams", "outlook_calendar", "outlook_mailbox", "figma", "railway", "github"}
+    {
+        "teams",
+        "outlook_calendar",
+        "outlook_mailbox",
+        "figma",
+        "railway",
+        "github",
+        "notion",
+        "slack",
+    }
 )
+
+_WINDOWS_TIMEZONE_ALIASES = {
+    "AUS Central Standard Time": "Australia/Darwin",
+    "AUS Eastern Standard Time": "Australia/Sydney",
+    "Afghanistan Standard Time": "Asia/Kabul",
+    "Alaskan Standard Time": "America/Anchorage",
+    "Aleutian Standard Time": "America/Adak",
+    "Altai Standard Time": "Asia/Barnaul",
+    "Arab Standard Time": "Asia/Riyadh",
+    "Arabian Standard Time": "Asia/Dubai",
+    "Arabic Standard Time": "Asia/Baghdad",
+    "Argentina Standard Time": "America/Argentina/Buenos_Aires",
+    "Astrakhan Standard Time": "Europe/Astrakhan",
+    "Atlantic Standard Time": "America/Halifax",
+    "Aus Central W. Standard Time": "Australia/Eucla",
+    "Azerbaijan Standard Time": "Asia/Baku",
+    "Azores Standard Time": "Atlantic/Azores",
+    "Bahia Standard Time": "America/Bahia",
+    "Bangladesh Standard Time": "Asia/Dhaka",
+    "Belarus Standard Time": "Europe/Minsk",
+    "Bougainville Standard Time": "Pacific/Bougainville",
+    "Canada Central Standard Time": "America/Regina",
+    "Cape Verde Standard Time": "Atlantic/Cape_Verde",
+    "Caucasus Standard Time": "Asia/Yerevan",
+    "Cen. Australia Standard Time": "Australia/Adelaide",
+    "Central America Standard Time": "America/Guatemala",
+    "Central Asia Standard Time": "Asia/Almaty",
+    "Central Brazilian Standard Time": "America/Cuiaba",
+    "Central Europe Standard Time": "Europe/Budapest",
+    "Central European Standard Time": "Europe/Warsaw",
+    "Central Pacific Standard Time": "Pacific/Guadalcanal",
+    "Central Standard Time": "America/Chicago",
+    "Central Standard Time (Mexico)": "America/Mexico_City",
+    "Chatham Islands Standard Time": "Pacific/Chatham",
+    "China Standard Time": "Asia/Shanghai",
+    "Cuba Standard Time": "America/Havana",
+    "Dateline Standard Time": "Etc/GMT+12",
+    "E. Africa Standard Time": "Africa/Nairobi",
+    "E. Australia Standard Time": "Australia/Brisbane",
+    "E. Europe Standard Time": "Europe/Chisinau",
+    "E. South America Standard Time": "America/Sao_Paulo",
+    "Easter Island Standard Time": "Pacific/Easter",
+    "Eastern Standard Time": "America/New_York",
+    "Eastern Standard Time (Mexico)": "America/Cancun",
+    "Egypt Standard Time": "Africa/Cairo",
+    "Ekaterinburg Standard Time": "Asia/Yekaterinburg",
+    "FLE Standard Time": "Europe/Kyiv",
+    "Fiji Standard Time": "Pacific/Fiji",
+    "GMT Standard Time": "Europe/London",
+    "GTB Standard Time": "Europe/Bucharest",
+    "Georgian Standard Time": "Asia/Tbilisi",
+    "Greenland Standard Time": "America/Nuuk",
+    "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "Haiti Standard Time": "America/Port-au-Prince",
+    "Hawaiian Standard Time": "Pacific/Honolulu",
+    "India Standard Time": "Asia/Kolkata",
+    "Iran Standard Time": "Asia/Tehran",
+    "Israel Standard Time": "Asia/Jerusalem",
+    "Jordan Standard Time": "Asia/Amman",
+    "Kaliningrad Standard Time": "Europe/Kaliningrad",
+    "Kamchatka Standard Time": "Asia/Kamchatka",
+    "Korea Standard Time": "Asia/Seoul",
+    "Libya Standard Time": "Africa/Tripoli",
+    "Line Islands Standard Time": "Pacific/Kiritimati",
+    "Lord Howe Standard Time": "Australia/Lord_Howe",
+    "Magadan Standard Time": "Asia/Magadan",
+    "Magallanes Standard Time": "America/Punta_Arenas",
+    "Marquesas Standard Time": "Pacific/Marquesas",
+    "Mauritius Standard Time": "Indian/Mauritius",
+    "Middle East Standard Time": "Asia/Beirut",
+    "Montevideo Standard Time": "America/Montevideo",
+    "Mountain Standard Time": "America/Denver",
+    "Mountain Standard Time (Mexico)": "America/Chihuahua",
+    "Myanmar Standard Time": "Asia/Yangon",
+    "N. Central Asia Standard Time": "Asia/Novosibirsk",
+    "Namibia Standard Time": "Africa/Windhoek",
+    "Nepal Standard Time": "Asia/Kathmandu",
+    "New Zealand Standard Time": "Pacific/Auckland",
+    "Newfoundland Standard Time": "America/St_Johns",
+    "Norfolk Standard Time": "Pacific/Norfolk",
+    "North Asia East Standard Time": "Asia/Irkutsk",
+    "North Asia Standard Time": "Asia/Krasnoyarsk",
+    "North Korea Standard Time": "Asia/Pyongyang",
+    "Omsk Standard Time": "Asia/Omsk",
+    "Pacific SA Standard Time": "America/Santiago",
+    "Pacific Standard Time": "America/Los_Angeles",
+    "Pacific Standard Time (Mexico)": "America/Tijuana",
+    "Pakistan Standard Time": "Asia/Karachi",
+    "Paraguay Standard Time": "America/Asuncion",
+    "Romance Standard Time": "Europe/Paris",
+    "Russia Time Zone 10": "Asia/Srednekolymsk",
+    "Russia Time Zone 11": "Asia/Kamchatka",
+    "Russia Time Zone 3": "Europe/Samara",
+    "Russian Standard Time": "Europe/Moscow",
+    "SA Eastern Standard Time": "America/Cayenne",
+    "SA Pacific Standard Time": "America/Bogota",
+    "SA Western Standard Time": "America/La_Paz",
+    "SE Asia Standard Time": "Asia/Bangkok",
+    "Saint Pierre Standard Time": "America/Miquelon",
+    "Sakhalin Standard Time": "Asia/Sakhalin",
+    "Samoa Standard Time": "Pacific/Apia",
+    "Sao Tome Standard Time": "Africa/Sao_Tome",
+    "Saratov Standard Time": "Europe/Saratov",
+    "Singapore Standard Time": "Asia/Singapore",
+    "South Africa Standard Time": "Africa/Johannesburg",
+    "Sri Lanka Standard Time": "Asia/Colombo",
+    "Sudan Standard Time": "Africa/Khartoum",
+    "Syria Standard Time": "Asia/Damascus",
+    "Taipei Standard Time": "Asia/Taipei",
+    "Tasmania Standard Time": "Australia/Hobart",
+    "Tocantins Standard Time": "America/Araguaina",
+    "Tokyo Standard Time": "Asia/Tokyo",
+    "Tomsk Standard Time": "Asia/Tomsk",
+    "Tonga Standard Time": "Pacific/Tongatapu",
+    "Transbaikal Standard Time": "Asia/Chita",
+    "Turkey Standard Time": "Europe/Istanbul",
+    "Turks And Caicos Standard Time": "America/Grand_Turk",
+    "UTC": "Etc/UTC",
+    "UTC+12": "Etc/GMT-12",
+    "UTC+13": "Etc/GMT-13",
+    "UTC-02": "Etc/GMT+2",
+    "UTC-09": "Etc/GMT+9",
+    "UTC-11": "Etc/GMT+11",
+    "Ulaanbaatar Standard Time": "Asia/Ulaanbaatar",
+    "US Mountain Standard Time": "America/Phoenix",
+    "Venezuela Standard Time": "America/Caracas",
+    "Vladivostok Standard Time": "Asia/Vladivostok",
+    "W. Australia Standard Time": "Australia/Perth",
+    "W. Central Africa Standard Time": "Africa/Lagos",
+    "W. Europe Standard Time": "Europe/Berlin",
+    "W. Mongolia Standard Time": "Asia/Hovd",
+    "West Asia Standard Time": "Asia/Tashkent",
+    "West Bank Standard Time": "Asia/Hebron",
+    "West Pacific Standard Time": "Pacific/Port_Moresby",
+    "Yakutsk Standard Time": "Asia/Yakutsk",
+}
 _NAMESPACE = uuid.UUID("399c5f28-8d72-4e62-9be7-7091d8372367")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _DECISION_TOKEN_RE = re.compile(r"\b(?P<token>(?:ADR|DEC|DECISION)-\d{1,6})\b", re.IGNORECASE)
@@ -216,6 +367,10 @@ def _materialized_rows(
         return _railway_rows(event, payload)
     if event.source == "github":
         return _github_rows(event, payload)
+    if event.source == "notion":
+        return _notion_meeting_rows(event, payload)
+    if event.source == "slack":
+        return _slack_meeting_rows(event, payload)
     return (), ()
 
 
@@ -278,13 +433,17 @@ def _outlook_calendar_rows(
     subject = ""
     if isinstance(resource_data, dict):
         subject = str(resource_data.get("subject") or "")
-    meeting = _source_entity(
-        event,
+    meeting = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, event_id, "meeting"),
+        tenant_id=event.tenant_id,
         entity_type="meeting",
-        slug_prefix="outlook-meeting",
-        source_key=event_id,
+        slug=_slug("outlook-meeting", event_id),
         display_name=subject or f"Outlook meeting {event_id}",
-        subtype="outlook_calendar_event",
+        properties=_calendar_meeting_properties(event, payload, event_id=event_id, subject=subject),
+        metadata={"materialized_from": "ingest_event", "source": event.source},
+        source=event.source,
+        source_id=event_id,
+        source_ref=str(payload.get("web_link") or event.source_ref or ""),
         visibility_scope=visibility_scope,
     )
 
@@ -296,6 +455,112 @@ def _outlook_calendar_rows(
             meeting.id,
             "CALENDAR_INVITEE",
             {"visibility_scope": visibility_scope},
+        )
+        for person in people
+    )
+    return (meeting, *people), edges
+
+
+def _notion_meeting_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if not _looks_like_meeting_notes(payload):
+        return (), ()
+    page_id = str(payload.get("page_id") or payload.get("notion_page_id") or event.source_event_id)
+    return _meeting_note_rows(
+        event,
+        payload,
+        source_key=page_id,
+        slug_prefix="notion-meeting",
+        subtype="notion_meeting_notes",
+        source_field="notion_page_id",
+        source_value=page_id,
+        source_label="Notion meeting notes",
+        source_system="notion",
+        edge_type="ATTENDED",
+    )
+
+
+def _slack_meeting_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if not _looks_like_slack_canvas_meeting(event, payload):
+        return (), ()
+    canvas_id = str(
+        payload.get("canvas_id") or payload.get("slack_canvas_id") or event.source_event_id
+    )
+    return _meeting_note_rows(
+        event,
+        payload,
+        source_key=canvas_id,
+        slug_prefix="slack-canvas-meeting",
+        subtype="slack_canvas_meeting_notes",
+        source_field="slack_canvas_id",
+        source_value=canvas_id,
+        source_label="Slack canvas",
+        source_system="slack",
+        edge_type="ATTENDED",
+    )
+
+
+def _meeting_note_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    *,
+    source_key: str,
+    slug_prefix: str,
+    subtype: str,
+    source_field: str,
+    source_value: str,
+    source_label: str,
+    source_system: str,
+    edge_type: str,
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    visibility_scope = _meeting_visibility_scope(event, payload)
+    title = _meeting_title(payload, fallback=f"Meeting notes {source_value}")
+    meeting_id = str(payload.get("meeting_id") or source_value)
+    source_ref = _meeting_source_ref(event, payload)
+    attendees = _meeting_attendees(payload)
+    meeting = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "meeting"),
+        tenant_id=event.tenant_id,
+        entity_type="meeting",
+        slug=_slug(slug_prefix, meeting_id),
+        display_name=title[:255],
+        properties=_meeting_note_properties(
+            event=event,
+            payload=payload,
+            meeting_id=meeting_id,
+            title=title,
+            subtype=subtype,
+            source_field=source_field,
+            source_value=source_value,
+            source_label=source_label,
+            source_system=source_system,
+            source_ref=source_ref,
+            attendees=attendees,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_3_meeting_intelligence",
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref,
+        visibility_scope=visibility_scope,
+    )
+    people = tuple(_meeting_person_entity(event, attendee) for attendee in attendees)
+    edges = tuple(
+        _edge(
+            event,
+            person.id,
+            meeting.id,
+            edge_type,
+            {"visibility_scope": visibility_scope, "source_system": source_system},
         )
         for person in people
     )
@@ -986,6 +1251,147 @@ def _calendar_people(
     return tuple(_person_entity(event, email) for email in _unique_emails(emails))
 
 
+def _calendar_meeting_properties(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    *,
+    event_id: str,
+    subject: str,
+) -> dict[str, Any]:
+    resource_data = payload.get("resource_data")
+    resource = resource_data if isinstance(resource_data, dict) else {}
+    starts_at = _calendar_datetime_value(payload.get("start") or resource.get("start"))
+    ends_at = _calendar_datetime_value(payload.get("end") or resource.get("end"))
+    organizer = _calendar_organizer(payload)
+    attendees = _calendar_attendees(payload)
+    properties: dict[str, Any] = {
+        "id": event_id,
+        "title": subject or f"Outlook meeting {event_id}",
+        "subtype": "outlook_calendar_event",
+        "source_system": "outlook_calendar",
+        "source_event_id": event.source_event_id,
+        "calendar_event_id": event_id,
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+        "duration_minutes": _duration_minutes(starts_at, ends_at),
+        "attendees": attendees,
+        "organizer": organizer,
+        "web_link": payload.get("web_link") or resource.get("webLink") or event.source_ref,
+        "source": {"calendar_event_id": event_id},
+        "source_links": [
+            {
+                "label": "Outlook calendar event",
+                "url": payload.get("web_link") or resource.get("webLink") or event.source_ref,
+                "source_system": "outlook_calendar",
+            }
+        ],
+    }
+    location = resource.get("location")
+    if isinstance(location, dict):
+        display_name = location.get("displayName")
+        if display_name:
+            properties["location"] = display_name
+    elif isinstance(location, str) and location:
+        properties["location"] = location
+    return properties
+
+
+def _calendar_datetime_value(value: Any) -> str | None:
+    if isinstance(value, dict):
+        candidate = value.get("dateTime") or value.get("date_time")
+        timezone = str(value.get("timeZone") or value.get("timezone") or "UTC")
+        if isinstance(candidate, str) and candidate:
+            if _has_explicit_utc_offset(candidate):
+                return candidate
+            if timezone.upper() == "UTC":
+                return f"{candidate}Z"
+            return _normalize_calendar_local_datetime(candidate, timezone)
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _has_explicit_utc_offset(candidate: str) -> bool:
+    suffix = candidate[-6:]
+    return (
+        candidate.endswith("Z")
+        or "+" in suffix
+        or (len(suffix) == 6 and suffix[0] == "-" and suffix[3] == ":")
+    )
+
+
+def _normalize_calendar_local_datetime(candidate: str, timezone: str) -> str | None:
+    zone_name = _WINDOWS_TIMEZONE_ALIASES.get(timezone, timezone)
+    try:
+        zone = ZoneInfo(zone_name)
+        naive_dt = datetime.fromisoformat(candidate)
+        # Graph does not provide a fold hint for ambiguous DST wall-clock times,
+        # so we make the default explicit: pick the earlier UTC offset.
+        local_dt = naive_dt.replace(tzinfo=zone, fold=0)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        logger.warning(
+            "calendar.datetime_tz_not_normalized",
+            candidate=candidate,
+            timezone=timezone,
+            error=type(exc).__name__,
+        )
+        return f"{candidate}+00:00"
+    return local_dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _duration_minutes(starts_at: str | None, ends_at: str | None) -> int:
+    if not starts_at or not ends_at:
+        return 30
+    try:
+        start = datetime.fromisoformat(starts_at.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(ends_at.replace("Z", "+00:00"))
+    except ValueError:
+        return 30
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=UTC)
+    minutes = int((end - start).total_seconds() // 60)
+    return minutes if minutes > 0 else 30
+
+
+def _calendar_organizer(payload: dict[str, Any]) -> dict[str, Any]:
+    metadata = payload.get("participant_metadata")
+    if isinstance(metadata, dict):
+        organizer = metadata.get("organizer")
+        if isinstance(organizer, dict):
+            email = normalize_email(str(organizer.get("address") or ""))
+            return {
+                "name": str(organizer.get("name") or _display_name_from_email(email or "")),
+                "email": email,
+            }
+    return {}
+
+
+def _calendar_attendees(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    metadata = payload.get("participant_metadata")
+    attendees: list[dict[str, Any]] = []
+    if isinstance(metadata, dict):
+        organizer = _calendar_organizer(payload)
+        if organizer.get("email"):
+            attendees.append({"id": str(organizer["email"]), **organizer, "role": "organizer"})
+        for attendee in metadata.get("attendees") or []:
+            if not isinstance(attendee, dict):
+                continue
+            email = normalize_email(str(attendee.get("address") or ""))
+            if not email:
+                continue
+            attendees.append(
+                {
+                    "id": email,
+                    "name": str(attendee.get("name") or _display_name_from_email(email)),
+                    "email": email,
+                    "role": str(attendee.get("type") or "attendee"),
+                }
+            )
+    return list({str(attendee["id"]): attendee for attendee in attendees}.values())
+
+
 def _mailbox_participant_emails(payload: dict[str, Any]) -> tuple[str, ...]:
     participants = payload.get("participants")
     emails: list[str] = []
@@ -1007,6 +1413,239 @@ def _actor_people(
         return ()
     emails = _email_values(actor.get("email"))
     return tuple(_person_entity(event, email) for email in _unique_emails(emails))
+
+
+def _looks_like_meeting_notes(payload: dict[str, Any]) -> bool:
+    kind = str(payload.get("kind") or payload.get("subtype") or payload.get("content_type") or "")
+    if kind in {"meeting", "meeting_notes", "notion_meeting_notes"}:
+        return True
+    has_note_body = any(
+        isinstance(payload.get(key), str) and str(payload.get(key)).strip()
+        for key in ("minutes", "notes", "text", "content", "body")
+    )
+    has_attendees = bool(payload.get("attendees"))
+    has_action_items = bool(payload.get("action_items"))
+    has_meeting_id = bool(payload.get("meeting_id"))
+    return bool(
+        has_note_body
+        and (has_attendees or has_action_items or has_meeting_id)
+        or has_meeting_id
+        and has_attendees
+    )
+
+
+def _looks_like_slack_canvas_meeting(event: IngestEventRecord, payload: dict[str, Any]) -> bool:
+    if payload.get("canvas_id") or payload.get("slack_canvas_id"):
+        return _looks_like_meeting_notes(payload)
+    event_type = event.event_type.lower()
+    kind = str(payload.get("kind") or payload.get("subtype") or payload.get("content_type") or "")
+    return "canvas" in event_type and kind in {"meeting", "meeting_notes", "slack_canvas"}
+
+
+def _meeting_title(payload: dict[str, Any], *, fallback: str) -> str:
+    for key in ("title", "subject", "name", "display_name"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return fallback
+
+
+def _meeting_note_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    meeting_id: str,
+    title: str,
+    subtype: str,
+    source_field: str,
+    source_value: str,
+    source_label: str,
+    source_system: str,
+    source_ref: str | None,
+    attendees: list[dict[str, Any]],
+) -> dict[str, Any]:
+    properties = {
+        "id": meeting_id,
+        "title": title,
+        "subtype": subtype,
+        "source_system": source_system,
+        "source_event_id": event.source_event_id,
+        "minutes": _meeting_minutes(payload),
+        "attendees": attendees,
+        "action_items": _list_of_dicts(payload.get("action_items")),
+        "decisions": _list_of_dicts(payload.get("decisions")),
+        "source": {source_field: source_value},
+        "source_links": [
+            {
+                "label": source_label,
+                "url": source_ref,
+                "source_system": source_system,
+            }
+        ],
+    }
+    for key in ("starts_at", "ends_at", "duration_minutes", "location", "organizer", "web_link"):
+        if key in payload:
+            properties[key] = payload[key]
+    return properties
+
+
+def _meeting_minutes(payload: dict[str, Any]) -> str:
+    for key in ("minutes", "notes", "text", "content", "body"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _meeting_source_ref(event: IngestEventRecord, payload: dict[str, Any]) -> str | None:
+    for key in ("url", "page_url", "canvas_url", "web_url", "web_link"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return event.source_ref
+
+
+def _meeting_visibility_scope(event: IngestEventRecord, payload: dict[str, Any]) -> dict[str, Any]:
+    scope = _visibility_scope(event, payload)
+    if scope:
+        return scope
+    if event.source == "slack":
+        channel = payload.get("channel") or event.provenance.get("channel")
+        if channel:
+            return {"scope": "slack_channel", "channel": channel}
+    attendees = _meeting_attendees(payload)
+    participant_user_ids = [
+        str(attendee["user_id"]) for attendee in attendees if attendee.get("user_id")
+    ]
+    attendee_emails = [
+        str(attendee["email"]).lower()
+        for attendee in attendees
+        if isinstance(attendee.get("email"), str) and attendee.get("email")
+    ]
+    if participant_user_ids or attendee_emails:
+        return {
+            "scope": "calendar_participants",
+            "participant_user_ids": participant_user_ids,
+            "attendee_emails": attendee_emails,
+            "source": event.source,
+            "restricted": True,
+        }
+    return {"scope": "source_acl_unavailable", "source": event.source, "restricted": True}
+
+
+def _meeting_attendees(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    values = payload.get("attendees") or payload.get("participants") or []
+    if not isinstance(values, list):
+        return []
+    attendees: list[dict[str, Any]] = []
+    for value in values:
+        attendee = _meeting_attendee(value)
+        if attendee:
+            attendees.append(attendee)
+    return attendees
+
+
+def _meeting_attendee(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        email = normalize_email(value)
+        if email is not None:
+            return {
+                "id": _slug("person", email),
+                "name": _display_name_from_email(email),
+                "email": email,
+            }
+        name = value.strip()
+        return {"id": _slug("person", name), "name": name} if name else {}
+    if not isinstance(value, dict):
+        return {}
+    email = _first_email(value)
+    name = str(value.get("name") or value.get("display_name") or "").strip()
+    attendee_id = str(
+        value.get("id")
+        or value.get("user_id")
+        or value.get("slack_user_id")
+        or value.get("notion_user_id")
+        or email
+        or name
+    ).strip()
+    attendee: dict[str, Any] = {}
+    if attendee_id:
+        attendee["id"] = attendee_id
+    if name:
+        attendee["name"] = name
+    elif email:
+        attendee["name"] = _display_name_from_email(email)
+    if email:
+        attendee["email"] = email
+    for key in (
+        "user_id",
+        "slack_user_id",
+        "notion_user_id",
+        "role",
+        "slack_channel",
+        "slack_dm_channel",
+    ):
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            attendee[key] = item.strip()
+    return attendee
+
+
+def _meeting_person_entity(
+    event: IngestEventRecord,
+    attendee: dict[str, Any],
+) -> MaterializedEntity:
+    email = attendee.get("email")
+    if isinstance(email, str) and email:
+        return _person_entity(event, email)
+    identifier = str(attendee.get("id") or attendee.get("name") or "unknown-person")
+    display_name = str(attendee.get("name") or identifier)
+    entity_id = _stable_uuid(event.tenant_id, "person", event.source, identifier)
+    properties = {
+        "source_mix": [event.source],
+        "source_system": event.source,
+    }
+    for key in ("slack_user_id", "notion_user_id"):
+        value = attendee.get(key)
+        if isinstance(value, str) and value:
+            properties[key] = value
+    return MaterializedEntity(
+        id=entity_id,
+        tenant_id=event.tenant_id,
+        entity_type="person",
+        slug=_slug("person", identifier),
+        display_name=display_name[:255],
+        properties=properties,
+        metadata={"materialized_from": "ingest_event", "source": event.source},
+        source=event.source,
+        source_id=identifier,
+        source_ref=event.source_ref,
+    )
+
+
+def _first_email(value: dict[str, Any]) -> str | None:
+    for key in ("email", "email_address", "address"):
+        emails = _email_values(value.get(key))
+        if emails:
+            return emails[0]
+    email_address = value.get("emailAddress")
+    if isinstance(email_address, dict):
+        emails = _email_values(email_address.get("address"))
+        if emails:
+            return emails[0]
+    return None
+
+
+def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, dict):
+            items.append(dict(item))
+        elif isinstance(item, str) and item.strip():
+            items.append({"title": item.strip()})
+    return items
 
 
 def _visibility_scope(event: IngestEventRecord, payload: dict[str, Any]) -> dict[str, Any]:

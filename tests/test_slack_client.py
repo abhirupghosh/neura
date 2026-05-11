@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from slack_sdk.errors import SlackApiError
 
 from neura.slack.client import SlackClient
 
@@ -65,6 +66,64 @@ class TestUpdateMessage:
         assert call_kwargs["text"] == "updated"
         assert call_kwargs["blocks"][0]["text"]["type"] == "mrkdwn"
         assert result["ok"] is True
+
+
+class TestLookupUserByEmail:
+    async def test_returns_user_id(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {"user": {"id": "U123"}}.get(k, d)
+        mock_web_client.users_lookupByEmail.return_value = response
+
+        result = await slack_client.lookup_user_by_email("priya@abhirupghosh.com")
+
+        mock_web_client.users_lookupByEmail.assert_called_once_with(email="priya@abhirupghosh.com")
+        assert result == "U123"
+
+    async def test_returns_none_when_slack_lookup_raises(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {"error": "users_not_found"}.get(k, d)
+        mock_web_client.users_lookupByEmail.side_effect = SlackApiError(
+            message="not found",
+            response=response,
+        )
+
+        result = await slack_client.lookup_user_by_email("external@example.com")
+
+        mock_web_client.users_lookupByEmail.assert_called_once_with(email="external@example.com")
+        assert result is None
+
+
+class TestOpenDm:
+    async def test_returns_dm_channel(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {"channel": {"id": "D123"}}.get(k, d)
+        mock_web_client.conversations_open.return_value = response
+
+        result = await slack_client.open_dm("U123")
+
+        mock_web_client.conversations_open.assert_called_once_with(users="U123")
+        assert result == "D123"
+
+    async def test_returns_none_when_dm_open_raises(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {"error": "cannot_dm_bot"}.get(k, d)
+        mock_web_client.conversations_open.side_effect = SlackApiError(
+            message="cannot open dm",
+            response=response,
+        )
+
+        result = await slack_client.open_dm("U123")
+
+        mock_web_client.conversations_open.assert_called_once_with(users="U123")
+        assert result is None
 
 
 class TestAddReaction:

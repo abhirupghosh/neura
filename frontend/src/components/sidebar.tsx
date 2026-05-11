@@ -5,6 +5,7 @@ import { usePathname, useParams } from "next/navigation";
 import {
   Brain,
   BookOpen,
+  CalendarDays,
   CircleDot,
   LayoutDashboard,
   ListTodo,
@@ -32,6 +33,7 @@ const PROJECT_NAV_ITEMS = [
 
 const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
+  { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
   { href: "/library", label: "Library", icon: BookOpen },
   { href: "/settings", label: "Global Settings", icon: Settings },
 ];
