@@ -55,6 +55,10 @@ def _ciphertext() -> sa.LargeBinary:
     return sa.LargeBinary().with_variant(mysql.LONGBLOB(), "mysql")
 
 
+def _indexed_ref() -> sa.String:
+    return sa.String(512).with_variant(mysql.VARCHAR(255), "mysql")
+
+
 def _tenant_column() -> sa.Column:
     return sa.Column("tenant_id", sa.String(64), nullable=False, server_default=TENANT_DEFAULT)
 
@@ -478,7 +482,7 @@ def upgrade() -> None:
         sa.Column("edge_id", sa.String(36), nullable=True),
         sa.Column("source_acl_state_id", sa.BigInteger, nullable=True),
         sa.Column("dependency_type", sa.String(64), nullable=False),
-        sa.Column("dependency_ref", sa.String(512), nullable=False),
+        sa.Column("dependency_ref", _indexed_ref(), nullable=False),
         sa.Column("invalidated_at", sa.DateTime, nullable=True),
         _created_at_column(),
         sa.UniqueConstraint(
