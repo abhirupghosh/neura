@@ -402,10 +402,12 @@ async def test_meeting_ingest_preserves_reviewed_extracted_action_state() -> Non
 async def test_meeting_state_persists_through_repository() -> None:
     repo = RecordingMeetingRepository()
     service = MeetingIntelligenceService(meeting_repository=repo)
+    user = {"id": "user-reviewer"}
 
     await service.run_now(
         name="meeting-ingest",
         tenant_id="tenant-e2e",
+        user=user,
         args={
             "meeting_id": "phase3-identity-resolver",
             "title": "Repository-backed meeting",
@@ -417,10 +419,12 @@ async def test_meeting_state_persists_through_repository() -> None:
         tenant_id="tenant-e2e",
         meeting_id="phase3-identity-resolver",
         action_item_id="action-identity-resolver",
+        user=user,
     )
     reloaded = await MeetingIntelligenceService(meeting_repository=repo).get_meeting(
         tenant_id="tenant-e2e",
         meeting_id="phase3-identity-resolver",
+        user=user,
     )
 
     assert approved["action_item"]["status"] == "approved"
@@ -431,6 +435,77 @@ async def test_meeting_state_persists_through_repository() -> None:
         == "NEURA-DRAFT-action-identity-resolver"
     )
     assert [name for name, _payload in repo.calls].count("upsert_meeting") == 2
+
+
+@pytest.mark.asyncio
+async def test_seeded_calendar_meeting_persists_participant_visibility() -> None:
+    repo = RecordingMeetingRepository()
+    service = MeetingIntelligenceService(meeting_repository=repo)
+
+    await service.seed_test_data(
+        tenant_id="tenant-e2e",
+        scenario="phase-3-calendar-event",
+        args={
+            "meeting_id": "visible-calendar-meeting",
+            "attendees": [
+                {"id": "person-priya", "user_id": "user-priya", "name": "Priya"},
+                {"id": "person-sapna", "user_id": "user-sapna", "name": "Sapna"},
+            ],
+        },
+    )
+
+    meeting = repo.meetings[("tenant-e2e", "visible-calendar-meeting")]
+
+    assert meeting["visibility_scope"] == {
+        "scope": "calendar_participants",
+        "participant_user_ids": [
+            "person-priya",
+            "person-sapna",
+            "user-priya",
+            "user-sapna",
+        ],
+    }
+    visible = await service.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="visible-calendar-meeting",
+        user={"id": "user-priya"},
+    )
+    assert visible["id"] == "visible-calendar-meeting"
+    with pytest.raises(MeetingNotFoundError):
+        await service.get_meeting(
+            tenant_id="tenant-e2e",
+            meeting_id="visible-calendar-meeting",
+            user={"id": "other-user"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_meeting_ingest_persists_caller_visibility() -> None:
+    repo = RecordingMeetingRepository()
+    service = MeetingIntelligenceService(meeting_repository=repo)
+
+    await service.run_now(
+        name="meeting-ingest",
+        tenant_id="tenant-e2e",
+        user={"id": "user-reviewer"},
+        args={
+            "meeting_id": "reviewer-visible-meeting",
+            "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+        },
+    )
+
+    meeting = repo.meetings[("tenant-e2e", "reviewer-visible-meeting")]
+
+    assert meeting["visibility_scope"] == {
+        "scope": "calendar_participants",
+        "participant_user_ids": ["person-priya-acme", "person-sapna-g", "user-reviewer"],
+    }
+    visible = await service.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="reviewer-visible-meeting",
+        user={"id": "user-reviewer"},
+    )
+    assert visible["id"] == "reviewer-visible-meeting"
 
 
 @pytest.mark.asyncio

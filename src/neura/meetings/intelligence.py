@@ -75,6 +75,7 @@ class MeetingIntelligenceService:
         tenant_id: str = DEFAULT_TENANT_ID,
         scenario: str | None = None,
         args: dict[str, Any] | None = None,
+        user: Any | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         """Seed deterministic meeting data for E2E and local dogfood."""
@@ -113,6 +114,7 @@ class MeetingIntelligenceService:
             user_id = str(args.get("user_id") or "user-opted-out")
             self._opted_out_user_ids.add(_tenant_user_key(tenant_id, user_id))
             await self._set_briefs_enabled(tenant_id=tenant_id, user_id=user_id, enabled=False)
+        _set_meeting_participant_visibility(meeting, user=user)
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {
             "seed_id": meeting_id,
@@ -127,12 +129,13 @@ class MeetingIntelligenceService:
         name: str,
         tenant_id: str,
         args: dict[str, Any] | None = None,
+        user: Any | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         """Run one Phase 3 cron by name through the admin orchestration seam."""
         args = args or {}
         if name == "meeting-ingest":
-            return await self._run_meeting_ingest(tenant_id=tenant_id, args=args)
+            return await self._run_meeting_ingest(tenant_id=tenant_id, args=args, user=user)
         if name == "pre-meeting-brief":
             return await self._run_pre_meeting_brief(tenant_id=tenant_id, args=args)
         return {
@@ -329,6 +332,7 @@ class MeetingIntelligenceService:
         *,
         tenant_id: str,
         args: dict[str, Any],
+        user: Any | None = None,
     ) -> dict[str, Any]:
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
         meeting = await self._load_or_ensure_meeting(
@@ -368,6 +372,7 @@ class MeetingIntelligenceService:
             )
             if extracted_actions:
                 meeting["action_items"] = extracted_actions
+        _set_meeting_participant_visibility(meeting, user=user)
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {
             "run_id": f"meeting-ingest-{uuid.uuid4()}",
@@ -928,6 +933,33 @@ def _user_value(user: Any | None, key: str) -> Any:
     if isinstance(user, dict):
         return user.get(key)
     return getattr(user, key, None)
+
+
+def _set_meeting_participant_visibility(meeting: dict[str, Any], *, user: Any | None) -> None:
+    if meeting.get("visibility_scope"):
+        return
+    user_ids = _meeting_participant_user_ids(meeting, user=user)
+    if not user_ids:
+        return
+    meeting["visibility_scope"] = {
+        "scope": "calendar_participants",
+        "participant_user_ids": user_ids,
+    }
+
+
+def _meeting_participant_user_ids(meeting: dict[str, Any], *, user: Any | None) -> list[str]:
+    user_ids: list[str] = []
+    caller_user_id = _optional_str(_user_value(user, "id"))
+    if caller_user_id:
+        user_ids.append(caller_user_id)
+    for attendee in meeting.get("attendees") or []:
+        if not isinstance(attendee, dict):
+            continue
+        for key in ("user_id", "id"):
+            attendee_user_id = _optional_str(attendee.get(key))
+            if attendee_user_id:
+                user_ids.append(attendee_user_id)
+    return sorted(set(user_ids))
 
 
 def _tenant_user_key(tenant_id: str, user_id: str) -> tuple[str, str]:

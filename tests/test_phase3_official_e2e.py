@@ -187,12 +187,14 @@ async def test_pre_meeting_flow_materializes_graph_event_before_cron(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[tuple[str, str]] = []
+    seed_payloads: list[dict[str, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append((request.method, request.url.path))
         if request.url.host == "graph.microsoft.com":
             return httpx.Response(201, json={"id": "graph-event-1"})
         if request.url.path == "/api/proxy/admin/seed-test-data":
+            seed_payloads.append(json.loads(request.content.decode()))
             return httpx.Response(200, json={"seed_id": "phase3-official-test"})
         if (
             request.method == "GET"
@@ -250,6 +252,12 @@ async def test_pre_meeting_flow_materializes_graph_event_before_cron(
         ("GET", "/api/proxy/meetings/phase3-official-phase3-test"),
     ]
     assert requests[3] == ("POST", "/api/admin/cron/pre-meeting-brief/run-now")
+    seed_attendees = seed_payloads[0]["args"]["attendees"]  # type: ignore[index]
+    assert {attendee["user_id"] for attendee in seed_attendees} == {
+        config.user_id,
+        f"{config.user_id}-low-data",
+        f"{config.user_id}-opted-out",
+    }
 
 
 @pytest.mark.asyncio
