@@ -15,6 +15,7 @@ const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
 // slash proactively for known POST-only collection endpoints to avoid the
 // round-trip. Extend this list if other routes exhibit the same pattern.
 const TRAILING_SLASH_POSTS = new Set(["/api/projects"]);
+const BACKEND_PROXY_PATHS = new Set(["prs"]);
 
 /**
  * HMAC-sign the user ID so the backend can verify the proxy is the source.
@@ -31,7 +32,8 @@ async function handler(
 ): Promise<NextResponse> {
   const { path } = await params;
   const proxyPrefix = "/api/proxy";
-  let backendPath = `/api${req.nextUrl.pathname.slice(proxyPrefix.length)}`;
+  const backendPrefix = BACKEND_PROXY_PATHS.has(path[0] ?? "") ? "/api/proxy" : "/api";
+  let backendPath = `${backendPrefix}${req.nextUrl.pathname.slice(proxyPrefix.length)}`;
   if (req.method === "POST" && TRAILING_SLASH_POSTS.has(backendPath)) {
     backendPath = `${backendPath}/`;
   }
