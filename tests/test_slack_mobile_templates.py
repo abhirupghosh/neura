@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 import pytest
 
+from neura.meetings.slack_templates import build_pre_meeting_brief_blocks
 from neura.slack.client import SlackClient
 from neura.slack.markdown import md_to_slack
 
@@ -578,6 +579,44 @@ def test_planned_cron_templates_are_registered_for_mobile_contract() -> None:
         contract.template_id for contract in SLACK_TEMPLATE_CONTRACTS if contract.is_cron_template
     }
     assert registered == expected_cron_ids
+
+
+def test_actual_pre_meeting_brief_template_meets_mobile_contract() -> None:
+    """Pin the production Phase 3 builder, not just the representative fixture."""
+    blocks = build_pre_meeting_brief_blocks(
+        {
+            "title": "Identity resolver ship review starts soon",
+            "context": ":calendar: 30 min - Zoom - Sapna G also attending",
+            "opener": "Quick follow-up on the identity resolver ship path?",
+            "bullets": [
+                "Sapna owns the identity resolver follow-through",
+                "The open ask is a Friday ship checkpoint",
+                "Linear write-back stays draft until approved",
+            ],
+            "source_links": ":page_facing_up: Notion notes - :speech_balloon: Slack canvas",
+            "meeting_url": "https://neura.local/meetings/phase3-identity-resolver",
+        }
+    )
+    texts = _block_texts(blocks)
+    rendered_text = "\n".join(texts)
+    section_text = blocks[2]["text"]["text"]
+    actions = blocks[-1]["elements"]
+
+    assert [block["type"] for block in blocks] == [
+        "header",
+        "context",
+        "section",
+        "context",
+        "actions",
+    ]
+    assert len(blocks) == 5
+    assert _mobile_line_count(texts) <= 14
+    assert "*Try opening with:*" in rendered_text
+    assert "*Know this:*" in rendered_text
+    assert sum(1 for line in section_text.splitlines() if line.startswith("- ")) == 3
+    assert actions[0]["text"]["text"] == "Open brief"
+    assert actions[1]["text"]["text"] == "Opt out"
+    assert _RAW_MARKDOWN_LINK.search(rendered_text) is None
 
 
 def test_current_literal_slack_call_sites_have_contract_entries() -> None:
