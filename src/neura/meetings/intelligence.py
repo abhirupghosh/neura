@@ -60,6 +60,29 @@ class MeetingIntelligenceService:
         args = args or {}
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
         meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
+        if scenario in {
+            "phase-3-calendar-event",
+            "pre-meeting-brief-calendar-event",
+            "outlook-calendar-event",
+        }:
+            starts_at = args.get("starts_at") or (datetime.now(UTC) + timedelta(minutes=6))
+            meeting["starts_at"] = (
+                starts_at.isoformat() if isinstance(starts_at, datetime) else str(starts_at)
+            )
+            meeting["tenant_id"] = tenant_id
+            meeting["calendar_event_id"] = str(args.get("calendar_event_id") or meeting_id)
+            if isinstance(args.get("attendees"), list):
+                meeting["attendees"] = list(args["attendees"])
+            else:
+                meeting["attendees"] = [
+                    {"id": "person-sapna-g", "name": "Sapna G", "role": "owner"},
+                    {
+                        "id": str(args.get("user_id") or "person-priya-acme"),
+                        "name": str(args.get("attendee_name") or "Priya from Acme"),
+                        "role": "guest",
+                        "slack_channel": str(args.get("slack_channel") or "D123"),
+                    },
+                ]
         if scenario in {"phase-3-opt-out", "pre-meeting-brief-opt-out"}:
             user_id = str(args.get("user_id") or "user-opted-out")
             self._opted_out_user_ids.add(user_id)
@@ -199,6 +222,44 @@ class MeetingIntelligenceService:
             "preferences": deepcopy(meeting.get("preferences") or {}),
         }
 
+    def _upcoming_brief_targets(
+        self,
+        *,
+        tenant_id: str,
+        args: dict[str, Any],
+    ) -> list[dict[str, str | None]]:
+        now = _parse_datetime(args.get("now")) or datetime.now(UTC)
+        window_minutes = int(args.get("window_minutes") or 30)
+        window_end = now + timedelta(minutes=window_minutes)
+        targets: list[dict[str, str | None]] = []
+        for meeting in self._meetings.values():
+            if str(meeting.get("tenant_id") or tenant_id) != tenant_id:
+                continue
+            starts_at = _parse_datetime(meeting.get("starts_at"))
+            if starts_at is None or starts_at < now or starts_at > window_end:
+                continue
+            for attendee in meeting.get("attendees") or []:
+                if not isinstance(attendee, dict):
+                    continue
+                user_id = attendee.get("user_id") or attendee.get("id")
+                if not user_id:
+                    continue
+                slack_channel = _optional_str(
+                    attendee.get("slack_channel")
+                    or attendee.get("slack_dm_channel")
+                    or args.get("slack_channel")
+                )
+                if not slack_channel:
+                    continue
+                targets.append(
+                    {
+                        "meeting_id": str(meeting["id"]),
+                        "user_id": str(user_id),
+                        "slack_channel": slack_channel,
+                    }
+                )
+        return targets
+
     async def _run_meeting_ingest(
         self,
         *,
@@ -254,6 +315,34 @@ class MeetingIntelligenceService:
         tenant_id: str,
         args: dict[str, Any],
     ) -> dict[str, Any]:
+        if not args.get("meeting_id") and not args.get("user_id"):
+            results = []
+            for target in self._upcoming_brief_targets(tenant_id=tenant_id, args=args):
+                target_args = {
+                    **args,
+                    "meeting_id": target["meeting_id"],
+                    "user_id": target["user_id"],
+                    "slack_channel": target.get("slack_channel"),
+                }
+                results.append(
+                    await self._run_pre_meeting_brief(tenant_id=tenant_id, args=target_args)
+                )
+            delivered = sum(int(result.get("delivered") or 0) for result in results)
+            suppressed = sum(int(result.get("suppressed") or 0) for result in results)
+            first_result = results[0] if results else {}
+            return {
+                "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
+                "status": "completed",
+                "cron": "pre-meeting-brief",
+                "tenant_id": tenant_id,
+                "delivered": delivered,
+                "suppressed": suppressed,
+                "delivery_status": "delivered" if delivered else "no_upcoming_meetings",
+                "results": results,
+                "brief": first_result.get("brief"),
+                "blocks": first_result.get("blocks") or [],
+            }
+
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
         user_id = str(args.get("user_id") or "user-phase3-attendee")
         run_opt_out_user_ids = set(args.get("opt_out_user_ids") or [])
@@ -572,3 +661,22 @@ def _infer_action_assignee(title: str) -> str | None:
 def _infer_action_due(title: str) -> str | None:
     match = re.search(r"\bby\s+(?P<due>[A-Za-z][A-Za-z0-9 -]*)$", title)
     return match.group("due") if match else None
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _optional_str(value: Any) -> str | None:
+    return str(value) if value else None

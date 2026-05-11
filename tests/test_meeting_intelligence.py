@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -242,6 +243,43 @@ async def test_pre_meeting_brief_posts_blocks_and_low_data_copy() -> None:
     assert "We're still learning about Priya" in result["blocks"][2]["text"]["text"]
     assert slack.calls[0]["channel"] == "D123"
     assert slack.calls[0]["blocks"] == result["blocks"]
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_cron_scans_seeded_calendar_events() -> None:
+    slack = RecordingSlackClient()
+    service = MeetingIntelligenceService(slack_client=slack)
+    now = datetime(2030, 1, 1, 17, 54, tzinfo=UTC)
+    await service.seed_test_data(
+        tenant_id="tenant-e2e",
+        scenario="outlook-calendar-event",
+        args={
+            "meeting_id": "calendar-event-1",
+            "starts_at": (now + timedelta(minutes=6)).isoformat(),
+            "user_id": "person-priya-acme",
+            "slack_channel": "D123",
+        },
+    )
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"now": now.isoformat(), "window_minutes": 30},
+    )
+
+    assert result["delivered"] == 1
+    assert result["suppressed"] == 0
+    assert result["delivery_status"] == "delivered"
+    assert len(result["results"]) == 1
+    assert result["results"][0]["brief"]["meeting_id"] == "calendar-event-1"
+    assert [block["type"] for block in result["blocks"]] == [
+        "header",
+        "context",
+        "section",
+        "context",
+        "actions",
+    ]
+    assert slack.calls[0]["channel"] == "D123"
 
 
 @pytest.mark.asyncio
