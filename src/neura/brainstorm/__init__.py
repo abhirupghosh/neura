@@ -9,6 +9,7 @@ from neura.brainstorm.grounding import (
     SlashCommand,
     extract_grounding_metadata,
     parse_slash_command,
+    source_pill,
 )
 from neura.brainstorm.trace import (
     CrossSourceTrace,
@@ -28,4 +29,5 @@ __all__ = [
     "extract_grounding_metadata",
     "parse_slash_command",
     "reference_trace_questions",
+    "source_pill",
 ]

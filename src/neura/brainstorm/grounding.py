@@ -249,34 +249,34 @@ def extract_grounding_metadata(tool_calls: list[dict[str, Any]] | None) -> dict[
 
 def _chat_panel_trace() -> GroundingResult:
     source_pills = [
-        _pill(
+        source_pill(
             "github-chat-panel",
             "GitHub",
             "github",
             "Commit abc123 introduced the chat panel shell and conversation persistence.",
             url="https://github.com/abhirupghosh/neura/commit/abc123",
         ),
-        _pill(
+        source_pill(
             "slack-chat-panel",
             "Slack",
             "slack",
             "Sapna asked for graph context to stay visible while brainstorming.",
             url="https://neura.slack.com/archives/neura/p-chat-panel",
         ),
-        _pill(
+        source_pill(
             "linear-chat-panel",
             "Linear",
             "linear",
             "NEURA-2B scoped Brainstorm Partner source-pill streaming and graph context.",
             url="https://linear.app/platform/issue/NEURA-2B",
         ),
-        _pill(
+        source_pill(
             "meeting-chat-panel",
             "Design meeting",
             "notion",
             "The design review kept source evidence one interaction away in a right rail.",
         ),
-        _pill(
+        source_pill(
             "figma-chat-panel",
             "Figma",
             "figma",
@@ -384,7 +384,7 @@ def _sapna_postgres_grounding(context: GroundingContext) -> GroundingResult:
                 "sources": ["slack-sapna-postgres"],
             }
         )
-    source = _pill(
+    source = source_pill(
         "linear-sapna-postgres",
         "Linear",
         "linear",
@@ -439,7 +439,7 @@ def _profile_command(argument: str) -> GroundingResult:
         if is_sapna_profile
         else f"{display_name} profile fixture data."
     )
-    source = _pill(
+    source = source_pill(
         pill_id,
         "Profile",
         "entity",
@@ -478,7 +478,7 @@ def _profile_command(argument: str) -> GroundingResult:
 
 
 def _decision_command(argument: str) -> GroundingResult:
-    source = _pill(
+    source = source_pill(
         "decision-brainstorm",
         "Decision",
         "decision",
@@ -499,7 +499,7 @@ def _decision_command(argument: str) -> GroundingResult:
     )
 
 
-def _pill(
+def source_pill(
     pill_id: str,
     label: str,
     source_system: str,
@@ -507,6 +507,7 @@ def _pill(
     *,
     url: str | None = None,
 ) -> dict[str, Any]:
+    """Build the shared source-pill payload used by grounding and trace fixtures."""
     return {
         "id": pill_id,
         "label": label,

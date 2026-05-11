@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 
-from neura.brainstorm.grounding import GroundingResult, _pill
+from neura.brainstorm.grounding import GroundingResult, source_pill
 
 TRACE_CACHE_TTL_SECONDS = 60 * 60
 
@@ -77,29 +77,29 @@ def _resolve_artifact_id(query_or_artifact: str) -> str | None:
 def _build_reference_trace(artifact_id: str, question: str) -> CrossSourceTrace:
     spec = _TRACE_SPECS[artifact_id]
     source_pills = [
-        _pill(
+        source_pill(
             f"github-{artifact_id}",
             "GitHub",
             "github",
             spec["github"],
             url=f"https://github.com/abhirupghosh/neura/commit/{spec['commit']}",
         ),
-        _pill(
+        source_pill(
             f"slack-{artifact_id}",
             "Slack",
             "slack",
             spec["slack"],
             url=f"https://neura.slack.com/archives/neura/p-{artifact_id}",
         ),
-        _pill(
+        source_pill(
             f"linear-{artifact_id}",
             "Linear",
             "linear",
             spec["linear"],
             url=f"https://linear.app/platform/issue/{spec['linear_key']}",
         ),
-        _pill(f"meeting-{artifact_id}", "Design meeting", "notion", spec["meeting"]),
-        _pill(f"figma-{artifact_id}", "Figma", "figma", spec["figma"]),
+        source_pill(f"meeting-{artifact_id}", "Design meeting", "notion", spec["meeting"]),
+        source_pill(f"figma-{artifact_id}", "Figma", "figma", spec["figma"]),
     ]
     entities = [
         {

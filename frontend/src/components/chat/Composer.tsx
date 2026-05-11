@@ -42,13 +42,14 @@ export function Composer({
   disabled?: boolean;
 }) {
   const [activeCommandIndex, setActiveCommandIndex] = useState(0);
+  const [dismissedSlashQuery, setDismissedSlashQuery] = useState<string | null>(null);
   const slashQuery = value.startsWith("/") && !value.includes(" ") ? value.toLowerCase() : "";
   const commandOptions = useMemo(
     () =>
-      slashQuery
+      slashQuery && dismissedSlashQuery !== slashQuery
         ? SLASH_COMMANDS.filter((item) => item.command.startsWith(slashQuery))
         : [],
-    [slashQuery]
+    [dismissedSlashQuery, slashQuery]
   );
 
   const selectedCommandIndex =
@@ -59,6 +60,7 @@ export function Composer({
       nextValue.startsWith("/") && !nextValue.includes(" ") ? nextValue.toLowerCase() : "";
     if (nextSlashQuery !== slashQuery) {
       setActiveCommandIndex(0);
+      setDismissedSlashQuery(null);
     }
     onChange(nextValue);
   }
@@ -66,6 +68,7 @@ export function Composer({
   function selectCommand(command: string) {
     onChange(`${command} `);
     setActiveCommandIndex(0);
+    setDismissedSlashQuery(null);
   }
 
   return (
@@ -84,6 +87,12 @@ export function Composer({
             setActiveCommandIndex(
               (current) => (current - 1 + commandOptions.length) % commandOptions.length
             );
+            return;
+          }
+          if (commandOptions.length && event.key === "Escape") {
+            event.preventDefault();
+            setDismissedSlashQuery(slashQuery);
+            setActiveCommandIndex(0);
             return;
           }
           if (commandOptions.length && event.key === "Enter" && !event.shiftKey) {
