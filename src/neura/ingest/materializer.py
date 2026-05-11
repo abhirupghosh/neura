@@ -11,12 +11,16 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import structlog
+
 from neura.db.connection import translate_placeholders
 from neura.db.repositories.base import BaseRepository
 from neura.db.sql_dialect import upsert_sql
 from neura.db.tenant_context import with_tenant
 from neura.identity.models import normalize_email
 from neura.ingest.models import IngestEventRecord
+
+logger = structlog.get_logger(__name__)
 
 PHASE_1_MATERIALIZED_SOURCES = frozenset(
     {
@@ -1186,8 +1190,14 @@ def _normalize_calendar_local_datetime(candidate: str, timezone: str) -> str | N
     try:
         zone = ZoneInfo(zone_name)
         local_dt = datetime.fromisoformat(candidate).replace(tzinfo=zone)
-    except (ValueError, ZoneInfoNotFoundError):
-        return None
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        logger.warning(
+            "calendar.datetime_tz_not_normalized",
+            candidate=candidate,
+            timezone=timezone,
+            error=type(exc).__name__,
+        )
+        return f"{candidate}+00:00"
     return local_dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 

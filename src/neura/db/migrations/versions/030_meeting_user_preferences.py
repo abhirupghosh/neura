@@ -60,10 +60,11 @@ def upgrade() -> None:
         "meeting_brief_deliveries",
         sa.Column("tenant_id", sa.String(36), nullable=False),
         sa.Column("meeting_id", sa.String(191), nullable=False),
-        sa.Column("user_id", sa.String(191), nullable=False),
+        sa.Column("user_id", sa.String(36), nullable=False),
         sa.Column("starts_at", sa.String(128), nullable=False),
         sa.Column("delivered_at", sa.DateTime, nullable=False, server_default=sa.func.now()),
         sa.PrimaryKeyConstraint("tenant_id", "meeting_id", "user_id", "starts_at"),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
     )
     op.create_index(
         "idx_meeting_brief_deliveries_user",
