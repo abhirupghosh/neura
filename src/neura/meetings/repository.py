@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from neura.db.connection import looks_like_select, translate_placeholders
@@ -115,6 +116,46 @@ class MeetingRepository(BaseRepository):
             ),
             tenant_id=tenant_id,
         )
+
+    async def list_meetings_starting_between(
+        self,
+        *,
+        tenant_id: str,
+        starts_after: datetime,
+        starts_before: datetime,
+        asker_user_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        rows = await self._execute_scoped(
+            """
+            SELECT
+                id,
+                tenant_id,
+                slug,
+                display_name,
+                properties,
+                visibility_scope,
+                source_ref,
+                updated_at
+            FROM entities
+            WHERE tenant_id = %s
+              AND entity_type = %s
+            ORDER BY updated_at DESC
+            LIMIT %s
+            """,
+            (tenant_id, "meeting", limit),
+            tenant_id=tenant_id,
+        )
+        meetings: list[dict[str, Any]] = []
+        for row in rows:
+            if not _visible_to_asker(row.get("visibility_scope"), asker_user_id):
+                continue
+            meeting = _row_to_meeting(row)
+            starts_at = _parse_datetime(meeting.get("starts_at"))
+            if starts_at is None or starts_at < starts_after or starts_at > starts_before:
+                continue
+            meetings.append(meeting)
+        return meetings
 
     async def _execute_scoped(
         self,
@@ -242,3 +283,18 @@ def _timestamp_value(value: Any) -> str | None:
     if callable(isoformat):
         return str(isoformat())
     return str(value)
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)

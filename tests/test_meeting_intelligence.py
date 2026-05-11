@@ -94,6 +94,33 @@ class RecordingMeetingRepository:
         self.calls.append(("upsert_meeting", {"tenant_id": tenant_id, "meeting": meeting}))
         self.meetings[(tenant_id, str(meeting["id"]))] = json.loads(json.dumps(meeting))
 
+    async def list_meetings_starting_between(
+        self,
+        *,
+        tenant_id: str,
+        starts_after: datetime,
+        starts_before: datetime,
+    ) -> list[dict[str, Any]]:
+        self.calls.append(
+            (
+                "list_meetings_starting_between",
+                {
+                    "tenant_id": tenant_id,
+                    "starts_after": starts_after.isoformat(),
+                    "starts_before": starts_before.isoformat(),
+                },
+            )
+        )
+        meetings = []
+        for row_tenant_id, _meeting_id in self.meetings:
+            if row_tenant_id != tenant_id:
+                continue
+            meeting = self.meetings[(row_tenant_id, _meeting_id)]
+            starts_at = datetime.fromisoformat(str(meeting["starts_at"]))
+            if starts_after <= starts_at <= starts_before:
+                meetings.append(json.loads(json.dumps(meeting)))
+        return meetings
+
 
 class RecordingMeetingPreferencesRepository:
     def __init__(self) -> None:
@@ -280,6 +307,47 @@ async def test_pre_meeting_brief_cron_scans_seeded_calendar_events() -> None:
         "actions",
     ]
     assert slack.calls[0]["channel"] == "D123"
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_cron_scans_repository_backed_meetings() -> None:
+    slack = RecordingSlackClient()
+    repo = RecordingMeetingRepository()
+    now = datetime(2030, 1, 1, 17, 54, tzinfo=UTC)
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "repo-calendar-event",
+            "title": "Repository calendar event",
+            "starts_at": (now + timedelta(minutes=5)).isoformat(),
+            "duration_minutes": 30,
+            "location": "Zoom",
+            "attendees": [
+                {
+                    "id": "person-priya-acme",
+                    "name": "Priya from Acme",
+                    "slack_channel": "D456",
+                }
+            ],
+            "brief": {
+                "opener": "Quick context check before the meeting?",
+                "bullets": ["Repository-backed event", "Slack DM fan-out", "Brief scan"],
+            },
+            "source_links": [],
+        },
+    )
+    service = MeetingIntelligenceService(slack_client=slack, meeting_repository=repo)
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"now": now.isoformat(), "window_minutes": 30},
+    )
+
+    assert result["delivered"] == 1
+    assert result["results"][0]["brief"]["meeting_id"] == "repo-calendar-event"
+    assert slack.calls[0]["channel"] == "D456"
+    assert "list_meetings_starting_between" in [name for name, _payload in repo.calls]
 
 
 @pytest.mark.asyncio

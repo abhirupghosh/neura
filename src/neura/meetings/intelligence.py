@@ -222,7 +222,7 @@ class MeetingIntelligenceService:
             "preferences": deepcopy(meeting.get("preferences") or {}),
         }
 
-    def _upcoming_brief_targets(
+    async def _upcoming_brief_targets(
         self,
         *,
         tenant_id: str,
@@ -232,7 +232,20 @@ class MeetingIntelligenceService:
         window_minutes = int(args.get("window_minutes") or 30)
         window_end = now + timedelta(minutes=window_minutes)
         targets: list[dict[str, str | None]] = []
-        for meeting in self._meetings.values():
+        meetings_by_id = {str(meeting.get("id")): meeting for meeting in self._meetings.values()}
+        list_meetings = (
+            getattr(self._repository, "list_meetings_starting_between", None)
+            if self._repository is not None
+            else None
+        )
+        if callable(list_meetings):
+            for meeting in await list_meetings(
+                tenant_id=tenant_id,
+                starts_after=now,
+                starts_before=window_end,
+            ):
+                meetings_by_id.setdefault(str(meeting.get("id")), meeting)
+        for meeting in meetings_by_id.values():
             if str(meeting.get("tenant_id") or tenant_id) != tenant_id:
                 continue
             starts_at = _parse_datetime(meeting.get("starts_at"))
@@ -317,7 +330,7 @@ class MeetingIntelligenceService:
     ) -> dict[str, Any]:
         if not args.get("meeting_id") and not args.get("user_id"):
             results = []
-            for target in self._upcoming_brief_targets(tenant_id=tenant_id, args=args):
+            for target in await self._upcoming_brief_targets(tenant_id=tenant_id, args=args):
                 target_args = {
                     **args,
                     "meeting_id": target["meeting_id"],

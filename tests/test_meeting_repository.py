@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -100,6 +101,81 @@ async def test_get_meeting_decodes_payload_and_enforces_visibility() -> None:
     assert visible["title"] == "Identity resolver ship review"
     assert visible["source_ref"] == "https://notion.so/platform/phase3-identity-resolver"
     assert hidden is None
+
+
+@pytest.mark.asyncio
+async def test_list_meetings_starting_between_filters_decoded_payloads() -> None:
+    db = RecordingDb()
+    db.rows = [
+        {
+            "id": "entity-1",
+            "tenant_id": "tenant-e2e",
+            "slug": "meeting-in-window",
+            "display_name": "Meeting in window",
+            "properties": json.dumps(
+                {
+                    "id": "meeting-in-window",
+                    "title": "Meeting in window",
+                    "starts_at": "2030-01-01T18:00:00+00:00",
+                }
+            ),
+            "visibility_scope": json.dumps({"scope": "workspace"}),
+            "source_ref": None,
+            "updated_at": "2026-05-11T08:00:00Z",
+        },
+        {
+            "id": "entity-2",
+            "tenant_id": "tenant-e2e",
+            "slug": "meeting-too-late",
+            "display_name": "Meeting too late",
+            "properties": json.dumps(
+                {
+                    "id": "meeting-too-late",
+                    "title": "Meeting too late",
+                    "starts_at": "2030-01-01T19:00:00+00:00",
+                }
+            ),
+            "visibility_scope": json.dumps({"scope": "workspace"}),
+            "source_ref": None,
+            "updated_at": "2026-05-11T08:00:00Z",
+        },
+        {
+            "id": "entity-3",
+            "tenant_id": "tenant-e2e",
+            "slug": "meeting-hidden",
+            "display_name": "Meeting hidden",
+            "properties": json.dumps(
+                {
+                    "id": "meeting-hidden",
+                    "title": "Meeting hidden",
+                    "starts_at": "2030-01-01T18:05:00+00:00",
+                }
+            ),
+            "visibility_scope": json.dumps({"visible_to_user_ids": ["other-user"]}),
+            "source_ref": None,
+            "updated_at": "2026-05-11T08:00:00Z",
+        },
+        {
+            "id": "entity-4",
+            "tenant_id": "tenant-e2e",
+            "slug": "meeting-missing-time",
+            "display_name": "Meeting missing time",
+            "properties": json.dumps({"id": "meeting-missing-time"}),
+            "visibility_scope": json.dumps({"scope": "workspace"}),
+            "source_ref": None,
+            "updated_at": "2026-05-11T08:00:00Z",
+        },
+    ]
+    repo = MeetingRepository(db)  # type: ignore[arg-type]
+
+    meetings = await repo.list_meetings_starting_between(
+        tenant_id="tenant-e2e",
+        starts_after=datetime(2030, 1, 1, 17, 50, tzinfo=UTC),
+        starts_before=datetime(2030, 1, 1, 18, 10, tzinfo=UTC),
+        asker_user_id="user-1",
+    )
+
+    assert [meeting["id"] for meeting in meetings] == ["meeting-in-window"]
 
 
 @pytest.mark.asyncio
