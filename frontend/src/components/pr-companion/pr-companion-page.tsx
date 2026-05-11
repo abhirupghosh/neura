@@ -101,6 +101,17 @@ export function PrCompanionPage() {
   }
 
   const companion = data ?? buildEmptyCompanion(prNumber);
+
+  return <PrCompanionSurface companion={companion} showBackendPendingBanner={Boolean(error)} />;
+}
+
+export function PrCompanionSurface({
+  companion,
+  showBackendPendingBanner = false,
+}: {
+  companion: PrCompanion;
+  showBackendPendingBanner?: boolean;
+}) {
   const readiness = companion.readiness ?? buildPendingReadiness();
   const readinessStyle = getReadinessStyle(readiness.status);
   const ReadinessIcon = readinessStyle.icon;
@@ -161,7 +172,7 @@ export function PrCompanionPage() {
         </div>
       </header>
 
-      {error ? (
+      {showBackendPendingBanner ? (
         <div
           role="status"
           className="rounded-md border border-surface-info-border bg-surface-info px-3 py-2 text-sm text-surface-info-foreground"
@@ -265,7 +276,7 @@ export function PrCompanionPage() {
             ))}
           </div>
         ) : (
-          <EmptyState text="No meetings or threads mention this PR yet." />
+          <EmptyState text="No meetings reference this PR yet." />
         )}
       </section>
 
@@ -295,12 +306,13 @@ export function PrCompanionPage() {
   );
 }
 
-function PrCompanionLoading({ prNumber }: { prNumber: string }) {
+export function PrCompanionLoading({ prNumber }: { prNumber: string }) {
   return (
     <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden />
-        Loading PR Companion #{prNumber}...
+        Building your companion...
+        <span className="text-muted-foreground">PR #{prNumber} timeline scaffold</span>
       </div>
       <div className="h-32 animate-pulse rounded-lg border bg-muted" />
       <div className="h-28 animate-pulse rounded-lg border bg-muted" />
@@ -412,6 +424,7 @@ function TestMediaColumn({ items }: { items: PrCompanionTestMedia[] }) {
         title="Test Media"
         subtitle="Browser MP4s, automated reviews, and failure captions."
       />
+      <GreptileReviewState items={items} />
       {items.length > 0 ? (
         <div className="mt-4 space-y-2">
           {items.map((item) => (
@@ -419,9 +432,27 @@ function TestMediaColumn({ items }: { items: PrCompanionTestMedia[] }) {
           ))}
         </div>
       ) : (
-        <EmptyState text="No automated review or test media yet." />
+        <EmptyState text="No browser test media yet." />
       )}
     </section>
+  );
+}
+
+function GreptileReviewState({ items }: { items: PrCompanionTestMedia[] }) {
+  const hasAutomatedReview = items.some(
+    (item) => typeof item.greptile_score === "number"
+  );
+
+  if (hasAutomatedReview) return null;
+
+  return (
+    <div
+      data-testid="greptile-review-empty"
+      className="mt-4 rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground"
+    >
+      <p className="font-medium text-foreground">Greptile</p>
+      <p className="mt-1">No automated review yet. Trigger review -&gt;</p>
+    </div>
   );
 }
 
@@ -483,6 +514,7 @@ function TestMediaRow({ item }: { item: PrCompanionTestMedia }) {
         </div>
         <Badge
           variant="outline"
+          data-testid={`test-media-status-${item.status || "pending"}`}
           className={cn(
             "text-[10px]",
             item.status === "failed" && "border-surface-error-border text-surface-error-foreground",
@@ -505,6 +537,7 @@ function TestMediaRow({ item }: { item: PrCompanionTestMedia }) {
         url={item.media_url}
         sources={item.sources}
         title={`${item.title} evidence`}
+        linkLabel="Watch video"
       />
     </div>
   );
@@ -606,10 +639,12 @@ function RowFooter({
   url,
   sources,
   title,
+  linkLabel = "Open source",
 }: {
   url: string | null;
   sources: PrCompanionSource[];
   title: string;
+  linkLabel?: string;
 }) {
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -620,7 +655,7 @@ function RowFooter({
           rel="noreferrer"
           className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
         >
-          Open source
+          {linkLabel}
           <ExternalLink className="size-3" aria-hidden />
         </a>
       ) : null}

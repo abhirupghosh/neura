@@ -2,9 +2,10 @@ import { expect, test } from "@playwright/test";
 
 const baseURL = process.env.E2E_BASE_URL || "https://localhost:7893";
 
-test("PR Companion renders required sections and personal addenda boundary", async ({
-  page,
-}) => {
+// Storybook is not configured in this repo. The state-matrix fixture route is
+// the durable Storybook-equivalent coverage for the rev 7 PR Companion states.
+
+async function authenticateFixture(page: import("@playwright/test").Page) {
   await page.context().addCookies([
     {
       name: "better-auth.session_token",
@@ -12,6 +13,12 @@ test("PR Companion renders required sections and personal addenda boundary", asy
       url: baseURL,
     },
   ]);
+}
+
+test("PR Companion renders required sections and personal addenda boundary", async ({
+  page,
+}) => {
+  await authenticateFixture(page);
   await page.route("**/api/auth/**", async (route) => {
     await route.fulfill({
       status: 200,
@@ -67,6 +74,69 @@ test("PR Companion renders required sections and personal addenda boundary", asy
   await expect(drawer).toContainText("PR #287 diff");
   await expect(drawer).toContainText("Open in source system");
   await expect(drawer).toContainText("Mark this as wrong");
+});
+
+test("PR Companion fixture covers rev 7 state matrix and readiness variants", async ({
+  page,
+}) => {
+  await authenticateFixture(page);
+  await page.goto("/pr-companion-state-fixture");
+
+  await expect(page.getByTestId("pr-companion-state-fixture")).toBeVisible();
+
+  const loading = page.getByTestId("pr-companion-state-loading");
+  await expect(loading).toContainText("Building your companion");
+  await expect(loading).toContainText("timeline scaffold");
+
+  await expect(page.getByTestId("pr-companion-state-ready")).toContainText(
+    "Ready to merge"
+  );
+  await expect(
+    page.getByTestId("pr-companion-state-approved-with-comments")
+  ).toContainText("Approved with comments");
+  await expect(page.getByTestId("pr-companion-state-awaiting-approval")).toContainText(
+    "Awaiting approvals"
+  );
+  await expect(page.getByTestId("pr-companion-state-not-ready")).toContainText(
+    "Not ready to merge"
+  );
+  await expect(page.getByTestId("pr-companion-state-blocked")).toContainText("Blocked");
+  await expect(page.getByTestId("pr-companion-state-merged")).toContainText(
+    "PR merged"
+  );
+  await expect(page.getByTestId("pr-companion-state-closed")).toContainText(
+    "PR closed without merge"
+  );
+  await expect(page.getByTestId("pr-companion-state-draft")).toContainText("Draft PR");
+  await expect(page.getByTestId("pr-companion-state-conflicts")).toContainText(
+    "Merge conflicts"
+  );
+
+  const notReady = page.getByTestId("pr-companion-state-not-ready");
+  await expect(notReady).toContainText("No Linear tickets linked. Search to link");
+  await expect(notReady.getByTestId("test-media-status-failed")).toHaveClass(
+    /text-surface-error-foreground/
+  );
+  await expect(notReady.getByRole("link", { name: "Watch video" })).toHaveAttribute(
+    "href",
+    "https://media.example.com/pr-287-failed.mp4"
+  );
+  await expect(notReady).toContainText("Test failed at step 4 of 7");
+
+  const emptyGreptile = page.getByTestId("pr-companion-state-empty-greptile");
+  await expect(emptyGreptile.getByTestId("greptile-review-empty")).toContainText(
+    "No automated review yet"
+  );
+
+  await expect(page.getByTestId("pr-companion-state-no-discussions")).toContainText(
+    "No meetings reference this PR yet"
+  );
+
+  const addenda = page
+    .getByTestId("pr-companion-state-ready")
+    .getByTestId("per-asker-addenda");
+  await expect(addenda).toHaveClass(/bg-surface-personal/);
+  await expect(addenda).toHaveClass(/border-l-surface-success-border/);
 });
 
 const githubSource = {
@@ -132,7 +202,7 @@ const prCompanionFixture = {
       id: "browser-mp4",
       title: "Browser E2E MP4",
       status: "failed",
-      caption: "Test failed at step 4/7",
+      caption: "Test failed at step 4 of 7. Watch video ->",
       media_url: "https://media.example.com/pr-287.mp4",
       greptile_score: 2.7,
       sources: [githubSource],
