@@ -326,6 +326,26 @@ async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
 
 
 @pytest.mark.asyncio
+async def test_meeting_ingest_allows_action_text_with_empty_action_items() -> None:
+    service = MeetingIntelligenceService()
+
+    result = await service.run_now(
+        name="meeting-ingest",
+        tenant_id="tenant-e2e",
+        args={
+            "meeting_id": "phase3-empty-actions",
+            "minutes": "Decision: no follow-up actions.",
+            "action_items": [],
+            "action_text": "This should not be indexed into an empty list",
+        },
+    )
+    meeting = await service.get_meeting(meeting_id="phase3-empty-actions")
+
+    assert result["status"] == "completed"
+    assert meeting["action_items"] == []
+
+
+@pytest.mark.asyncio
 async def test_meeting_ingest_is_idempotent_for_extracted_actions() -> None:
     service = MeetingIntelligenceService()
     args = {

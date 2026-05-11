@@ -353,7 +353,7 @@ class MeetingIntelligenceService:
         }
         if args.get("minutes"):
             meeting["minutes"] = str(args["minutes"])
-        if args.get("action_text"):
+        if args.get("action_text") and meeting.get("action_items"):
             meeting["action_items"][0]["title"] = str(args["action_text"])
         if not isinstance(args.get("action_items"), list):
             extracted_actions = self._extract_action_items_from_minutes(

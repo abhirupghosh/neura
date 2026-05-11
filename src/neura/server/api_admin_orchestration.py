@@ -375,6 +375,8 @@ async def approve_meeting_action_item(
             linear_label_ids=body.linear_label_ids,
             description=body.description,
         )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Action item not found") from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Meeting not found") from exc
     except ActionItemStateConflictError as exc:
@@ -415,6 +417,8 @@ async def discard_meeting_action_item(
             meeting_id=meeting_id,
             action_item_id=action_item_id,
         )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Action item not found") from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Meeting not found") from exc
     except ActionItemStateConflictError as exc:

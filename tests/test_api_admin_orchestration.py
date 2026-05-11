@@ -108,6 +108,16 @@ class ConflictProxyService(RecordingProxyService):
         raise ActionItemStateConflictError("Approved action items cannot be discarded")
 
 
+class UnknownActionProxyService(RecordingProxyService):
+    async def approve_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("approve_action_item", kwargs))
+        raise KeyError(f"Unknown action item: {kwargs['action_item_id']}")
+
+    async def discard_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("discard_action_item", kwargs))
+        raise KeyError(f"Unknown action item: {kwargs['action_item_id']}")
+
+
 class RecordingEntityReadRepository:
     def __init__(self, entity: dict[str, Any] | None) -> None:
         self.entity = entity
@@ -453,6 +463,20 @@ def test_meeting_action_loop_conflict_returns_409(action: str, detail: str) -> N
 
     assert response.status_code == 409
     assert response.json()["detail"] == detail
+    assert service.calls[0][0] == f"{action}_action_item"
+
+
+@pytest.mark.parametrize("action", ["approve", "discard"])
+def test_meeting_action_loop_unknown_action_returns_specific_404(action: str) -> None:
+    service = UnknownActionProxyService()
+    client = _client(SimpleNamespace(meeting_action_service=service), role="viewer")
+
+    response = client.post(
+        f"/api/proxy/meetings/meeting-1/action-items/missing-action/{action}",
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Action item not found"
     assert service.calls[0][0] == f"{action}_action_item"
 
 
