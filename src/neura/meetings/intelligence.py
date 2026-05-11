@@ -791,9 +791,9 @@ class MeetingIntelligenceService:
         if client_factory is None:
             from neura.linear.client import LinearGraphQLClient
 
-            client_factory = LinearGraphQLClient
-
-        client = client_factory(token)
+            client = LinearGraphQLClient(token, authorization_scheme="raw")
+        else:
+            client = client_factory(token)
         enter = getattr(client, "__aenter__", None)
         if callable(enter):
             async with client as linear_client:
@@ -878,9 +878,7 @@ class MeetingIntelligenceService:
         return None
 
     def _linear_writeback_required(self, linear_team_id: str | None) -> bool:
-        return bool(
-            linear_team_id or self._default_linear_team_id or self._linear_oauth_config_repo
-        )
+        return bool(linear_team_id or self._default_linear_team_id)
 
     def _local_linear_draft(self, action: dict[str, Any]) -> dict[str, Any]:
         return {

@@ -1097,6 +1097,32 @@ async def test_action_item_approval_fails_without_fake_issue_when_linear_writeba
 
 
 @pytest.mark.asyncio
+async def test_action_item_approval_uses_local_draft_when_linear_repo_has_no_team_or_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("LINEAR_API_KEY", "")
+    RecordingLinearClient.calls = []
+    service = MeetingIntelligenceService(
+        linear_oauth_config_repo=MissingLinearConfigRepo(),
+        linear_client_factory=RecordingLinearClient,
+    )
+
+    approved = await service.approve_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+
+    assert approved["action_item"]["status"] == "approved"
+    assert approved["action_item"]["linear_issue"]["state"] == "draft"
+    assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert RecordingLinearClient.calls == []
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
 async def test_action_item_approval_uses_env_linear_api_key_when_oauth_config_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

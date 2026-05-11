@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import structlog
@@ -31,12 +31,19 @@ class LinearGraphQLClient:
         *,
         base_url: str = _LINEAR_API_URL,
         timeout: float = _DEFAULT_TIMEOUT,
+        authorization_scheme: Literal["bearer", "raw"] = "bearer",
     ) -> None:
         self._access_token = access_token
+        if authorization_scheme == "bearer":
+            authorization = f"Bearer {access_token}"
+        elif authorization_scheme == "raw":
+            authorization = access_token
+        else:
+            raise ValueError("authorization_scheme must be 'bearer' or 'raw'")
         self._base_url = base_url
         self._client = httpx.AsyncClient(
             headers={
-                "Authorization": access_token,
+                "Authorization": authorization,
                 "Content-Type": "application/json",
             },
             timeout=timeout,

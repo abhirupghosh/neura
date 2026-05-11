@@ -1249,11 +1249,18 @@ def _looks_like_meeting_notes(payload: dict[str, Any]) -> bool:
     kind = str(payload.get("kind") or payload.get("subtype") or payload.get("content_type") or "")
     if kind in {"meeting", "meeting_notes", "notion_meeting_notes"}:
         return True
+    has_note_body = any(
+        isinstance(payload.get(key), str) and str(payload.get(key)).strip()
+        for key in ("minutes", "notes", "text", "content", "body")
+    )
+    has_attendees = bool(payload.get("attendees"))
+    has_action_items = bool(payload.get("action_items"))
+    has_meeting_id = bool(payload.get("meeting_id"))
     return bool(
-        payload.get("meeting_id")
-        or payload.get("minutes")
-        or payload.get("attendees")
-        or payload.get("action_items")
+        has_note_body
+        and (has_attendees or has_action_items or has_meeting_id)
+        or has_meeting_id
+        and has_attendees
     )
 
 

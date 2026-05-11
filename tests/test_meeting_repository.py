@@ -8,13 +8,17 @@ from typing import Any
 
 import pytest
 
-from neura.meetings.repository import MeetingPreferenceRepository, MeetingRepository
+from neura.meetings.repository import (
+    MeetingPreferenceRepository,
+    MeetingRepository,
+    _meeting_starts_at_bound_sql,
+    _meeting_starts_at_sql,
+)
 
 
 class RecordingDb:
-    dialect = "mysql"
-
-    def __init__(self) -> None:
+    def __init__(self, *, dialect: str = "mysql") -> None:
+        self.dialect = dialect
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.rows: list[dict[str, Any]] = []
 
@@ -195,6 +199,47 @@ async def test_list_meetings_starting_between_filters_decoded_payloads() -> None
     )
 
     assert [meeting["id"] for meeting in meetings] == ["meeting-in-window"]
+    query, args = db.calls[0]
+    assert "JSON_EXTRACT(properties, '$.starts_at')" in query
+    assert "updated_at DESC" not in query
+    assert "ORDER BY STR_TO_DATE" in query
+    assert args == (
+        "tenant-e2e",
+        "meeting",
+        "2030-01-01T17:50:00+00:00",
+        "2030-01-01T18:10:00+00:00",
+        100,
+    )
+
+
+@pytest.mark.asyncio
+async def test_list_meetings_for_brief_delivery_filters_starts_at_in_query() -> None:
+    db = RecordingDb()
+    repo = MeetingRepository(db)  # type: ignore[arg-type]
+
+    await repo.list_meetings_for_brief_delivery(
+        tenant_id="tenant-e2e",
+        starts_after=datetime(2030, 1, 1, 17, 50, tzinfo=UTC),
+        starts_before=datetime(2030, 1, 1, 18, 10, tzinfo=UTC),
+        limit=25,
+    )
+
+    query, args = db.calls[0]
+    assert "JSON_EXTRACT(properties, '$.starts_at')" in query
+    assert "updated_at DESC" not in query
+    assert "ORDER BY STR_TO_DATE" in query
+    assert args == (
+        "tenant-e2e",
+        "meeting",
+        "2030-01-01T17:50:00+00:00",
+        "2030-01-01T18:10:00+00:00",
+        25,
+    )
+
+
+def test_meeting_starts_at_filter_uses_postgres_timestamptz_expression() -> None:
+    assert _meeting_starts_at_sql("postgres") == "(properties->>'starts_at')::timestamptz"
+    assert _meeting_starts_at_bound_sql("postgres") == "%s::timestamptz"
 
 
 @pytest.mark.asyncio

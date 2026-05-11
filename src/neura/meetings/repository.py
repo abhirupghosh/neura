@@ -127,8 +127,10 @@ class MeetingRepository(BaseRepository):
         asker_user_id: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        starts_at_expr = _meeting_starts_at_sql(self._dialect)
+        starts_at_bound = _meeting_starts_at_bound_sql(self._dialect)
         rows = await self._execute_scoped(
-            """
+            f"""
             SELECT
                 id,
                 tenant_id,
@@ -141,10 +143,18 @@ class MeetingRepository(BaseRepository):
             FROM entities
             WHERE tenant_id = %s
               AND entity_type = %s
-            ORDER BY updated_at DESC
+              AND {starts_at_expr} >= {starts_at_bound}
+              AND {starts_at_expr} <= {starts_at_bound}
+            ORDER BY {starts_at_expr} ASC
             LIMIT %s
             """,
-            (tenant_id, "meeting", limit),
+            (
+                tenant_id,
+                "meeting",
+                _datetime_filter_value(starts_after),
+                _datetime_filter_value(starts_before),
+                limit,
+            ),
             tenant_id=tenant_id,
         )
         meetings: list[dict[str, Any]] = []
@@ -173,8 +183,10 @@ class MeetingRepository(BaseRepository):
         it needs to see restricted calendar meetings, then deliver only to the
         attendees named on that meeting.
         """
+        starts_at_expr = _meeting_starts_at_sql(self._dialect)
+        starts_at_bound = _meeting_starts_at_bound_sql(self._dialect)
         rows = await self._execute_scoped(
-            """
+            f"""
             SELECT
                 id,
                 tenant_id,
@@ -187,10 +199,18 @@ class MeetingRepository(BaseRepository):
             FROM entities
             WHERE tenant_id = %s
               AND entity_type = %s
-            ORDER BY updated_at DESC
+              AND {starts_at_expr} >= {starts_at_bound}
+              AND {starts_at_expr} <= {starts_at_bound}
+            ORDER BY {starts_at_expr} ASC
             LIMIT %s
             """,
-            (tenant_id, "meeting", limit),
+            (
+                tenant_id,
+                "meeting",
+                _datetime_filter_value(starts_after),
+                _datetime_filter_value(starts_before),
+                limit,
+            ),
             tenant_id=tenant_id,
         )
         meetings: list[dict[str, Any]] = []
@@ -368,6 +388,29 @@ def _source_system(meeting: dict[str, Any]) -> str:
 
 def _meeting_entity_id(tenant_id: str, meeting_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{tenant_id}:meeting:{meeting_id}"))
+
+
+def _meeting_starts_at_sql(dialect: str) -> str:
+    if dialect == "postgres":
+        return "(properties->>'starts_at')::timestamptz"
+    return (
+        "STR_TO_DATE("
+        "SUBSTRING(JSON_UNQUOTE(JSON_EXTRACT(properties, '$.starts_at')), 1, 19), "
+        "'%Y-%m-%dT%T'"
+        ")"
+    )
+
+
+def _meeting_starts_at_bound_sql(dialect: str) -> str:
+    if dialect == "postgres":
+        return "%s::timestamptz"
+    return "STR_TO_DATE(SUBSTRING(%s, 1, 19), '%Y-%m-%dT%T')"
+
+
+def _datetime_filter_value(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
 
 
 def _json_dumps(value: Any) -> str:

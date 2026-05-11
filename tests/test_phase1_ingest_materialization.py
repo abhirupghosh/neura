@@ -182,6 +182,35 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
 
 
 @pytest.mark.asyncio
+async def test_phase_3_materializer_ignores_notion_action_tracker_without_meeting_evidence() -> (
+    None
+):
+    db = RecordingDb()
+    draft = IngestEventDraft(
+        source="notion",
+        source_event_id="notion-page-2",
+        source_ref="https://notion.so/platform/notion-page-2",
+        event_type="page_updated",
+        payload={
+            "normalized_event": {
+                "payload": {
+                    "page_id": "notion-page-2",
+                    "title": "Launch action tracker",
+                    "attendees": [{"name": "Sapna Gupta", "email": "sapna@abhirupghosh.com"}],
+                    "action_items": [{"title": "Confirm release checklist"}],
+                }
+            }
+        },
+        provenance={"adapter": "notion"},
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    assert _entity_args(db) == []
+    assert _edge_args(db) == []
+
+
+@pytest.mark.asyncio
 async def test_phase_3_materializer_creates_slack_canvas_meeting_with_channel_scope() -> None:
     db = RecordingDb()
     draft = IngestEventDraft(
