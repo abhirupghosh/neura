@@ -24,10 +24,7 @@ def build_pre_meeting_brief_blocks(brief: dict[str, Any]) -> list[dict[str, Any]
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": (
-                    f"*Try opening with:* \"{opener}\"\n\n"
-                    f"*Know this:*\n{bullet_text}"
-                )[:3000],
+                "text": (f'*Try opening with:* "{opener}"\n\n*Know this:*\n{bullet_text}')[:3000],
             },
         },
         {"type": "context", "elements": [{"type": "mrkdwn", "text": source_links[:300]}]},
@@ -57,6 +54,6 @@ def pre_meeting_brief_fallback_text(brief: dict[str, Any]) -> str:
     bullet_text = "\n".join(f"- {bullet}" for bullet in bullets)
     return (
         f"{brief.get('title') or 'Upcoming meeting'}\n"
-        f"Try opening with: \"{brief.get('opener') or 'Start with the latest open ask.'}\"\n"
+        f'Try opening with: "{brief.get("opener") or "Start with the latest open ask."}"\n'
         f"Know this:\n{bullet_text}"
     )

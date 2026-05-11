@@ -472,8 +472,7 @@ def test_meeting_intelligence_cron_to_proxy_action_loop() -> None:
             "args": {
                 "meeting_id": "phase3-identity-resolver",
                 "minutes": (
-                    "Decision: keep write-back gated.\n"
-                    "TODO: Priya to confirm pricing by Tuesday."
+                    "Decision: keep write-back gated.\nTODO: Priya to confirm pricing by Tuesday."
                 ),
                 "notion_page_id": "notion-page-1",
                 "slack_canvas_id": "canvas-1",
