@@ -9,6 +9,7 @@ import {
   Figma,
   Loader2,
   MessageSquare,
+  Rocket,
   UserRound,
 } from "lucide-react";
 import useSWR from "swr";
@@ -53,6 +54,13 @@ const PHASE_ONE_SOURCES = [
     sourceSystem: "figma",
     icon: Figma,
     matches: ["figma"],
+  },
+  {
+    id: "railway",
+    label: "Railway",
+    sourceSystem: "railway",
+    icon: Rocket,
+    matches: ["railway"],
   },
 ] as const;
 
