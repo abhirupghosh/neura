@@ -47,6 +47,28 @@ def _parse_cidrs(cidrs: list[str]) -> list[ipaddress.IPv4Network | ipaddress.IPv
 GITHUB_NETWORKS = _parse_cidrs(GITHUB_WEBHOOK_CIDRS)
 
 
+def _is_global_ip(value: str) -> bool:
+    try:
+        return ipaddress.ip_address(value).is_global
+    except ValueError:
+        return False
+
+
+def _forwarded_global_client_ip(request: Request) -> str | None:
+    forwarded_values = [
+        request.headers.get("x-forwarded-for", ""),
+        request.headers.get("x-real-ip", ""),
+        request.headers.get("cf-connecting-ip", ""),
+        request.headers.get("fly-client-ip", ""),
+    ]
+    for header_value in forwarded_values:
+        for candidate in header_value.split(","):
+            candidate = candidate.strip()
+            if candidate and _is_global_ip(candidate):
+                return candidate
+    return None
+
+
 class IPAllowlistMiddleware(BaseHTTPMiddleware):
     """Restrict GitHub webhook endpoints to known IP ranges + custom allowlist.
 
@@ -68,6 +90,8 @@ class IPAllowlistMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_ip = request.client.host if request.client else "0.0.0.0"
+        if not _is_global_ip(client_ip):
+            client_ip = _forwarded_global_client_ip(request) or client_ip
 
         # Allow local fan-out requests from the webhook fan-out system.
         # Safe because: (1) request is from localhost, (2) HMAC still runs.

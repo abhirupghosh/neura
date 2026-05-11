@@ -505,10 +505,8 @@ class TestFanoutWebhook:
 
 
 class TestIPAllowlistBypass:
-    def test_local_fanout_bypasses_ip_check(self) -> None:
-        """Requests from localhost with fanout header bypass IP allowlist."""
+    def _make_ip_allowlist_app(self):
         from fastapi import FastAPI
-        from fastapi.testclient import TestClient
 
         from neura.server.middleware import IPAllowlistMiddleware
 
@@ -519,8 +517,13 @@ class TestIPAllowlistBypass:
             return {"ok": True}
 
         test_app.add_middleware(IPAllowlistMiddleware, allowed_ips="")
+        return test_app
 
-        client = TestClient(test_app)
+    def test_local_fanout_bypasses_ip_check(self) -> None:
+        """Requests from localhost with fanout header bypass IP allowlist."""
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self._make_ip_allowlist_app())
         resp = client.post(
             "/webhook/github",
             content=b"{}",
@@ -533,6 +536,32 @@ class TestIPAllowlistBypass:
         # bypass won't trigger. But the fallback to HMAC will let it through
         # since there's no HMACMiddleware on this test app.
         assert resp.status_code == 200
+
+    def test_proxied_github_ip_uses_forwarded_public_client(self) -> None:
+        """Railway private proxy peers are checked against the forwarded client IP."""
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self._make_ip_allowlist_app(), client=("100.64.0.5", 50000))
+        resp = client.post(
+            "/webhook/github",
+            content=b"{}",
+            headers={"x-forwarded-for": "140.82.112.1"},
+        )
+
+        assert resp.status_code == 200
+
+    def test_public_peer_cannot_spoof_forwarded_github_ip(self) -> None:
+        """A direct public client must match the allowlist itself."""
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self._make_ip_allowlist_app(), client=("8.8.8.8", 50000))
+        resp = client.post(
+            "/webhook/github",
+            content=b"{}",
+            headers={"x-forwarded-for": "140.82.112.1"},
+        )
+
+        assert resp.status_code == 403
 
     def test_spoofed_header_from_external_ip_blocked(self) -> None:
         """External IPs can't bypass by setting the fanout header."""
