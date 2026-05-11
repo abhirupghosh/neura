@@ -718,9 +718,9 @@ def _failed(flow: str, reason: str, response: httpx.Response) -> dict[str, Any]:
 def _required_flows() -> list[str]:
     return [
         "3.1 Graph calendar event -> pre-meeting cron -> Slack conversations.history "
-        "-> 5-block mobile-readable brief",
+        + "-> 5-block mobile-readable brief",
         "3.2 Notion meeting notes -> meeting ingest cron -> /meetings/<id> action draft "
-        "-> approve -> Linear issue with from-neura label",
+        + "-> approve -> Linear issue with from-neura label",
         "3.3 low-data attendee reduced brief and opted-out attendee suppression",
     ]
 
