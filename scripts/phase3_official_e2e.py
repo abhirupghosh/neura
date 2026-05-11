@@ -30,8 +30,6 @@ REQUIRED_ENV = {
         "NEURA_PHASE3_E2E_BACKEND_URL",
         "NEURA_PHASE3_E2E_FRONTEND_URL",
         "API_AUTH_TOKEN",
-        "NEURA_PHASE3_E2E_USER_ID",
-        "NEURA_PHASE3_E2E_USER_EMAIL",
     ),
     "outlook_graph": (
         "OUTLOOK_GRAPH_ACCESS_TOKEN",
@@ -71,12 +69,17 @@ class Phase3Config:
 
     @classmethod
     def from_env(cls, env: dict[str, str], *, run_id: str) -> Phase3Config:
+        safe_run_id = "".join(ch if ch.isalnum() else "-" for ch in run_id.lower()).strip("-")
+        user_id = env.get("NEURA_PHASE3_E2E_USER_ID") or f"codex-e2e-{safe_run_id}"
+        user_email = (
+            env.get("NEURA_PHASE3_E2E_USER_EMAIL") or f"codex-e2e-{safe_run_id}@abhirupghosh.com"
+        )
         return cls(
             backend_url=env["NEURA_PHASE3_E2E_BACKEND_URL"].rstrip("/"),
             frontend_url=env["NEURA_PHASE3_E2E_FRONTEND_URL"].rstrip("/"),
             api_auth_token=env["API_AUTH_TOKEN"],
-            user_id=env["NEURA_PHASE3_E2E_USER_ID"],
-            user_email=env["NEURA_PHASE3_E2E_USER_EMAIL"],
+            user_id=user_id,
+            user_email=user_email,
             graph_token=env["OUTLOOK_GRAPH_ACCESS_TOKEN"],
             outlook_user_id=env["OUTLOOK_E2E_USER_ID"],
             attendee_email=env["NEURA_PHASE3_E2E_ATTENDEE_EMAIL"],
@@ -297,6 +300,9 @@ async def _flow_pre_meeting_brief(
     )
     if seed_response.status_code >= 300:
         return _failed("3.1", "calendar_meeting_seed_failed", seed_response)
+    materialized = await _wait_for_neura_meeting(client, config=config)
+    if materialized is None:
+        return {"flow": "3.1", "status": "failed", "reason": "calendar_meeting_not_materialized"}
 
     cron_response = await client.post(
         f"{config.backend_url}/api/admin/cron/pre-meeting-brief/run-now",
@@ -447,6 +453,7 @@ async def _flow_pre_meeting_edge_cases(
             "errors": low_data_errors,
         }
 
+    opt_out_started_at = time.time()
     opt_out_response = await client.post(
         f"{config.backend_url}/api/admin/cron/pre-meeting-brief/run-now",
         params={"tenant_id": config.tenant_id},
@@ -468,8 +475,8 @@ async def _flow_pre_meeting_edge_cases(
     unexpected = await _wait_for_slack_message(
         client,
         config=config,
-        meeting_id=f"{config.meeting_id}:opted-out",
-        after_ts=started_at,
+        meeting_id=config.meeting_id,
+        after_ts=opt_out_started_at,
         attempts=2,
     )
     if unexpected is not None:
@@ -498,6 +505,24 @@ async def _wait_for_slack_message(
         if message is not None:
             return message
         await asyncio.sleep(5)
+    return None
+
+
+async def _wait_for_neura_meeting(
+    client: httpx.AsyncClient,
+    *,
+    config: Phase3Config,
+    attempts: int = 6,
+) -> dict[str, Any] | None:
+    for _ in range(attempts):
+        response = await client.get(
+            f"{config.backend_url}/api/proxy/meetings/{config.meeting_id}",
+            params={"tenant_id": config.tenant_id},
+            headers=auth_headers(config),
+        )
+        if response.status_code < 300:
+            return response.json()
+        await asyncio.sleep(2)
     return None
 
 

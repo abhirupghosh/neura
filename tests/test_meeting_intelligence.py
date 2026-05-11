@@ -135,10 +135,41 @@ class RecordingMeetingRepository:
                 meetings.append(json.loads(json.dumps(meeting)))
         return meetings
 
+    async def list_meetings_for_brief_delivery(
+        self,
+        *,
+        tenant_id: str,
+        starts_after: datetime,
+        starts_before: datetime,
+    ) -> list[dict[str, Any]]:
+        self.calls.append(
+            (
+                "list_meetings_for_brief_delivery",
+                {
+                    "tenant_id": tenant_id,
+                    "starts_after": starts_after.isoformat(),
+                    "starts_before": starts_before.isoformat(),
+                },
+            )
+        )
+        meetings = []
+        for row_tenant_id, _meeting_id in self.meetings:
+            if row_tenant_id != tenant_id:
+                continue
+            meeting = self.meetings[(row_tenant_id, _meeting_id)]
+            starts_at = datetime.fromisoformat(str(meeting["starts_at"]))
+            if starts_after <= starts_at <= starts_before:
+                meetings.append(json.loads(json.dumps(meeting)))
+        return meetings
+
 
 def _hidden_from_asker(meeting: dict[str, Any], asker_user_id: str | None) -> bool:
     visibility = meeting.get("visibility_scope")
-    if not isinstance(visibility, dict) or visibility.get("scope") != "private_dm":
+    if not isinstance(visibility, dict):
+        return False
+    if visibility.get("scope") == "calendar_participants":
+        return asker_user_id not in set(visibility.get("participant_user_ids") or [])
+    if visibility.get("scope") != "private_dm":
         return False
     return asker_user_id not in set(visibility.get("user_ids") or [])
 
@@ -146,6 +177,8 @@ def _hidden_from_asker(meeting: dict[str, Any], asker_user_id: str | None) -> bo
 class RecordingMeetingPreferencesRepository:
     def __init__(self) -> None:
         self.preferences: dict[tuple[str, str], bool] = {}
+        self.email_to_user_id: dict[tuple[str, str], str] = {}
+        self.delivery_claims: set[tuple[str, str, str, str]] = set()
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def get_briefs_enabled(self, *, tenant_id: str, user_id: str) -> bool | None:
@@ -161,6 +194,35 @@ class RecordingMeetingPreferencesRepository:
         )
         self.preferences[(tenant_id, user_id)] = enabled
 
+    async def resolve_user_id_for_email(self, *, tenant_id: str, email: str) -> str | None:
+        self.calls.append(("resolve_user_id_for_email", {"tenant_id": tenant_id, "email": email}))
+        return self.email_to_user_id.get((tenant_id, email.lower()))
+
+    async def try_claim_brief_delivery(
+        self,
+        *,
+        tenant_id: str,
+        meeting_id: str,
+        user_id: str,
+        starts_at: str,
+    ) -> bool:
+        self.calls.append(
+            (
+                "try_claim_brief_delivery",
+                {
+                    "tenant_id": tenant_id,
+                    "meeting_id": meeting_id,
+                    "user_id": user_id,
+                    "starts_at": starts_at,
+                },
+            )
+        )
+        key = (tenant_id, meeting_id, user_id, starts_at)
+        if key in self.delivery_claims:
+            return False
+        self.delivery_claims.add(key)
+        return True
+
 
 @pytest.mark.asyncio
 async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
@@ -172,8 +234,7 @@ async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
         args={
             "meeting_id": "phase3-identity-resolver",
             "minutes": (
-                "Decision: keep write-back gated.\n"
-                "TODO: Priya to confirm pricing by Tuesday."
+                "Decision: keep write-back gated.\nTODO: Priya to confirm pricing by Tuesday."
             ),
         },
     )
@@ -374,7 +435,7 @@ async def test_pre_meeting_brief_cron_scans_repository_backed_meetings() -> None
     assert "Priya to confirm pricing by Tuesday" in result["blocks"][2]["text"]["text"]
     assert slack.opened_dms == ["U123"]
     assert slack.calls[0]["channel"] == "D-U123"
-    assert "list_meetings_starting_between" in [name for name, _payload in repo.calls]
+    assert "list_meetings_for_brief_delivery" in [name for name, _payload in repo.calls]
 
 
 @pytest.mark.asyncio
@@ -394,6 +455,140 @@ async def test_pre_meeting_brief_delivery_is_idempotent_per_meeting_user_window(
     assert second["delivery_status"] == "already_delivered"
     assert second["suppressed"] == 1
     assert len(slack.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_delivery_claim_persists_across_service_restart() -> None:
+    slack = RecordingSlackClient()
+    repo = RecordingMeetingRepository()
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    starts_at = datetime(2030, 1, 1, 18, 0, tzinfo=UTC).isoformat()
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "restart-safe-meeting",
+            "title": "Restart safe meeting",
+            "starts_at": starts_at,
+            "duration_minutes": 30,
+            "location": "Zoom",
+            "attendees": [],
+            "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+            "action_items": [
+                {
+                    "id": "action-identity-resolver",
+                    "title": "Sapna to ship identity resolver by Friday",
+                    "status": "draft",
+                }
+            ],
+        },
+    )
+    args = {
+        "meeting_id": "restart-safe-meeting",
+        "user_id": "person-priya-acme",
+        "slack_channel": "D123",
+    }
+
+    first = await MeetingIntelligenceService(
+        slack_client=slack,
+        meeting_repository=repo,
+        meeting_preferences_repository=preferences_repo,
+    ).run_now(name="pre-meeting-brief", tenant_id="tenant-e2e", args=args)
+    second = await MeetingIntelligenceService(
+        slack_client=slack,
+        meeting_repository=repo,
+        meeting_preferences_repository=preferences_repo,
+    ).run_now(name="pre-meeting-brief", tenant_id="tenant-e2e", args=args)
+
+    assert first["delivery_status"] == "delivered"
+    assert second["delivery_status"] == "already_delivered"
+    assert len(slack.calls) == 1
+    assert len(preferences_repo.delivery_claims) == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_cron_scans_restricted_calendar_meeting_for_attendees() -> None:
+    slack = RecordingSlackClient()
+    repo = RecordingMeetingRepository()
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    preferences_repo.email_to_user_id[("tenant-e2e", "priya@abhirupghosh.com")] = "user-priya"
+    now = datetime(2030, 1, 1, 17, 54, tzinfo=UTC)
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "restricted-calendar-event",
+            "title": "Restricted calendar event",
+            "starts_at": (now + timedelta(minutes=5)).isoformat(),
+            "duration_minutes": 30,
+            "location": "Zoom",
+            "visibility_scope": {
+                "scope": "calendar_participants",
+                "participant_user_ids": ["user-priya"],
+                "attendee_emails": ["priya@abhirupghosh.com"],
+                "restricted": True,
+            },
+            "attendees": [{"id": "person-priya", "email": "priya@abhirupghosh.com"}],
+            "minutes": "TODO: Priya to confirm pricing by Tuesday.",
+            "action_items": [],
+        },
+    )
+    service = MeetingIntelligenceService(
+        slack_client=slack,
+        meeting_repository=repo,
+        meeting_preferences_repository=preferences_repo,
+    )
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"now": now.isoformat(), "window_minutes": 30},
+    )
+
+    assert result["delivered"] == 1
+    assert result["results"][0]["brief"]["user_id"] == "user-priya"
+    assert slack.opened_dms == ["U123"]
+    delivery_starts_at = (now + timedelta(minutes=5)).isoformat()
+    assert preferences_repo.delivery_claims == {
+        ("tenant-e2e", "restricted-calendar-event", "user-priya", delivery_starts_at)
+    }
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_email_attendee_uses_canonical_user_opt_out() -> None:
+    slack = RecordingSlackClient()
+    repo = RecordingMeetingRepository()
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    preferences_repo.email_to_user_id[("tenant-e2e", "priya@abhirupghosh.com")] = "user-priya"
+    preferences_repo.preferences[("tenant-e2e", "user-priya")] = False
+    now = datetime(2030, 1, 1, 17, 54, tzinfo=UTC)
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "opted-out-email-attendee",
+            "title": "Opted out email attendee",
+            "starts_at": (now + timedelta(minutes=5)).isoformat(),
+            "duration_minutes": 30,
+            "location": "Zoom",
+            "attendees": [{"id": "person-priya", "email": "priya@abhirupghosh.com"}],
+            "minutes": "TODO: Priya to confirm pricing by Tuesday.",
+            "action_items": [],
+        },
+    )
+    service = MeetingIntelligenceService(
+        slack_client=slack,
+        meeting_repository=repo,
+        meeting_preferences_repository=preferences_repo,
+    )
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"now": now.isoformat(), "window_minutes": 30},
+    )
+
+    assert result["delivered"] == 0
+    assert result["suppressed"] == 1
+    assert result["results"][0]["reason"] == "user_opted_out"
+    assert slack.calls == []
 
 
 @pytest.mark.asyncio

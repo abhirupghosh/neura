@@ -59,6 +59,17 @@ def test_config_normalizes_urls_and_builds_meeting_id() -> None:
     assert config.tenant_id == "platform"
 
 
+def test_config_defaults_ephemeral_user_from_run_id() -> None:
+    env = _env()
+    env.pop("NEURA_PHASE3_E2E_USER_ID")
+    env.pop("NEURA_PHASE3_E2E_USER_EMAIL")
+
+    config = phase3.Phase3Config.from_env(env, run_id="Phase3 Official 20260511")
+
+    assert config.user_id == "codex-e2e-phase3-official-20260511"
+    assert config.user_email == "codex-e2e-phase3-official-20260511@abhirupghosh.com"
+
+
 def test_auth_headers_sign_user_id_without_exposing_signature_inputs() -> None:
     config = phase3.Phase3Config.from_env(_env(), run_id="phase3-test")
     headers = phase3.auth_headers(config)
@@ -173,6 +184,11 @@ async def test_pre_meeting_flow_materializes_graph_event_before_cron(
             return httpx.Response(201, json={"id": "graph-event-1"})
         if request.url.path == "/api/proxy/admin/seed-test-data":
             return httpx.Response(200, json={"seed_id": "phase3-official-test"})
+        if (
+            request.method == "GET"
+            and request.url.path == "/api/proxy/meetings/phase3-official-phase3-test"
+        ):
+            return httpx.Response(200, json={"id": "phase3-official-phase3-test"})
         if request.url.path == "/api/admin/cron/pre-meeting-brief/run-now":
             return httpx.Response(202, json={"run_id": "cron-1"})
         return httpx.Response(404, json={"detail": "unexpected"})
@@ -221,8 +237,87 @@ async def test_pre_meeting_flow_materializes_graph_event_before_cron(
     assert requests[:3] == [
         ("POST", "/v1.0/users/calendar-user/calendar/events"),
         ("POST", "/api/proxy/admin/seed-test-data"),
-        ("POST", "/api/admin/cron/pre-meeting-brief/run-now"),
+        ("GET", "/api/proxy/meetings/phase3-official-phase3-test"),
     ]
+    assert requests[3] == ("POST", "/api/admin/cron/pre-meeting-brief/run-now")
+
+
+@pytest.mark.asyncio
+async def test_opt_out_edge_case_searches_real_meeting_after_opt_out_cron(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    searched: list[tuple[str, float]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/admin/cron/pre-meeting-brief/run-now":
+            body = request.read().decode()
+            if "low-data" in body:
+                return httpx.Response(
+                    202,
+                    json={
+                        "result": {
+                            "blocks": [
+                                {"type": "header"},
+                                {"type": "context"},
+                                {
+                                    "type": "section",
+                                    "text": {
+                                        "text": (
+                                            "*Try opening with:*\n"
+                                            "Confirm context live.\n\n"
+                                            "*Know this:*\n"
+                                            "- We're still learning about Priya\n"
+                                            "- Use the meeting notes to confirm context live\n\n"
+                                            "Sources: Notion"
+                                        )
+                                    },
+                                },
+                                {"type": "context"},
+                                {"type": "actions"},
+                            ]
+                        }
+                    },
+                )
+            return httpx.Response(202, json={"result": {"delivered": 0, "suppressed": 1}})
+        return httpx.Response(404, json={"detail": "unexpected"})
+
+    async def fake_wait_for_slack_message(*_: object, **kwargs: object) -> dict[str, object]:
+        searched.append((str(kwargs["meeting_id"]), float(kwargs["after_ts"])))
+        return {"ts": "250.0", "text": "phase3-official-phase3-test"}
+
+    monkeypatch.setattr(phase3, "_wait_for_slack_message", fake_wait_for_slack_message)
+
+    config = phase3.Phase3Config.from_env(_env(), run_id="phase3-test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await phase3._flow_pre_meeting_edge_cases(
+            client,
+            config,
+            started_at=100.0,
+        )
+
+    assert result == {"flow": "3.3", "status": "failed", "reason": "opt_out_slack_message_found"}
+    assert len(searched) == 1
+    assert searched[0][0] == "phase3-official-phase3-test"
+    assert searched[0][1] >= 100.0
+
+
+@pytest.mark.asyncio
+async def test_neura_meeting_waiter_returns_materialized_meeting() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(404, json={"detail": "not ready"})
+        return httpx.Response(200, json={"id": "phase3-official-phase3-test"})
+
+    config = phase3.Phase3Config.from_env(_env(), run_id="phase3-test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        meeting = await phase3._wait_for_neura_meeting(client, config=config, attempts=2)
+
+    assert meeting == {"id": "phase3-official-phase3-test"}
+    assert calls == 2
 
 
 @pytest.mark.asyncio

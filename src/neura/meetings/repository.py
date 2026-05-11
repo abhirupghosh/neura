@@ -157,6 +157,50 @@ class MeetingRepository(BaseRepository):
             meetings.append(meeting)
         return meetings
 
+    async def list_meetings_for_brief_delivery(
+        self,
+        *,
+        tenant_id: str,
+        starts_after: datetime,
+        starts_before: datetime,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return upcoming meetings for trusted cron delivery scans.
+
+        User-facing reads still go through get_meeting/list_meetings_starting_between
+        with visibility filtering. The pre-meeting brief cron is a trusted writer:
+        it needs to see restricted calendar meetings, then deliver only to the
+        attendees named on that meeting.
+        """
+        rows = await self._execute_scoped(
+            """
+            SELECT
+                id,
+                tenant_id,
+                slug,
+                display_name,
+                properties,
+                visibility_scope,
+                source_ref,
+                updated_at
+            FROM entities
+            WHERE tenant_id = %s
+              AND entity_type = %s
+            ORDER BY updated_at DESC
+            LIMIT %s
+            """,
+            (tenant_id, "meeting", limit),
+            tenant_id=tenant_id,
+        )
+        meetings: list[dict[str, Any]] = []
+        for row in rows:
+            meeting = _row_to_meeting(row)
+            starts_at = _parse_datetime(meeting.get("starts_at"))
+            if starts_at is None or starts_at < starts_after or starts_at > starts_before:
+                continue
+            meetings.append(meeting)
+        return meetings
+
     async def _execute_scoped(
         self,
         query: str,
@@ -181,6 +225,7 @@ class MeetingPreferenceRepository(BaseRepository):
     """Persist per-user Meeting Intelligence preferences."""
 
     TABLE = "meeting_user_preferences"
+    DELIVERY_TABLE = "meeting_brief_deliveries"
 
     async def get_briefs_enabled(self, *, tenant_id: str, user_id: str) -> bool | None:
         rows = await self._execute_scoped(
@@ -207,6 +252,49 @@ class MeetingPreferenceRepository(BaseRepository):
             dialect=self._dialect,
         )
         await self._execute_scoped(query, (tenant_id, user_id, enabled), tenant_id=tenant_id)
+
+    async def resolve_user_id_for_email(self, *, tenant_id: str, email: str) -> str | None:
+        rows = await self._execute_scoped(
+            "SELECT id FROM users WHERE LOWER(email) = LOWER(%s) LIMIT 1",
+            (email,),
+            tenant_id=tenant_id,
+        )
+        return str(rows[0]["id"]) if rows else None
+
+    async def try_claim_brief_delivery(
+        self,
+        *,
+        tenant_id: str,
+        meeting_id: str,
+        user_id: str,
+        starts_at: str,
+    ) -> bool:
+        args = (tenant_id, meeting_id, user_id, starts_at)
+        if self._dialect == "postgres":
+            async with with_tenant(self._db, tenant_id) as conn:
+                if conn is None:
+                    return False
+                rows = await conn.fetch(
+                    """
+                    INSERT INTO meeting_brief_deliveries
+                        (tenant_id, meeting_id, user_id, starts_at)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (tenant_id, meeting_id, user_id, starts_at) DO NOTHING
+                    RETURNING tenant_id
+                    """,
+                    *args,
+                )
+                return bool(rows)
+        async with self._transaction() as (_conn, cur):
+            await cur.execute(
+                """
+                INSERT IGNORE INTO meeting_brief_deliveries
+                    (tenant_id, meeting_id, user_id, starts_at)
+                VALUES (%s, %s, %s, %s)
+                """,
+                args,
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
 
     async def _execute_scoped(
         self,
