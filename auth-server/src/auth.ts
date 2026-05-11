@@ -16,7 +16,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins";
-import mysql from "mysql2/promise";
+import mysql, { type Pool as MysqlPool } from "mysql2/promise";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { Resend } from "resend";
 import {
@@ -24,8 +24,10 @@ import {
   isTrustedOrigin,
   trustedOrigins,
 } from "./origin";
+import { isPostgresUrl, resolvePostgresSsl } from "./db-utils";
 
 export { getMagicLinkFrontendOrigin, isTrustedOrigin, trustedOrigins } from "./origin";
+export { isPostgresUrl, resolvePostgresSsl } from "./db-utils";
 
 /**
  * Per-request storage for the frontend origin derived from x-forwarded-* headers.
@@ -34,21 +36,16 @@ export { getMagicLinkFrontendOrigin, isTrustedOrigin, trustedOrigins } from "./o
  */
 export const frontendOriginStore = new AsyncLocalStorage<string>();
 
-function isPostgresUrl(url: string): boolean {
-  try {
-    const scheme = new URL(url).protocol.replace(":", "");
-    return scheme === "postgres" || scheme === "postgresql";
-  } catch {
-    return false;
-  }
-}
-
-async function createDbPool(databaseUrl: string): Promise<unknown> {
+async function createDbPool(databaseUrl: string): Promise<import("pg").Pool | MysqlPool> {
   if (isPostgresUrl(databaseUrl)) {
     // Dynamic import so MySQL-only deploys don't need ``pg`` in node_modules.
     const pg = (await import("pg")) as typeof import("pg");
     const PgPool = pg.default?.Pool ?? pg.Pool;
-    return new PgPool({ connectionString: databaseUrl });
+    const sslOption = resolvePostgresSsl(databaseUrl);
+    return new PgPool({
+      connectionString: databaseUrl,
+      ...(sslOption !== undefined ? { ssl: sslOption } : {}),
+    });
   }
   return mysql.createPool(databaseUrl);
 }

@@ -53,8 +53,10 @@ The asyncpg pool reads `?ssl=require` from the URL automatically (see `Settings.
 On the `auth-server` service:
 
 ```bash
-AUTH_DATABASE_URL=postgres://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?sslmode=require
+DATABASE_URL=postgres://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?sslmode=require
 ```
+
+`auth.ts` and `index.ts` read `process.env.DATABASE_URL` exclusively — do **not** set `AUTH_DATABASE_URL` or any other alias; it will be silently ignored.
 
 Note the schemes: backend uses `postgresql+asyncpg://...?ssl=require` (asyncpg), auth-server uses `postgres://...?sslmode=require` (node-postgres). Both libraries reject Railway's TLS otherwise.
 

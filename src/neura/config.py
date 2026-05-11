@@ -9,19 +9,12 @@ from urllib.parse import quote, urlparse
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_MYSQL_SCHEMES: frozenset[str] = frozenset({"mysql", "mysql+pymysql", "mysql+aiomysql"})
-_POSTGRES_SCHEMES: frozenset[str] = frozenset(
-    {"postgres", "postgresql", "postgresql+asyncpg", "postgresql+psycopg", "postgresql+psycopg2"}
+from neura.db._dialects import detect_dialect_from_scheme as _detect_dialect_from_scheme
+
+# asyncpg accepts exactly these string aliases for the ``ssl`` kwarg.
+_VALID_SSL_MODES: frozenset[str] = frozenset(
+    {"require", "prefer", "allow", "disable", "verify-ca", "verify-full"}
 )
-
-
-def _detect_dialect_from_scheme(scheme: str) -> str | None:
-    """Return 'mysql', 'postgres', or None for an unrecognised URL scheme."""
-    if scheme in _MYSQL_SCHEMES:
-        return "mysql"
-    if scheme in _POSTGRES_SCHEMES:
-        return "postgres"
-    return None
 
 
 class Settings(BaseSettings):
@@ -145,7 +138,7 @@ class Settings(BaseSettings):
 
         For MySQL → `mysql+pymysql://...` (sync, drives Alembic directly).
         For Postgres → `postgresql+asyncpg://...` (async; Alembic env runs it via
-        `async_engine_from_config`).
+        `create_async_engine` + `connection.run_sync`).
         """
         if self.database_dialect == "postgres":
             return self.database_url_postgres_async
@@ -156,19 +149,29 @@ class Settings(BaseSettings):
         """Resolve the asyncpg ``ssl`` argument for the active Postgres host.
 
         Resolution order:
-        1. Explicit ``POSTGRES_SSL`` env (passed straight through).
-        2. ``?ssl=`` or ``?sslmode=`` query string on ``DATABASE_URL`` /
-           ``MYSQL_URL``.
+        1. Explicit ``POSTGRES_SSL`` env (validated, then returned as-is).
+        2. ``?ssl=`` or ``?sslmode=`` query string on ``DATABASE_URL`` only
+           (never ``MYSQL_URL`` — MySQL SSL params must not bleed into Postgres
+           resolution).
         3. Auto: ``"require"`` when ``POSTGRES_HOST`` is anything other than
            localhost; ``None`` (no SSL) for local development.
+
+        asyncpg accepts: ``"require"``, ``"prefer"``, ``"allow"``,
+        ``"disable"``, ``"verify-ca"``, ``"verify-full"``.
 
         Railway and most managed Postgres providers reject unencrypted
         connections, so the auto path defaults to ``"require"`` whenever the
         host looks remote.
         """
         if self.POSTGRES_SSL:
+            if self.POSTGRES_SSL not in _VALID_SSL_MODES:
+                raise ValueError(
+                    f"POSTGRES_SSL must be one of {sorted(_VALID_SSL_MODES)}, "
+                    f"got {self.POSTGRES_SSL!r}"
+                )
             return self.POSTGRES_SSL
-        url = self.DATABASE_URL or self.MYSQL_URL
+        # Scan only the Postgres DATABASE_URL — never MYSQL_URL.
+        url = self.DATABASE_URL
         if url:
             from urllib.parse import parse_qs
 

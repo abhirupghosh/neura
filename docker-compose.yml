@@ -21,6 +21,10 @@ services:
     # Phase 0a cutover (see docs/designs/neura-postgres-cutover.md).
     # Coexists with the mysql service during the dual-write window — do
     # not remove `mysql` until Step 9 cleanup ships.
+    #
+    # Only activated with the ``with-postgres`` profile:
+    #   docker compose --profile with-postgres up
+    profiles: ["with-postgres"]
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: neura
@@ -62,8 +66,6 @@ services:
       BETTER_AUTH_SECRET: dev-auth-secret
     depends_on:
       mysql:
-        condition: service_healthy
-      postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "bun -e \"fetch('http://localhost:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]

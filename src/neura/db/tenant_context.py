@@ -63,6 +63,11 @@ async def tenant_scope(
     ``is_local=true`` as a no-op and the GUC leaks to the next caller of the
     connection.
     """
+    if not conn.is_in_transaction():
+        raise RuntimeError(
+            "tenant_scope must be called within an active transaction; "
+            "otherwise SET LOCAL persists across connection reuse"
+        )
     await set_tenant_context(conn, tenant_id)
     if owner_user_id is not None:
         await set_owner_user_context(conn, owner_user_id)
@@ -75,6 +80,11 @@ async def owner_user_scope(
     owner_user_id: str,
 ) -> AsyncIterator[None]:
     """Bind ``app.current_owner_user_id`` for personal-tier reads and writes."""
+    if not conn.is_in_transaction():
+        raise RuntimeError(
+            "owner_user_scope must be called within an active transaction; "
+            "otherwise SET LOCAL persists across connection reuse"
+        )
     await set_owner_user_context(conn, owner_user_id)
     yield
 
