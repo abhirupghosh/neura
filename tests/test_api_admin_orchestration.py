@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.meetings import MeetingIntelligenceService
+from neura.meetings.intelligence import ActionItemStateConflictError
 from neura.server.api import api_router
 from neura.server.api_admin_orchestration import _json_loads, _proxy_visible_to_asker
 from neura.server.api_auth import get_rate_limiter
@@ -95,6 +96,16 @@ class RecordingProxyService:
             "meeting_id": kwargs["meeting_id"],
             "preferences": {"briefs_enabled": kwargs["enabled"]},
         }
+
+
+class ConflictProxyService(RecordingProxyService):
+    async def approve_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("approve_action_item", kwargs))
+        raise ActionItemStateConflictError("Discarded action items cannot be approved")
+
+    async def discard_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("discard_action_item", kwargs))
+        raise ActionItemStateConflictError("Approved action items cannot be discarded")
 
 
 class RecordingEntityReadRepository:
@@ -423,6 +434,26 @@ def test_meeting_action_loop_mutations_delegate_to_service() -> None:
     ]
     assert service.calls[0][1]["tenant_id"] == "platform"
     assert service.calls[0][1]["user"].role == "viewer"
+
+
+@pytest.mark.parametrize(
+    ("action", "detail"),
+    [
+        ("approve", "Discarded action items cannot be approved"),
+        ("discard", "Approved action items cannot be discarded"),
+    ],
+)
+def test_meeting_action_loop_conflict_returns_409(action: str, detail: str) -> None:
+    service = ConflictProxyService()
+    client = _client(SimpleNamespace(meeting_action_service=service), role="viewer")
+
+    response = client.post(
+        f"/api/proxy/meetings/meeting-1/action-items/action-1/{action}",
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == detail
+    assert service.calls[0][0] == f"{action}_action_item"
 
 
 def test_meeting_brief_preference_mutation_delegates_to_service() -> None:

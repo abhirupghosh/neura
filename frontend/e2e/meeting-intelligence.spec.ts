@@ -40,13 +40,16 @@ test("Meeting Intelligence shows action drafts and approves Linear write-back", 
   });
 
   const meeting = structuredClone(meetingFixture);
-  await page.route("**/api/proxy/meetings/phase3-identity-resolver", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(meeting),
-    });
-  });
+  await page.route(
+    "**/api/proxy/meetings/phase3-identity-resolver",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(meeting),
+      });
+    },
+  );
   await page.route(
     "**/api/proxy/meetings/phase3-identity-resolver/action-items/action-identity-resolver/approve",
     async (route) => {
@@ -70,7 +73,7 @@ test("Meeting Intelligence shows action drafts and approves Linear write-back", 
           action_item: meeting.action_items![0],
         }),
       });
-    }
+    },
   );
   await page.route(
     "**/api/proxy/meetings/phase3-identity-resolver/preferences/briefs",
@@ -85,26 +88,37 @@ test("Meeting Intelligence shows action drafts and approves Linear write-back", 
           preferences: meeting.preferences,
         }),
       });
-    }
+    },
   );
 
   await page.goto("/meetings/phase3-identity-resolver");
 
   await expect(
-    page.getByRole("heading", { name: "Identity resolver ship review" })
+    page.getByRole("heading", { name: "Identity resolver ship review" }),
   ).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Action drafts" })).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Sapna to ship identity resolver by Friday" })
+    page.getByRole("heading", { name: "Action drafts" }),
   ).toBeVisible();
-  await expect(page.getByText("Linear drafts require approval before write-back")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Notion meeting notes" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", {
+      name: "Sapna to ship identity resolver by Friday",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Linear drafts require approval before write-back"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Notion meeting notes" }),
+  ).toBeVisible();
   await expect(page.getByRole("link", { name: "Slack canvas" })).toBeVisible();
 
   await page.getByRole("button", { name: "Approve" }).click();
 
-  await expect(page.getByText("Linear draft: NEURA-DRAFT-1 - from-neura")).toBeVisible();
+  await expect(
+    page.getByText("Linear draft: NEURA-DRAFT-1 - from-neura"),
+  ).toBeVisible();
   await expect(page.getByText("approved", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Discard" })).toBeDisabled();
 
   await page.getByRole("button", { name: "Turn off" }).click();
   await expect(page.getByText("Briefs off")).toBeVisible();

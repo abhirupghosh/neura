@@ -8,13 +8,17 @@ from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
+from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.meetings.repository import MeetingPreferenceRepository, MeetingRepository
 from neura.meetings.slack_templates import (
     build_pre_meeting_brief_blocks,
     pre_meeting_brief_fallback_text,
 )
+
+_DEFAULT_FRONTEND_URL = "https://neura.abhirupghosh.com"
 
 
 class MeetingNotFoundError(LookupError):
@@ -23,6 +27,10 @@ class MeetingNotFoundError(LookupError):
 
 class LinearWritebackUnavailableError(RuntimeError):
     """Raised when configured Linear write-back cannot create the issue."""
+
+
+class ActionItemStateConflictError(ValueError):
+    """Raised when a requested action item transition would desync source state."""
 
 
 class MeetingIntelligenceService:
@@ -177,6 +185,8 @@ class MeetingIntelligenceService:
             asker_user_id=_user_value(user, "id"),
         )
         action = self._find_action(meeting, action_item_id)
+        if action.get("status") == "discarded":
+            raise ActionItemStateConflictError("Discarded action items cannot be approved in Neura")
         existing_issue = action.get("linear_issue")
         if isinstance(existing_issue, dict) and existing_issue:
             action["status"] = "approved"
@@ -214,6 +224,10 @@ class MeetingIntelligenceService:
             asker_user_id=_user_value(user, "id"),
         )
         action = self._find_action(meeting, action_item_id)
+        if action.get("status") == "approved" or action.get("linear_issue"):
+            raise ActionItemStateConflictError(
+                "Approved action items are managed in Linear and cannot be discarded in Neura"
+            )
         action["status"] = "discarded"
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {"meeting_id": meeting_id, "action_item": deepcopy(action)}
@@ -701,9 +715,14 @@ class MeetingIntelligenceService:
             "opener": opener,
             "bullets": bullets[:3],
             "source_links": _format_source_links(meeting),
-            "meeting_url": f"https://neura.abhirupghosh.com/meetings/{meeting['id']}",
+            "meeting_url": self._meeting_url(str(meeting["id"])),
             "low_data": low_data,
         }
+
+    @staticmethod
+    def _meeting_url(meeting_id: str) -> str:
+        frontend_url = get_settings().FRONTEND_URL.strip().rstrip("/") or _DEFAULT_FRONTEND_URL
+        return f"{frontend_url}/meetings/{quote(meeting_id, safe='')}"
 
     @staticmethod
     def _find_action(meeting: dict[str, Any], action_item_id: str) -> dict[str, Any]:

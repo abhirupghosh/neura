@@ -13,7 +13,10 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
-from neura.meetings.intelligence import LinearWritebackUnavailableError
+from neura.meetings.intelligence import (
+    ActionItemStateConflictError,
+    LinearWritebackUnavailableError,
+)
 
 admin_orchestration_router = APIRouter(tags=["admin-orchestration"])
 
@@ -374,6 +377,8 @@ async def approve_meeting_action_item(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Meeting not found") from exc
+    except ActionItemStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LinearWritebackUnavailableError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     payload = _as_mapping(result)
@@ -412,6 +417,8 @@ async def discard_meeting_action_item(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Meeting not found") from exc
+    except ActionItemStateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     payload = _as_mapping(result)
     return MeetingActionResponse(
         meeting_id=str(payload.get("meeting_id") or meeting_id),

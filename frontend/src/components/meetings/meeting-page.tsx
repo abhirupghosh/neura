@@ -32,7 +32,7 @@ export function MeetingPage() {
   const { meetingId } = useParams<{ meetingId: string }>();
   const { data, error, isLoading, mutate } = useSWR<MeetingPayload>(
     meetingId ? ["meeting", meetingId] : null,
-    () => getMeeting(meetingId)
+    () => getMeeting(meetingId),
   );
 
   if (isLoading) {
@@ -47,10 +47,12 @@ export function MeetingPage() {
   if (error) {
     return (
       <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm">
-        <h1 className="text-base font-semibold text-destructive">Meeting unavailable</h1>
+        <h1 className="text-base font-semibold text-destructive">
+          Meeting unavailable
+        </h1>
         <p className="text-muted-foreground">
-          This meeting could not be loaded. It may not exist yet, or your account may not have
-          access to it.
+          This meeting could not be loaded. It may not exist yet, or your
+          account may not have access to it.
         </p>
       </div>
     );
@@ -67,12 +69,7 @@ export function MeetingPage() {
     );
   }
 
-  return (
-    <MeetingSurface
-      meeting={data}
-      onRefresh={() => mutate()}
-    />
-  );
+  return <MeetingSurface meeting={data} onRefresh={() => mutate()} />;
 }
 
 export function MeetingSurface({
@@ -108,7 +105,9 @@ export function MeetingSurface({
             <span>{meeting.duration_minutes ?? 30} min</span>
             <span>{meeting.location || "Location TBD"}</span>
           </div>
-          <h1 className="text-2xl font-semibold tracking-normal">{meeting.title}</h1>
+          <h1 className="text-2xl font-semibold tracking-normal">
+            {meeting.title}
+          </h1>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Badge variant={briefsEnabled ? "default" : "outline"}>
@@ -134,7 +133,10 @@ export function MeetingSurface({
       </header>
 
       <div className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
-        <section className={SECTION_CLASS} aria-labelledby="action-items-heading">
+        <section
+          className={SECTION_CLASS}
+          aria-labelledby="action-items-heading"
+        >
           <div className="mb-3 flex items-center justify-between gap-3">
             <h2 id="action-items-heading" className="text-base font-semibold">
               Action drafts
@@ -162,9 +164,14 @@ export function MeetingSurface({
           </div>
           <div className="space-y-2">
             {attendees.map((attendee) => (
-              <div key={attendee.id} className="flex items-center justify-between gap-3 text-sm">
+              <div
+                key={attendee.id}
+                className="flex items-center justify-between gap-3 text-sm"
+              >
                 <span>{attendee.name}</span>
-                {attendee.role ? <Badge variant="outline">{attendee.role}</Badge> : null}
+                {attendee.role ? (
+                  <Badge variant="outline">{attendee.role}</Badge>
+                ) : null}
               </div>
             ))}
           </div>
@@ -178,7 +185,9 @@ export function MeetingSurface({
             Minutes
           </h2>
         </div>
-        <p className="text-sm leading-6 text-muted-foreground">{meeting.minutes}</p>
+        <p className="text-sm leading-6 text-muted-foreground">
+          {meeting.minutes}
+        </p>
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -188,7 +197,10 @@ export function MeetingSurface({
           </h2>
           <div className="space-y-2">
             {decisions.map((decision) => (
-              <div key={decision.id} className="flex items-center justify-between gap-3 text-sm">
+              <div
+                key={decision.id}
+                className="flex items-center justify-between gap-3 text-sm"
+              >
                 <span>{decision.title}</span>
                 <Badge variant="outline">{decision.status || "recorded"}</Badge>
               </div>
@@ -263,11 +275,13 @@ function ActionItemRow({
             </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
-            {item.assignee || "Unassigned"} {item.due ? `- due ${item.due}` : ""}
+            {item.assignee || "Unassigned"}{" "}
+            {item.due ? `- due ${item.due}` : ""}
           </p>
           {item.linear_issue ? (
             <p className="text-xs text-muted-foreground">
-              Linear draft: {item.linear_issue.identifier} - {item.linear_issue.labels?.join(", ")}
+              Linear draft: {item.linear_issue.identifier} -{" "}
+              {item.linear_issue.labels?.join(", ")}
             </p>
           ) : null}
         </div>
@@ -276,7 +290,11 @@ function ActionItemRow({
             type="button"
             size="sm"
             onClick={approve}
-            disabled={pending !== null || item.status === "approved"}
+            disabled={
+              pending !== null ||
+              item.status === "approved" ||
+              item.status === "discarded"
+            }
           >
             {pending === "approve" ? (
               <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -290,7 +308,11 @@ function ActionItemRow({
             size="sm"
             variant="outline"
             onClick={discard}
-            disabled={pending !== null || item.status === "discarded"}
+            disabled={
+              pending !== null ||
+              item.status === "discarded" ||
+              item.status === "approved"
+            }
           >
             {pending === "discard" ? (
               <Loader2 className="size-4 animate-spin" aria-hidden />

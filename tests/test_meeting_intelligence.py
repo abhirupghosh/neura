@@ -9,8 +9,13 @@ from typing import Any
 
 import pytest
 
+from neura.config import get_settings
 from neura.meetings import MeetingIntelligenceService
-from neura.meetings.intelligence import LinearWritebackUnavailableError, MeetingNotFoundError
+from neura.meetings.intelligence import (
+    ActionItemStateConflictError,
+    LinearWritebackUnavailableError,
+    MeetingNotFoundError,
+)
 from neura.meetings.slack_templates import (
     build_pre_meeting_brief_blocks,
     pre_meeting_brief_fallback_text,
@@ -902,7 +907,7 @@ async def test_action_item_approval_and_discard_are_review_gated() -> None:
         meeting_id="phase3-identity-resolver",
         action_item_id="action-identity-resolver",
     )
-    discarded = await service.discard_action_item(
+    discarded = await MeetingIntelligenceService().discard_action_item(
         meeting_id="phase3-identity-resolver",
         action_item_id="action-identity-resolver",
     )
@@ -911,6 +916,46 @@ async def test_action_item_approval_and_discard_are_review_gated() -> None:
     assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
     assert "from-neura" in approved["action_item"]["linear_issue"]["labels"]
     assert discarded["action_item"]["status"] == "discarded"
+
+
+@pytest.mark.asyncio
+async def test_approved_action_item_cannot_be_discarded_after_linear_writeback() -> None:
+    service = MeetingIntelligenceService()
+
+    await service.approve_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+
+    with pytest.raises(ActionItemStateConflictError):
+        await service.discard_action_item(
+            meeting_id="phase3-identity-resolver",
+            action_item_id="action-identity-resolver",
+        )
+
+    meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
+    assert meeting["action_items"][0]["status"] == "approved"
+    assert meeting["action_items"][0]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+
+
+@pytest.mark.asyncio
+async def test_discarded_action_item_cannot_be_approved_later() -> None:
+    service = MeetingIntelligenceService()
+
+    await service.discard_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+
+    with pytest.raises(ActionItemStateConflictError):
+        await service.approve_action_item(
+            meeting_id="phase3-identity-resolver",
+            action_item_id="action-identity-resolver",
+        )
+
+    meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
+    assert meeting["action_items"][0]["status"] == "discarded"
+    assert meeting["action_items"][0]["linear_issue"] is None
 
 
 @pytest.mark.asyncio
@@ -1129,3 +1174,31 @@ def test_pre_meeting_brief_template_snapshot() -> None:
         "Identity resolver ship review starts soon"
     )
     assert hashlib.sha256(payload).hexdigest()[:32] == "499af4dc1b6debbe70073b192aa6551b"
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_uses_configured_frontend_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FRONTEND_URL", "https://preview.neura.example/")
+    get_settings.cache_clear()
+    slack = RecordingSlackClient()
+    service = MeetingIntelligenceService(slack_client=slack)
+
+    try:
+        await service.run_now(
+            name="pre-meeting-brief",
+            tenant_id="tenant-e2e",
+            args={
+                "meeting_id": "phase3-identity-resolver",
+                "user_id": "person-priya-acme",
+                "slack_channel": "D123",
+            },
+        )
+    finally:
+        get_settings.cache_clear()
+
+    actions = slack.calls[0]["blocks"][4]["elements"]
+    assert {action["url"] for action in actions} == {
+        "https://preview.neura.example/meetings/phase3-identity-resolver"
+    }
