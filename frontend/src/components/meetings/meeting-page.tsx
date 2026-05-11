@@ -84,12 +84,16 @@ export function MeetingSurface({
   const decisions = meeting.decisions ?? [];
   const briefsEnabled = meeting.preferences?.briefs_enabled !== false;
   const [preferencePending, setPreferencePending] = useState(false);
+  const [preferenceError, setPreferenceError] = useState<string | null>(null);
 
   async function toggleBriefs() {
     setPreferencePending(true);
+    setPreferenceError(null);
     try {
       await setMeetingBriefPreference(meeting.id, !briefsEnabled);
       onRefresh?.();
+    } catch (err) {
+      setPreferenceError(errorMessage(err, "Brief preference update failed"));
     } finally {
       setPreferencePending(false);
     }
@@ -130,6 +134,11 @@ export function MeetingSurface({
             {briefsEnabled ? "Turn off" : "Turn on"}
           </Button>
         </div>
+        {preferenceError ? (
+          <p className="basis-full text-sm text-destructive" role="alert">
+            {preferenceError}
+          </p>
+        ) : null}
       </header>
 
       <div className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
@@ -242,12 +251,16 @@ function ActionItemRow({
   onChanged?: () => void;
 }) {
   const [pending, setPending] = useState<"approve" | "discard" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   async function approve() {
     setPending("approve");
+    setActionError(null);
     try {
       await approveMeetingActionItem(meetingId, item.id);
       onChanged?.();
+    } catch (err) {
+      setActionError(errorMessage(err, "Approval failed"));
     } finally {
       setPending(null);
     }
@@ -255,9 +268,12 @@ function ActionItemRow({
 
   async function discard() {
     setPending("discard");
+    setActionError(null);
     try {
       await discardMeetingActionItem(meetingId, item.id);
       onChanged?.();
+    } catch (err) {
+      setActionError(errorMessage(err, "Discard failed"));
     } finally {
       setPending(null);
     }
@@ -282,6 +298,11 @@ function ActionItemRow({
             <p className="text-xs text-muted-foreground">
               Linear draft: {item.linear_issue.identifier} -{" "}
               {item.linear_issue.labels?.join(", ")}
+            </p>
+          ) : null}
+          {actionError ? (
+            <p className="text-sm text-destructive" role="alert">
+              {actionError}
             </p>
           ) : null}
         </div>
@@ -325,6 +346,10 @@ function ActionItemRow({
       </div>
     </div>
   );
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
 }
 
 function formatDate(value?: string) {

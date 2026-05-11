@@ -264,3 +264,21 @@ async def test_meeting_preference_repository_reads_and_writes_brief_opt_out() ->
     )
 
     assert enabled is False
+
+
+@pytest.mark.asyncio
+async def test_resolve_user_id_for_email_filters_by_tenant() -> None:
+    db = RecordingDb()
+    db.rows = [{"id": "user-priya"}]
+    repo = MeetingPreferenceRepository(db)  # type: ignore[arg-type]
+
+    resolved = await repo.resolve_user_id_for_email(
+        tenant_id="tenant-e2e",
+        email="Priya@Example.com",
+    )
+
+    query, args = db.calls[0]
+    assert "tenant_id = %s" in query
+    assert "LOWER(email) = LOWER(%s)" in query
+    assert args == ("tenant-e2e", "Priya@Example.com")
+    assert resolved == "user-priya"

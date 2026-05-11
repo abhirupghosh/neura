@@ -279,8 +279,8 @@ class MeetingPreferenceRepository(BaseRepository):
 
     async def resolve_user_id_for_email(self, *, tenant_id: str, email: str) -> str | None:
         rows = await self._execute_scoped(
-            "SELECT id FROM users WHERE LOWER(email) = LOWER(%s) LIMIT 1",
-            (email,),
+            "SELECT id FROM users WHERE tenant_id = %s AND LOWER(email) = LOWER(%s) LIMIT 1",
+            (tenant_id, email),
             tenant_id=tenant_id,
         )
         return str(rows[0]["id"]) if rows else None

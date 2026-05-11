@@ -125,6 +125,73 @@ test("Meeting Intelligence shows action drafts and approves Linear write-back", 
   await expect(page.getByRole("button", { name: "Turn on" })).toBeVisible();
 });
 
+test("Meeting Intelligence surfaces mutation failures", async ({ page }) => {
+  await authenticateFixture(page);
+  await page.route("**/api/auth/**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        session: {
+          id: "session-1",
+          token: "meeting-intelligence-fixture-session",
+          userId: "user-1",
+          expiresAt: "2030-01-01T00:00:00.000Z",
+        },
+        user: {
+          id: "user-1",
+          name: "Codex E2E",
+          email: "codex-e2e@abhirupghosh.com",
+          role: "admin",
+          isActive: true,
+        },
+      }),
+    });
+  });
+
+  await page.route(
+    "**/api/proxy/meetings/phase3-identity-resolver",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(structuredClone(meetingFixture)),
+      });
+    },
+  );
+  await page.route(
+    "**/api/proxy/meetings/phase3-identity-resolver/action-items/action-identity-resolver/approve",
+    async (route) => {
+      await route.fulfill({
+        status: 409,
+        contentType: "text/plain",
+        body: "Approval conflict",
+      });
+    },
+  );
+  await page.route(
+    "**/api/proxy/meetings/phase3-identity-resolver/preferences/briefs",
+    async (route) => {
+      await route.fulfill({
+        status: 502,
+        contentType: "text/plain",
+        body: "Preference write unavailable",
+      });
+    },
+  );
+
+  await page.goto("/meetings/phase3-identity-resolver");
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("alert").getByText("Approval conflict")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Turn off" }).click();
+  await expect(
+    page.getByRole("alert").getByText("Preference write unavailable"),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn off" })).toBeEnabled();
+});
+
 const meetingFixture: MeetingPayload = {
   id: "phase3-identity-resolver",
   title: "Identity resolver ship review",
