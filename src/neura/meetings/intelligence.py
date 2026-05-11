@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
 from copy import deepcopy
@@ -231,6 +232,13 @@ class MeetingIntelligenceService:
             meeting["minutes"] = str(args["minutes"])
         if args.get("action_text"):
             meeting["action_items"][0]["title"] = str(args["action_text"])
+        if not isinstance(args.get("action_items"), list):
+            extracted_actions = self._extract_action_items_from_minutes(
+                str(meeting.get("minutes") or ""),
+                existing_actions=meeting.get("action_items") or [],
+            )
+            if extracted_actions:
+                meeting["action_items"] = extracted_actions
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {
             "run_id": f"meeting-ingest-{uuid.uuid4()}",
@@ -428,6 +436,45 @@ class MeetingIntelligenceService:
                 return action
         raise KeyError(f"Unknown action item: {action_item_id}")
 
+    @staticmethod
+    def _extract_action_items_from_minutes(
+        minutes: str,
+        *,
+        existing_actions: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        existing_by_title = {
+            _normalize_action_title(str(action.get("title") or "")): action
+            for action in existing_actions
+            if action.get("title")
+        }
+        actions: list[dict[str, Any]] = []
+        seen_titles: set[str] = set()
+        for line in minutes.splitlines():
+            match = re.search(r"\b(?:TODO|Action item):\s*(?P<title>.+)", line, re.IGNORECASE)
+            if not match:
+                continue
+            title = match.group("title").strip().rstrip(".")
+            normalized = _normalize_action_title(title)
+            if not title or normalized in seen_titles:
+                continue
+            seen_titles.add(normalized)
+            existing = existing_by_title.get(normalized)
+            if existing is not None:
+                action = deepcopy(existing)
+                action["title"] = title
+            else:
+                action = {
+                    "id": f"action-{_slugify_action_title(title)}",
+                    "title": title,
+                    "assignee": _infer_action_assignee(title),
+                    "due": _infer_action_due(title),
+                    "status": "draft",
+                    "source": "notion",
+                    "linear_issue": None,
+                }
+            actions.append(action)
+        return actions
+
     async def _create_linear_issue(
         self,
         *,
@@ -506,3 +553,22 @@ def _user_value(user: Any | None, key: str) -> Any:
     if isinstance(user, dict):
         return user.get(key)
     return getattr(user, key, None)
+
+
+def _normalize_action_title(title: str) -> str:
+    return re.sub(r"\s+", " ", title.strip().lower().rstrip("."))
+
+
+def _slugify_action_title(title: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    return slug[:80] or "meeting-action"
+
+
+def _infer_action_assignee(title: str) -> str | None:
+    match = re.match(r"(?P<assignee>[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)?)\s+to\b", title)
+    return match.group("assignee") if match else None
+
+
+def _infer_action_due(title: str) -> str | None:
+    match = re.search(r"\bby\s+(?P<due>[A-Za-z][A-Za-z0-9 -]*)$", title)
+    return match.group("due") if match else None

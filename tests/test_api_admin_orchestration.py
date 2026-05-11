@@ -471,15 +471,19 @@ def test_meeting_intelligence_cron_to_proxy_action_loop() -> None:
         json={
             "args": {
                 "meeting_id": "phase3-identity-resolver",
-                "minutes": "TODO: Sapna to ship identity resolver by Friday.",
+                "minutes": (
+                    "Decision: keep write-back gated.\n"
+                    "TODO: Priya to confirm pricing by Tuesday."
+                ),
                 "notion_page_id": "notion-page-1",
                 "slack_canvas_id": "canvas-1",
             }
         },
     )
     meeting = client.get("/api/proxy/meetings/phase3-identity-resolver")
+    action_id = meeting.json()["action_items"][0]["id"]
     approved = client.post(
-        "/api/proxy/meetings/phase3-identity-resolver/action-items/action-identity-resolver/approve",
+        f"/api/proxy/meetings/phase3-identity-resolver/action-items/{action_id}/approve",
         json={},
     )
 
@@ -490,6 +494,7 @@ def test_meeting_intelligence_cron_to_proxy_action_loop() -> None:
         "notion_page_id": "notion-page-1",
         "slack_canvas_id": "canvas-1",
     }
+    assert meeting.json()["action_items"][0]["title"] == "Priya to confirm pricing by Tuesday"
     assert approved.status_code == 200
     assert approved.json()["action_item"]["status"] == "approved"
     assert approved.json()["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"

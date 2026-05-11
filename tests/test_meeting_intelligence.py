@@ -122,8 +122,10 @@ async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
         tenant_id="tenant-e2e",
         args={
             "meeting_id": "phase3-identity-resolver",
-            "minutes": "Sapna owns identity resolver follow-up.",
-            "action_text": "Sapna to ship identity resolver by Friday",
+            "minutes": (
+                "Decision: keep write-back gated.\n"
+                "TODO: Priya to confirm pricing by Tuesday."
+            ),
         },
     )
     meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
@@ -131,9 +133,58 @@ async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
     assert result["status"] == "completed"
     assert result["processed"] == 1
     assert meeting["tenant_id"] == "tenant-e2e"
-    assert meeting["minutes"] == "Sapna owns identity resolver follow-up."
-    assert meeting["action_items"][0]["title"] == "Sapna to ship identity resolver by Friday"
+    assert meeting["minutes"] == (
+        "Decision: keep write-back gated.\nTODO: Priya to confirm pricing by Tuesday."
+    )
+    assert meeting["action_items"][0]["id"] == "action-priya-to-confirm-pricing-by-tuesday"
+    assert meeting["action_items"][0]["title"] == "Priya to confirm pricing by Tuesday"
+    assert meeting["action_items"][0]["assignee"] == "Priya"
+    assert meeting["action_items"][0]["due"] == "Tuesday"
     assert {link["source_system"] for link in meeting["source_links"]} == {"notion", "slack"}
+
+
+@pytest.mark.asyncio
+async def test_meeting_ingest_is_idempotent_for_extracted_actions() -> None:
+    service = MeetingIntelligenceService()
+    args = {
+        "meeting_id": "phase3-identity-resolver",
+        "minutes": "TODO: Priya to confirm pricing by Tuesday.",
+    }
+
+    await service.run_now(name="meeting-ingest", tenant_id="tenant-e2e", args=args)
+    await service.run_now(name="meeting-ingest", tenant_id="tenant-e2e", args=args)
+    meeting = await service.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+    )
+
+    assert [action["id"] for action in meeting["action_items"]] == [
+        "action-priya-to-confirm-pricing-by-tuesday"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_meeting_ingest_preserves_reviewed_extracted_action_state() -> None:
+    service = MeetingIntelligenceService()
+    args = {
+        "meeting_id": "phase3-identity-resolver",
+        "minutes": "TODO: Priya to confirm pricing by Tuesday.",
+    }
+
+    await service.run_now(name="meeting-ingest", tenant_id="tenant-e2e", args=args)
+    await service.approve_action_item(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-priya-to-confirm-pricing-by-tuesday",
+    )
+    await service.run_now(name="meeting-ingest", tenant_id="tenant-e2e", args=args)
+    meeting = await service.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+    )
+
+    assert meeting["action_items"][0]["status"] == "approved"
+    assert meeting["action_items"][0]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
 
 
 @pytest.mark.asyncio
