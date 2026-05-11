@@ -889,6 +889,27 @@ async def test_set_brief_preference_updates_repository_and_meeting_payload() -> 
 
 
 @pytest.mark.asyncio
+async def test_set_brief_preference_missing_repository_meeting_fails_before_persisting() -> None:
+    meeting_repo = RecordingMeetingRepository()
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    service = MeetingIntelligenceService(
+        meeting_repository=meeting_repo,
+        meeting_preferences_repository=preferences_repo,
+    )
+
+    with pytest.raises(MeetingNotFoundError):
+        await service.set_brief_preference(
+            tenant_id="tenant-e2e",
+            meeting_id="missing-meeting",
+            user_id="person-priya-acme",
+            enabled=False,
+        )
+
+    assert preferences_repo.preferences == {}
+    assert "set_briefs_enabled" not in [name for name, _payload in preferences_repo.calls]
+
+
+@pytest.mark.asyncio
 async def test_pre_meeting_brief_accepts_null_run_opt_out_list() -> None:
     service = MeetingIntelligenceService()
 
@@ -976,6 +997,11 @@ async def test_discarded_action_item_cannot_be_approved_later() -> None:
     meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
     assert meeting["action_items"][0]["status"] == "discarded"
     assert meeting["action_items"][0]["linear_issue"] is None
+
+
+def test_find_action_treats_missing_action_items_as_missing_meeting_payload() -> None:
+    with pytest.raises(MeetingNotFoundError):
+        MeetingIntelligenceService._find_action({"id": "malformed-meeting"}, "action-1")
 
 
 @pytest.mark.asyncio

@@ -118,6 +118,12 @@ class UnknownActionProxyService(RecordingProxyService):
         raise KeyError(f"Unknown action item: {kwargs['action_item_id']}")
 
 
+class MissingMeetingPreferenceService(RecordingProxyService):
+    async def set_brief_preference(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("set_brief_preference", kwargs))
+        raise LookupError(f"Meeting not found: {kwargs['meeting_id']}")
+
+
 class RecordingEntityReadRepository:
     def __init__(self, entity: dict[str, Any] | None) -> None:
         self.entity = entity
@@ -507,6 +513,20 @@ def test_meeting_brief_preference_mutation_delegates_to_service() -> None:
         )
     ]
     assert service.calls[0][1]["user"].role == "viewer"
+
+
+def test_meeting_brief_preference_missing_meeting_returns_404() -> None:
+    service = MissingMeetingPreferenceService()
+    client = _client(SimpleNamespace(meeting_preferences_service=service), role="viewer")
+
+    response = client.post(
+        "/api/proxy/meetings/missing-meeting/preferences/briefs",
+        json={"enabled": False},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Meeting not found"
+    assert service.calls[0][0] == "set_brief_preference"
 
 
 def test_meeting_intelligence_cron_to_proxy_action_loop() -> None:

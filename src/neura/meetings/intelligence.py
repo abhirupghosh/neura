@@ -246,6 +246,11 @@ class MeetingIntelligenceService:
         resolved_user_id = user_id or _user_value(user, "id")
         if not resolved_user_id:
             raise ValueError("user_id is required to update meeting brief preferences")
+        meeting = await self.get_meeting(
+            tenant_id=tenant_id,
+            meeting_id=meeting_id,
+            user={"id": str(resolved_user_id)},
+        )
         if enabled:
             self._opted_out_user_ids.discard(str(resolved_user_id))
         else:
@@ -255,14 +260,11 @@ class MeetingIntelligenceService:
             user_id=str(resolved_user_id),
             enabled=enabled,
         )
-        meeting = await self.get_meeting(
-            tenant_id=tenant_id,
-            meeting_id=meeting_id,
-            user={"id": str(resolved_user_id)},
-        )
+        preferences = deepcopy(meeting.get("preferences") or {})
+        preferences["briefs_enabled"] = enabled
         return {
             "meeting_id": meeting_id,
-            "preferences": deepcopy(meeting.get("preferences") or {}),
+            "preferences": preferences,
         }
 
     async def _upcoming_brief_targets(
@@ -726,8 +728,11 @@ class MeetingIntelligenceService:
 
     @staticmethod
     def _find_action(meeting: dict[str, Any], action_item_id: str) -> dict[str, Any]:
-        for action in meeting["action_items"]:
-            if action["id"] == action_item_id:
+        action_items = meeting.get("action_items")
+        if not isinstance(action_items, list):
+            raise MeetingNotFoundError(f"Meeting action items unavailable: {meeting.get('id')}")
+        for action in action_items:
+            if isinstance(action, dict) and action.get("id") == action_item_id:
                 return action
         raise KeyError(f"Unknown action item: {action_item_id}")
 
