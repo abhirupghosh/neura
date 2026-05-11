@@ -695,9 +695,15 @@ def _proxy_visible_to_asker(value: Any, asker_user_id: str | None) -> bool:
         if scope_type in ("*", "workspace"):
             return True
         for key in ("visible_to_user_ids", "user_ids", "allowed_user_ids", "members", "users"):
-            if _proxy_visible_to_asker(scope.get(key), asker_user_id):
+            nested_scope = scope.get(key)
+            if nested_scope not in (None, "", {}, []) and _proxy_visible_to_asker(
+                nested_scope, asker_user_id
+            ):
                 return True
-        return _proxy_visible_to_asker(scope.get("owner_user_id"), asker_user_id)
+        owner_user_id = scope.get("owner_user_id")
+        if owner_user_id in (None, "", {}, []):
+            return False
+        return _proxy_visible_to_asker(owner_user_id, asker_user_id)
     if isinstance(scope, list | tuple | set):
         return any(_proxy_visible_to_asker(item, asker_user_id) for item in scope)
     return str(scope) in {asker_user_id, f"user:{asker_user_id}"}

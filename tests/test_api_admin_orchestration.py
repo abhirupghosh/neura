@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.server.api import api_router
-from neura.server.api_admin_orchestration import _json_loads
+from neura.server.api_admin_orchestration import _json_loads, _proxy_visible_to_asker
 from neura.server.api_auth import get_rate_limiter
 
 
@@ -83,6 +83,18 @@ class RecordingEntityReadRepository:
 
 def test_admin_proxy_json_loads_falls_back_on_malformed_json() -> None:
     assert _json_loads("{", {"safe": True}) == {"safe": True}
+
+
+def test_proxy_visible_to_asker_denies_dict_scope_without_user_keys() -> None:
+    assert not _proxy_visible_to_asker({"scope": "personal"}, "user-1")
+    assert not _proxy_visible_to_asker({"scope": "personal", "visible_to_user_ids": []}, "user-1")
+
+
+def test_proxy_visible_to_asker_allows_dict_owner_and_member_matches() -> None:
+    assert _proxy_visible_to_asker({"scope": "personal", "owner_user_id": "user-1"}, "user-1")
+    assert _proxy_visible_to_asker(
+        {"scope": "restricted", "visible_to_user_ids": ["user-1"]}, "user-1"
+    )
 
 
 class RecordingSeedDb:
