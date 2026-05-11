@@ -310,7 +310,10 @@ async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
             ),
         },
     )
-    meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
+    meeting = await service.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+    )
 
     assert result["status"] == "completed"
     assert result["processed"] == 1
@@ -339,7 +342,10 @@ async def test_meeting_ingest_allows_action_text_with_empty_action_items() -> No
             "action_text": "This should not be indexed into an empty list",
         },
     )
-    meeting = await service.get_meeting(meeting_id="phase3-empty-actions")
+    meeting = await service.get_meeting(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-empty-actions",
+    )
 
     assert result["status"] == "completed"
     assert meeting["action_items"] == []
@@ -814,6 +820,7 @@ async def test_pre_meeting_brief_email_attendee_uses_canonical_user_opt_out() ->
 async def test_pre_meeting_brief_respects_opt_out() -> None:
     service = MeetingIntelligenceService()
     await service.seed_test_data(
+        tenant_id="tenant-e2e",
         scenario="pre-meeting-brief-opt-out",
         args={"user_id": "person-priya-acme"},
     )
@@ -827,6 +834,77 @@ async def test_pre_meeting_brief_respects_opt_out() -> None:
     assert result["delivered"] == 0
     assert result["suppressed"] == 1
     assert result["reason"] == "user_opted_out"
+
+
+@pytest.mark.asyncio
+async def test_in_memory_meeting_fixtures_are_tenant_scoped() -> None:
+    service = MeetingIntelligenceService()
+    starts_at = datetime(2030, 1, 1, 18, 0, tzinfo=UTC).isoformat()
+
+    await service.seed_test_data(
+        tenant_id="tenant-a",
+        scenario="phase-3-calendar-event",
+        args={
+            "meeting_id": "shared-meeting",
+            "starts_at": starts_at,
+            "attendees": [{"id": "person-a", "user_id": "user-a", "name": "Tenant A"}],
+        },
+    )
+    await service.seed_test_data(
+        tenant_id="tenant-b",
+        scenario="phase-3-calendar-event",
+        args={
+            "meeting_id": "shared-meeting",
+            "starts_at": starts_at,
+            "attendees": [{"id": "person-b", "user_id": "user-b", "name": "Tenant B"}],
+        },
+    )
+
+    tenant_a_meeting = await service.get_meeting(
+        tenant_id="tenant-a",
+        meeting_id="shared-meeting",
+        user={"id": "user-a"},
+    )
+    tenant_b_meeting = await service.get_meeting(
+        tenant_id="tenant-b",
+        meeting_id="shared-meeting",
+        user={"id": "user-b"},
+    )
+
+    assert tenant_a_meeting["tenant_id"] == "tenant-a"
+    assert tenant_a_meeting["attendees"] == [
+        {"id": "person-a", "user_id": "user-a", "name": "Tenant A"}
+    ]
+    assert tenant_b_meeting["tenant_id"] == "tenant-b"
+    assert tenant_b_meeting["attendees"] == [
+        {"id": "person-b", "user_id": "user-b", "name": "Tenant B"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_in_memory_opt_outs_are_tenant_scoped() -> None:
+    service = MeetingIntelligenceService()
+    await service.seed_test_data(
+        tenant_id="tenant-a",
+        scenario="pre-meeting-brief-opt-out",
+        args={"user_id": "person-priya-acme"},
+    )
+
+    suppressed = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-a",
+        args={"user_id": "person-priya-acme"},
+    )
+    allowed = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-b",
+        args={"user_id": "person-priya-acme"},
+    )
+
+    assert suppressed["suppressed"] == 1
+    assert suppressed["reason"] == "user_opted_out"
+    assert allowed["suppressed"] == 0
+    assert allowed["delivery_status"] == "missing_slack_channel"
 
 
 @pytest.mark.asyncio

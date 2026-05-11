@@ -65,8 +65,8 @@ class MeetingIntelligenceService:
         self._linear_client_factory = linear_client_factory
         self._default_linear_team_id = default_linear_team_id
         self._default_linear_label_name = default_linear_label_name
-        self._meetings: dict[str, dict[str, Any]] = {}
-        self._opted_out_user_ids: set[str] = set()
+        self._meetings: dict[tuple[str, str], dict[str, Any]] = {}
+        self._opted_out_user_ids: set[tuple[str, str]] = set()
         self._delivered_brief_keys: set[tuple[str, str, str, str]] = set()
 
     async def seed_test_data(
@@ -111,7 +111,7 @@ class MeetingIntelligenceService:
                 ]
         if scenario in {"phase-3-opt-out", "pre-meeting-brief-opt-out"}:
             user_id = str(args.get("user_id") or "user-opted-out")
-            self._opted_out_user_ids.add(user_id)
+            self._opted_out_user_ids.add(_tenant_user_key(tenant_id, user_id))
             await self._set_briefs_enabled(tenant_id=tenant_id, user_id=user_id, enabled=False)
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {
@@ -252,9 +252,9 @@ class MeetingIntelligenceService:
             user={"id": str(resolved_user_id)},
         )
         if enabled:
-            self._opted_out_user_ids.discard(str(resolved_user_id))
+            self._opted_out_user_ids.discard(_tenant_user_key(tenant_id, str(resolved_user_id)))
         else:
-            self._opted_out_user_ids.add(str(resolved_user_id))
+            self._opted_out_user_ids.add(_tenant_user_key(tenant_id, str(resolved_user_id)))
         await self._set_briefs_enabled(
             tenant_id=tenant_id,
             user_id=str(resolved_user_id),
@@ -277,7 +277,11 @@ class MeetingIntelligenceService:
         window_minutes = int(args.get("window_minutes") or 30)
         window_end = now + timedelta(minutes=window_minutes)
         targets: list[dict[str, str | None]] = []
-        meetings_by_id = {str(meeting.get("id")): meeting for meeting in self._meetings.values()}
+        meetings_by_id = {
+            meeting_id: meeting
+            for (stored_tenant_id, meeting_id), meeting in self._meetings.items()
+            if stored_tenant_id == tenant_id
+        }
         list_meetings = (
             getattr(self._repository, "list_meetings_for_brief_delivery", None)
             if self._repository is not None
@@ -600,7 +604,7 @@ class MeetingIntelligenceService:
             await self._repository.upsert_meeting(tenant_id=tenant_id, meeting=meeting)
 
     async def _briefs_enabled(self, *, tenant_id: str, user_id: str) -> bool:
-        if user_id in self._opted_out_user_ids:
+        if _tenant_user_key(tenant_id, user_id) in self._opted_out_user_ids:
             return False
         repo = self._preferences_repository
         get_briefs_enabled = getattr(repo, "get_briefs_enabled", None) if repo else None
@@ -622,7 +626,8 @@ class MeetingIntelligenceService:
         *,
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> dict[str, Any]:
-        meeting = self._meetings.get(meeting_id)
+        cache_key = (tenant_id, meeting_id)
+        meeting = self._meetings.get(cache_key)
         if meeting is not None:
             return meeting
 
@@ -679,7 +684,7 @@ class MeetingIntelligenceService:
             ],
             "preferences": {"briefs_enabled": True},
         }
-        self._meetings[meeting_id] = meeting
+        self._meetings[cache_key] = meeting
         return meeting
 
     def _brief_payload(
@@ -921,6 +926,10 @@ def _user_value(user: Any | None, key: str) -> Any:
     if isinstance(user, dict):
         return user.get(key)
     return getattr(user, key, None)
+
+
+def _tenant_user_key(tenant_id: str, user_id: str) -> tuple[str, str]:
+    return (tenant_id, user_id)
 
 
 def _normalize_action_title(title: str) -> str:
