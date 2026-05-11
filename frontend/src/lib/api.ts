@@ -275,6 +275,47 @@ export interface Conversation {
   updated_at?: string | null;
 }
 
+export interface ConversationSourcePill {
+  id: string;
+  label: string;
+  source_system: string;
+  excerpt: string;
+  url?: string | null;
+  confidence?: number | null;
+  asker_visibility?:
+    | string
+    | {
+        visible?: boolean | null;
+        label?: string | null;
+        reason?: string | null;
+      }
+    | null;
+}
+
+export interface ConversationGraphContext {
+  entities: Array<{
+    id: string;
+    type: string;
+    label: string;
+    subtitle?: string | null;
+    source_system?: string | null;
+  }>;
+  trace: Array<{
+    id: string;
+    title: string;
+    description?: string | null;
+    source_system?: string | null;
+    url?: string | null;
+  }>;
+}
+
+export interface ConversationPerAskerAddendum {
+  id: string;
+  text: string;
+  reason?: string | null;
+  sources?: Array<ConversationSourcePill | string> | null;
+}
+
 export interface ConversationMessage {
   id: number;
   conversation_id: number;
@@ -288,6 +329,11 @@ export interface ConversationMessage {
   error_message?: string | null;
   tool_calls?: Array<Record<string, unknown>> | null;
   attachments?: Array<Record<string, unknown>> | null;
+  cited_entity_ids?: string[] | null;
+  source_pills?: ConversationSourcePill[] | null;
+  graph_context?: ConversationGraphContext | null;
+  per_asker_addenda?: ConversationPerAskerAddendum[] | null;
+  suggested_followups?: string[] | null;
   created_at?: string | null;
 }
 

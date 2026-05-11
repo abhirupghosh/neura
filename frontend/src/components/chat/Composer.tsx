@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import { Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -8,6 +9,12 @@ import { ArtifactPicker } from "./ArtifactPicker";
 import { MicButton } from "./MicButton";
 import { IntelligencePicker, type ReasoningEffort } from "./IntelligencePicker";
 import { VoiceModePlaceholder } from "./VoiceModePlaceholder";
+
+const SLASH_COMMANDS = [
+  { command: "/profile", label: "/profile {name}" },
+  { command: "/trace", label: "/trace {artifact}" },
+  { command: "/decide", label: "/decide {question}" },
+];
 
 export function Composer({
   value,
@@ -34,12 +41,67 @@ export function Composer({
   onSelectedArtifactsChange?: (artifacts: Artifact[]) => void;
   disabled?: boolean;
 }) {
+  const [activeCommandIndex, setActiveCommandIndex] = useState(0);
+  const [dismissedSlashQuery, setDismissedSlashQuery] = useState<string | null>(null);
+  const slashQuery = value.startsWith("/") && !value.includes(" ") ? value.toLowerCase() : "";
+  const commandOptions = useMemo(
+    () =>
+      slashQuery && dismissedSlashQuery !== slashQuery
+        ? SLASH_COMMANDS.filter((item) => item.command.startsWith(slashQuery))
+        : [],
+    [dismissedSlashQuery, slashQuery]
+  );
+
+  const selectedCommandIndex =
+    commandOptions.length > 0 ? Math.min(activeCommandIndex, commandOptions.length - 1) : 0;
+
+  function handleComposerChange(nextValue: string) {
+    const nextSlashQuery =
+      nextValue.startsWith("/") && !nextValue.includes(" ") ? nextValue.toLowerCase() : "";
+    if (nextSlashQuery !== slashQuery) {
+      setActiveCommandIndex(0);
+      setDismissedSlashQuery(null);
+    }
+    onChange(nextValue);
+  }
+
+  function selectCommand(command: string) {
+    onChange(`${command} `);
+    setActiveCommandIndex(0);
+    setDismissedSlashQuery(null);
+  }
+
   return (
-    <div className="rounded-[28px] border bg-card px-3 py-2 shadow-sm">
+    <div className="relative rounded-[28px] border bg-card px-3 py-2 shadow-sm">
       <Textarea
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => handleComposerChange(event.target.value)}
         onKeyDown={(event) => {
+          if (commandOptions.length && event.key === "ArrowDown") {
+            event.preventDefault();
+            setActiveCommandIndex((current) => (current + 1) % commandOptions.length);
+            return;
+          }
+          if (commandOptions.length && event.key === "ArrowUp") {
+            event.preventDefault();
+            setActiveCommandIndex(
+              (current) => (current - 1 + commandOptions.length) % commandOptions.length
+            );
+            return;
+          }
+          if (commandOptions.length && event.key === "Escape") {
+            event.preventDefault();
+            setDismissedSlashQuery(slashQuery);
+            setActiveCommandIndex(0);
+            return;
+          }
+          if (commandOptions.length && event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            selectCommand(
+              commandOptions[selectedCommandIndex]?.command || commandOptions[0].command
+            );
+            return;
+          }
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
             onSubmit();
@@ -49,6 +111,27 @@ export function Composer({
         placeholder="Message Neura"
         className="min-h-11 resize-none border-0 bg-transparent px-1 py-2 text-[16px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0"
       />
+      {commandOptions.length > 0 && (
+        <div className="absolute bottom-full left-3 z-20 mb-2 w-72 rounded-md border bg-popover p-1 text-sm shadow-lg">
+          {commandOptions.map((item, index) => (
+            <button
+              key={item.command}
+              type="button"
+              role="option"
+              aria-selected={index === selectedCommandIndex}
+              className={
+                index === selectedCommandIndex
+                  ? "flex w-full items-center rounded px-2 py-1.5 text-left bg-muted text-foreground"
+                  : "flex w-full items-center rounded px-2 py-1.5 text-left text-muted-foreground hover:bg-muted hover:text-foreground"
+              }
+              onMouseEnter={() => setActiveCommandIndex(index)}
+              onClick={() => selectCommand(item.command)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1">
           <ArtifactPicker
