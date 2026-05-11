@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import structlog
+from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
 logger = structlog.get_logger(__name__)
@@ -90,7 +91,15 @@ class SlackClient:
 
     async def lookup_user_by_email(self, email: str) -> str | None:
         """Resolve a Slack user ID for a workspace email address."""
-        response = await self._client.users_lookupByEmail(email=email)
+        try:
+            response = await self._client.users_lookupByEmail(email=email)
+        except SlackApiError as exc:
+            logger.warning(
+                "slack.user_lookup_failed",
+                email=email,
+                error=exc.response.get("error") if exc.response is not None else None,
+            )
+            return None
         user = response.get("user")
         if not isinstance(user, dict):
             return None
