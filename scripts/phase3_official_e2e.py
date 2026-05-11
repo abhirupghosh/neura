@@ -591,13 +591,69 @@ query Labels($teamId: ID!) {
         if str(label.get("name") or "").lower() == label_name.lower() and label.get("id"):
             return str(label["id"]), None
 
+    create_response = await client.post(
+        "https://api.linear.app/graphql",
+        headers={
+            "Authorization": config.linear_api_key,
+            "Content-Type": "application/json",
+        },
+        json={
+            "query": """
+mutation CreateLabel($input: IssueLabelCreateInput!) {
+  issueLabelCreate(input: $input) {
+    success
+    issueLabel {
+      id
+      name
+    }
+  }
+}
+""",
+            "variables": {
+                "input": {
+                    "name": label_name,
+                    "teamId": config.linear_team_id,
+                }
+            },
+        },
+    )
+    if create_response.status_code >= 300:
+        return None, _failed("3.2", "linear_label_create_failed", create_response)
+
+    create_payload = create_response.json()
+    if create_payload.get("errors"):
+        return (
+            None,
+            {
+                "flow": "3.2",
+                "status": "failed",
+                "reason": "linear_label_create_failed",
+                "errors": create_payload.get("errors"),
+            },
+        )
+
+    create_result = (create_payload.get("data") or {}).get("issueLabelCreate") or {}
+    if create_result.get("success") is False:
+        return (
+            None,
+            {
+                "flow": "3.2",
+                "status": "failed",
+                "reason": "linear_label_create_failed",
+                "payload": create_result,
+            },
+        )
+
+    created = create_result.get("issueLabel") or {}
+    if isinstance(created, dict) and created.get("id"):
+        return str(created["id"]), None
+
     return (
         None,
         {
             "flow": "3.2",
             "status": "failed",
-            "reason": "linear_label_missing",
-            "label": label_name,
+            "reason": "linear_label_create_missing_id",
         },
     )
 
