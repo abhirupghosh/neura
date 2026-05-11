@@ -75,6 +75,8 @@ import type {
   AdminPurgeLegalBasis,
   AdminPurgeMode,
   AdminPurgePreviewResponse,
+  MeetingActionMutationResponse,
+  MeetingPayload,
   SlackChannel,
 } from "./types";
 
@@ -186,6 +188,30 @@ export async function getOrgBrainEntity(
 
 export async function getPrCompanion(prNumber: number | string): Promise<PrCompanion> {
   return apiFetch<PrCompanion>(`/api/prs/${prNumber}`);
+}
+
+export async function getMeeting(meetingId: string): Promise<MeetingPayload> {
+  return apiFetch<MeetingPayload>(`/api/meetings/${meetingId}`);
+}
+
+export async function approveMeetingActionItem(
+  meetingId: string,
+  actionItemId: string
+): Promise<MeetingActionMutationResponse> {
+  return apiFetch<MeetingActionMutationResponse>(
+    `/api/meetings/${meetingId}/action-items/${actionItemId}/approve`,
+    { method: "POST", body: JSON.stringify({}) }
+  );
+}
+
+export async function discardMeetingActionItem(
+  meetingId: string,
+  actionItemId: string
+): Promise<MeetingActionMutationResponse> {
+  return apiFetch<MeetingActionMutationResponse>(
+    `/api/meetings/${meetingId}/action-items/${actionItemId}/discard`,
+    { method: "POST", body: JSON.stringify({}) }
+  );
 }
 
 // ---------- Admin Purge ----------

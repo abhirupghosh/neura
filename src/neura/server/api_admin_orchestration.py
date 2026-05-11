@@ -83,6 +83,13 @@ class ProxyPayloadResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class MeetingActionResponse(BaseModel):
+    """Response for Meeting Action Loop mutations."""
+
+    meeting_id: str
+    action_item: dict[str, Any] = Field(default_factory=dict)
+
+
 @admin_orchestration_router.post(
     "/admin/cron/{name}/run-now",
     response_model=CronRunNowResponse,
@@ -302,6 +309,72 @@ async def get_proxy_meeting(
         id=meeting_id,
     )
     return _as_mapping(result)
+
+
+@admin_orchestration_router.post(
+    "/proxy/meetings/{meeting_id}/action-items/{action_item_id}/approve",
+    response_model=MeetingActionResponse,
+)
+async def approve_meeting_action_item(
+    meeting_id: str,
+    action_item_id: str,
+    request: Request,
+    tenant_id: str | None = Query(default=None),
+) -> MeetingActionResponse:
+    """Approve a meeting action item and create a Linear draft through the service seam."""
+    user = _require_authenticated_user(request)
+    result = await _call_ctx_service(
+        request,
+        service_attrs=(
+            "meeting_action_service",
+            "meeting_intelligence_service",
+            "admin_orchestration_service",
+        ),
+        method_names=("approve_action_item", "approve_meeting_action_item"),
+        unavailable_detail="Meeting action service unavailable",
+        tenant_id=_tenant_id(request, tenant_id),
+        user=user,
+        meeting_id=meeting_id,
+        action_item_id=action_item_id,
+    )
+    payload = _as_mapping(result)
+    return MeetingActionResponse(
+        meeting_id=str(payload.get("meeting_id") or meeting_id),
+        action_item=dict(payload.get("action_item") or {}),
+    )
+
+
+@admin_orchestration_router.post(
+    "/proxy/meetings/{meeting_id}/action-items/{action_item_id}/discard",
+    response_model=MeetingActionResponse,
+)
+async def discard_meeting_action_item(
+    meeting_id: str,
+    action_item_id: str,
+    request: Request,
+    tenant_id: str | None = Query(default=None),
+) -> MeetingActionResponse:
+    """Discard a meeting action item without creating a Linear issue."""
+    user = _require_authenticated_user(request)
+    result = await _call_ctx_service(
+        request,
+        service_attrs=(
+            "meeting_action_service",
+            "meeting_intelligence_service",
+            "admin_orchestration_service",
+        ),
+        method_names=("discard_action_item", "discard_meeting_action_item"),
+        unavailable_detail="Meeting action service unavailable",
+        tenant_id=_tenant_id(request, tenant_id),
+        user=user,
+        meeting_id=meeting_id,
+        action_item_id=action_item_id,
+    )
+    payload = _as_mapping(result)
+    return MeetingActionResponse(
+        meeting_id=str(payload.get("meeting_id") or meeting_id),
+        action_item=dict(payload.get("action_item") or {}),
+    )
 
 
 @admin_orchestration_router.post(

@@ -70,6 +70,24 @@ class RecordingProxyService:
         self.calls.append(("get_meeting", kwargs))
         return {"id": kwargs["meeting_id"], "action_items": [], "decisions": []}
 
+    async def approve_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("approve_action_item", kwargs))
+        return {
+            "meeting_id": kwargs["meeting_id"],
+            "action_item": {
+                "id": kwargs["action_item_id"],
+                "status": "approved",
+                "linear_issue": {"identifier": "NEURA-DRAFT-1"},
+            },
+        }
+
+    async def discard_action_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("discard_action_item", kwargs))
+        return {
+            "meeting_id": kwargs["meeting_id"],
+            "action_item": {"id": kwargs["action_item_id"], "status": "discarded"},
+        }
+
 
 class RecordingEntityReadRepository:
     def __init__(self, entity: dict[str, Any] | None) -> None:
@@ -373,6 +391,30 @@ def test_proxy_reads_require_authenticated_user_but_not_admin() -> None:
     assert meeting.json()["id"] == "meeting-1"
     assert proxy_service.calls[0][1]["user"].role == "viewer"
     assert admin_service.calls[0][0] == "get_pr"
+
+
+def test_meeting_action_loop_mutations_delegate_to_service() -> None:
+    service = RecordingProxyService()
+    client = _client(SimpleNamespace(meeting_action_service=service), role="viewer")
+
+    approved = client.post(
+        "/api/proxy/meetings/meeting-1/action-items/action-1/approve",
+    )
+    discarded = client.post(
+        "/api/proxy/meetings/meeting-1/action-items/action-1/discard",
+    )
+
+    assert approved.status_code == 200
+    assert approved.json()["action_item"]["status"] == "approved"
+    assert approved.json()["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert discarded.status_code == 200
+    assert discarded.json()["action_item"]["status"] == "discarded"
+    assert [name for name, _kwargs in service.calls] == [
+        "approve_action_item",
+        "discard_action_item",
+    ]
+    assert service.calls[0][1]["tenant_id"] == "platform"
+    assert service.calls[0][1]["user"].role == "viewer"
 
 
 def test_proxy_entity_falls_back_to_db_reader_when_service_is_unavailable() -> None:

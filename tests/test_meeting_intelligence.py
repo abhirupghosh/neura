@@ -1,0 +1,153 @@
+"""Tests for Phase 3 Meeting Intelligence seams."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+import pytest
+
+from neura.meetings import MeetingIntelligenceService
+from neura.meetings.slack_templates import (
+    build_pre_meeting_brief_blocks,
+    pre_meeting_brief_fallback_text,
+)
+
+
+class RecordingSlackClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def post_blocks(
+        self,
+        *,
+        channel: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        thread_ts: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(
+            {
+                "channel": channel,
+                "text": text,
+                "blocks": blocks,
+                "thread_ts": thread_ts,
+            }
+        )
+        return {"ok": True, "channel": channel, "ts": "1710000000.000100"}
+
+
+@pytest.mark.asyncio
+async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
+    service = MeetingIntelligenceService()
+
+    result = await service.run_now(
+        name="meeting-ingest",
+        tenant_id="tenant-e2e",
+        args={
+            "meeting_id": "phase3-identity-resolver",
+            "minutes": "Sapna owns identity resolver follow-up.",
+            "action_text": "Sapna to ship identity resolver by Friday",
+        },
+    )
+    meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
+
+    assert result["status"] == "completed"
+    assert result["processed"] == 1
+    assert meeting["tenant_id"] == "tenant-e2e"
+    assert meeting["minutes"] == "Sapna owns identity resolver follow-up."
+    assert meeting["action_items"][0]["title"] == "Sapna to ship identity resolver by Friday"
+    assert {link["source_system"] for link in meeting["source_links"]} == {"notion", "slack"}
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_posts_blocks_and_low_data_copy() -> None:
+    slack = RecordingSlackClient()
+    service = MeetingIntelligenceService(slack_client=slack)
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={
+            "meeting_id": "phase3-identity-resolver",
+            "user_id": "person-priya-acme",
+            "slack_channel": "D123",
+            "low_data": True,
+        },
+    )
+
+    assert result["delivered"] == 1
+    assert result["suppressed"] == 0
+    assert result["brief"]["low_data"] is True
+    assert "We're still learning about Priya" in result["blocks"][2]["text"]["text"]
+    assert slack.calls[0]["channel"] == "D123"
+    assert slack.calls[0]["blocks"] == result["blocks"]
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_respects_opt_out() -> None:
+    service = MeetingIntelligenceService()
+    await service.seed_test_data(
+        scenario="pre-meeting-brief-opt-out",
+        args={"user_id": "person-priya-acme"},
+    )
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"user_id": "person-priya-acme"},
+    )
+
+    assert result["delivered"] == 0
+    assert result["suppressed"] == 1
+    assert result["reason"] == "user_opted_out"
+
+
+@pytest.mark.asyncio
+async def test_action_item_approval_and_discard_are_review_gated() -> None:
+    service = MeetingIntelligenceService()
+
+    approved = await service.approve_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+    discarded = await service.discard_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+
+    assert approved["action_item"]["status"] == "approved"
+    assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert "from-neura" in approved["action_item"]["linear_issue"]["labels"]
+    assert discarded["action_item"]["status"] == "discarded"
+
+
+def test_pre_meeting_brief_template_snapshot() -> None:
+    brief = {
+        "title": "Identity resolver ship review starts soon",
+        "context": ":calendar: 30 min - Zoom",
+        "opener": "Quick follow-up on the identity resolver ship path?",
+        "bullets": [
+            "Sapna owns the identity resolver follow-through",
+            "The open ask is a Friday ship checkpoint",
+            "Linear write-back stays draft until approved",
+        ],
+        "source_links": ":page_facing_up: Notion notes - :speech_balloon: Slack canvas",
+        "meeting_url": "https://neura.abhirupghosh.com/meetings/phase3-identity-resolver",
+    }
+
+    blocks = build_pre_meeting_brief_blocks(brief)
+    payload = json.dumps(blocks, sort_keys=True, separators=(",", ":")).encode()
+
+    assert [block["type"] for block in blocks] == [
+        "header",
+        "context",
+        "section",
+        "context",
+        "actions",
+    ]
+    assert pre_meeting_brief_fallback_text(brief).startswith(
+        "Identity resolver ship review starts soon"
+    )
+    assert hashlib.sha256(payload).hexdigest()[:32] == "24ac00d9a3b685b61485b57f430ff21d"

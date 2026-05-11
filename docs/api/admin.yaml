@@ -262,6 +262,66 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/meetings/{id}/action-items/{action_item_id}/approve:
+    post:
+      tags: [proxy]
+      summary: Approve a meeting action draft
+      description: Authenticated Meeting Action Loop write-back that creates a Linear draft through the backend service.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: action_item_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Approved action item and draft Linear issue payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingActionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/meetings/{id}/action-items/{action_item_id}/discard:
+    post:
+      tags: [proxy]
+      summary: Discard a meeting action draft
+      description: Authenticated Meeting Action Loop mutation that suppresses Linear write-back for an action draft.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: action_item_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Discarded action item payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingActionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /proxy/admin/seed-test-data:
     post:
       tags: [admin-orchestration]
@@ -403,5 +463,14 @@ components:
           type: object
           additionalProperties: true
         result:
+          type: object
+          additionalProperties: true
+    MeetingActionResponse:
+      type: object
+      required: [meeting_id, action_item]
+      properties:
+        meeting_id:
+          type: string
+        action_item:
           type: object
           additionalProperties: true

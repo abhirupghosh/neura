@@ -50,6 +50,28 @@ class SlackClient:
         )
         return response.data  # type: ignore[return-value]
 
+    async def post_blocks(
+        self,
+        channel: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        thread_ts: str | None = None,
+    ) -> dict[str, Any]:
+        """Post a pre-built Block Kit message to a channel or DM."""
+        response = await self._client.chat_postMessage(
+            channel=channel,
+            text=text,
+            blocks=blocks,
+            thread_ts=thread_ts,
+        )
+        logger.info(
+            "slack.blocks_posted",
+            channel=channel,
+            thread_ts=thread_ts,
+            ok=response.get("ok"),
+        )
+        return response.data  # type: ignore[return-value]
+
     async def update_message(
         self,
         channel: str,
