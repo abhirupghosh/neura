@@ -334,6 +334,33 @@ class TestConvenienceMethods:
         result = await client.update_issue("i1", {"title": "Updated"})
         assert result["success"] is True
 
+    @respx.mock
+    async def test_create_comment(self, client: LinearGraphQLClient) -> None:
+        route = respx.post("https://mock.linear.app/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "commentCreate": {
+                            "success": True,
+                            "comment": {
+                                "id": "comment-1",
+                                "body": "PR #42 opens against this ticket.",
+                                "issue": {"id": "issue-1", "identifier": "ENG-42"},
+                            },
+                        }
+                    }
+                },
+            )
+        )
+        result = await client.create_comment("issue-1", "PR #42 opens against this ticket.")
+        request_payload = route.calls[0].request.content
+
+        assert result["success"] is True
+        assert b"commentCreate" in request_payload
+        assert b'"issueId":"issue-1"' in request_payload
+        assert b"PR #42 opens against this ticket." in request_payload
+
 
 class TestContextManager:
     @respx.mock
