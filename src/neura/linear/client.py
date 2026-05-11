@@ -318,3 +318,13 @@ class LinearGraphQLClient:
 
         data = await self.mutate(ISSUE_UPDATE_MUTATION, {"id": issue_id, "input": input_data})
         return data.get("issueUpdate", {})
+
+    async def create_comment(self, issue_id: str, body: str) -> dict[str, Any]:
+        """Create a comment on a Linear issue."""
+        from neura.linear.queries import COMMENT_CREATE_MUTATION
+
+        data = await self.mutate(
+            COMMENT_CREATE_MUTATION,
+            {"input": {"issueId": issue_id, "body": body}},
+        )
+        return data.get("commentCreate", {})

@@ -315,6 +315,24 @@ mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
 }
 """
 
+COMMENT_CREATE_MUTATION = """
+mutation CommentCreate($input: CommentCreateInput!) {
+  commentCreate(input: $input) {
+    success
+    comment {
+      id
+      body
+      url
+      createdAt
+      issue {
+        id
+        identifier
+      }
+    }
+  }
+}
+"""
+
 PROJECT_CREATE_MUTATION = (
     """
 mutation ProjectCreate($input: ProjectCreateInput!) {

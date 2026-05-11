@@ -44,7 +44,11 @@ def _get_ingest_repository(ctx: Any) -> Any | None:
     return IngestEventRepository(db_pool)
 
 
-async def _safe_enqueue_ingest_event(repository: Any, event: IngestEventDraft) -> None:
+async def _safe_enqueue_ingest_event(
+    repository: Any,
+    event: IngestEventDraft,
+    ctx: Any | None = None,
+) -> None:
     try:
         stored_event = await repository.enqueue_event(event)
     except Exception:
@@ -70,6 +74,35 @@ async def _safe_enqueue_ingest_event(repository: Any, event: IngestEventDraft) -
             extra={"source": event.source, "event_type": event.event_type},
             exc_info=True,
         )
+        return
+
+    if ctx is None:
+        return
+    try:
+        from neura.server.pr_companion_linear_writeback import (
+            process_pr_companion_linear_writeback,
+        )
+
+        await process_pr_companion_linear_writeback(ctx, stored_event)
+    except Exception:
+        logger.warning(
+            "pr_companion.linear_writeback_task_failed",
+            extra={"source": event.source, "event_type": event.event_type},
+            exc_info=True,
+        )
+
+    try:
+        from neura.server.pr_companion_github_writeback import (
+            process_pr_companion_github_writeback,
+        )
+
+        await process_pr_companion_github_writeback(ctx, stored_event)
+    except Exception:
+        logger.warning(
+            "pr_companion.github_writeback_task_failed",
+            extra={"source": event.source, "event_type": event.event_type},
+            exc_info=True,
+        )
 
 
 def _schedule_ingest_event(
@@ -83,7 +116,7 @@ def _schedule_ingest_event(
     repository = _get_ingest_repository(ctx)
     if repository is None:
         return
-    background_tasks.add_task(_safe_enqueue_ingest_event, repository, event)
+    background_tasks.add_task(_safe_enqueue_ingest_event, repository, event, ctx)
 
 
 def _verify_microsoft_graph_client_state(notifications: list[Any]) -> None:

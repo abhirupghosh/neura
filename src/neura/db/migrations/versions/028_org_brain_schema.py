@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import mysql, postgresql
+from sqlalchemy.exc import NoInspectionAvailable
 
 from neura.db.migrations.dialect_helpers import (
     boolean_default,
@@ -24,6 +25,23 @@ branch_labels = None
 depends_on = None
 
 TENANT_DEFAULT = "platform"
+ORG_BRAIN_TABLES = (
+    "source_acl_state",
+    "entities",
+    "entities_personal",
+    "edges",
+    "edges_personal",
+    "entity_audit_log",
+    "person_identifier",
+    "projection_dependency",
+    "ambiguous_reference",
+    "retrieval_audit_log",
+    "redactions",
+    "fact_schema",
+    "typed_facts",
+    "ingest_events",
+    "enrich_queue",
+)
 
 
 def _jsonb() -> sa.JSON:
@@ -36,6 +54,10 @@ def _long_text() -> sa.Text:
 
 def _ciphertext() -> sa.LargeBinary:
     return sa.LargeBinary().with_variant(mysql.LONGBLOB(), "mysql")
+
+
+def _indexed_ref() -> sa.String:
+    return sa.String(512).with_variant(mysql.VARCHAR(255), "mysql")
 
 
 def _tenant_column() -> sa.Column:
@@ -60,48 +82,85 @@ def _updated_at_column() -> sa.Column:
     )
 
 
+def _table_names() -> set[str] | None:
+    try:
+        inspector = sa.inspect(op.get_bind())
+    except NoInspectionAvailable:
+        return None
+    return set(inspector.get_table_names())
+
+
+def _table_exists(table_name: str) -> bool:
+    existing = _table_names()
+    if existing is None:
+        return False
+    return table_name in existing
+
+
+def _drop_empty_partial_tables() -> None:
+    bind = op.get_bind()
+    existing = _table_names()
+    if existing is None:
+        return
+    if not any(table in existing for table in ORG_BRAIN_TABLES):
+        return
+
+    for table in reversed(ORG_BRAIN_TABLES):
+        if table not in existing:
+            continue
+        row_count = bind.execute(sa.text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+        if row_count:
+            raise RuntimeError(
+                f"Refusing to repair partial org-brain migration: {table} has {row_count} rows"
+            )
+        op.drop_table(table)
+
+
 def upgrade() -> None:
-    op.create_table(
-        "source_acl_state",
-        sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=True),
-        _tenant_column(),
-        sa.Column("source", sa.String(64), nullable=False),
-        sa.Column("object_type", sa.String(64), nullable=False),
-        sa.Column("object_ref", sa.String(512), nullable=False),
-        sa.Column("scope_value", sa.String(512), nullable=True),
-        sa.Column("acl_hash", sa.String(128), nullable=True),
-        sa.Column("acl_snapshot", _jsonb(), nullable=False),
-        sa.Column("metadata", _jsonb(), nullable=True),
-        sa.Column(
-            "refreshed_at",
-            sa.DateTime,
-            nullable=False,
-            server_default=sa.text("CURRENT_TIMESTAMP"),
-        ),
-        sa.Column("stale_at", sa.DateTime, nullable=True),
-        _created_at_column(),
-        _updated_at_column(),
-        sa.UniqueConstraint(
-            "tenant_id",
-            "source",
-            "object_type",
-            "object_ref",
-            name="uq_source_acl_state_object",
-        ),
-        mysql_charset="utf8mb4",
-        mysql_collate="utf8mb4_0900_ai_ci",
-    )
-    install_updated_at_trigger("source_acl_state")
-    op.create_index(
-        "idx_source_acl_state_source_object",
-        "source_acl_state",
-        ["source", "object_type", "object_ref"],
-    )
-    op.create_index(
-        "idx_source_acl_state_tenant_source",
-        "source_acl_state",
-        ["tenant_id", "source", "updated_at"],
-    )
+    _drop_empty_partial_tables()
+
+    if not _table_exists("source_acl_state"):
+        op.create_table(
+            "source_acl_state",
+            sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=True),
+            _tenant_column(),
+            sa.Column("source", sa.String(64), nullable=False),
+            sa.Column("object_type", sa.String(64), nullable=False),
+            sa.Column("object_ref", sa.String(512), nullable=False),
+            sa.Column("scope_value", sa.String(512), nullable=True),
+            sa.Column("acl_hash", sa.String(128), nullable=True),
+            sa.Column("acl_snapshot", _jsonb(), nullable=False),
+            sa.Column("metadata", _jsonb(), nullable=True),
+            sa.Column(
+                "refreshed_at",
+                sa.DateTime,
+                nullable=False,
+                server_default=sa.text("CURRENT_TIMESTAMP"),
+            ),
+            sa.Column("stale_at", sa.DateTime, nullable=True),
+            _created_at_column(),
+            _updated_at_column(),
+            sa.UniqueConstraint(
+                "tenant_id",
+                "source",
+                "object_type",
+                "object_ref",
+                name="uq_source_acl_state_object",
+            ),
+            mysql_charset="utf8mb4",
+            mysql_collate="utf8mb4_0900_ai_ci",
+        )
+        install_updated_at_trigger("source_acl_state")
+        op.create_index(
+            "idx_source_acl_state_source_object",
+            "source_acl_state",
+            ["source", "object_type", "object_ref"],
+        )
+        op.create_index(
+            "idx_source_acl_state_tenant_source",
+            "source_acl_state",
+            ["tenant_id", "source", "updated_at"],
+        )
 
     op.create_table(
         "entities",
@@ -435,7 +494,7 @@ def upgrade() -> None:
         sa.Column("edge_id", sa.String(36), nullable=True),
         sa.Column("source_acl_state_id", sa.BigInteger, nullable=True),
         sa.Column("dependency_type", sa.String(64), nullable=False),
-        sa.Column("dependency_ref", sa.String(512), nullable=False),
+        sa.Column("dependency_ref", _indexed_ref(), nullable=False),
         sa.Column("invalidated_at", sa.DateTime, nullable=True),
         _created_at_column(),
         sa.UniqueConstraint(
