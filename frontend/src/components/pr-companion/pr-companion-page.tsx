@@ -12,12 +12,16 @@ import {
   FileText,
   GitBranch,
   Github,
+  GitPullRequest,
   Info,
+  Layers3,
   Link2,
   Loader2,
   MessageSquareText,
   PlayCircle,
   ShieldAlert,
+  Ticket,
+  Users,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
@@ -122,6 +126,7 @@ export function PrCompanionSurface({
   const discussions = ensureArray(companion.discussed_in);
   const compiledSummary = ensureArray(companion.compiled_summary);
   const addenda = ensureArray(companion.per_asker_addenda);
+  const rail = buildSourceRail(companion);
 
   return (
     <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
@@ -182,126 +187,132 @@ export function PrCompanionSurface({
         </div>
       ) : null}
 
-      <section
-        aria-labelledby="readiness-heading"
-        className={cn("rounded-lg border px-5 py-4", readinessStyle.className)}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex min-w-0 items-start gap-3">
-            <ReadinessIcon
-              className={cn("mt-0.5 size-5 shrink-0", readinessStyle.iconClassName)}
-              aria-hidden
-            />
-            <div className="min-w-0">
-              <p className="text-xs font-semibold tracking-wide uppercase">
-                Readiness
-              </p>
-              <h1 id="readiness-heading" className="mt-1 text-2xl font-semibold">
-                {readiness.title || readinessStyle.label}
-              </h1>
-              <ReadinessBlockers blockers={readiness.blockers} />
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0 space-y-5">
+          <section
+            aria-labelledby="readiness-heading"
+            className={cn("rounded-lg border px-5 py-4", readinessStyle.className)}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex min-w-0 items-start gap-3">
+                <ReadinessIcon
+                  className={cn("mt-0.5 size-5 shrink-0", readinessStyle.iconClassName)}
+                  aria-hidden
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold tracking-wide uppercase">
+                    Readiness
+                  </p>
+                  <h1 id="readiness-heading" className="mt-1 text-2xl font-semibold">
+                    {readiness.title || readinessStyle.label}
+                  </h1>
+                  <ReadinessBlockers blockers={readiness.blockers} />
+                </div>
+              </div>
+              <div className="grid min-w-[220px] grid-cols-2 gap-2 text-xs">
+                <Metric label="Approvals" value={String(readiness.approvals ?? 0)} />
+                <Metric
+                  label="Changes requested"
+                  value={String(readiness.changes_requested ?? 0)}
+                />
+                <Metric
+                  label="Greptile"
+                  value={
+                    typeof readiness.greptile_score === "number"
+                      ? readiness.greptile_score.toFixed(1)
+                      : "none"
+                  }
+                />
+                <Metric label="Browser test" value={readiness.browser_test_status || "none"} />
+              </div>
             </div>
-          </div>
-          <div className="grid min-w-[220px] grid-cols-2 gap-2 text-xs">
-            <Metric label="Approvals" value={String(readiness.approvals ?? 0)} />
-            <Metric
-              label="Changes requested"
-              value={String(readiness.changes_requested ?? 0)}
+          </section>
+
+          <section
+            aria-labelledby="evidence-timeline-heading"
+            className={SECTION_SHELL_CLASS}
+          >
+            <SectionHeader
+              id="evidence-timeline-heading"
+              icon={CircleDot}
+              title="Evidence Timeline"
+              subtitle="Chronological record of PR, review, commit, and test signals."
             />
-            <Metric
-              label="Greptile"
-              value={
-                typeof readiness.greptile_score === "number"
-                  ? readiness.greptile_score.toFixed(1)
-                  : "none"
-              }
+            {timeline.length > 0 ? (
+              <ol className="mt-4 grid gap-2 lg:grid-cols-5">
+                {timeline.map((event) => (
+                  <TimelineItem key={event.id} event={event} />
+                ))}
+              </ol>
+            ) : (
+              <EmptyState text="No PR events have been compiled yet." />
+            )}
+          </section>
+
+          <div className="grid gap-4 xl:grid-cols-3">
+            <SectionColumn
+              id="linked-work-heading"
+              icon={Link2}
+              title="Linked Work"
+              subtitle="Linear tickets and decision records tied to the PR."
+              emptyText="No Linear tickets linked. Search to link ->"
+              items={linkedWork}
             />
-            <Metric label="Browser test" value={readiness.browser_test_status || "none"} />
+            <SectionColumn
+              id="artifacts-heading"
+              icon={FileText}
+              title="Artifacts"
+              subtitle="Figma, Notion, docs, and generated artifacts."
+              emptyText="No artifacts linked yet."
+              items={artifacts}
+            />
+            <TestMediaColumn items={testMedia} />
           </div>
+
+          <section aria-labelledby="discussed-in-heading" className={SECTION_SHELL_CLASS}>
+            <SectionHeader
+              id="discussed-in-heading"
+              icon={MessageSquareText}
+              title="Discussed In"
+              subtitle="Meetings and threads that reference this PR."
+            />
+            {discussions.length > 0 ? (
+              <div className="mt-4 grid gap-2 md:grid-cols-2">
+                {discussions.map((discussion) => (
+                  <DiscussionRow key={discussion.id} discussion={discussion} />
+                ))}
+              </div>
+            ) : (
+              <EmptyState text="No meetings reference this PR yet." />
+            )}
+          </section>
+
+          <section
+            aria-labelledby="compiled-summary-heading"
+            className={SECTION_SHELL_CLASS}
+          >
+            <SectionHeader
+              id="compiled-summary-heading"
+              icon={ShieldAlert}
+              title="Compiled Summary"
+              subtitle="Canonical PR summary with inline source evidence."
+            />
+            {compiledSummary.length > 0 ? (
+              <div className="mt-4 space-y-3">
+                {compiledSummary.map((claim) => (
+                  <ClaimLine key={claim.id} claim={claim} />
+                ))}
+              </div>
+            ) : (
+              <EmptyState text="No compiled summary yet. Facts will appear here with source pills." />
+            )}
+
+            <PerAskerAddenda addenda={addenda} />
+          </section>
         </div>
-      </section>
 
-      <section
-        aria-labelledby="evidence-timeline-heading"
-        className={SECTION_SHELL_CLASS}
-      >
-        <SectionHeader
-          id="evidence-timeline-heading"
-          icon={CircleDot}
-          title="Evidence Timeline"
-          subtitle="Chronological record of PR, review, commit, and test signals."
-        />
-        {timeline.length > 0 ? (
-          <ol className="mt-4 grid gap-2 lg:grid-cols-5">
-            {timeline.map((event) => (
-              <TimelineItem key={event.id} event={event} />
-            ))}
-          </ol>
-        ) : (
-          <EmptyState text="No PR events have been compiled yet." />
-        )}
-      </section>
-
-      <div className="grid gap-4 xl:grid-cols-3">
-        <SectionColumn
-          id="linked-work-heading"
-          icon={Link2}
-          title="Linked Work"
-          subtitle="Linear tickets and decision records tied to the PR."
-          emptyText="No Linear tickets linked. Search to link ->"
-          items={linkedWork}
-        />
-        <SectionColumn
-          id="artifacts-heading"
-          icon={FileText}
-          title="Artifacts"
-          subtitle="Figma, Notion, docs, and generated artifacts."
-          emptyText="No artifacts linked yet."
-          items={artifacts}
-        />
-        <TestMediaColumn items={testMedia} />
+        <PrCompanionSourceRail rail={rail} />
       </div>
-
-      <section aria-labelledby="discussed-in-heading" className={SECTION_SHELL_CLASS}>
-        <SectionHeader
-          id="discussed-in-heading"
-          icon={MessageSquareText}
-          title="Discussed In"
-          subtitle="Meetings and threads that reference this PR."
-        />
-        {discussions.length > 0 ? (
-          <div className="mt-4 grid gap-2 md:grid-cols-2">
-            {discussions.map((discussion) => (
-              <DiscussionRow key={discussion.id} discussion={discussion} />
-            ))}
-          </div>
-        ) : (
-          <EmptyState text="No meetings reference this PR yet." />
-        )}
-      </section>
-
-      <section
-        aria-labelledby="compiled-summary-heading"
-        className={SECTION_SHELL_CLASS}
-      >
-        <SectionHeader
-          id="compiled-summary-heading"
-          icon={ShieldAlert}
-          title="Compiled Summary"
-          subtitle="Canonical PR summary with inline source evidence."
-        />
-        {compiledSummary.length > 0 ? (
-          <div className="mt-4 space-y-3">
-            {compiledSummary.map((claim) => (
-              <ClaimLine key={claim.id} claim={claim} />
-            ))}
-          </div>
-        ) : (
-          <EmptyState text="No compiled summary yet. Facts will appear here with source pills." />
-        )}
-
-        <PerAskerAddenda addenda={addenda} />
-      </section>
     </div>
   );
 }
@@ -410,6 +421,203 @@ function SectionColumn({
         </div>
       ) : (
         <EmptyState text={emptyText} />
+      )}
+    </section>
+  );
+}
+
+interface SourceRailItem {
+  id: string;
+  title: string;
+  description: string | null;
+  status: string | null;
+  url: string | null;
+  sources: PrCompanionSource[];
+}
+
+interface SourceRailContributor {
+  id: string;
+  name: string;
+  role: string;
+  detail: string | null;
+}
+
+interface SourceRailData {
+  linkedArtifacts: SourceRailItem[];
+  relatedPrs: SourceRailItem[];
+  relatedLinearTickets: SourceRailItem[];
+  contributors: SourceRailContributor[];
+  sourceCount: number;
+}
+
+function PrCompanionSourceRail({ rail }: { rail: SourceRailData }) {
+  return (
+    <aside
+      aria-labelledby="source-drawer-heading"
+      data-testid="pr-companion-source-rail"
+      className="min-w-0 border-t pt-4 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-4"
+    >
+      <div className="xl:sticky xl:top-4">
+        <div className="flex items-start gap-2">
+          <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
+            <Layers3 className="size-4 text-muted-foreground" aria-hidden />
+          </div>
+          <div className="min-w-0">
+            <h2 id="source-drawer-heading" className="text-base font-semibold">
+              Source Drawer
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              {rail.sourceCount} evidence {rail.sourceCount === 1 ? "source" : "sources"} across linked work.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 space-y-5">
+          <SourceRailSection
+            id="source-rail-artifacts"
+            icon={FileText}
+            title="Linked Artifacts"
+            items={rail.linkedArtifacts}
+            emptyText="No linked artifacts yet."
+          />
+          <SourceRailSection
+            id="source-rail-related-prs"
+            icon={GitPullRequest}
+            title="Related PRs"
+            items={rail.relatedPrs}
+            emptyText="No related PR evidence yet."
+          />
+          <SourceRailSection
+            id="source-rail-linear"
+            icon={Ticket}
+            title="Related Linear Tickets"
+            items={rail.relatedLinearTickets}
+            emptyText="No Linear tickets linked. Search to link ->"
+          />
+          <ContributorRailSection contributors={rail.contributors} />
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function SourceRailSection({
+  id,
+  icon: Icon,
+  title,
+  items,
+  emptyText,
+}: {
+  id: string;
+  icon: LucideIcon;
+  title: string;
+  items: SourceRailItem[];
+  emptyText: string;
+}) {
+  return (
+    <section aria-labelledby={`${id}-heading`} data-testid={id} className="min-w-0">
+      <div className="flex items-center justify-between gap-3 border-b pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <h3 id={`${id}-heading`} className="truncate text-sm font-semibold">
+            {title}
+          </h3>
+        </div>
+        <span className="shrink-0 text-xs text-muted-foreground">{items.length}</span>
+      </div>
+      {items.length > 0 ? (
+        <div className="mt-2 space-y-2">
+          {items.map((item) => (
+            <SourceRailItemRow key={item.id} item={item} sectionTitle={title} />
+          ))}
+        </div>
+      ) : (
+        <p className="mt-2 rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
+          {emptyText}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function SourceRailItemRow({
+  item,
+  sectionTitle,
+}: {
+  item: SourceRailItem;
+  sectionTitle: string;
+}) {
+  return (
+    <div className="rounded-md border bg-background px-3 py-2.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{item.title}</p>
+          {item.description ? (
+            <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
+              {item.description}
+            </p>
+          ) : null}
+        </div>
+        {item.status ? (
+          <Badge variant="secondary" className="max-w-[7rem] truncate text-[10px]">
+            {item.status}
+          </Badge>
+        ) : null}
+      </div>
+      <RowFooter
+        url={item.url}
+        sources={item.sources}
+        title={`${sectionTitle}: ${item.title} evidence`}
+        linkLabel="Open"
+      />
+    </div>
+  );
+}
+
+function ContributorRailSection({
+  contributors,
+}: {
+  contributors: SourceRailContributor[];
+}) {
+  return (
+    <section
+      aria-labelledby="source-rail-contributors-heading"
+      data-testid="source-rail-contributors"
+      className="min-w-0"
+    >
+      <div className="flex items-center justify-between gap-3 border-b pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <h3
+            id="source-rail-contributors-heading"
+            className="truncate text-sm font-semibold"
+          >
+            Contributors
+          </h3>
+        </div>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {contributors.length}
+        </span>
+      </div>
+      {contributors.length > 0 ? (
+        <div className="mt-2 space-y-2">
+          {contributors.map((contributor) => (
+            <div
+              key={contributor.id}
+              className="rounded-md border bg-background px-3 py-2.5"
+            >
+              <p className="truncate text-sm font-medium">{contributor.name}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {contributor.role}
+                {contributor.detail ? ` - ${contributor.detail}` : ""}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-2 rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
+          No contributors identified yet.
+        </p>
       )}
     </section>
   );
@@ -738,6 +946,142 @@ function buildEmptyCompanion(prNumber: string): PrCompanion {
     compiled_summary: [],
     per_asker_addenda: [],
   };
+}
+
+function buildSourceRail(companion: PrCompanion): SourceRailData {
+  const linkedArtifacts = ensureArray(companion.artifacts).map(linkedItemToRailItem);
+  const linkedWork = ensureArray(companion.linked_work);
+  const relatedLinearTickets = linkedWork
+    .filter(isLinearLinkedItem)
+    .map(linkedItemToRailItem);
+  const relatedPrs = uniqueRailItems([
+    buildCurrentPrRailItem(companion),
+    ...linkedWork.filter(isGithubPrLinkedItem).map(linkedItemToRailItem),
+    ...linkedArtifacts.filter(isGithubPrRailItem),
+    ...collectGithubPrEvidenceItems(companion),
+  ]);
+  const contributors = buildContributorRail(companion);
+  const sourceCount = uniqueSources(collectAllSources(companion)).length;
+
+  return {
+    linkedArtifacts,
+    relatedPrs,
+    relatedLinearTickets,
+    contributors,
+    sourceCount,
+  };
+}
+
+function linkedItemToRailItem(item: PrCompanionLinkedItem): SourceRailItem {
+  return {
+    id: item.id,
+    title: item.title,
+    description: item.description,
+    status: item.status,
+    url: item.url,
+    sources: ensureArray(item.sources),
+  };
+}
+
+function buildCurrentPrRailItem(companion: PrCompanion): SourceRailItem {
+  return {
+    id: `current-pr-${companion.number}`,
+    title: `PR #${companion.number}`,
+    description: companion.repository
+      ? `${companion.repository} - ${companion.base_branch || "base"} <- ${companion.head_branch || "branch"}`
+      : `${companion.base_branch || "base"} <- ${companion.head_branch || "branch"}`,
+    status: companion.state || "current",
+    url: companion.github_url,
+    sources: uniqueSources(ensureArray(companion.compiled_summary).flatMap((claim) => claim.sources)),
+  };
+}
+
+function collectGithubPrEvidenceItems(companion: PrCompanion): SourceRailItem[] {
+  return uniqueSources(collectAllSources(companion))
+    .filter((source) => isGithubPrUrl(source.source_url))
+    .map((source) => ({
+      id: `source-pr-${source.id}`,
+      title: source.metadata || source.source_label || "GitHub PR evidence",
+      description: source.excerpt,
+      status: source.source_system,
+      url: source.source_url || null,
+      sources: [source],
+    }));
+}
+
+function buildContributorRail(companion: PrCompanion): SourceRailContributor[] {
+  if (!companion.author) return [];
+
+  return [
+    {
+      id: `author-${companion.author}`,
+      name: companion.author,
+      role: "PR author",
+      detail: companion.repository,
+    },
+  ];
+}
+
+function collectAllSources(companion: PrCompanion): PrCompanionSource[] {
+  return [
+    ...ensureArray(companion.evidence_timeline).flatMap((event) =>
+      event.source ? [event.source] : []
+    ),
+    ...ensureArray(companion.linked_work).flatMap((item) => ensureArray(item.sources)),
+    ...ensureArray(companion.artifacts).flatMap((item) => ensureArray(item.sources)),
+    ...ensureArray(companion.test_media).flatMap((item) => ensureArray(item.sources)),
+    ...ensureArray(companion.discussed_in).flatMap((discussion) =>
+      ensureArray(discussion.sources)
+    ),
+    ...ensureArray(companion.compiled_summary).flatMap((claim) =>
+      ensureArray(claim.sources)
+    ),
+    ...ensureArray(companion.per_asker_addenda).flatMap((item) =>
+      ensureArray(item.sources)
+    ),
+  ];
+}
+
+function uniqueSources(sources: PrCompanionSource[]): PrCompanionSource[] {
+  const seen = new Set<string>();
+  return sources.filter((source) => {
+    if (seen.has(source.id)) return false;
+    seen.add(source.id);
+    return true;
+  });
+}
+
+function uniqueRailItems(items: SourceRailItem[]): SourceRailItem[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = item.url || item.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function isLinearLinkedItem(item: PrCompanionLinkedItem) {
+  const haystack = `${item.title} ${item.url || ""} ${ensureArray(item.sources)
+    .map((source) => source.source_system)
+    .join(" ")}`.toLowerCase();
+
+  return haystack.includes("linear");
+}
+
+function isGithubPrLinkedItem(item: PrCompanionLinkedItem) {
+  return (
+    isGithubPrUrl(item.url) ||
+    ensureArray(item.sources).some((source) => isGithubPrUrl(source.source_url))
+  );
+}
+
+function isGithubPrRailItem(item: SourceRailItem) {
+  return isGithubPrUrl(item.url) || item.sources.some((source) => isGithubPrUrl(source.source_url));
+}
+
+function isGithubPrUrl(value: string | null | undefined) {
+  return Boolean(value?.includes("github") && value.includes("/pull/"));
 }
 
 function toSourceEvidence(source: PrCompanionSource): SourceEvidence {

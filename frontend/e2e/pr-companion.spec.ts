@@ -53,10 +53,28 @@ test("PR Companion renders required sections and personal addenda boundary", asy
   await expect(page.getByRole("heading", { name: "Not ready to merge" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Evidence Timeline" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Linked Work" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Artifacts" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Artifacts", exact: true })
+  ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Test Media" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Discussed In" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Compiled Summary" })).toBeVisible();
+
+  const sourceRail = page.getByTestId("pr-companion-source-rail");
+  await expect(sourceRail).toBeVisible();
+  await expect(sourceRail.getByRole("heading", { name: "Source Drawer" })).toBeVisible();
+  await expect(sourceRail.getByTestId("source-rail-artifacts")).toContainText(
+    "Org brain design doc"
+  );
+  await expect(sourceRail.getByTestId("source-rail-related-prs")).toContainText(
+    "PR #287"
+  );
+  await expect(sourceRail.getByTestId("source-rail-linear")).toContainText(
+    "NEURA-287 Identity resolver"
+  );
+  await expect(sourceRail.getByTestId("source-rail-contributors")).toContainText(
+    "Sapna G"
+  );
 
   const addenda = page.getByTestId("per-asker-addenda");
   await expect(addenda).toBeVisible();
@@ -122,6 +140,9 @@ test("PR Companion fixture covers rev 7 state matrix and readiness variants", as
     "https://media.example.com/pr-287-failed.mp4"
   );
   await expect(notReady).toContainText("Test failed at step 4 of 7");
+  await expect(notReady.getByTestId("source-rail-linear")).toContainText(
+    "No Linear tickets linked. Search to link"
+  );
 
   const emptyGreptile = page.getByTestId("pr-companion-state-empty-greptile");
   await expect(emptyGreptile.getByTestId("greptile-review-empty")).toContainText(
@@ -169,7 +190,6 @@ const prCompanionFixture = {
     blockers: [
       "Greptile critical issues",
       "Browser test failed step 4/7",
-      "No Linear ticket linked",
     ],
     approvals: 0,
     changes_requested: 1,
@@ -186,7 +206,25 @@ const prCompanionFixture = {
       source: githubSource,
     },
   ],
-  linked_work: [],
+  linked_work: [
+    {
+      id: "linear-neura-287",
+      title: "NEURA-287 Identity resolver",
+      description: "Linear ticket linked to this PR for Phase 2a.",
+      status: "in review",
+      url: "https://linear.example.com/platform/issue/NEURA-287",
+      sources: [
+        {
+          ...githubSource,
+          id: "linear-ticket-source",
+          source_system: "linear",
+          source_label: "linear",
+          metadata: "NEURA-287",
+          source_url: "https://linear.example.com/platform/issue/NEURA-287",
+        },
+      ],
+    },
+  ],
   artifacts: [
     {
       id: "design-doc",
