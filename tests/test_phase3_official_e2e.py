@@ -67,7 +67,8 @@ def test_config_defaults_ephemeral_user_from_run_id() -> None:
 
     config = phase3.Phase3Config.from_env(env, run_id="Phase3 Official 20260511")
 
-    assert config.user_id == "codex-e2e-phase3-official-20260511"
+    assert config.user_id.startswith("codex-e2e-")
+    assert len(config.user_id) <= 36
     assert config.user_email == "codex-e2e-phase3-official-20260511@abhirupghosh.com"
 
 
@@ -132,12 +133,11 @@ def test_validate_pre_meeting_blocks_enforces_five_block_contract() -> None:
                     "*Know this:*\n"
                     "- Point one\n"
                     "- Point two\n"
-                    "- Point three\n\n"
-                    "Sources: Notion and Slack"
+                    "- Point three"
                 ),
             },
         },
-        {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sources"}]},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sources: Notion and Slack"}]},
         {"type": "actions", "elements": []},
     ]
 
@@ -156,12 +156,11 @@ def test_validate_low_data_blocks_requires_disclaimer_and_two_bullets() -> None:
                     "Confirm context live.\n\n"
                     "*Know this:*\n"
                     "- We're still learning about Priya\n"
-                    "- Use the meeting notes to confirm context live\n\n"
-                    "Sources: Notion"
+                    "- Use the meeting notes to confirm context live"
                 )
             },
         },
-        {"type": "context"},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sources: Notion"}]},
         {"type": "actions"},
     ]
 

@@ -876,9 +876,11 @@ class MeetingIntelligenceService:
     async def _linear_access_token(self) -> str | None:
         repo = self._linear_oauth_config_repo
         get_workspace_api_key = getattr(repo, "get_workspace_api_key", None) if repo else None
-        if not callable(get_workspace_api_key):
-            return None
-        token = await get_workspace_api_key()
+        token = await get_workspace_api_key() if callable(get_workspace_api_key) else None
+        if not token:
+            from neura.config import get_settings
+
+            token = get_settings().LINEAR_API_KEY
         return str(token) if token else None
 
     @staticmethod

@@ -75,7 +75,7 @@ class Phase3Config:
     @classmethod
     def from_env(cls, env: dict[str, str], *, run_id: str) -> Phase3Config:
         safe_run_id = "".join(ch if ch.isalnum() else "-" for ch in run_id.lower()).strip("-")
-        user_id = env.get("NEURA_PHASE3_E2E_USER_ID") or f"codex-e2e-{safe_run_id}"
+        user_id = env.get("NEURA_PHASE3_E2E_USER_ID") or _bounded_e2e_user_id(safe_run_id)
         user_email = (
             env.get("NEURA_PHASE3_E2E_USER_EMAIL") or f"codex-e2e-{safe_run_id}@abhirupghosh.com"
         )
@@ -126,6 +126,11 @@ def auth_headers(config: Phase3Config) -> dict[str, str]:
         "X-User-Role": "admin",
         "X-User-Is-Active": "true",
     }
+
+
+def _bounded_e2e_user_id(safe_run_id: str) -> str:
+    digest = hashlib.sha256(safe_run_id.encode()).hexdigest()[:16]
+    return f"codex-e2e-{digest}"
 
 
 def graph_event_payload(
@@ -202,9 +207,28 @@ def validate_pre_meeting_blocks(blocks: list[dict[str, Any]], *, low_data: bool)
         errors.append(f"expected {expected_bullets} bullets, got {bullet_count}")
     if low_data and "We're still learning about Priya" not in section_text:
         errors.append("low-data brief missing learning disclaimer")
-    if "Notion" not in section_text and "Slack" not in section_text:
+    block_text = _all_block_text(blocks)
+    if "Notion" not in block_text and "Slack" not in block_text:
         errors.append("section block missing source-link text")
     return errors
+
+
+def _all_block_text(blocks: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        text = block.get("text")
+        if isinstance(text, dict):
+            parts.append(str(text.get("text") or ""))
+        elif isinstance(text, str):
+            parts.append(text)
+        elements = block.get("elements")
+        if isinstance(elements, list):
+            for element in elements:
+                if isinstance(element, dict):
+                    parts.append(str(element.get("text") or ""))
+    return "\n".join(parts)
 
 
 def slack_message_matches(
