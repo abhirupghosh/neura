@@ -422,7 +422,10 @@ def create_app_context(settings: Settings) -> AppContext:
         _resolved_installations_repo = github_app_installations_repo
         set_installations_repo_getter(lambda: _resolved_installations_repo)
 
-    meeting_intelligence_service = MeetingIntelligenceService(slack_client=slack_client)
+    meeting_intelligence_service = MeetingIntelligenceService(
+        slack_client=slack_client,
+        linear_oauth_config_repo=linear_oauth_config_repo,
+    )
 
     logger.info("bootstrap.complete")
     return AppContext(

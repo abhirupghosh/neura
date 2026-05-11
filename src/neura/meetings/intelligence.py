@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,8 +23,16 @@ class MeetingIntelligenceService:
     admin cron and meeting proxy routes.
     """
 
-    def __init__(self, *, slack_client: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        slack_client: Any | None = None,
+        linear_oauth_config_repo: Any | None = None,
+        linear_client_factory: Callable[[str], Any] | None = None,
+    ) -> None:
         self._slack_client = slack_client
+        self._linear_oauth_config_repo = linear_oauth_config_repo
+        self._linear_client_factory = linear_client_factory
         self._meetings: dict[str, dict[str, Any]] = {}
         self._opted_out_user_ids: set[str] = set()
 
@@ -78,13 +87,25 @@ class MeetingIntelligenceService:
         *,
         meeting_id: str,
         action_item_id: str,
+        linear_team_id: str | None = None,
+        linear_project_id: str | None = None,
+        linear_label_ids: list[str] | None = None,
+        description: str | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         """Approve a draft action item and return the Linear draft payload."""
         meeting = self._ensure_meeting(meeting_id)
         action = self._find_action(meeting, action_item_id)
         action["status"] = "approved"
-        action["linear_issue"] = {
+        linear_issue = await self._create_linear_issue(
+            meeting=meeting,
+            action=action,
+            linear_team_id=linear_team_id,
+            linear_project_id=linear_project_id,
+            linear_label_ids=linear_label_ids,
+            description=description,
+        )
+        action["linear_issue"] = linear_issue or {
             "id": f"linear-draft-{action_item_id}",
             "identifier": "NEURA-DRAFT-1",
             "title": action["title"],
@@ -267,3 +288,74 @@ class MeetingIntelligenceService:
             if action["id"] == action_item_id:
                 return action
         raise KeyError(f"Unknown action item: {action_item_id}")
+
+    async def _create_linear_issue(
+        self,
+        *,
+        meeting: dict[str, Any],
+        action: dict[str, Any],
+        linear_team_id: str | None,
+        linear_project_id: str | None,
+        linear_label_ids: list[str] | None,
+        description: str | None,
+    ) -> dict[str, Any] | None:
+        if not linear_team_id:
+            return None
+        token = await self._linear_access_token()
+        if not token:
+            return None
+
+        input_data: dict[str, Any] = {
+            "teamId": linear_team_id,
+            "title": str(action["title"]),
+            "description": description or self._linear_issue_description(meeting, action),
+        }
+        if linear_project_id:
+            input_data["projectId"] = linear_project_id
+        if linear_label_ids:
+            input_data["labelIds"] = linear_label_ids
+
+        client_factory = self._linear_client_factory
+        if client_factory is None:
+            from neura.linear.client import LinearGraphQLClient
+
+            client_factory = LinearGraphQLClient
+
+        client = client_factory(token)
+        enter = getattr(client, "__aenter__", None)
+        if callable(enter):
+            async with client as linear_client:
+                result = await linear_client.create_issue(input_data)
+        else:
+            result = await client.create_issue(input_data)
+
+        issue = result.get("issue") if isinstance(result, dict) else {}
+        issue = issue if isinstance(issue, dict) else {}
+        labels = issue.get("labels") if isinstance(issue.get("labels"), dict) else {}
+        label_nodes = labels.get("nodes") if isinstance(labels, dict) else []
+        state = issue.get("state") if isinstance(issue.get("state"), dict) else {}
+        return {
+            "id": str(issue.get("id") or f"linear-draft-{action['id']}"),
+            "identifier": str(issue.get("identifier") or "NEURA-DRAFT-1"),
+            "title": str(issue.get("title") or action["title"]),
+            "url": issue.get("url"),
+            "labels": [str(label.get("name")) for label in label_nodes if isinstance(label, dict)],
+            "state": str(state.get("name") or state.get("type") or "created"),
+        }
+
+    async def _linear_access_token(self) -> str | None:
+        repo = self._linear_oauth_config_repo
+        get_workspace_api_key = getattr(repo, "get_workspace_api_key", None) if repo else None
+        if not callable(get_workspace_api_key):
+            return None
+        token = await get_workspace_api_key()
+        return str(token) if token else None
+
+    @staticmethod
+    def _linear_issue_description(meeting: dict[str, Any], action: dict[str, Any]) -> str:
+        return (
+            f"Created from Neura Meeting Action Loop for {meeting['title']}.\n\n"
+            f"Assignee: {action.get('assignee') or 'Unassigned'}\n"
+            f"Due: {action.get('due') or 'Unspecified'}\n\n"
+            f"Minutes excerpt:\n{meeting.get('minutes') or ''}"
+        )

@@ -38,6 +38,32 @@ class RecordingSlackClient:
         return {"ok": True, "channel": channel, "ts": "1710000000.000100"}
 
 
+class RecordingLinearConfigRepo:
+    async def get_workspace_api_key(self) -> str:
+        return "linear-token"
+
+
+class RecordingLinearClient:
+    calls: list[dict[str, Any]] = []
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    async def create_issue(self, input_data: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append({"token": self.token, "input": input_data})
+        return {
+            "success": True,
+            "issue": {
+                "id": "linear-issue-1",
+                "identifier": "NEURA-123",
+                "title": input_data["title"],
+                "url": "https://linear.app/platform/issue/NEURA-123/identity-resolver",
+                "state": {"name": "Triage"},
+                "labels": {"nodes": [{"name": "from-neura"}]},
+            },
+        }
+
+
 @pytest.mark.asyncio
 async def test_meeting_ingest_seeds_meeting_with_action_loop_context() -> None:
     service = MeetingIntelligenceService()
@@ -121,6 +147,45 @@ async def test_action_item_approval_and_discard_are_review_gated() -> None:
     assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
     assert "from-neura" in approved["action_item"]["linear_issue"]["labels"]
     assert discarded["action_item"]["status"] == "discarded"
+
+
+@pytest.mark.asyncio
+async def test_action_item_approval_can_create_real_linear_issue() -> None:
+    RecordingLinearClient.calls = []
+    service = MeetingIntelligenceService(
+        linear_oauth_config_repo=RecordingLinearConfigRepo(),
+        linear_client_factory=RecordingLinearClient,
+    )
+
+    approved = await service.approve_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+        linear_team_id="team-1",
+        linear_project_id="project-1",
+        linear_label_ids=["label-from-neura"],
+        description="Write-back from Phase 3 E2E.",
+    )
+
+    assert approved["action_item"]["linear_issue"] == {
+        "id": "linear-issue-1",
+        "identifier": "NEURA-123",
+        "title": "Sapna to ship identity resolver by Friday",
+        "url": "https://linear.app/platform/issue/NEURA-123/identity-resolver",
+        "labels": ["from-neura"],
+        "state": "Triage",
+    }
+    assert RecordingLinearClient.calls == [
+        {
+            "token": "linear-token",
+            "input": {
+                "teamId": "team-1",
+                "title": "Sapna to ship identity resolver by Friday",
+                "description": "Write-back from Phase 3 E2E.",
+                "projectId": "project-1",
+                "labelIds": ["label-from-neura"],
+            },
+        }
+    ]
 
 
 def test_pre_meeting_brief_template_snapshot() -> None:

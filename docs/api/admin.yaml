@@ -173,6 +173,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeetingActionRequest'
       responses:
         '200':
           description: Service-defined entity projection payload.
@@ -465,6 +471,23 @@ components:
         result:
           type: object
           additionalProperties: true
+    MeetingActionRequest:
+      type: object
+      properties:
+        linear_team_id:
+          type: string
+          nullable: true
+        linear_project_id:
+          type: string
+          nullable: true
+        linear_label_ids:
+          type: array
+          items:
+            type: string
+          default: []
+        description:
+          type: string
+          nullable: true
     MeetingActionResponse:
       type: object
       required: [meeting_id, action_item]

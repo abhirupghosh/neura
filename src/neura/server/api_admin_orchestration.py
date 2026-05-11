@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
@@ -88,6 +88,18 @@ class MeetingActionResponse(BaseModel):
 
     meeting_id: str
     action_item: dict[str, Any] = Field(default_factory=dict)
+
+
+class MeetingActionRequest(BaseModel):
+    """Optional write-back controls for Meeting Action Loop mutations."""
+
+    linear_team_id: str | None = None
+    linear_project_id: str | None = None
+    linear_label_ids: list[str] = Field(default_factory=list)
+    description: str | None = None
+
+
+_DEFAULT_MEETING_ACTION_BODY = Body(default_factory=MeetingActionRequest)
 
 
 @admin_orchestration_router.post(
@@ -319,6 +331,7 @@ async def approve_meeting_action_item(
     meeting_id: str,
     action_item_id: str,
     request: Request,
+    body: MeetingActionRequest = _DEFAULT_MEETING_ACTION_BODY,
     tenant_id: str | None = Query(default=None),
 ) -> MeetingActionResponse:
     """Approve a meeting action item and create a Linear draft through the service seam."""
@@ -336,6 +349,10 @@ async def approve_meeting_action_item(
         user=user,
         meeting_id=meeting_id,
         action_item_id=action_item_id,
+        linear_team_id=body.linear_team_id,
+        linear_project_id=body.linear_project_id,
+        linear_label_ids=body.linear_label_ids,
+        description=body.description,
     )
     payload = _as_mapping(result)
     return MeetingActionResponse(
