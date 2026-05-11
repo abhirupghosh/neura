@@ -71,7 +71,7 @@ export function sourcePillToEvidence(source: ConversationSourcePill): SourceEvid
     sourceLabel: source.label,
     excerpt: source.excerpt,
     sourceUrl: source.url || undefined,
-    confidence: source.confidence || undefined,
+    confidence: source.confidence ?? undefined,
     askerVisibility: visibility,
   };
 }

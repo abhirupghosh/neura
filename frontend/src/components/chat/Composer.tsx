@@ -54,6 +54,15 @@ export function Composer({
   const selectedCommandIndex =
     commandOptions.length > 0 ? Math.min(activeCommandIndex, commandOptions.length - 1) : 0;
 
+  function handleComposerChange(nextValue: string) {
+    const nextSlashQuery =
+      nextValue.startsWith("/") && !nextValue.includes(" ") ? nextValue.toLowerCase() : "";
+    if (nextSlashQuery !== slashQuery) {
+      setActiveCommandIndex(0);
+    }
+    onChange(nextValue);
+  }
+
   function selectCommand(command: string) {
     onChange(`${command} `);
     setActiveCommandIndex(0);
@@ -63,7 +72,7 @@ export function Composer({
     <div className="relative rounded-[28px] border bg-card px-3 py-2 shadow-sm">
       <Textarea
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => handleComposerChange(event.target.value)}
         onKeyDown={(event) => {
           if (commandOptions.length && event.key === "ArrowDown") {
             event.preventDefault();
