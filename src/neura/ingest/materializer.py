@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from neura.db.connection import translate_placeholders
 from neura.db.repositories.base import BaseRepository
@@ -29,6 +30,16 @@ PHASE_1_MATERIALIZED_SOURCES = frozenset(
         "slack",
     }
 )
+
+_WINDOWS_TIMEZONE_ALIASES = {
+    "Eastern Standard Time": "America/New_York",
+    "Central Standard Time": "America/Chicago",
+    "Mountain Standard Time": "America/Denver",
+    "US Mountain Standard Time": "America/Phoenix",
+    "Pacific Standard Time": "America/Los_Angeles",
+    "India Standard Time": "Asia/Kolkata",
+    "GMT Standard Time": "Europe/London",
+}
 _NAMESPACE = uuid.UUID("399c5f28-8d72-4e62-9be7-7091d8372367")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _DECISION_TOKEN_RE = re.compile(r"\b(?P<token>(?:ADR|DEC|DECISION)-\d{1,6})\b", re.IGNORECASE)
@@ -1162,11 +1173,22 @@ def _calendar_datetime_value(value: Any) -> str | None:
         if isinstance(candidate, str) and candidate:
             if candidate.endswith("Z") or "+" in candidate[-6:]:
                 return candidate
-            suffix = "Z" if timezone.upper() == "UTC" else ""
-            return f"{candidate}{suffix}"
+            if timezone.upper() == "UTC":
+                return f"{candidate}Z"
+            return _normalize_calendar_local_datetime(candidate, timezone)
     if isinstance(value, str) and value:
         return value
     return None
+
+
+def _normalize_calendar_local_datetime(candidate: str, timezone: str) -> str | None:
+    zone_name = _WINDOWS_TIMEZONE_ALIASES.get(timezone, timezone)
+    try:
+        zone = ZoneInfo(zone_name)
+        local_dt = datetime.fromisoformat(candidate).replace(tzinfo=zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+    return local_dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _duration_minutes(starts_at: str | None, ends_at: str | None) -> int:

@@ -129,6 +129,39 @@ async def test_phase_1_materializer_creates_calendar_meeting_people_and_edges() 
 
 
 @pytest.mark.asyncio
+async def test_phase_1_materializer_normalizes_outlook_windows_timezone() -> None:
+    db = RecordingDb()
+    draft = build_outlook_calendar_ingest_event(
+        {
+            "subscriptionId": "sub-1",
+            "changeType": "created",
+            "resource": "users/sapna-g/events/event-1",
+            "resourceData": {
+                "id": "event-1",
+                "@odata.type": "#Microsoft.Graph.Event",
+                "subject": "Eastern review",
+                "start": {
+                    "dateTime": "2030-06-01T10:00:00.0000000",
+                    "timeZone": "Eastern Standard Time",
+                },
+                "end": {
+                    "dateTime": "2030-06-01T10:45:00.0000000",
+                    "timeZone": "Eastern Standard Time",
+                },
+            },
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    meeting = next(args for args in _entity_args(db) if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert properties["starts_at"] == "2030-06-01T14:00:00Z"
+    assert properties["ends_at"] == "2030-06-01T14:45:00Z"
+    assert properties["duration_minutes"] == 45
+
+
+@pytest.mark.asyncio
 async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_attendees() -> None:
     db = RecordingDb()
     draft = IngestEventDraft(
