@@ -91,6 +91,75 @@ class RecordingSeedDb:
         return []
 
 
+class RecordingPrCompanionDb:
+    dialect = "mysql"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        self.calls.append((query, args))
+        if "FROM entities" in query and "source_id LIKE" in query:
+            return [
+                {
+                    "id": "artifact-pr-42",
+                    "tenant_id": "tenant-e2e",
+                    "slug": "github-pr-abhirupghosh-neura-42",
+                    "display_name": "abhirupghosh/neura #42: Ship PR Companion",
+                    "properties": {
+                        "subtype": "github_pr",
+                        "pr": {
+                            "number": 42,
+                            "title": "Ship PR Companion",
+                            "state": "open",
+                            "created_at": "2026-05-10T20:00:00Z",
+                            "updated_at": "2026-05-10T20:01:00Z",
+                            "draft": False,
+                            "merged": False,
+                            "commits": 3,
+                            "author": {"login": "codex"},
+                            "urls": {
+                                "html": "https://github.com/abhirupghosh/neura/pull/42"
+                            },
+                            "base": {
+                                "ref": "main",
+                                "repo_full_name": "abhirupghosh/neura",
+                            },
+                            "head": {"ref": "feat/pr-companion"},
+                        },
+                        "repository": {"full_name": "abhirupghosh/neura"},
+                        "decision_references": [
+                            {"reference": "ADR-004", "reference_type": "token"}
+                        ],
+                        "decision_reference_state": {
+                            "status": "explicit_refs_found",
+                            "count": 1,
+                        },
+                    },
+                    "metadata": {},
+                    "source": "github",
+                    "source_id": "github-pr:abhirupghosh/neura#42",
+                    "source_ref": "https://github.com/abhirupghosh/neura/pull/42",
+                    "visibility_scope": {"scope": "workspace"},
+                    "created_at": "2026-05-10T20:00:00Z",
+                    "updated_at": "2026-05-10T20:01:00Z",
+                }
+            ]
+        if "FROM edges" in query:
+            return [
+                {
+                    "edge_id": "edge-pr-decision",
+                    "edge_properties": {"reference": "ADR-004", "reference_type": "token"},
+                    "decision_id": "decision-adr-004",
+                    "decision_slug": "decision-adr-004",
+                    "decision_display_name": "Decision ADR-004",
+                    "decision_properties": {"reference": "ADR-004"},
+                    "decision_source_ref": "https://github.com/abhirupghosh/neura/pull/42",
+                }
+            ]
+        return []
+
+
 @pytest.fixture(autouse=True)
 def _mock_auth() -> None:
     limiter = get_rate_limiter()
@@ -299,6 +368,28 @@ def test_proxy_entity_falls_back_to_db_reader_when_service_is_unavailable() -> N
             "entity_id": "sapna-g",
             "asker_user_id": "admin-1",
         }
+    ]
+
+
+def test_proxy_pr_falls_back_to_materialized_github_pr_artifact() -> None:
+    db = RecordingPrCompanionDb()
+    client = _client(SimpleNamespace(db_pool=db), role="viewer", tenant_id="tenant-e2e")
+
+    response = client.get("/api/proxy/prs/42")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["number"] == 42
+    assert data["title"] == "Ship PR Companion"
+    assert data["repository"] == "abhirupghosh/neura"
+    assert data["author"] == "codex"
+    assert data["github_url"] == "https://github.com/abhirupghosh/neura/pull/42"
+    assert data["readiness"]["status"] == "awaiting_approval"
+    assert data["artifacts"][0]["title"] == "Decision ADR-004"
+    assert data["decision_reference_state"]["status"] == "explicit_refs_found"
+    assert [call[1] for call in db.calls] == [
+        ("tenant-e2e", "artifact", "github", "%#42"),
+        ("tenant-e2e", "artifact-pr-42", "REFERENCES_DECISION", "decision"),
     ]
 
 

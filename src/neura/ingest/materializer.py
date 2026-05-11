@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -16,10 +17,23 @@ from neura.identity.models import normalize_email
 from neura.ingest.models import IngestEventRecord
 
 PHASE_1_MATERIALIZED_SOURCES = frozenset(
-    {"teams", "outlook_calendar", "outlook_mailbox", "figma", "railway"}
+    {"teams", "outlook_calendar", "outlook_mailbox", "figma", "railway", "github"}
 )
 _NAMESPACE = uuid.UUID("399c5f28-8d72-4e62-9be7-7091d8372367")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+_DECISION_TOKEN_RE = re.compile(r"\b(?P<token>(?:ADR|DEC|DECISION)-\d{1,6})\b", re.IGNORECASE)
+_DECISION_PATH_RE = re.compile(
+    r"(?<!/)\b(?P<path>(?:decisions|adrs)/(?P<slug>[a-z0-9][a-z0-9._-]*))\b",
+    re.IGNORECASE,
+)
+_DECISION_URL_RE = re.compile(
+    r"(?P<url>https?://[^\s)>]+/(?:decisions|adrs)/(?P<slug>[a-z0-9][a-z0-9._-]*))",
+    re.IGNORECASE,
+)
+_DECISION_LINE_RE = re.compile(r"(?im)^\s*(?:decision|decisions|adr)\s*:\s*(?P<text>[^\n]{3,240})")
+_DECISION_METADATA_KEYS = frozenset(
+    {"decision", "decisions", "decision_ref", "decision_refs", "decision_references", "adr", "adrs"}
+)
 
 
 @dataclass(frozen=True)
@@ -200,6 +214,8 @@ def _materialized_rows(
         return _figma_rows(event, payload)
     if event.source == "railway":
         return _railway_rows(event, payload)
+    if event.source == "github":
+        return _github_rows(event, payload)
     return (), ()
 
 
@@ -379,6 +395,480 @@ def _railway_rows(
         for person in people
     )
     return (artifact, *people), edges
+
+
+def _github_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if event.event_type != "pull_request":
+        return (), ()
+    raw_event = event.payload.get("raw_event")
+    if not isinstance(raw_event, dict):
+        raw_event = payload
+    pull_request = raw_event.get("pull_request")
+    if not isinstance(pull_request, dict):
+        return (), ()
+
+    repository = raw_event.get("repository")
+    repo = repository if isinstance(repository, dict) else {}
+    number = _github_pr_number(pull_request)
+    if number is None:
+        return (), ()
+
+    repo_full_name = str(repo.get("full_name") or "").strip()
+    if not repo_full_name:
+        repo_full_name = _github_pr_repo_full_name(pull_request)
+    source_key = _github_pr_source_key(repo_full_name, number)
+    source_ref = str(pull_request.get("html_url") or event.source_ref or "")
+    visibility_scope = _github_visibility_scope(event, payload, repo)
+    decision_refs = _extract_decision_references(raw_event, pull_request)
+    artifact = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_github_pr_slug(repo_full_name, number),
+        display_name=_github_pr_display_name(pull_request, repo_full_name, number),
+        properties=_github_pr_properties(
+            event=event,
+            pull_request=pull_request,
+            repository=repo,
+            source_key=source_key,
+            decision_refs=decision_refs,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_2a_pr_companion",
+            "provenance": {
+                "adapter": "github",
+                "event_type": event.event_type,
+                "action": raw_event.get("action"),
+                "delivery": event.provenance.get("delivery"),
+                "source_ref": source_ref or None,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref or event.source_ref,
+        visibility_scope=visibility_scope,
+    )
+
+    decisions = tuple(
+        _github_decision_entity(event, decision_ref, visibility_scope=visibility_scope)
+        for decision_ref in decision_refs
+    )
+    edges = tuple(
+        _github_decision_edge(event, artifact, decision, decision_ref)
+        for decision, decision_ref in zip(decisions, decision_refs, strict=True)
+    )
+    return (artifact, *decisions), edges
+
+
+def _github_pr_number(pull_request: dict[str, Any]) -> int | None:
+    value = pull_request.get("number")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def _github_pr_repo_full_name(pull_request: dict[str, Any]) -> str:
+    base = pull_request.get("base")
+    if isinstance(base, dict):
+        repo = base.get("repo")
+        if isinstance(repo, dict):
+            return str(repo.get("full_name") or "")
+    return ""
+
+
+def _github_pr_source_key(repo_full_name: str, number: int) -> str:
+    repo_key = repo_full_name or "unknown-repo"
+    return f"github-pr:{repo_key}#{number}"
+
+
+def _github_pr_slug(repo_full_name: str, number: int) -> str:
+    repo_key = repo_full_name.replace("/", "-") if repo_full_name else "unknown-repo"
+    return _slug("github-pr", f"{repo_key}-{number}")
+
+
+def _github_pr_display_name(
+    pull_request: dict[str, Any],
+    repo_full_name: str,
+    number: int,
+) -> str:
+    title = str(pull_request.get("title") or "").strip()
+    repo_prefix = f"{repo_full_name} " if repo_full_name else ""
+    if title:
+        return f"{repo_prefix}#{number}: {title}"[:255]
+    return f"{repo_prefix}#{number}"[:255]
+
+
+def _github_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    repository: dict[str, Any],
+) -> dict[str, Any]:
+    existing = _visibility_scope(event, payload)
+    if existing:
+        return existing
+    return {
+        "scope": "workspace",
+        "source": "github",
+        "repository": repository.get("full_name"),
+        "private": bool(repository.get("private", False)),
+        "visibility": repository.get("visibility"),
+    }
+
+
+def _github_pr_properties(
+    *,
+    event: IngestEventRecord,
+    pull_request: dict[str, Any],
+    repository: dict[str, Any],
+    source_key: str,
+    decision_refs: tuple[dict[str, Any], ...],
+) -> dict[str, Any]:
+    user = pull_request.get("user")
+    author = user if isinstance(user, dict) else {}
+    return {
+        "subtype": "github_pr",
+        "source_system": "github",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "pr": {
+            "id": pull_request.get("id"),
+            "node_id": pull_request.get("node_id"),
+            "number": pull_request.get("number"),
+            "title": pull_request.get("title"),
+            "body": pull_request.get("body"),
+            "state": pull_request.get("state"),
+            "draft": bool(pull_request.get("draft", False)),
+            "merged": bool(pull_request.get("merged", False)),
+            "mergeable": pull_request.get("mergeable"),
+            "created_at": pull_request.get("created_at"),
+            "updated_at": pull_request.get("updated_at"),
+            "closed_at": pull_request.get("closed_at"),
+            "merged_at": pull_request.get("merged_at"),
+            "author": {
+                "login": author.get("login"),
+                "id": author.get("id"),
+                "type": author.get("type"),
+                "html_url": author.get("html_url"),
+            },
+            "urls": {
+                "html": pull_request.get("html_url"),
+                "api": pull_request.get("url"),
+                "diff": pull_request.get("diff_url"),
+                "patch": pull_request.get("patch_url"),
+            },
+            "base": _github_ref_properties(pull_request.get("base")),
+            "head": _github_ref_properties(pull_request.get("head")),
+            "labels": _github_labels(pull_request.get("labels")),
+            "commits": pull_request.get("commits"),
+            "additions": pull_request.get("additions"),
+            "deletions": pull_request.get("deletions"),
+            "changed_files": pull_request.get("changed_files"),
+        },
+        "repository": {
+            "id": repository.get("id"),
+            "node_id": repository.get("node_id"),
+            "owner": _github_repo_owner(repository),
+            "name": repository.get("name"),
+            "full_name": repository.get("full_name"),
+            "html_url": repository.get("html_url"),
+            "private": bool(repository.get("private", False)),
+            "visibility": repository.get("visibility"),
+        },
+        "decision_references": list(decision_refs),
+        "decision_reference_state": {
+            "status": "explicit_refs_found" if decision_refs else "none",
+            "count": len(decision_refs),
+            "extraction": "explicit_github_pr_patterns_v1",
+            "sources_scanned": ["title", "body", "labels", "metadata"],
+        },
+    }
+
+
+def _github_ref_properties(value: Any) -> dict[str, Any]:
+    ref = value if isinstance(value, dict) else {}
+    repo = ref.get("repo")
+    repo_data = repo if isinstance(repo, dict) else {}
+    return {
+        "ref": ref.get("ref"),
+        "sha": ref.get("sha"),
+        "label": ref.get("label"),
+        "repo_full_name": repo_data.get("full_name"),
+    }
+
+
+def _github_repo_owner(repository: dict[str, Any]) -> str | None:
+    owner = repository.get("owner")
+    if isinstance(owner, dict):
+        login = owner.get("login")
+        return str(login) if login else None
+    full_name = repository.get("full_name")
+    if isinstance(full_name, str) and "/" in full_name:
+        return full_name.split("/", 1)[0]
+    return None
+
+
+def _github_labels(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    labels = []
+    for label in value:
+        if not isinstance(label, dict):
+            continue
+        labels.append(
+            {
+                "id": label.get("id"),
+                "name": label.get("name"),
+                "color": label.get("color"),
+                "description": label.get("description"),
+            }
+        )
+    return labels
+
+
+def _extract_decision_references(
+    raw_event: dict[str, Any],
+    pull_request: dict[str, Any],
+) -> tuple[dict[str, Any], ...]:
+    candidates: list[tuple[str, str]] = []
+    for field_name in ("title", "body"):
+        value = pull_request.get(field_name)
+        if isinstance(value, str) and value.strip():
+            candidates.append((field_name, value))
+
+    labels = pull_request.get("labels")
+    if isinstance(labels, list):
+        for label in labels:
+            if not isinstance(label, dict):
+                continue
+            name = label.get("name")
+            if isinstance(name, str) and re.match(r"(?i)^\s*(decision|adr)\s*[:/-]", name):
+                candidates.append(("labels", name))
+
+    for field_name in ("comments", "review_comments"):
+        candidates.extend(_comment_decision_candidates(field_name, raw_event.get(field_name)))
+        candidates.extend(_comment_decision_candidates(field_name, pull_request.get(field_name)))
+
+    for field_name, value in _explicit_decision_metadata(raw_event):
+        candidates.append((field_name, value))
+    for field_name, value in _explicit_decision_metadata(pull_request):
+        candidates.append((field_name, value))
+
+    references: list[dict[str, Any]] = []
+    for source_field, text in candidates:
+        references.extend(_decision_refs_from_text(source_field, text))
+    return tuple(_dedupe_decision_refs(references))
+
+
+def _comment_decision_candidates(field_name: str, value: Any) -> list[tuple[str, str]]:
+    if isinstance(value, str) and value.strip():
+        return [(field_name, value)]
+    if not isinstance(value, list):
+        return []
+    candidates: list[tuple[str, str]] = []
+    for index, item in enumerate(value):
+        if isinstance(item, str) and item.strip():
+            candidates.append((f"{field_name}.{index}", item))
+            continue
+        if isinstance(item, dict):
+            body = item.get("body") or item.get("text")
+            if isinstance(body, str) and body.strip():
+                candidates.append((f"{field_name}.{index}", body))
+    return candidates
+
+
+def _explicit_decision_metadata(value: Any, *, prefix: str = "metadata") -> list[tuple[str, str]]:
+    if not isinstance(value, dict):
+        return []
+    references: list[tuple[str, str]] = []
+    for key, item in value.items():
+        key_text = str(key)
+        key_path = f"{prefix}.{key_text}"
+        if key_text.lower() in _DECISION_METADATA_KEYS:
+            references.extend((key_path, text) for text in _string_values(item))
+            continue
+        if isinstance(item, dict) and key_text in {"metadata", "properties"}:
+            references.extend(_explicit_decision_metadata(item, prefix=key_path))
+    return references
+
+
+def _string_values(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, int):
+        return [str(value)]
+    if isinstance(value, list | tuple | set):
+        values: list[str] = []
+        for item in value:
+            values.extend(_string_values(item))
+        return values
+    if isinstance(value, dict):
+        values: list[str] = []
+        for item in value.values():
+            values.extend(_string_values(item))
+        return values
+    return []
+
+
+def _decision_refs_from_text(source_field: str, text: str) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = []
+    for match in _DECISION_URL_RE.finditer(text):
+        url = match.group("url").rstrip(".,;")
+        slug = _slug("decision", match.group("slug"))
+        refs.append(
+            _decision_ref(
+                reference_type="url",
+                reference=url,
+                slug=slug,
+                display_name=f"Decision {match.group('slug')}",
+                source_field=source_field,
+                source_text=url,
+                url=url,
+            )
+        )
+    for match in _DECISION_PATH_RE.finditer(text):
+        path = match.group("path")
+        slug = _slug("decision", match.group("slug"))
+        refs.append(
+            _decision_ref(
+                reference_type="path",
+                reference=path,
+                slug=slug,
+                display_name=f"Decision {match.group('slug')}",
+                source_field=source_field,
+                source_text=path,
+            )
+        )
+    for match in _DECISION_TOKEN_RE.finditer(text):
+        token = match.group("token").upper()
+        refs.append(
+            _decision_ref(
+                reference_type="token",
+                reference=token,
+                slug=_slug("decision", token),
+                display_name=f"Decision {token}",
+                source_field=source_field,
+                source_text=token,
+            )
+        )
+    for match in _DECISION_LINE_RE.finditer(text):
+        decision_text = match.group("text").strip()
+        digest = hashlib.sha256(decision_text.lower().encode("utf-8")).hexdigest()[:12]
+        refs.append(
+            _decision_ref(
+                reference_type="explicit_statement",
+                reference=decision_text,
+                slug=_slug("decision", f"{decision_text}-{digest}"),
+                display_name=decision_text,
+                source_field=source_field,
+                source_text=decision_text,
+            )
+        )
+    return refs
+
+
+def _decision_ref(
+    *,
+    reference_type: str,
+    reference: str,
+    slug: str,
+    display_name: str,
+    source_field: str,
+    source_text: str,
+    url: str | None = None,
+) -> dict[str, Any]:
+    stable_key = f"{reference_type}:{reference}".lower()
+    return {
+        "id": hashlib.sha256(stable_key.encode("utf-8")).hexdigest()[:16],
+        "reference_type": reference_type,
+        "reference": reference,
+        "slug": slug,
+        "display_name": display_name[:255],
+        "source_field": source_field,
+        "source_text": source_text[:500],
+        "url": url,
+        "stable_key": stable_key,
+    }
+
+
+def _dedupe_decision_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    deduped: dict[str, dict[str, Any]] = {}
+    for ref in refs:
+        deduped.setdefault(str(ref["stable_key"]), ref)
+    return list(deduped.values())
+
+
+def _github_decision_entity(
+    event: IngestEventRecord,
+    decision_ref: dict[str, Any],
+    *,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEntity:
+    source_id = f"github-decision:{decision_ref['stable_key']}"[:255]
+    return MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, "github", str(decision_ref["stable_key"]), "decision"),
+        tenant_id=event.tenant_id,
+        entity_type="decision",
+        slug=str(decision_ref["slug"])[:255],
+        display_name=str(decision_ref["display_name"])[:255],
+        properties={
+            "subtype": "github_pr_decision_reference",
+            "source_system": "github",
+            "reference_type": decision_ref["reference_type"],
+            "reference": decision_ref["reference"],
+            "source_text": decision_ref["source_text"],
+            "source_field": decision_ref["source_field"],
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_2a_pr_companion",
+        },
+        source=event.source,
+        source_id=source_id,
+        source_ref=decision_ref.get("url") or event.source_ref,
+        visibility_scope=visibility_scope,
+    )
+
+
+def _github_decision_edge(
+    event: IngestEventRecord,
+    artifact: MaterializedEntity,
+    decision: MaterializedEntity,
+    decision_ref: dict[str, Any],
+) -> MaterializedEdge:
+    edge_type = "REFERENCES_DECISION"
+    source_id = f"{artifact.source_id}:{edge_type}:{decision_ref['id']}"[:255]
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, source_id, artifact.id, decision.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=artifact.id,
+        to_entity_id=decision.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=source_id,
+        source_ref=artifact.source_ref,
+        properties={
+            "reference": decision_ref["reference"],
+            "reference_type": decision_ref["reference_type"],
+            "source_field": decision_ref["source_field"],
+            "source_text": decision_ref["source_text"],
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_2a_pr_companion",
+        },
+    )
 
 
 def _source_entity(

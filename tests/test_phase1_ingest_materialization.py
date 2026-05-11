@@ -11,6 +11,7 @@ import pytest
 from neura.ingest.materializer import SourceEventMaterializer
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.figma import build_figma_ingest_event
+from neura.server.adapters.github import build_github_ingest_event
 from neura.server.adapters.outlook_calendar import build_outlook_calendar_ingest_event
 from neura.server.adapters.outlook_mailbox import build_outlook_mailbox_ingest_event
 from neura.server.adapters.railway import build_railway_ingest_event
@@ -47,6 +48,14 @@ class DuplicateIngestRepository:
 
     async def enqueue_event(self, event: IngestEventDraft) -> None:
         return None
+
+
+class SuccessfulIngestRepository:
+    def __init__(self, db: RecordingDb) -> None:
+        self._db = db
+
+    async def enqueue_event(self, event: IngestEventDraft) -> IngestEventRecord:
+        return _record(event)
 
 
 @pytest.mark.asyncio
@@ -237,6 +246,95 @@ async def test_phase_1_materializer_creates_railway_deployment_artifact() -> Non
     assert person_properties["source_mix"] == ["railway"]
     assert person_properties["source_system"] == "railway"
     assert edges[0][4] == "RAILWAY_DEPLOYED"
+
+
+@pytest.mark.asyncio
+async def test_phase_2a_materializer_creates_github_pr_artifact_and_decision_edges() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {"x-github-event": "pull_request", "x-github-delivery": "delivery-1"},
+        {
+            "action": "opened",
+            "repository": {
+                "id": 1,
+                "full_name": "abhirupghosh/neura",
+                "name": "neura",
+                "private": True,
+                "visibility": "private",
+                "html_url": "https://github.com/abhirupghosh/neura",
+                "owner": {"login": "abhirupghosh"},
+            },
+            "sender": {"login": "codex"},
+            "pull_request": {
+                "id": 1001,
+                "number": 42,
+                "title": "Ship PR Companion ADR-004",
+                "body": "Decision: keep PR Companion DB-backed.\nSee decisions/pr-companion-wedge.",
+                "state": "open",
+                "draft": False,
+                "merged": False,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+                "url": "https://api.github.com/repos/abhirupghosh/neura/pulls/42",
+                "diff_url": "https://github.com/abhirupghosh/neura/pull/42.diff",
+                "patch_url": "https://github.com/abhirupghosh/neura/pull/42.patch",
+                "created_at": "2026-05-10T20:00:00Z",
+                "updated_at": "2026-05-10T20:01:00Z",
+                "user": {"login": "codex", "id": 99, "type": "Bot"},
+                "base": {
+                    "ref": "main",
+                    "sha": "base-sha",
+                    "repo": {"full_name": "abhirupghosh/neura"},
+                },
+                "head": {"ref": "feat/pr-companion", "sha": "head-sha"},
+                "labels": [{"name": "decision:DEC-120", "color": "0052cc"}],
+                "commits": 3,
+            },
+        },
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifact = next(args for args in entities if args[2] == "artifact")
+    decisions = [args for args in entities if args[2] == "decision"]
+    properties = json.loads(artifact[6])
+    assert artifact[8] == "github"
+    assert artifact[9] == "github-pr:abhirupghosh/neura#42"
+    assert properties["subtype"] == "github_pr"
+    assert properties["pr"]["number"] == 42
+    assert properties["repository"]["full_name"] == "abhirupghosh/neura"
+    assert properties["decision_reference_state"]["status"] == "explicit_refs_found"
+    assert len(decisions) >= 3
+    assert {args[4] for args in edges} == {"REFERENCES_DECISION"}
+
+
+@pytest.mark.asyncio
+async def test_webhook_safe_enqueue_materializes_github_pull_request_immediately() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {"x-github-event": "pull_request", "x-github-delivery": "delivery-2"},
+        {
+            "action": "opened",
+            "repository": {"full_name": "owner/repo"},
+            "sender": {"login": "alice"},
+            "pull_request": {
+                "number": 7,
+                "title": "No explicit decisions",
+                "state": "open",
+                "html_url": "https://github.com/owner/repo/pull/7",
+            },
+        },
+    )
+
+    await _safe_enqueue_ingest_event(SuccessfulIngestRepository(db), draft)
+
+    entities = _entity_args(db)
+    assert len(entities) == 1
+    properties = json.loads(entities[0][6])
+    assert properties["subtype"] == "github_pr"
+    assert properties["decision_references"] == []
+    assert properties["decision_reference_state"]["status"] == "none"
 
 
 def _record(draft: IngestEventDraft) -> IngestEventRecord:

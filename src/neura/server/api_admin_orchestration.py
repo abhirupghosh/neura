@@ -221,19 +221,30 @@ async def get_proxy_pr(
 ) -> dict[str, Any]:
     """Read the PR Companion payload scoped to the authenticated caller."""
     user = _require_authenticated_user(request)
-    result = await _call_ctx_service(
-        request,
-        service_attrs=(
-            "pr_proxy_service",
-            "org_brain_proxy_service",
-            "admin_orchestration_service",
-        ),
-        method_names=("get_pr", "get_pr_payload"),
-        unavailable_detail="PR proxy service unavailable",
-        tenant_id=_tenant_id(request, tenant_id),
-        user=user,
-        number=number,
-    )
+    resolved_tenant_id = _tenant_id(request, tenant_id)
+    try:
+        result = await _call_ctx_service(
+            request,
+            service_attrs=(
+                "pr_proxy_service",
+                "org_brain_proxy_service",
+                "admin_orchestration_service",
+            ),
+            method_names=("get_pr", "get_pr_payload"),
+            unavailable_detail="PR proxy service unavailable",
+            tenant_id=resolved_tenant_id,
+            user=user,
+            number=number,
+        )
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        result = await _read_pr_companion_from_db(
+            request,
+            tenant_id=resolved_tenant_id,
+            number=number,
+            asker_user_id=str(_user_value(user, "id", default="")),
+        )
     return _as_mapping(result)
 
 
@@ -388,6 +399,366 @@ async def _read_entity_from_db(
     if entity is None:
         raise HTTPException(status_code=404, detail="Entity not found")
     return entity
+
+
+async def _read_pr_companion_from_db(
+    request: Request,
+    *,
+    tenant_id: str,
+    number: int,
+    asker_user_id: str,
+) -> dict[str, Any]:
+    ctx = getattr(request.app.state, "ctx", None)
+    db_pool = getattr(ctx, "db_pool", None) if ctx else None
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PR proxy service unavailable")
+
+    pr_rows = await _execute_proxy_select(
+        db_pool,
+        """
+        SELECT
+            id,
+            tenant_id,
+            slug,
+            display_name,
+            properties,
+            metadata,
+            source,
+            source_id,
+            source_ref,
+            visibility_scope,
+            created_at,
+            updated_at
+        FROM entities
+        WHERE tenant_id = %s
+          AND entity_type = %s
+          AND source = %s
+          AND source_id LIKE %s
+        ORDER BY updated_at DESC
+        LIMIT 25
+        """,
+        (tenant_id, "artifact", "github", f"%#{number}"),
+        tenant_id=tenant_id,
+    )
+    pr_row = _matching_pr_row(pr_rows, number=number, asker_user_id=asker_user_id)
+    if pr_row is None:
+        raise HTTPException(status_code=404, detail="PR Companion not found")
+
+    decision_rows = await _execute_proxy_select(
+        db_pool,
+        """
+        SELECT
+            e.id AS edge_id,
+            e.properties AS edge_properties,
+            d.id AS decision_id,
+            d.slug AS decision_slug,
+            d.display_name AS decision_display_name,
+            d.properties AS decision_properties,
+            d.source_ref AS decision_source_ref
+        FROM edges e
+        JOIN entities d
+          ON d.tenant_id = e.tenant_id
+         AND d.id = e.to_entity_id
+        WHERE e.tenant_id = %s
+          AND e.from_entity_id = %s
+          AND e.edge_type = %s
+          AND d.entity_type = %s
+        ORDER BY d.display_name ASC
+        """,
+        (tenant_id, pr_row["id"], "REFERENCES_DECISION", "decision"),
+        tenant_id=tenant_id,
+    )
+    return _pr_companion_payload(pr_row, decision_rows)
+
+
+async def _execute_proxy_select(
+    db_pool: Any,
+    query: str,
+    args: tuple[Any, ...],
+    *,
+    tenant_id: str,
+) -> list[dict[str, Any]]:
+    if getattr(db_pool, "dialect", None) != "postgres":
+        return await db_pool.execute(query, args)
+
+    from neura.db.connection import translate_placeholders
+    from neura.db.tenant_context import with_tenant
+
+    async with with_tenant(db_pool, tenant_id) as conn:
+        if conn is None:
+            return []
+        records = await conn.fetch(translate_placeholders(query, len(args)), *args)
+        return [dict(row) for row in records]
+
+
+def _matching_pr_row(
+    rows: list[dict[str, Any]],
+    *,
+    number: int,
+    asker_user_id: str,
+) -> dict[str, Any] | None:
+    for row in rows:
+        if not _proxy_visible_to_asker(row.get("visibility_scope"), asker_user_id):
+            continue
+        properties = _json_loads(row.get("properties"), {})
+        pr = properties.get("pr") if isinstance(properties, dict) else None
+        if not isinstance(pr, dict):
+            continue
+        if properties.get("subtype") != "github_pr":
+            continue
+        if _int_value(pr.get("number")) == number:
+            return row
+    return None
+
+
+def _pr_companion_payload(
+    pr_row: dict[str, Any],
+    decision_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    properties = _json_loads(pr_row.get("properties"), {})
+    pr = properties.get("pr") if isinstance(properties, dict) else {}
+    repository = properties.get("repository") if isinstance(properties, dict) else {}
+    pr_data = pr if isinstance(pr, dict) else {}
+    repo_data = repository if isinstance(repository, dict) else {}
+    source = _pr_companion_source(pr_row, pr_data, repo_data)
+    decision_items = _decision_linked_items(decision_rows, source)
+    number = _int_value(pr_data.get("number")) or 0
+    return {
+        "number": number,
+        "title": str(pr_data.get("title") or pr_row.get("display_name") or f"PR #{number}"),
+        "repository": repo_data.get("full_name") or _ref_repo_name(pr_data),
+        "author": _pr_author(pr_data),
+        "state": str(pr_data.get("state") or "unknown"),
+        "base_branch": _ref_value(pr_data.get("base"), "ref"),
+        "head_branch": _ref_value(pr_data.get("head"), "ref"),
+        "opened_at": pr_data.get("created_at"),
+        "updated_at": pr_data.get("updated_at") or _timestamp_value(pr_row.get("updated_at")),
+        "commit_count": _int_value(pr_data.get("commits")),
+        "github_url": _pr_html_url(pr_data) or pr_row.get("source_ref"),
+        "readiness": _pr_readiness(pr_data),
+        "evidence_timeline": _pr_evidence_timeline(pr_data, source),
+        "linked_work": [],
+        "artifacts": decision_items,
+        "test_media": [],
+        "discussed_in": [],
+        "compiled_summary": _pr_compiled_summary(pr_data, repo_data, decision_items, source),
+        "per_asker_addenda": [],
+        "decision_references": properties.get("decision_references", []),
+        "decision_reference_state": properties.get("decision_reference_state", {}),
+        "entity_id": pr_row.get("id"),
+        "source_id": pr_row.get("source_id"),
+    }
+
+
+def _pr_companion_source(
+    pr_row: dict[str, Any],
+    pr_data: dict[str, Any],
+    repo_data: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "id": str(pr_row.get("id")),
+        "source_system": "github",
+        "source_label": "GitHub PR",
+        "metadata": repo_data.get("full_name") or _ref_repo_name(pr_data),
+        "timestamp": pr_data.get("updated_at") or pr_data.get("created_at"),
+        "excerpt": str(pr_data.get("title") or pr_row.get("display_name") or ""),
+        "source_url": _pr_html_url(pr_data) or pr_row.get("source_ref"),
+        "confidence": 1.0,
+        "status": "default",
+    }
+
+
+def _decision_linked_items(
+    rows: list[dict[str, Any]],
+    source: dict[str, Any],
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        edge_properties = _json_loads(row.get("edge_properties"), {})
+        decision_properties = _json_loads(row.get("decision_properties"), {})
+        description = edge_properties.get("reference") or decision_properties.get("reference")
+        items.append(
+            {
+                "id": str(row.get("decision_id") or row.get("edge_id")),
+                "title": str(row.get("decision_display_name") or row.get("decision_slug")),
+                "description": str(description) if description else None,
+                "status": "referenced",
+                "url": row.get("decision_source_ref"),
+                "sources": [source],
+            }
+        )
+    return items
+
+
+def _pr_readiness(pr_data: dict[str, Any]) -> dict[str, Any]:
+    state = str(pr_data.get("state") or "unknown")
+    merged = bool(pr_data.get("merged")) or bool(pr_data.get("merged_at"))
+    draft = bool(pr_data.get("draft"))
+    merge_conflicts = pr_data.get("mergeable") is False
+    blockers: list[str] = []
+    if draft:
+        blockers.append("PR is marked as draft")
+    if merge_conflicts:
+        blockers.append("GitHub reports merge conflicts")
+    if not merged and state == "open":
+        blockers.append("Review status is not materialized yet")
+    if merged:
+        status_value = "ready"
+        title = "PR merged"
+    elif state == "closed":
+        status_value = "blocked"
+        title = "PR closed without merge"
+    elif blockers:
+        status_value = "not_ready" if draft or merge_conflicts else "awaiting_approval"
+        title = "Awaiting PR review data"
+    else:
+        status_value = "awaiting_approval"
+        title = "Awaiting PR review data"
+    return {
+        "status": status_value,
+        "title": title,
+        "blockers": blockers,
+        "approvals": 0,
+        "changes_requested": 0,
+        "merge_conflicts": merge_conflicts,
+        "greptile_score": None,
+        "browser_test_status": None,
+    }
+
+
+def _pr_evidence_timeline(
+    pr_data: dict[str, Any],
+    source: dict[str, Any],
+) -> list[dict[str, Any]]:
+    events = [
+        ("opened", pr_data.get("created_at"), "PR opened", None),
+        ("updated", pr_data.get("updated_at"), "PR updated", None),
+        ("merged", pr_data.get("merged_at"), "PR merged", None),
+        ("closed", pr_data.get("closed_at"), "PR closed", None),
+    ]
+    return [
+        {
+            "id": event_id,
+            "occurred_at": occurred_at,
+            "title": title,
+            "description": description,
+            "source": source,
+        }
+        for event_id, occurred_at, title, description in events
+        if occurred_at
+    ]
+
+
+def _pr_compiled_summary(
+    pr_data: dict[str, Any],
+    repo_data: dict[str, Any],
+    decision_items: list[dict[str, Any]],
+    source: dict[str, Any],
+) -> list[dict[str, Any]]:
+    number = _int_value(pr_data.get("number")) or 0
+    title = str(pr_data.get("title") or f"PR #{number}")
+    repository = repo_data.get("full_name") or _ref_repo_name(pr_data) or "unknown repository"
+    claims = [
+        {
+            "id": "github-pr-summary",
+            "text": (
+                f"PR #{number} in {repository} is {pr_data.get('state') or 'unknown'}: {title}."
+            ),
+            "sources": [source],
+        }
+    ]
+    if decision_items:
+        decision_titles = ", ".join(str(item["title"]) for item in decision_items[:5])
+        claims.append(
+            {
+                "id": "github-pr-decision-references",
+                "text": (
+                    f"This PR explicitly references {len(decision_items)} decision(s): "
+                    f"{decision_titles}."
+                ),
+                "sources": [source],
+            }
+        )
+    return claims
+
+
+def _proxy_visible_to_asker(value: Any, asker_user_id: str | None) -> bool:
+    scope = _json_loads(value, None)
+    if scope in (None, "", {}, []):
+        return True
+    if scope in ("*", "workspace"):
+        return True
+    if asker_user_id is None:
+        return False
+    if isinstance(scope, dict):
+        scope_type = scope.get("scope") or scope.get("type") or scope.get("visibility_scope")
+        if scope_type in ("*", "workspace"):
+            return True
+        for key in ("visible_to_user_ids", "user_ids", "allowed_user_ids", "members", "users"):
+            if _proxy_visible_to_asker(scope.get(key), asker_user_id):
+                return True
+        return _proxy_visible_to_asker(scope.get("owner_user_id"), asker_user_id)
+    if isinstance(scope, list | tuple | set):
+        return any(_proxy_visible_to_asker(item, asker_user_id) for item in scope)
+    return str(scope) in {asker_user_id, f"user:{asker_user_id}"}
+
+
+def _json_loads(value: Any, default: Any) -> Any:
+    if value is None:
+        return default
+    if isinstance(value, dict | list):
+        return value
+    if isinstance(value, str):
+        parsed = json.loads(value)
+        return parsed if parsed is not None else default
+    return default
+
+
+def _int_value(value: Any) -> int | None:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def _timestamp_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return str(isoformat())
+    return str(value)
+
+
+def _pr_author(pr_data: dict[str, Any]) -> str | None:
+    author = pr_data.get("author")
+    if isinstance(author, dict):
+        login = author.get("login")
+        return str(login) if login else None
+    return None
+
+
+def _pr_html_url(pr_data: dict[str, Any]) -> str | None:
+    urls = pr_data.get("urls")
+    if isinstance(urls, dict):
+        html_url = urls.get("html")
+        return str(html_url) if html_url else None
+    return None
+
+
+def _ref_value(value: Any, key: str) -> str | None:
+    if isinstance(value, dict):
+        ref_value = value.get(key)
+        return str(ref_value) if ref_value else None
+    return None
+
+
+def _ref_repo_name(pr_data: dict[str, Any]) -> str | None:
+    base_repo = _ref_value(pr_data.get("base"), "repo_full_name")
+    if base_repo:
+        return base_repo
+    return _ref_value(pr_data.get("head"), "repo_full_name")
 
 
 async def _seed_e2e_fixture_from_db(
