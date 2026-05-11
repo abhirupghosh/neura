@@ -47,14 +47,6 @@ def upgrade() -> None:
         "meeting_user_preferences",
         ["user_id"],
     )
-    op.create_foreign_key(
-        "fk_meeting_user_preferences_user",
-        "meeting_user_preferences",
-        "users",
-        ["user_id"],
-        ["id"],
-        ondelete="CASCADE",
-    )
     install_updated_at_trigger("meeting_user_preferences")
     op.create_table(
         "meeting_brief_deliveries",
@@ -64,7 +56,6 @@ def upgrade() -> None:
         sa.Column("starts_at", sa.String(128), nullable=False),
         sa.Column("delivered_at", sa.DateTime, nullable=False, server_default=sa.func.now()),
         sa.PrimaryKeyConstraint("tenant_id", "meeting_id", "user_id", "starts_at"),
-        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
     )
     op.create_index(
         "idx_meeting_brief_deliveries_user",
@@ -104,11 +95,6 @@ def downgrade() -> None:
     op.drop_index("idx_meeting_brief_deliveries_user", table_name="meeting_brief_deliveries")
     op.drop_table("meeting_brief_deliveries")
     drop_updated_at_trigger("meeting_user_preferences")
-    op.drop_constraint(
-        "fk_meeting_user_preferences_user",
-        "meeting_user_preferences",
-        type_="foreignkey",
-    )
     op.drop_index("idx_meeting_user_preferences_user", table_name="meeting_user_preferences")
     op.drop_table("meeting_user_preferences")
 

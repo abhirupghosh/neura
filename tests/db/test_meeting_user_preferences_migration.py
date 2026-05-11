@@ -66,7 +66,7 @@ def _columns(items: tuple[Any, ...]) -> dict[str, sa.Column]:
     return {item.name: item for item in items if isinstance(item, sa.Column)}
 
 
-def test_meeting_brief_deliveries_user_id_cascades_to_users(monkeypatch) -> None:
+def test_meeting_preference_tables_allow_fixture_user_ids(monkeypatch) -> None:
     migration = _migration()
     recorder = _Recorder()
     monkeypatch.setattr(migration, "op", recorder)
@@ -74,12 +74,12 @@ def test_meeting_brief_deliveries_user_id_cascades_to_users(monkeypatch) -> None
 
     migration.upgrade()
 
-    items = recorder.tables["meeting_brief_deliveries"]
-    columns = _columns(items)
-    foreign_keys = [item for item in items if isinstance(item, sa.ForeignKeyConstraint)]
+    preference_items = recorder.tables["meeting_user_preferences"]
+    delivery_items = recorder.tables["meeting_brief_deliveries"]
+    preference_columns = _columns(preference_items)
+    delivery_columns = _columns(delivery_items)
 
-    assert str(columns["user_id"].type) == "VARCHAR(36)"
-    assert len(foreign_keys) == 1
-    assert tuple(foreign_keys[0].column_keys) == ("user_id",)
-    assert foreign_keys[0].ondelete == "CASCADE"
-    assert "users.id" in {element.target_fullname for element in foreign_keys[0].elements}
+    assert str(preference_columns["user_id"].type) == "VARCHAR(36)"
+    assert str(delivery_columns["user_id"].type) == "VARCHAR(36)"
+    assert not recorder.foreign_keys
+    assert not [item for item in delivery_items if isinstance(item, sa.ForeignKeyConstraint)]
