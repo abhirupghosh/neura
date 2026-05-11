@@ -121,7 +121,7 @@ async def process_pr_companion_linear_writeback(
     body = build_linear_comment_body(
         number,
         _github_pr_link(pull_request),
-        _companion_link(raw_event),
+        _companion_link(raw_event, number=number),
     )
     async with LinearGraphQLClient(access_token) as client:
         posted = skipped = failed = 0
@@ -684,7 +684,7 @@ def _github_pr_link(pull_request: dict[str, Any]) -> str | None:
     return str(url) if url else None
 
 
-def _companion_link(raw_event: dict[str, Any]) -> str | None:
+def _companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
     for key in ("companion_url", "neura_companion_url", "pr_companion_url"):
         value = raw_event.get(key)
         if isinstance(value, str) and value.strip():
@@ -695,7 +695,13 @@ def _companion_link(raw_event: dict[str, Any]) -> str | None:
             value = metadata.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
-    return None
+
+    from neura.config import get_settings
+
+    frontend_url = get_settings().FRONTEND_URL.strip().rstrip("/")
+    if not frontend_url:
+        return None
+    return f"{frontend_url}/pr/{number}"
 
 
 def _marker_source_id(pr_source_id: str, reference: LinearIssueReference) -> str:

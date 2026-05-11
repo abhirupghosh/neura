@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from neura.config import get_settings
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.github import build_github_ingest_event
 from neura.server.app import _safe_enqueue_ingest_event
@@ -155,6 +156,8 @@ def test_comment_body_keeps_scope_narrow_and_adds_available_links() -> None:
 
 @pytest.mark.asyncio
 async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
+    monkeypatch.setenv("FRONTEND_URL", "https://neura.abhirupghosh.com")
+    get_settings.cache_clear()
     db = RecordingWritebackDb()
     config_repo = SimpleNamespace(get_workspace_api_key=AsyncMock(return_value="linear-token"))
     ctx = SimpleNamespace(db_pool=db, linear_oauth_config_repo=config_repo)
@@ -178,12 +181,14 @@ async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
             "uuid-NEURA-42",
             (
                 "PR #42 opens against this ticket.\n\n"
-                "GitHub: https://github.com/abhirupghosh/neura/pull/42"
+                "GitHub: https://github.com/abhirupghosh/neura/pull/42\n"
+                "Companion: https://neura.abhirupghosh.com/pr/42"
             ),
         )
     ]
     marker = next(iter(db.edges_by_marker.values()))
     assert marker["properties"]["status"] == "posted"
+    get_settings.cache_clear()
 
 
 def _github_pr_draft() -> IngestEventDraft:
