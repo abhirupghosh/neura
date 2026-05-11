@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 from contextlib import asynccontextmanager
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from neura.ingest.materializer import SourceEventMaterializer
+from neura.ingest.materializer import _WINDOWS_TIMEZONE_ALIASES, SourceEventMaterializer
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.figma import build_figma_ingest_event
 from neura.server.adapters.github import build_github_ingest_event
@@ -192,6 +193,85 @@ async def test_phase_1_materializer_preserves_negative_utc_offset() -> None:
     assert properties["starts_at"] == "2030-06-01T10:00:00-05:00"
     assert properties["ends_at"] == "2030-06-01T10:45:00-05:00"
     assert properties["duration_minutes"] == 45
+
+
+@pytest.mark.parametrize(
+    ("timezone", "expected_start"),
+    [
+        ("AUS Eastern Standard Time", "2030-06-01T00:00:00Z"),
+        ("Singapore Standard Time", "2030-06-01T02:00:00Z"),
+        ("Romance Standard Time", "2030-06-01T08:00:00Z"),
+        ("Tokyo Standard Time", "2030-06-01T01:00:00Z"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_phase_1_materializer_normalizes_common_outlook_timezones(
+    timezone: str, expected_start: str
+) -> None:
+    db = RecordingDb()
+    draft = build_outlook_calendar_ingest_event(
+        {
+            "subscriptionId": "sub-1",
+            "changeType": "created",
+            "resource": "users/sapna-g/events/event-1",
+            "resourceData": {
+                "id": "event-1",
+                "@odata.type": "#Microsoft.Graph.Event",
+                "subject": f"{timezone} review",
+                "start": {
+                    "dateTime": "2030-06-01T10:00:00.0000000",
+                    "timeZone": timezone,
+                },
+                "end": {
+                    "dateTime": "2030-06-01T10:45:00.0000000",
+                    "timeZone": timezone,
+                },
+            },
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    meeting = next(args for args in _entity_args(db) if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert properties["starts_at"] == expected_start
+    assert properties["duration_minutes"] == 45
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_uses_earlier_offset_for_ambiguous_dst_time() -> None:
+    db = RecordingDb()
+    draft = build_outlook_calendar_ingest_event(
+        {
+            "subscriptionId": "sub-1",
+            "changeType": "created",
+            "resource": "users/sapna-g/events/event-1",
+            "resourceData": {
+                "id": "event-1",
+                "@odata.type": "#Microsoft.Graph.Event",
+                "subject": "DST fold review",
+                "start": {
+                    "dateTime": "2024-11-03T01:30:00",
+                    "timeZone": "Eastern Standard Time",
+                },
+                "end": {
+                    "dateTime": "2024-11-03T02:15:00",
+                    "timeZone": "Eastern Standard Time",
+                },
+            },
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    meeting = next(args for args in _entity_args(db) if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert properties["starts_at"] == "2024-11-03T05:30:00Z"
+
+
+def test_phase_1_windows_timezone_aliases_are_valid_zoneinfo_names() -> None:
+    for zone_name in _WINDOWS_TIMEZONE_ALIASES.values():
+        ZoneInfo(zone_name)
 
 
 @pytest.mark.asyncio
