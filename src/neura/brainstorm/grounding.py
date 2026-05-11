@@ -98,13 +98,15 @@ class GroundingResult:
 class GraphGroundingService(Protocol):
     """Grounding service protocol used by ChatAgent and tests."""
 
-    async def ground(self, query: str, context: GroundingContext) -> GroundingResult: ...
+    async def ground(self, query: str, context: GroundingContext) -> GroundingResult:
+        pass
 
     async def respond_to_slash_command(
         self,
         command: SlashCommand,
         context: GroundingContext,
-    ) -> GroundingResult: ...
+    ) -> GroundingResult:
+        pass
 
 
 class NullGraphGroundingService:
