@@ -108,7 +108,15 @@ class SlackClient:
 
     async def open_dm(self, user_id: str) -> str | None:
         """Open or reuse a DM channel for a Slack user."""
-        response = await self._client.conversations_open(users=user_id)
+        try:
+            response = await self._client.conversations_open(users=user_id)
+        except SlackApiError as exc:
+            logger.warning(
+                "slack.dm_open_failed",
+                user_id=user_id,
+                error=exc.response.get("error") if exc.response is not None else None,
+            )
+            return None
         channel = response.get("channel")
         if not isinstance(channel, dict):
             return None

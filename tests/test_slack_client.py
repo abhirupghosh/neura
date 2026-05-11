@@ -97,6 +97,35 @@ class TestLookupUserByEmail:
         assert result is None
 
 
+class TestOpenDm:
+    async def test_returns_dm_channel(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {"channel": {"id": "D123"}}.get(k, d)
+        mock_web_client.conversations_open.return_value = response
+
+        result = await slack_client.open_dm("U123")
+
+        mock_web_client.conversations_open.assert_called_once_with(users="U123")
+        assert result == "D123"
+
+    async def test_returns_none_when_dm_open_raises(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {"error": "cannot_dm_bot"}.get(k, d)
+        mock_web_client.conversations_open.side_effect = SlackApiError(
+            message="cannot open dm",
+            response=response,
+        )
+
+        result = await slack_client.open_dm("U123")
+
+        mock_web_client.conversations_open.assert_called_once_with(users="U123")
+        assert result is None
+
+
 class TestAddReaction:
     async def test_adds_reaction(
         self, slack_client: SlackClient, mock_web_client: AsyncMock
