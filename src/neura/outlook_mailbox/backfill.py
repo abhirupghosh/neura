@@ -69,9 +69,11 @@ class OutlookMailboxBackfillClient(Protocol):
         limit: int,
         received_since: datetime,
         full_mailbox: bool,
-    ) -> list[dict[str, Any]]: ...
+    ) -> list[dict[str, Any]]:
+        pass
 
-    async def aclose(self) -> None: ...
+    async def aclose(self) -> None:
+        pass
 
 
 class OutlookMailboxGraphBackfillClient:

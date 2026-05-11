@@ -202,3 +202,31 @@ def test_teams_webhook_rejects_invalid_client_state(monkeypatch) -> None:
 
     assert response.status_code == 401
     assert repo.rows == []
+
+
+def test_teams_webhook_rejects_missing_notifications(monkeypatch) -> None:
+    _enable_graph_client_state(monkeypatch)
+    repo = RecordingIngestRepository()
+    app = FastAPI()
+    app.state.ctx = AppContext(repo)
+    app.include_router(webhook_router)
+    client = TestClient(app)
+
+    response = client.post("/webhook/teams", json={"value": []})
+
+    assert response.status_code == 400
+    assert repo.rows == []
+
+
+def test_teams_webhook_rejects_malformed_notification(monkeypatch) -> None:
+    _enable_graph_client_state(monkeypatch)
+    repo = RecordingIngestRepository()
+    app = FastAPI()
+    app.state.ctx = AppContext(repo)
+    app.include_router(webhook_router)
+    client = TestClient(app)
+
+    response = client.post("/webhook/teams", json={"value": ["not-a-notification"]})
+
+    assert response.status_code == 400
+    assert repo.rows == []

@@ -67,9 +67,11 @@ class TeamsBackfillClient(Protocol):
         partition: TeamsBackfillPartition,
         *,
         limit: int,
-    ) -> list[dict[str, Any]]: ...
+    ) -> list[dict[str, Any]]:
+        pass
 
-    async def aclose(self) -> None: ...
+    async def aclose(self) -> None:
+        pass
 
 
 class TeamsGraphBackfillClient:

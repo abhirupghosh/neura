@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Re
 from fastapi.responses import PlainTextResponse
 
 from neura.events.normalized import NormalizedEvent
-from neura.ingest.models import IngestEventDraft
+from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.github import build_github_ingest_event, parse_github_event
 from neura.server.adapters.linear import build_linear_ingest_event, parse_linear_webhook
 from neura.server.adapters.outlook_calendar import (
@@ -58,6 +58,8 @@ async def _safe_enqueue_ingest_event(repository: Any, event: IngestEventDraft) -
     db_pool = getattr(repository, "_db", None)
     if db_pool is None:
         return
+    if not isinstance(stored_event, IngestEventRecord):
+        return
     try:
         from neura.ingest.materializer import SourceEventMaterializer
 
@@ -88,6 +90,9 @@ def _verify_microsoft_graph_client_state(notifications: list[Any]) -> None:
     """Reject normal Microsoft Graph notifications without the subscription clientState."""
     from neura.config import get_settings
 
+    if not notifications:
+        raise HTTPException(status_code=400, detail="Microsoft Graph notifications are required")
+
     expected = get_settings().MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE
     if not expected:
         raise HTTPException(
@@ -97,7 +102,7 @@ def _verify_microsoft_graph_client_state(notifications: list[Any]) -> None:
 
     for notification in notifications:
         if not isinstance(notification, dict):
-            continue
+            raise HTTPException(status_code=400, detail="Invalid Microsoft Graph notification")
         if notification.get("clientState") != expected:
             raise HTTPException(status_code=401, detail="Invalid Microsoft Graph clientState")
 

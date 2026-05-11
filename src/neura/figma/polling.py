@@ -71,28 +71,33 @@ class FigmaPollingClient(Protocol):
         project_id: str,
         *,
         limit: int,
-    ) -> list[dict[str, Any]]: ...
+    ) -> list[dict[str, Any]]:
+        pass
 
     async def fetch_file(
         self,
         file_key: str,
-    ) -> dict[str, Any]: ...
+    ) -> dict[str, Any]:
+        pass
 
     async def fetch_comments(
         self,
         file_key: str,
         *,
         limit: int,
-    ) -> list[dict[str, Any]]: ...
+    ) -> list[dict[str, Any]]:
+        pass
 
     async def fetch_versions(
         self,
         file_key: str,
         *,
         limit: int,
-    ) -> list[dict[str, Any]]: ...
+    ) -> list[dict[str, Any]]:
+        pass
 
-    async def aclose(self) -> None: ...
+    async def aclose(self) -> None:
+        pass
 
 
 class FigmaRestPollingClient:

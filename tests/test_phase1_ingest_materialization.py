@@ -15,6 +15,7 @@ from neura.server.adapters.outlook_calendar import build_outlook_calendar_ingest
 from neura.server.adapters.outlook_mailbox import build_outlook_mailbox_ingest_event
 from neura.server.adapters.railway import build_railway_ingest_event
 from neura.server.adapters.teams import build_teams_ingest_event
+from neura.server.app import _safe_enqueue_ingest_event
 
 
 class RecordingDb:
@@ -38,6 +39,14 @@ class RecordingPostgresConn:
 
     async def execute(self, query: str, *args: Any) -> None:
         self.calls.append((query, args))
+
+
+class DuplicateIngestRepository:
+    def __init__(self, db: RecordingDb) -> None:
+        self._db = db
+
+    async def enqueue_event(self, event: IngestEventDraft) -> None:
+        return None
 
 
 @pytest.mark.asyncio
@@ -155,6 +164,23 @@ async def test_phase_1_materializer_binds_tenant_context_for_postgres(monkeypatc
 
     assert scoped_tenant_ids == ["tenant-rls"]
     assert conn.calls
+    assert db.calls == []
+
+
+@pytest.mark.asyncio
+async def test_webhook_materialization_skips_duplicate_enqueue_result() -> None:
+    db = RecordingDb()
+    draft = build_teams_ingest_event(
+        {
+            "subscriptionId": "sub-1",
+            "changeType": "created",
+            "resource": "chats('chat-1')/messages('message-1')",
+            "resourceData": {"id": "message-1"},
+        }
+    )
+
+    await _safe_enqueue_ingest_event(DuplicateIngestRepository(db), draft)
+
     assert db.calls == []
 
 
