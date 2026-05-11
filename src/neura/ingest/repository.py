@@ -10,6 +10,7 @@ from neura.db.connection import looks_like_select, translate_placeholders
 from neura.db.repositories.base import BaseRepository
 from neura.db.sql_dialect import upsert_sql
 from neura.db.tenant_context import set_tenant_context, with_tenant
+from neura.entities.compiled_truth import compiled_truth_regen_metadata
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 
 PENDING_STATUSES: tuple[str, str] = ("pending", "retry")
@@ -175,7 +176,11 @@ class IngestEventRepository(BaseRepository):
             "event_type": event.event_type,
             "event_payload": event.payload,
         }
-        metadata = {"provenance": event.provenance, "ingest_event_id": event.id}
+        metadata = {
+            "provenance": event.provenance,
+            "ingest_event_id": event.id,
+            "compiled_truth_regen": compiled_truth_regen_metadata(event.source),
+        }
         if self._dialect == "postgres":
             return await self._execute_insert_scoped(
                 query,

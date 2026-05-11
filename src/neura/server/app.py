@@ -5,12 +5,22 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Header, Request
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
 
 from neura.events.normalized import NormalizedEvent
-from neura.ingest.models import IngestEventDraft
+from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.github import build_github_ingest_event, parse_github_event
 from neura.server.adapters.linear import build_linear_ingest_event, parse_linear_webhook
+from neura.server.adapters.outlook_calendar import (
+    build_outlook_calendar_ingest_event,
+    parse_outlook_calendar_notification,
+)
+from neura.server.adapters.outlook_mailbox import (
+    build_outlook_mailbox_ingest_event,
+    parse_outlook_mailbox_notification,
+)
+from neura.server.adapters.teams import build_teams_ingest_event, parse_teams_notification
 from neura.server.webhook_fanout import fanout_webhook
 
 logger = logging.getLogger(__name__)
@@ -36,10 +46,27 @@ def _get_ingest_repository(ctx: Any) -> Any | None:
 
 async def _safe_enqueue_ingest_event(repository: Any, event: IngestEventDraft) -> None:
     try:
-        await repository.enqueue_event(event)
+        stored_event = await repository.enqueue_event(event)
     except Exception:
         logger.warning(
             "ingest.enqueue_failed",
+            extra={"source": event.source, "event_type": event.event_type},
+            exc_info=True,
+        )
+        return
+
+    db_pool = getattr(repository, "_db", None)
+    if db_pool is None:
+        return
+    if not isinstance(stored_event, IngestEventRecord):
+        return
+    try:
+        from neura.ingest.materializer import SourceEventMaterializer
+
+        await SourceEventMaterializer(db_pool).materialize(stored_event)
+    except Exception:
+        logger.warning(
+            "ingest.materialization_failed",
             extra={"source": event.source, "event_type": event.event_type},
             exc_info=True,
         )
@@ -57,6 +84,27 @@ def _schedule_ingest_event(
     if repository is None:
         return
     background_tasks.add_task(_safe_enqueue_ingest_event, repository, event)
+
+
+def _verify_microsoft_graph_client_state(notifications: list[Any]) -> None:
+    """Reject normal Microsoft Graph notifications without the subscription clientState."""
+    from neura.config import get_settings
+
+    if not notifications:
+        raise HTTPException(status_code=400, detail="Microsoft Graph notifications are required")
+
+    expected = get_settings().MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Microsoft Graph webhook client state is not configured",
+        )
+
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            raise HTTPException(status_code=400, detail="Invalid Microsoft Graph notification")
+        if notification.get("clientState") != expected:
+            raise HTTPException(status_code=401, detail="Invalid Microsoft Graph clientState")
 
 
 @router.post("/github")
@@ -200,3 +248,122 @@ async def linear_webhook(
 
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
+
+
+@router.post("/teams", response_model=None)
+async def teams_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    validation_token: str | None = Query(default=None, alias="validationToken"),
+) -> dict[str, Any] | PlainTextResponse:
+    """Receive Microsoft Graph Teams change notifications.
+
+    Microsoft Graph validates webhook subscriptions by POSTing a
+    ``validationToken`` query parameter and requiring the raw token in a 200
+    text/plain response. Normal notifications are normalized and queued for
+    the org-brain ingest worker.
+    """
+    if validation_token is not None:
+        return PlainTextResponse(validation_token)
+
+    payload: dict = await request.json()
+    raw_notifications = payload.get("value", [])
+    notifications = raw_notifications if isinstance(raw_notifications, list) else []
+    _verify_microsoft_graph_client_state(notifications)
+
+    tenant_id = _get_tenant_id(request)
+    queued = 0
+    event_types: list[str] = []
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            continue
+        event = parse_teams_notification(notification)
+        ingest_event = build_teams_ingest_event(
+            notification,
+            normalized=event,
+            tenant_id=tenant_id,
+        )
+        _schedule_ingest_event(request, background_tasks, ingest_event)
+        event_types.append(event.event_type)
+        queued += 1
+
+    logger.info("Received Teams notifications: count=%s event_types=%s", queued, event_types)
+    return {"status": "accepted", "source": "teams", "queued": queued}
+
+
+@router.post("/outlook/calendar", response_model=None)
+async def outlook_calendar_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    validation_token: str | None = Query(default=None, alias="validationToken"),
+) -> dict[str, Any] | PlainTextResponse:
+    """Receive Microsoft Graph Outlook Calendar change notifications."""
+    if validation_token is not None:
+        return PlainTextResponse(validation_token)
+
+    payload: dict = await request.json()
+    raw_notifications = payload.get("value", [])
+    notifications = raw_notifications if isinstance(raw_notifications, list) else []
+    _verify_microsoft_graph_client_state(notifications)
+
+    tenant_id = _get_tenant_id(request)
+    queued = 0
+    event_types: list[str] = []
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            continue
+        event = parse_outlook_calendar_notification(notification)
+        ingest_event = build_outlook_calendar_ingest_event(
+            notification,
+            normalized=event,
+            tenant_id=tenant_id,
+        )
+        _schedule_ingest_event(request, background_tasks, ingest_event)
+        event_types.append(event.event_type)
+        queued += 1
+
+    logger.info(
+        "Received Outlook Calendar notifications: count=%s event_types=%s",
+        queued,
+        event_types,
+    )
+    return {"status": "accepted", "source": "outlook_calendar", "queued": queued}
+
+
+@router.post("/outlook/mailbox", response_model=None)
+async def outlook_mailbox_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    validation_token: str | None = Query(default=None, alias="validationToken"),
+) -> dict[str, Any] | PlainTextResponse:
+    """Receive Microsoft Graph Outlook mailbox change notifications."""
+    if validation_token is not None:
+        return PlainTextResponse(validation_token)
+
+    payload: dict = await request.json()
+    raw_notifications = payload.get("value", [])
+    notifications = raw_notifications if isinstance(raw_notifications, list) else []
+    _verify_microsoft_graph_client_state(notifications)
+
+    tenant_id = _get_tenant_id(request)
+    queued = 0
+    event_types: list[str] = []
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            continue
+        event = parse_outlook_mailbox_notification(notification)
+        ingest_event = build_outlook_mailbox_ingest_event(
+            notification,
+            normalized=event,
+            tenant_id=tenant_id,
+        )
+        _schedule_ingest_event(request, background_tasks, ingest_event)
+        event_types.append(event.event_type)
+        queued += 1
+
+    logger.info(
+        "Received Outlook Mailbox notifications: count=%s event_types=%s",
+        queued,
+        event_types,
+    )
+    return {"status": "accepted", "source": "outlook_mailbox", "queued": queued}

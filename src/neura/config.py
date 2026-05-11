@@ -219,6 +219,19 @@ class Settings(BaseSettings):
 
     # Figma
     FIGMA_ACCESS_TOKEN: str = ""
+    FIGMA_TEAM_ID: str = ""
+    FIGMA_PROJECT_IDS: str = ""
+    FIGMA_FILE_KEYS: str = ""
+
+    # Microsoft Graph
+    MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE: str = ""
+
+    # Phase 1 ingest polling
+    PHASE1_POLLING_ENABLED: bool = True
+    RAILWAY_API_TOKEN: str = ""
+    RAILWAY_PROJECT_ID: str = ""
+    RAILWAY_ENVIRONMENT_ID: str = ""
+    RAILWAY_SERVICE_IDS: str = ""
 
     # Codex / ChatGPT subscription
     CODEX_API_KEY: str = ""

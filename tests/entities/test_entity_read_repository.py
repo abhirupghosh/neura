@@ -54,7 +54,7 @@ async def test_get_entity_exposes_compiled_truth_refresh_state() -> None:
     assert entity.properties == {"title": "CEO"}
     assert entity.compiled_truth_dirty is True
     assert entity.last_refresh_at == refreshed_at
-    assert db.calls[0][1] == ("platform", "entity-1")
+    assert db.calls[0][1] == ("platform", "entity-1", "entity-1", "entity-1")
 
 
 @pytest.mark.asyncio
@@ -97,6 +97,86 @@ async def test_get_entity_hides_restricted_entity_from_wrong_asker() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_entity_hides_private_channel_profile_from_out_of_channel_viewer() -> None:
+    repo = EntityReadRepository(
+        FakeDB(
+            [
+                {
+                    "id": "entity-1",
+                    "tenant_id": "platform",
+                    "entity_type": "person",
+                    "slug": "sapna-g",
+                    "display_name": "Sapna G",
+                    "aliases": "[]",
+                    "properties": {
+                        "title": "CEO",
+                        "private_addenda": [
+                            "Private channel says Sapna owns the acquisition thread."
+                        ],
+                    },
+                    "visibility_scope": json.dumps(
+                        {
+                            "scope": "slack_channel",
+                            "channel_id": "C-private-x",
+                            "members": ["user-in-channel"],
+                        }
+                    ),
+                    "compiled_truth_dirty": False,
+                    "last_refresh_at": None,
+                    "created_at": None,
+                    "updated_at": None,
+                }
+            ]
+        )
+    )  # type: ignore[arg-type]
+
+    entity = await repo.get_entity(
+        tenant_id="platform",
+        entity_id="entity-1",
+        asker_user_id="user-out-of-channel",
+    )
+
+    assert entity is None
+
+
+@pytest.mark.asyncio
+async def test_get_entity_allows_private_channel_profile_for_channel_member() -> None:
+    repo = EntityReadRepository(
+        FakeDB(
+            [
+                {
+                    "id": "entity-1",
+                    "tenant_id": "platform",
+                    "entity_type": "person",
+                    "slug": "sapna-g",
+                    "display_name": "Sapna G",
+                    "aliases": "[]",
+                    "properties": {"title": "CEO"},
+                    "visibility_scope": {
+                        "scope": "slack_channel",
+                        "channel_id": "C-private-x",
+                        "members": ["user-in-channel"],
+                    },
+                    "compiled_truth_dirty": False,
+                    "last_refresh_at": None,
+                    "created_at": None,
+                    "updated_at": None,
+                }
+            ]
+        )
+    )  # type: ignore[arg-type]
+
+    entity = await repo.get_entity(
+        tenant_id="platform",
+        entity_id="entity-1",
+        asker_user_id="user-in-channel",
+    )
+
+    assert entity is not None
+    assert entity.id == "entity-1"
+
+
+@pytest.mark.asyncio
 async def test_get_entity_allows_restricted_entity_for_listed_asker() -> None:
     repo = EntityReadRepository(
         FakeDB(
@@ -127,3 +207,47 @@ async def test_get_entity_allows_restricted_entity_for_listed_asker() -> None:
 
     assert entity is not None
     assert entity.id == "entity-1"
+
+
+@pytest.mark.asyncio
+async def test_get_entity_strips_acl_filtered_profile_state_buckets() -> None:
+    repo = EntityReadRepository(
+        FakeDB(
+            [
+                {
+                    "id": "entity-1",
+                    "tenant_id": "platform",
+                    "entity_type": "person",
+                    "slug": "sapna-g",
+                    "display_name": "Sapna G",
+                    "aliases": "[]",
+                    "properties": {
+                        "title": "CEO",
+                        "per_asker_addenda": [
+                            "Private channel says Sapna owns the acquisition thread."
+                        ],
+                        "visibility_scoped_facts": [
+                            {
+                                "visibility_scope": "slack_channel:C-private-x",
+                                "text": "Private channel says Sapna owns the acquisition thread.",
+                            }
+                        ],
+                    },
+                    "visibility_scope": "workspace",
+                    "compiled_truth_dirty": False,
+                    "last_refresh_at": None,
+                    "created_at": None,
+                    "updated_at": None,
+                }
+            ]
+        )
+    )  # type: ignore[arg-type]
+
+    entity = await repo.get_entity(
+        tenant_id="platform",
+        entity_id="entity-1",
+        asker_user_id="user-out-of-channel",
+    )
+
+    assert entity is not None
+    assert entity.properties == {"title": "CEO"}

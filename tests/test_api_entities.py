@@ -104,6 +104,37 @@ def test_get_entity_returns_compiled_truth_state() -> None:
     assert repo.calls == [("tenant-from-state", "entity-1", "user-1")]
 
 
+def test_get_entity_omits_acl_filtered_profile_state_buckets() -> None:
+    repo = FakeEntityReadRepo(
+        EntityReadRecord(
+            id="entity-1",
+            tenant_id="platform",
+            entity_type="person",
+            slug="sapna-g",
+            display_name="Sapna G",
+            properties={
+                "title": "CEO",
+                "per_asker_addenda": ["Private channel says Sapna owns the acquisition thread."],
+                "visibility_scoped_facts": [
+                    {
+                        "visibility_scope": "slack_channel:C-private-x",
+                        "text": "Private channel says Sapna owns the acquisition thread.",
+                    }
+                ],
+            },
+        )
+    )
+
+    response = _client(repo).get(
+        "/api/entities/entity-1",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["properties"] == {"title": "CEO"}
+    assert repo.calls == [("platform", "entity-1", "user-1")]
+
+
 def test_get_entity_requires_authenticated_user_context() -> None:
     response = _client(FakeEntityReadRepo(None), with_user=False).get(
         "/api/entities/entity-1",

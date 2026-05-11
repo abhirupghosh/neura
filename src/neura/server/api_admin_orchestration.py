@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import inspect
+import json
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from typing import Any
@@ -183,20 +185,31 @@ async def get_proxy_entity(
 ) -> dict[str, Any]:
     """Read an entity projection scoped to the authenticated caller."""
     user = _require_authenticated_user(request)
-    result = await _call_ctx_service(
-        request,
-        service_attrs=(
-            "entity_proxy_service",
-            "org_brain_proxy_service",
-            "admin_orchestration_service",
-        ),
-        method_names=("get_entity", "get_entity_projection"),
-        unavailable_detail="Entity proxy service unavailable",
-        tenant_id=_tenant_id(request, tenant_id),
-        user=user,
-        entity_id=entity_id,
-        id=entity_id,
-    )
+    resolved_tenant_id = _tenant_id(request, tenant_id)
+    try:
+        result = await _call_ctx_service(
+            request,
+            service_attrs=(
+                "entity_proxy_service",
+                "org_brain_proxy_service",
+                "admin_orchestration_service",
+            ),
+            method_names=("get_entity", "get_entity_projection"),
+            unavailable_detail="Entity proxy service unavailable",
+            tenant_id=resolved_tenant_id,
+            user=user,
+            entity_id=entity_id,
+            id=entity_id,
+        )
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        result = await _read_entity_from_db(
+            request,
+            tenant_id=resolved_tenant_id,
+            entity_id=entity_id,
+            asker_user_id=str(_user_value(user, "id", default="")),
+        )
     return _as_mapping(result)
 
 
@@ -291,17 +304,28 @@ async def seed_test_data(
 ) -> SeedTestDataResponse:
     """Seed sandbox fixture data for E2E flows through an injected service."""
     user = _require_admin(request)
-    result = await _call_ctx_service(
-        request,
-        service_attrs=("e2e_seed_service", "admin_orchestration_service"),
-        method_names=("seed_test_data",),
-        unavailable_detail="E2E seed service unavailable",
-        tenant_id=_tenant_id(request, tenant_id),
-        user=user,
-        scenario=body.scenario,
-        args=body.args,
-        body=body.model_dump(),
-    )
+    resolved_tenant_id = _tenant_id(request, tenant_id)
+    try:
+        result = await _call_ctx_service(
+            request,
+            service_attrs=("e2e_seed_service", "admin_orchestration_service"),
+            method_names=("seed_test_data",),
+            unavailable_detail="E2E seed service unavailable",
+            tenant_id=resolved_tenant_id,
+            user=user,
+            scenario=body.scenario,
+            args=body.args,
+            body=body.model_dump(),
+        )
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        result = await _seed_e2e_fixture_from_db(
+            request,
+            tenant_id=resolved_tenant_id,
+            scenario=body.scenario,
+            args=body.args,
+        )
     payload = _as_mapping(result)
     return SeedTestDataResponse(
         seed_id=payload.get("seed_id"),
@@ -338,6 +362,257 @@ def _tenant_id(request: Request, tenant_id: str | None) -> str:
     if state_tenant_id:
         return str(state_tenant_id)
     return tenant_id or DEFAULT_TENANT_ID
+
+
+async def _read_entity_from_db(
+    request: Request,
+    *,
+    tenant_id: str,
+    entity_id: str,
+    asker_user_id: str,
+) -> Any:
+    ctx = getattr(request.app.state, "ctx", None)
+    repo = getattr(ctx, "entity_read_repo", None) if ctx else None
+    if repo is None:
+        db_pool = getattr(ctx, "db_pool", None) if ctx else None
+        if db_pool is None:
+            raise HTTPException(status_code=503, detail="Entity proxy service unavailable")
+        from neura.db.repositories.entity_read_repo import EntityReadRepository
+
+        repo = EntityReadRepository(db_pool)
+    entity = await repo.get_entity(
+        tenant_id=tenant_id,
+        entity_id=entity_id,
+        asker_user_id=asker_user_id or None,
+    )
+    if entity is None:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    return entity
+
+
+async def _seed_e2e_fixture_from_db(
+    request: Request,
+    *,
+    tenant_id: str,
+    scenario: str | None,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    ctx = getattr(request.app.state, "ctx", None)
+    db_pool = getattr(ctx, "db_pool", None) if ctx else None
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="E2E seed service unavailable")
+
+    from neura.db.sql_dialect import upsert_sql
+
+    seed_id = str(args.get("seed_id") or scenario or "phase-1-profile")
+    source_mix = ["teams", "outlook_calendar", "figma"]
+    entities = [
+        _seed_entity(
+            tenant_id,
+            "person",
+            "sapna-g",
+            "Sapna G",
+            {
+                "title": "Product Lead",
+                "email": "sapna.g@abhirupghosh.com",
+                "source_mix": source_mix,
+                "timeline_entries": [
+                    {"source_system": "teams", "label": "Teams planning thread"},
+                    {"source_system": "outlook_calendar", "label": "Launch review"},
+                    {"source_system": "figma", "label": "Profile mockup review"},
+                ],
+            },
+            source="e2e_seed",
+            source_id=seed_id,
+        ),
+        _seed_entity(
+            tenant_id,
+            "artifact",
+            "teams-message-sapna-g-phase-1",
+            "Teams planning thread",
+            {"subtype": "teams_message", "source_system": "teams"},
+            source="teams",
+            source_id=f"{seed_id}:teams",
+        ),
+        _seed_entity(
+            tenant_id,
+            "meeting",
+            "outlook-meeting-launch-review",
+            "Launch review",
+            {"subtype": "outlook_calendar_event", "source_system": "outlook_calendar"},
+            source="outlook_calendar",
+            source_id=f"{seed_id}:calendar",
+        ),
+        _seed_entity(
+            tenant_id,
+            "artifact",
+            "figma-frame-profile-page",
+            "Profile page mockup review",
+            {"subtype": "figma_frame", "source_system": "figma"},
+            source="figma",
+            source_id=f"{seed_id}:figma",
+        ),
+    ]
+    entity_sql = upsert_sql(
+        table="entities",
+        insert_columns=(
+            "id",
+            "tenant_id",
+            "entity_type",
+            "slug",
+            "display_name",
+            "aliases",
+            "properties",
+            "metadata",
+            "source",
+            "source_id",
+            "source_ref",
+            "visibility_scope",
+            "compiled_truth_dirty",
+        ),
+        conflict_columns=("tenant_id", "entity_type", "slug"),
+        update_columns=(
+            "display_name",
+            "aliases",
+            "properties",
+            "metadata",
+            "source",
+            "source_id",
+            "source_ref",
+            "visibility_scope",
+            "compiled_truth_dirty",
+        ),
+        dialect=db_pool.dialect,
+    )
+    for entity in entities:
+        await _execute_seed_sql(db_pool, entity_sql, entity, tenant_id=tenant_id)
+
+    person_id = entities[0][0]
+    edge_rows = [
+        _seed_edge(tenant_id, person_id, entities[1][0], "TEAMS_TOUCHPOINT", "teams", seed_id),
+        _seed_edge(
+            tenant_id,
+            person_id,
+            entities[2][0],
+            "CALENDAR_TOUCHPOINT",
+            "outlook_calendar",
+            seed_id,
+        ),
+        _seed_edge(tenant_id, person_id, entities[3][0], "FIGMA_TOUCHPOINT", "figma", seed_id),
+    ]
+    edge_sql = upsert_sql(
+        table="edges",
+        insert_columns=(
+            "id",
+            "tenant_id",
+            "from_entity_id",
+            "to_entity_id",
+            "edge_type",
+            "confidence",
+            "source",
+            "source_id",
+            "source_ref",
+            "properties",
+            "metadata",
+        ),
+        conflict_columns=(
+            "tenant_id",
+            "source",
+            "source_id",
+            "from_entity_id",
+            "to_entity_id",
+            "edge_type",
+        ),
+        update_columns=("confidence", "source_ref", "properties", "metadata"),
+        dialect=db_pool.dialect,
+    )
+    for edge in edge_rows:
+        await _execute_seed_sql(db_pool, edge_sql, edge, tenant_id=tenant_id)
+
+    return {
+        "seed_id": seed_id,
+        "created": {"persons": 1, "artifacts": 2, "meetings": 1, "edges": 3},
+        "profile_slug": "sapna-g",
+        "source_mix": source_mix,
+    }
+
+
+def _seed_entity(
+    tenant_id: str,
+    entity_type: str,
+    slug: str,
+    display_name: str,
+    properties: dict[str, Any],
+    *,
+    source: str,
+    source_id: str,
+) -> tuple[Any, ...]:
+    entity_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{tenant_id}:entity:{entity_type}:{slug}"))
+    return (
+        entity_id,
+        tenant_id,
+        entity_type,
+        slug,
+        display_name,
+        json.dumps(["sapna"] if slug == "sapna-g" else []),
+        json.dumps(properties, sort_keys=True),
+        json.dumps({"seed": "e2e", "source_mix": properties.get("source_mix", [source])}),
+        source,
+        source_id,
+        f"seed:{source_id}",
+        json.dumps({"scope": "workspace"}),
+        False,
+    )
+
+
+def _seed_edge(
+    tenant_id: str,
+    from_entity_id: str,
+    to_entity_id: str,
+    edge_type: str,
+    source: str,
+    seed_id: str,
+) -> tuple[Any, ...]:
+    source_id = f"{seed_id}:{edge_type}:{to_entity_id}"
+    edge_id = str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"{tenant_id}:edge:{from_entity_id}:{to_entity_id}:{edge_type}",
+        )
+    )
+    return (
+        edge_id,
+        tenant_id,
+        from_entity_id,
+        to_entity_id,
+        edge_type,
+        "1.0000",
+        source,
+        source_id,
+        f"seed:{source_id}",
+        json.dumps({"seed": "e2e", "source_system": source}),
+        json.dumps({"seed": "e2e"}),
+    )
+
+
+async def _execute_seed_sql(
+    db_pool: Any,
+    query: str,
+    args: tuple[Any, ...],
+    *,
+    tenant_id: str,
+) -> None:
+    if getattr(db_pool, "dialect", None) != "postgres":
+        await db_pool.execute(query, args)
+        return
+
+    from neura.db.connection import translate_placeholders
+    from neura.db.tenant_context import with_tenant
+
+    async with with_tenant(db_pool, tenant_id) as conn:
+        if conn is None:
+            raise HTTPException(status_code=503, detail="E2E seed service unavailable")
+        await conn.execute(translate_placeholders(query, len(args)), *args)
 
 
 async def _call_ctx_service(

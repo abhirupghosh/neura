@@ -88,6 +88,7 @@ class AppContext:
     conversation_repo: Any | None = None
     artifact_repo: Any | None = None
     llm_usage_repo: Any | None = None
+    ingest_event_repo: Any | None = None
 
     # Slack OAuth Integration
     slack_oauth_config_repo: Any | None = None
@@ -267,6 +268,7 @@ def create_app_context(settings: Settings) -> AppContext:
     conversation_repo = None
     artifact_repo = None
     llm_usage_repo = None
+    ingest_event_repo = None
     slack_oauth_config_repo = None
     user_slack_tokens_repo = None
     user_devin_tokens_repo = None
@@ -331,6 +333,7 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.user_slack_tokens_repo import (
                 UserSlackTokensRepository,
             )
+            from neura.ingest.repository import IngestEventRepository
 
             if _db_dialect == "postgres":
                 db_pool = DatabasePool(
@@ -367,6 +370,7 @@ def create_app_context(settings: Settings) -> AppContext:
             conversation_repo = ConversationRepository(db_pool)
             artifact_repo = ArtifactRepository(db_pool)
             llm_usage_repo = LLMUsageRepository(db_pool)
+            ingest_event_repo = IngestEventRepository(db_pool)
 
             # Slack OAuth repos
             slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
@@ -438,6 +442,7 @@ def create_app_context(settings: Settings) -> AppContext:
         conversation_repo=conversation_repo,
         artifact_repo=artifact_repo,
         llm_usage_repo=llm_usage_repo,
+        ingest_event_repo=ingest_event_repo,
         slack_oauth_config_repo=slack_oauth_config_repo,
         user_slack_tokens_repo=user_slack_tokens_repo,
         user_devin_tokens_repo=user_devin_tokens_repo,

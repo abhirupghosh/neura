@@ -159,7 +159,7 @@ class IdentityResolver:
                     confidence=1.0,
                 )
 
-        if record.normalized_upn:
+        if record.normalized_upn and shared_mailbox is None:
             upn_match = await self._store.find_person_by_identifier(
                 tenant_id=record.tenant_id,
                 provider="microsoft_upn",
