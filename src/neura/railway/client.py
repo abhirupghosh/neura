@@ -17,6 +17,7 @@ query NeuraRailwayDeployments(
   $environmentId: String
   $serviceId: String
   $first: Int!
+  $after: String
 ) {
   deployments(
     input: {
@@ -25,8 +26,10 @@ query NeuraRailwayDeployments(
       serviceId: $serviceId
     }
     first: $first
+    after: $after
   ) {
     edges {
+      cursor
       node {
         id
         status
@@ -53,6 +56,10 @@ query NeuraRailwayDeployments(
           avatar
         }
       }
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
     }
   }
 }
@@ -82,11 +89,13 @@ class RailwayGraphQLDeployClient:
         api_token: str,
         base_url: str = _RAILWAY_GRAPHQL_URL,
         timeout: float = 30.0,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._client = httpx.AsyncClient(
             base_url=base_url,
             timeout=timeout,
             headers={"Authorization": f"Bearer {api_token}"},
+            transport=transport,
         )
 
     async def fetch_deployments(
@@ -100,6 +109,8 @@ class RailwayGraphQLDeployClient:
         if limit <= 0:
             return []
 
+        matching: list[dict[str, Any]] = []
+        after: str | None = None
         response = await self._client.post(
             "",
             json={
@@ -109,21 +120,45 @@ class RailwayGraphQLDeployClient:
                     "environmentId": partition.environment_id or None,
                     "serviceId": partition.service_id or None,
                     "first": limit,
+                    "after": after,
                 },
             },
         )
-        response.raise_for_status()
-        payload = response.json()
-        errors = payload.get("errors")
-        if errors:
-            raise RuntimeError("Railway GraphQL request failed")
+        while True:
+            response.raise_for_status()
+            payload = response.json()
+            errors = payload.get("errors")
+            if errors:
+                raise RuntimeError("Railway GraphQL request failed")
 
-        deployments = _deployment_nodes(payload)
-        return [
-            deployment
-            for deployment in deployments
-            if _deployment_updated_at(deployment) >= updated_since
-        ][:limit]
+            deployments = _deployment_nodes(payload)
+            matching.extend(
+                deployment
+                for deployment in deployments
+                if _deployment_updated_at(deployment) >= updated_since
+            )
+            if not _has_next_page(payload):
+                return matching
+            if deployments and all(
+                _deployment_updated_at(deployment) < updated_since for deployment in deployments
+            ):
+                return matching
+            after = _end_cursor(payload)
+            if not after:
+                return matching
+            response = await self._client.post(
+                "",
+                json={
+                    "query": _DEPLOYMENTS_QUERY,
+                    "variables": {
+                        "projectId": partition.project_id,
+                        "environmentId": partition.environment_id or None,
+                        "serviceId": partition.service_id or None,
+                        "first": limit,
+                        "after": after,
+                    },
+                },
+            )
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -143,6 +178,34 @@ def _deployment_nodes(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(node, dict):
             nodes.append(node)
     return nodes
+
+
+def _deployments_payload(payload: dict[str, Any]) -> Any:
+    return payload.get("data", {}).get("deployments", {})
+
+
+def _has_next_page(payload: dict[str, Any]) -> bool:
+    deployments = _deployments_payload(payload)
+    if not isinstance(deployments, dict):
+        return False
+    page_info = deployments.get("pageInfo")
+    return isinstance(page_info, dict) and page_info.get("hasNextPage") is True
+
+
+def _end_cursor(payload: dict[str, Any]) -> str | None:
+    deployments = _deployments_payload(payload)
+    if not isinstance(deployments, dict):
+        return None
+    page_info = deployments.get("pageInfo")
+    if isinstance(page_info, dict) and page_info.get("endCursor"):
+        return str(page_info["endCursor"])
+    edges = deployments.get("edges", [])
+    if not isinstance(edges, list) or not edges:
+        return None
+    last_edge = edges[-1]
+    if isinstance(last_edge, dict) and last_edge.get("cursor"):
+        return str(last_edge["cursor"])
+    return None
 
 
 def _deployment_updated_at(deployment: dict[str, Any]) -> datetime:

@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import {
   ArrowLeft,
   CalendarDays,
+  Mail,
   Figma,
   Loader2,
   MessageSquare,
@@ -38,6 +39,13 @@ const PHASE_ONE_SOURCES = [
     sourceSystem: "outlook_calendar",
     icon: CalendarDays,
     matches: ["outlook_calendar", "outlook calendar", "calendar"],
+  },
+  {
+    id: "outlook-mailbox",
+    label: "Outlook Mailbox",
+    sourceSystem: "outlook_mailbox",
+    icon: Mail,
+    matches: ["outlook_mailbox", "outlook mailbox", "mailbox"],
   },
   {
     id: "figma",

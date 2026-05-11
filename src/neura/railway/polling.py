@@ -124,7 +124,7 @@ class RailwayDeployPoller:
                     _partitioned_event(deployment, partition),
                     tenant_id=self._tenant_id,
                 )
-                for deployment in deployments[:limit]
+                for deployment in deployments
             )
 
         enqueued = 0

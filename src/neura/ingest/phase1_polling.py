@@ -9,6 +9,7 @@ from typing import Any
 
 from neura.config import Settings
 from neura.figma.polling import FIGMA_POLL_INTERVAL_SECONDS, FigmaPollingScope
+from neura.ingest.models import IngestEventRecord
 from neura.railway.polling import DEFAULT_RAILWAY_POLL_INTERVAL, RailwayPollingPartition
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ def start_phase1_polling_tasks(ctx: Any, settings: Settings) -> list[asyncio.Tas
     if repository is None:
         logger.info("phase1_polling.disabled reason=%s", "no ingest repository")
         return []
+    repository = _materializing_repository(ctx, repository)
 
     tasks: list[asyncio.Task[None]] = []
     figma_scopes = figma_scopes_from_settings(settings)
@@ -144,6 +146,36 @@ def _get_ingest_repository(ctx: Any) -> Any | None:
     from neura.ingest.repository import IngestEventRepository
 
     return IngestEventRepository(db_pool)
+
+
+def _materializing_repository(ctx: Any, repository: Any) -> Any:
+    db_pool = getattr(ctx, "db_pool", None) or getattr(repository, "_db", None)
+    if db_pool is None:
+        return repository
+
+    from neura.ingest.materializer import SourceEventMaterializer
+
+    return _MaterializingIngestRepository(repository, SourceEventMaterializer(db_pool))
+
+
+class _MaterializingIngestRepository:
+    def __init__(self, repository: Any, materializer: Any) -> None:
+        self._repository = repository
+        self._materializer = materializer
+
+    async def enqueue_event(self, event: Any) -> Any:
+        stored_event = await self._repository.enqueue_event(event)
+        if not isinstance(stored_event, IngestEventRecord):
+            return stored_event
+        try:
+            await self._materializer.materialize(stored_event)
+        except Exception:
+            logger.warning(
+                "phase1_polling.materialization_failed",
+                extra={"source": stored_event.source, "event_type": stored_event.event_type},
+                exc_info=True,
+            )
+        return stored_event
 
 
 def _csv(value: str) -> tuple[str, ...]:
