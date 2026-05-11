@@ -31,6 +31,8 @@ class RecordingGithubWritebackDb:
         self.calls.append((query, args))
         normalized = " ".join(query.split())
         if normalized.startswith("SELECT id, source_id, source_ref FROM entities"):
+            if len(args) != 4:
+                return []
             tenant_id, entity_type, source, source_id = args
             row = self.entities_by_source.get((tenant_id, source, source_id))
             if row and row.get("entity_type") == entity_type:
@@ -40,6 +42,8 @@ class RecordingGithubWritebackDb:
         if normalized.startswith("INSERT IGNORE INTO edges") or normalized.startswith(
             "INSERT INTO edges"
         ):
+            if len(args) != 11:
+                return []
             row = {
                 "id": args[0],
                 "tenant_id": args[1],
@@ -59,6 +63,8 @@ class RecordingGithubWritebackDb:
             return []
 
         if normalized.startswith("SELECT id, properties FROM edges"):
+            if len(args) != 4:
+                return []
             tenant_id, source, source_id, edge_type = args
             row = self.edges_by_marker.get((tenant_id, source, source_id, edge_type))
             if row:
@@ -66,6 +72,8 @@ class RecordingGithubWritebackDb:
             return []
 
         if normalized.startswith("UPDATE edges SET properties"):
+            if len(args) != 2:
+                return []
             properties, edge_id = args
             self.edges_by_id[edge_id]["properties"] = _loads(properties)
             return []
