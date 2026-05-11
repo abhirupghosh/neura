@@ -63,7 +63,10 @@ class MeetingRepository(BaseRepository):
     async def upsert_meeting(self, *, tenant_id: str, meeting: dict[str, Any]) -> None:
         meeting_id = str(meeting.get("id") or meeting.get("slug") or "meeting")
         title = str(meeting.get("title") or meeting.get("display_name") or meeting_id)
-        visibility_scope = meeting.get("visibility_scope") or {"scope": "workspace"}
+        visibility_scope = meeting.get("visibility_scope") or {
+            "scope": "source_acl_unavailable",
+            "restricted": True,
+        }
         source = _source_system(meeting)
         source_ref = _source_ref(meeting)
 

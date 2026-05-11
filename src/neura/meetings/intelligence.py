@@ -832,9 +832,10 @@ class MeetingIntelligenceService:
         labels = issue.get("labels") if isinstance(issue.get("labels"), dict) else {}
         label_nodes = labels.get("nodes") if isinstance(labels, dict) else []
         state = issue.get("state") if isinstance(issue.get("state"), dict) else {}
+        draft_identifier = f"NEURA-DRAFT-{action['id']}"
         return {
             "id": str(issue.get("id") or f"linear-draft-{action['id']}"),
-            "identifier": str(issue.get("identifier") or "NEURA-DRAFT-1"),
+            "identifier": str(issue.get("identifier") or draft_identifier),
             "title": str(issue.get("title") or action["title"]),
             "url": issue.get("url"),
             "labels": [str(label.get("name")) for label in label_nodes if isinstance(label, dict)],
@@ -891,11 +892,12 @@ class MeetingIntelligenceService:
         return bool(linear_team_id or self._default_linear_team_id)
 
     def _local_linear_draft(self, action: dict[str, Any]) -> dict[str, Any]:
+        draft_identifier = f"NEURA-DRAFT-{action['id']}"
         return {
             "id": f"linear-draft-{action['id']}",
-            "identifier": "NEURA-DRAFT-1",
+            "identifier": draft_identifier,
             "title": action["title"],
-            "url": f"https://linear.app/platform/issue/NEURA-DRAFT-1/{action['id']}",
+            "url": None,
             "labels": ["from-neura"],
             "state": "draft",
         }

@@ -392,7 +392,10 @@ async def test_meeting_ingest_preserves_reviewed_extracted_action_state() -> Non
     )
 
     assert meeting["action_items"][0]["status"] == "approved"
-    assert meeting["action_items"][0]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert (
+        meeting["action_items"][0]["linear_issue"]["identifier"]
+        == "NEURA-DRAFT-action-priya-to-confirm-pricing-by-tuesday"
+    )
 
 
 @pytest.mark.asyncio
@@ -423,7 +426,10 @@ async def test_meeting_state_persists_through_repository() -> None:
     assert approved["action_item"]["status"] == "approved"
     assert reloaded["title"] == "Repository-backed meeting"
     assert reloaded["action_items"][0]["status"] == "approved"
-    assert reloaded["action_items"][0]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert (
+        reloaded["action_items"][0]["linear_issue"]["identifier"]
+        == "NEURA-DRAFT-action-identity-resolver"
+    )
     assert [name for name, _payload in repo.calls].count("upsert_meeting") == 2
 
 
@@ -1032,7 +1038,11 @@ async def test_action_item_approval_and_discard_are_review_gated() -> None:
     )
 
     assert approved["action_item"]["status"] == "approved"
-    assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert (
+        approved["action_item"]["linear_issue"]["identifier"]
+        == "NEURA-DRAFT-action-identity-resolver"
+    )
+    assert approved["action_item"]["linear_issue"]["url"] is None
     assert "from-neura" in approved["action_item"]["linear_issue"]["labels"]
     assert discarded["action_item"]["status"] == "discarded"
 
@@ -1054,7 +1064,10 @@ async def test_approved_action_item_cannot_be_discarded_after_linear_writeback()
 
     meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
     assert meeting["action_items"][0]["status"] == "approved"
-    assert meeting["action_items"][0]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert (
+        meeting["action_items"][0]["linear_issue"]["identifier"]
+        == "NEURA-DRAFT-action-identity-resolver"
+    )
 
 
 @pytest.mark.asyncio
@@ -1241,7 +1254,10 @@ async def test_action_item_approval_uses_local_draft_when_linear_repo_has_no_tea
 
     assert approved["action_item"]["status"] == "approved"
     assert approved["action_item"]["linear_issue"]["state"] == "draft"
-    assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert (
+        approved["action_item"]["linear_issue"]["identifier"]
+        == "NEURA-DRAFT-action-identity-resolver"
+    )
     assert RecordingLinearClient.calls == []
     get_settings.cache_clear()
 

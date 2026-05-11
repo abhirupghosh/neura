@@ -64,7 +64,7 @@ async def test_upsert_meeting_writes_entity_payload() -> None:
     assert properties["action_items"][0]["title"] == "Sapna to ship"
     assert args[8] == "meeting_intelligence"
     assert args[10] == "https://notion.so/platform/phase3-identity-resolver"
-    assert json.loads(args[11]) == {"scope": "workspace"}
+    assert json.loads(args[11]) == {"scope": "source_acl_unavailable", "restricted": True}
 
 
 @pytest.mark.asyncio

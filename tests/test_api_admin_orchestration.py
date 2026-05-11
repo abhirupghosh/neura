@@ -79,7 +79,7 @@ class RecordingProxyService:
             "action_item": {
                 "id": kwargs["action_item_id"],
                 "status": "approved",
-                "linear_issue": {"identifier": "NEURA-DRAFT-1"},
+                "linear_issue": {"identifier": f"NEURA-DRAFT-{kwargs['action_item_id']}"},
             },
         }
 
@@ -441,7 +441,7 @@ def test_meeting_action_loop_mutations_delegate_to_service() -> None:
 
     assert approved.status_code == 200
     assert approved.json()["action_item"]["status"] == "approved"
-    assert approved.json()["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert approved.json()["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-action-1"
     assert discarded.status_code == 200
     assert discarded.json()["action_item"]["status"] == "discarded"
     assert [name for name, _kwargs in service.calls] == [
@@ -571,7 +571,10 @@ def test_meeting_intelligence_cron_to_proxy_action_loop() -> None:
     assert meeting.json()["action_items"][0]["title"] == "Priya to confirm pricing by Tuesday"
     assert approved.status_code == 200
     assert approved.json()["action_item"]["status"] == "approved"
-    assert approved.json()["action_item"]["linear_issue"]["identifier"] == "NEURA-DRAFT-1"
+    assert (
+        approved.json()["action_item"]["linear_issue"]["identifier"]
+        == "NEURA-DRAFT-action-priya-to-confirm-pricing-by-tuesday"
+    )
 
 
 def test_proxy_entity_falls_back_to_db_reader_when_service_is_unavailable() -> None:
