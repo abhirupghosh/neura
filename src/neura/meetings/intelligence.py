@@ -728,9 +728,9 @@ class MeetingIntelligenceService:
 
     @staticmethod
     def _find_action(meeting: dict[str, Any], action_item_id: str) -> dict[str, Any]:
-        action_items = meeting.get("action_items")
+        action_items = meeting.get("action_items") or []
         if not isinstance(action_items, list):
-            raise MeetingNotFoundError(f"Meeting action items unavailable: {meeting.get('id')}")
+            action_items = []
         for action in action_items:
             if isinstance(action, dict) and action.get("id") == action_item_id:
                 return action

@@ -999,8 +999,8 @@ async def test_discarded_action_item_cannot_be_approved_later() -> None:
     assert meeting["action_items"][0]["linear_issue"] is None
 
 
-def test_find_action_treats_missing_action_items_as_missing_meeting_payload() -> None:
-    with pytest.raises(MeetingNotFoundError):
+def test_find_action_treats_missing_action_items_as_empty_action_list() -> None:
+    with pytest.raises(KeyError, match="Unknown action item: action-1"):
         MeetingIntelligenceService._find_action({"id": "malformed-meeting"}, "action-1")
 
 
