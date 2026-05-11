@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  ChevronRight,
   Gauge,
   Rocket,
   Sparkles,
@@ -112,7 +113,7 @@ export function IntelligencePicker({
 }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"compact" | "full">("compact");
-  const activeModel = findModel(model);
+  const activeModel = model ? findModel(model) : null;
   const activeEffort = findEffort(reasoningEffort);
 
   function handleOpenChange(next: boolean) {
@@ -130,13 +131,16 @@ export function IntelligencePicker({
           variant="ghost"
           size="sm"
           className="h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium text-foreground hover:bg-accent"
-          aria-label={`Model ${activeModel.fullLabel}, ${activeEffort.label} reasoning`}
+          aria-label="Model and reasoning"
         >
           <span
-            className={cn("h-1.5 w-1.5 rounded-full", FAMILY_DOT[activeModel.family])}
+            className={cn(
+              "h-1.5 w-1.5 rounded-full",
+              activeModel ? FAMILY_DOT[activeModel.family] : "bg-muted-foreground/40"
+            )}
             aria-hidden
           />
-          <span>{activeModel.label}</span>
+          <span>{activeModel?.label || "Model"}</span>
           <span className="text-muted-foreground" aria-hidden>
             ·
           </span>
@@ -194,6 +198,7 @@ function CompactView({
             <button
               key={entry.id}
               type="button"
+              aria-pressed={isActive}
               onClick={() => onPickModel(entry.id)}
               className={cn(
                 "group flex items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors",
@@ -226,7 +231,7 @@ function CompactView({
           <Gauge className="h-3.5 w-3.5 text-muted-foreground" />
           Configure intelligence
         </span>
-        <ChevronDown className="h-3.5 w-3.5 -rotate-90 text-muted-foreground" />
+        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
       </button>
     </div>
   );
@@ -315,6 +320,7 @@ function FullView({
             <button
               key={entry.id}
               type="button"
+              aria-label={entry.id}
               onClick={() => onEffortChange(entry.id)}
               className={cn(
                 "flex items-start gap-2.5 rounded-md border border-transparent px-2 py-2 text-left transition-colors",
