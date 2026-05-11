@@ -17,6 +17,21 @@ def client() -> LinearGraphQLClient:
 
 class TestQuery:
     @respx.mock
+    async def test_uses_raw_linear_api_key_authorization_header(
+        self, client: LinearGraphQLClient
+    ) -> None:
+        route = respx.post("https://mock.linear.app/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": {"viewer": {"id": "u1", "name": "Test"}}},
+            )
+        )
+
+        await client.query("query { viewer { id name } }")
+
+        assert route.calls.last.request.headers["Authorization"] == "test-token"
+
+    @respx.mock
     async def test_successful_query(self, client: LinearGraphQLClient) -> None:
         respx.post("https://mock.linear.app/graphql").mock(
             return_value=httpx.Response(

@@ -36,7 +36,7 @@ class LinearGraphQLClient:
         self._base_url = base_url
         self._client = httpx.AsyncClient(
             headers={
-                "Authorization": f"Bearer {access_token}",
+                "Authorization": access_token,
                 "Content-Type": "application/json",
             },
             timeout=timeout,
