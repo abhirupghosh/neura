@@ -24,6 +24,11 @@ import httpx
 
 DEFAULT_TENANT_ID = "platform"
 RESULT_FILENAME = "phase3-official-e2e-result.json"
+LOCAL_SLACK_PREVIEW_URL = "local://slack-mobile-contract"
+SLACK_MOBILE_LINE_CHARS = 46
+SLACK_MOBILE_MAX_LINES = 14
+SLACK_MOBILE_LINE_HEIGHT_PX = 54
+SLACK_MOBILE_MAX_HEIGHT_PX = 852
 
 REQUIRED_ENV = {
     "neura": (
@@ -39,7 +44,6 @@ REQUIRED_ENV = {
     "slack": (
         "SLACK_BOT_TOKEN",
         "NEURA_PHASE3_E2E_SLACK_CHANNEL",
-        "NEURA_PHASE3_E2E_SLACK_PREVIEW_URL",
     ),
     "notion": ("NOTION_INSTALLATION_ACCESS_TOKEN", "NOTION_E2E_PARENT_PAGE_ID"),
     "linear": ("LINEAR_API_KEY", "LINEAR_TEAM_ID"),
@@ -85,7 +89,8 @@ class Phase3Config:
             attendee_email=env["NEURA_PHASE3_E2E_ATTENDEE_EMAIL"],
             slack_bot_token=env["SLACK_BOT_TOKEN"],
             slack_channel=env["NEURA_PHASE3_E2E_SLACK_CHANNEL"],
-            slack_preview_url=env["NEURA_PHASE3_E2E_SLACK_PREVIEW_URL"],
+            slack_preview_url=env.get("NEURA_PHASE3_E2E_SLACK_PREVIEW_URL")
+            or LOCAL_SLACK_PREVIEW_URL,
             notion_token=env["NOTION_INSTALLATION_ACCESS_TOKEN"],
             notion_parent_page_id=env["NOTION_E2E_PARENT_PAGE_ID"],
             linear_api_key=env["LINEAR_API_KEY"],
@@ -532,6 +537,9 @@ async def _verify_mobile_preview(
     config: Phase3Config,
     blocks: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    if config.slack_preview_url == LOCAL_SLACK_PREVIEW_URL:
+        return _verify_local_slack_mobile_contract(blocks)
+
     response = await client.post(
         config.slack_preview_url,
         json={
@@ -555,6 +563,59 @@ async def _verify_mobile_preview(
             "max_height_px": max_height_px,
         }
     return {"status": "passed", "height_px": height_px, "max_height_px": max_height_px}
+
+
+def _verify_local_slack_mobile_contract(blocks: list[dict[str, Any]]) -> dict[str, Any]:
+    texts = _slack_block_texts(blocks)
+    line_count = _mobile_line_count(texts)
+    height_px = line_count * SLACK_MOBILE_LINE_HEIGHT_PX
+    if line_count > SLACK_MOBILE_MAX_LINES or height_px > SLACK_MOBILE_MAX_HEIGHT_PX:
+        return {
+            "status": "failed",
+            "reason": "slack_mobile_preview_too_tall",
+            "height_px": height_px,
+            "max_height_px": SLACK_MOBILE_MAX_HEIGHT_PX,
+            "line_count": line_count,
+            "max_lines": SLACK_MOBILE_MAX_LINES,
+            "source": "local_mobile_contract",
+        }
+    return {
+        "status": "passed",
+        "height_px": height_px,
+        "max_height_px": SLACK_MOBILE_MAX_HEIGHT_PX,
+        "line_count": line_count,
+        "max_lines": SLACK_MOBILE_MAX_LINES,
+        "source": "local_mobile_contract",
+    }
+
+
+def _slack_block_texts(blocks: list[dict[str, Any]]) -> list[str]:
+    texts: list[str] = []
+    for block in blocks:
+        block_type = block.get("type")
+        if block_type in {"header", "section"} and isinstance(block.get("text"), dict):
+            text = str(block["text"].get("text") or "").strip()
+            if text:
+                texts.append(text)
+        if block_type == "context":
+            for element in block.get("elements") or []:
+                if isinstance(element, dict):
+                    text = str(element.get("text") or "").strip()
+                    if text:
+                        texts.append(text)
+    return texts
+
+
+def _mobile_line_count(texts: list[str]) -> int:
+    total = 0
+    for text in texts:
+        for raw_line in text.splitlines() or [""]:
+            line = raw_line.strip()
+            if not line:
+                total += 1
+                continue
+            total += max(1, (len(line) + SLACK_MOBILE_LINE_CHARS - 1) // SLACK_MOBILE_LINE_CHARS)
+    return total
 
 
 def _find_action(meeting: dict[str, Any], action_text: str) -> dict[str, Any] | None:

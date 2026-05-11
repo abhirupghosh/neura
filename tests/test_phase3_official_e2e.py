@@ -70,6 +70,16 @@ def test_config_defaults_ephemeral_user_from_run_id() -> None:
     assert config.user_email == "codex-e2e-phase3-official-20260511@abhirupghosh.com"
 
 
+def test_config_defaults_to_local_slack_mobile_preview() -> None:
+    env = _env()
+    env.pop("NEURA_PHASE3_E2E_SLACK_PREVIEW_URL")
+
+    config = phase3.Phase3Config.from_env(env, run_id="phase3-test")
+
+    assert config.slack_preview_url == phase3.LOCAL_SLACK_PREVIEW_URL
+    assert "slack" not in phase3.missing_env(env)
+
+
 def test_auth_headers_sign_user_id_without_exposing_signature_inputs() -> None:
     config = phase3.Phase3Config.from_env(_env(), run_id="phase3-test")
     headers = phase3.auth_headers(config)
@@ -346,3 +356,65 @@ async def test_mobile_preview_verifier_fails_when_too_tall() -> None:
 
     assert result["status"] == "failed"
     assert result["reason"] == "slack_mobile_preview_too_tall"
+
+
+@pytest.mark.asyncio
+async def test_local_mobile_preview_contract_passes_valid_brief() -> None:
+    env = _env()
+    env.pop("NEURA_PHASE3_E2E_SLACK_PREVIEW_URL")
+    config = phase3.Phase3Config.from_env(env, run_id="phase3-test")
+    blocks = [
+        {"type": "header", "text": {"type": "plain_text", "text": "Meeting soon"}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": ":calendar: 30 min"}]},
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    "*Try opening with:*\n"
+                    "Quick follow-up?\n\n"
+                    "*Know this:*\n"
+                    "- Point one\n"
+                    "- Point two\n"
+                    "- Point three\n\n"
+                    "Sources: Notion"
+                ),
+            },
+        },
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sources"}]},
+        {"type": "actions", "elements": []},
+    ]
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(500))
+    async with httpx.AsyncClient(transport=transport) as client:
+        result = await phase3._verify_mobile_preview(client, config=config, blocks=blocks)
+
+    assert result["status"] == "passed"
+    assert result["source"] == "local_mobile_contract"
+    assert result["line_count"] <= phase3.SLACK_MOBILE_MAX_LINES
+
+
+@pytest.mark.asyncio
+async def test_local_mobile_preview_contract_fails_when_too_tall() -> None:
+    env = _env()
+    env.pop("NEURA_PHASE3_E2E_SLACK_PREVIEW_URL")
+    config = phase3.Phase3Config.from_env(env, run_id="phase3-test")
+    blocks = [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "\n".join(
+                    f"- This is an intentionally long mobile line number {idx}" for idx in range(16)
+                ),
+            },
+        }
+    ]
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(500))
+    async with httpx.AsyncClient(transport=transport) as client:
+        result = await phase3._verify_mobile_preview(client, config=config, blocks=blocks)
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "slack_mobile_preview_too_tall"
+    assert result["source"] == "local_mobile_contract"
