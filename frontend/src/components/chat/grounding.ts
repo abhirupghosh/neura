@@ -59,7 +59,7 @@ export function sourcePillToEvidence(source: ConversationSourcePill): SourceEvid
       ? source.asker_visibility
       : source.asker_visibility
         ? {
-            visible: true,
+            visible: null,
             label: source.asker_visibility,
             reason: null,
           }

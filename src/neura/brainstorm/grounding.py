@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, Protocol
 
 GRAPH_GROUNDING_TOOL_NAME = "graph.grounding"
@@ -180,7 +180,8 @@ class DeterministicGraphGroundingService:
         command: SlashCommand,
         context: GroundingContext,
     ) -> GroundingResult:
-        del context
+        # This deterministic Phase 2b fixture does not yet need asker context;
+        # DB-backed implementations must still apply requester visibility here.
         if command.name == "profile":
             return _profile_command(command.argument)
         if command.name == "trace":
@@ -206,7 +207,7 @@ class DeterministicGraphGroundingService:
             grounding = trace.result
             return GroundingResult(
                 **{
-                    **grounding.__dict__,
+                    **asdict(grounding),
                     "slash_command_response": {
                         "command": "trace",
                         "argument": command.argument,

@@ -333,6 +333,7 @@ async def test_per_asker_addenda_requires_prior_touchpoint(
         {
             "id": 1,
             "conversation_id": 42,
+            "author_user_id": "u1",
             "role": "user",
             "content": "Earlier Sapna mentioned rollback risk.",
         }
@@ -357,6 +358,43 @@ async def test_per_asker_addenda_requires_prior_touchpoint(
 
     grounding = repo.updated["tool_calls"][-1]["result"]
     assert grounding["per_asker_addenda"][0]["id"] == "sapna-postgres-personal-touchpoint"
+
+
+@pytest.mark.asyncio
+async def test_per_asker_addenda_ignores_other_users_prior_touchpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    repo.project_id = "p1"
+    repo.messages.append(
+        {
+            "id": 1,
+            "conversation_id": 42,
+            "author_user_id": "u2",
+            "role": "user",
+            "content": "Earlier Sapna mentioned rollback risk.",
+        }
+    )
+
+    async def fake_stream_completion(**_: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="Canonical answer.")
+        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+
+    _ = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="What's Sapna's stance on Postgres?",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    grounding = repo.updated["tool_calls"][-1]["result"]
+    assert grounding["per_asker_addenda"] == []
 
 
 @pytest.mark.asyncio

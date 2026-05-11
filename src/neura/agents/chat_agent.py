@@ -143,7 +143,11 @@ class ChatAgent:
             tenant_id=str(conversation.get("tenant_id") or "platform"),
             conversation_id=conversation_id,
             project_id=project_id,
-            has_prior_sapna_touchpoint=_has_prior_touchpoint(prior_messages, "sapna"),
+            has_prior_sapna_touchpoint=_has_prior_touchpoint(
+                prior_messages,
+                "sapna",
+                user_id,
+            ),
         )
         slash_command = parse_slash_command(user_message)
         if slash_command is not None:
@@ -294,6 +298,11 @@ class ChatAgent:
                 return
 
 
-def _has_prior_touchpoint(rows: list[dict[str, Any]], token: str) -> bool:
+def _has_prior_touchpoint(rows: list[dict[str, Any]], token: str, user_id: str) -> bool:
     normalized = token.lower()
-    return any(normalized in str(row.get("content") or "").lower() for row in rows)
+    return any(
+        row.get("role") == "user"
+        and row.get("author_user_id") == user_id
+        and normalized in str(row.get("content") or "").lower()
+        for row in rows
+    )

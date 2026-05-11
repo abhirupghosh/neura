@@ -67,9 +67,9 @@ export function MessageBubble({
         </div>
         {!isUser && grounding.suggested_followups.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {grounding.suggested_followups.map((followup) => (
+            {grounding.suggested_followups.map((followup, index) => (
               <button
-                key={followup}
+                key={`${index}-${followup}`}
                 type="button"
                 className="rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 onClick={() => onFollowupSelect?.(followup)}
