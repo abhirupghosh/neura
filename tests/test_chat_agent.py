@@ -244,6 +244,28 @@ async def test_slash_profile_short_circuits_with_profile_grounding() -> None:
 
 
 @pytest.mark.asyncio
+async def test_slash_profile_uses_argument_specific_fixture_source() -> None:
+    repo = FakeConversationRepo()
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="/profile alice",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert [event.type for event in events] == ["message.created", "message.delta", "done"]
+    assert "alice profile" in repo.updated["content"]
+    grounding = repo.updated["tool_calls"][0]["result"]
+    assert grounding["source_pills"][0]["id"] == "profile-alice"
+    assert grounding["source_pills"][0]["excerpt"] == "alice profile fixture data."
+    assert grounding["cited_entity_ids"] == ["person-alice"]
+
+
+@pytest.mark.asyncio
 async def test_slash_trace_unknown_artifact_does_not_fabricate_trace() -> None:
     repo = FakeConversationRepo()
 

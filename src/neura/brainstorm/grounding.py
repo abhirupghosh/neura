@@ -426,12 +426,21 @@ def _sapna_postgres_grounding(context: GroundingContext) -> GroundingResult:
 
 def _profile_command(argument: str) -> GroundingResult:
     normalized = argument.strip().lower()
-    display_name = "Sapna G" if normalized in {"sapna", "sapna-g", "sapna g"} else argument
+    is_sapna_profile = normalized in {"sapna", "sapna-g", "sapna g"}
+    display_name = "Sapna G" if is_sapna_profile else argument.strip()
+    profile_slug = normalized.replace(" ", "-")
+    entity_id = "person-sapna-g" if is_sapna_profile else f"person-{profile_slug}"
+    pill_id = "profile-sapna-g" if is_sapna_profile else f"profile-{profile_slug}"
+    excerpt = (
+        "Sapna G reviews product direction, design evidence, and Postgres rollout risk."
+        if is_sapna_profile
+        else f"{display_name} profile fixture data."
+    )
     source = _pill(
-        "profile-sapna-g",
+        pill_id,
         "Profile",
         "entity",
-        "Sapna G reviews product direction, design evidence, and Postgres rollout risk.",
+        excerpt,
     )
     content = (
         f"{display_name} profile\n"
@@ -445,7 +454,7 @@ def _profile_command(argument: str) -> GroundingResult:
         graph_context={
             "entities": [
                 {
-                    "id": "person-sapna-g",
+                    "id": entity_id,
                     "type": "person",
                     "label": display_name,
                     "subtitle": "Product and design reviewer",
@@ -454,7 +463,7 @@ def _profile_command(argument: str) -> GroundingResult:
             ],
             "trace": [],
         },
-        cited_entity_ids=["person-sapna-g"],
+        cited_entity_ids=[entity_id],
         asker_visibility={
             "visible": True,
             "label": "Asker visibility: visible",

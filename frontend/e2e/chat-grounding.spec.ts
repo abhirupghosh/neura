@@ -19,7 +19,7 @@ async function authenticate(page: Page, user: { id: string; name: string; email:
           id: `session-${user.id}`,
           token: `${user.id}-fixture-session`,
           userId: user.id,
-          expiresAt: "2026-05-12T00:00:00.000Z",
+          expiresAt: "2030-01-01T00:00:00.000Z",
         },
         user: {
           id: user.id,

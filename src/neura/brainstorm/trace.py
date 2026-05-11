@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 
-from neura.brainstorm.grounding import GroundingResult
+from neura.brainstorm.grounding import GroundingResult, _pill
 
 TRACE_CACHE_TTL_SECONDS = 60 * 60
 
@@ -195,31 +195,6 @@ def _build_reference_trace(artifact_id: str, question: str) -> CrossSourceTrace:
         result=result,
         cached_until=cached_until,
     )
-
-
-def _pill(
-    pill_id: str,
-    label: str,
-    source_system: str,
-    excerpt: str,
-    *,
-    url: str | None = None,
-) -> dict[str, Any]:
-    return {
-        "id": pill_id,
-        "label": label,
-        "source_system": source_system,
-        "source_label": label,
-        "excerpt": excerpt,
-        "url": url,
-        "source_url": url,
-        "confidence": 0.92,
-        "asker_visibility": {
-            "visible": True,
-            "label": "Asker visibility: visible",
-            "reason": "The source is visible to this asker.",
-        },
-    }
 
 
 _TRACE_SPECS: dict[str, dict[str, Any]] = {
