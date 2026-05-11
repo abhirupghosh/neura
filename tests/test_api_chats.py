@@ -343,6 +343,63 @@ def test_conversation_usage_summary_endpoint_requires_access() -> None:
     assert response.json()["total_tokens"] == 30
 
 
+def test_messages_expose_graph_grounding_metadata() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Mine"}
+    repo.messages[1] = [
+        {
+            "id": 10,
+            "conversation_id": 1,
+            "role": "assistant",
+            "content": "Grounded answer",
+            "status": "complete",
+            "tool_calls": [
+                {
+                    "type": "tool.result",
+                    "tool_name": "graph.grounding",
+                    "result": {
+                        "type": "graph.grounding",
+                        "cited_entity_ids": ["person-sapna-g"],
+                        "source_pills": [
+                            {
+                                "id": "linear-sapna",
+                                "label": "Linear",
+                                "source_system": "linear",
+                                "excerpt": "Sapna accepted Postgres with rollback gates.",
+                            }
+                        ],
+                        "graph_context": {
+                            "entities": [
+                                {
+                                    "id": "person-sapna-g",
+                                    "type": "person",
+                                    "label": "Sapna G",
+                                }
+                            ],
+                            "trace": [],
+                        },
+                        "per_asker_addenda": [
+                            {"id": "personal", "text": "Visible only to this asker."}
+                        ],
+                        "suggested_followups": ["Trace Sapna's comments"],
+                    },
+                }
+            ],
+        }
+    ]
+    client = _client(repo)
+
+    response = client.get("/api/chats/1/messages")
+
+    assert response.status_code == 200
+    message = response.json()[0]
+    assert message["cited_entity_ids"] == ["person-sapna-g"]
+    assert message["source_pills"][0]["id"] == "linear-sapna"
+    assert message["graph_context"]["entities"][0]["label"] == "Sapna G"
+    assert message["per_asker_addenda"][0]["text"] == "Visible only to this asker."
+    assert message["suggested_followups"] == ["Trace Sapna's comments"]
+
+
 def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:
     repo = FakeRepo()
     user_repo = FakeUserRepo(

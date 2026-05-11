@@ -9,9 +9,10 @@ from typing import Annotated, Any, Literal
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from neura.agents.chat_agent import ChatAgent
+from neura.brainstorm import extract_grounding_metadata
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import require_project_role_for_request
 
@@ -48,6 +49,14 @@ class ConversationMessageResponse(BaseModel):
     error_message: str | None = None
     tool_calls: list[dict[str, Any]] | None = None
     attachments: list[dict[str, Any]] | None = None
+    source_pills: list[dict[str, Any]] = Field(default_factory=list)
+    graph_context: dict[str, Any] | None = None
+    graph_context_entities: list[dict[str, Any]] = Field(default_factory=list)
+    cited_entity_ids: list[str] = Field(default_factory=list)
+    asker_visibility: dict[str, Any] = Field(default_factory=dict)
+    per_asker_addenda: list[dict[str, Any]] = Field(default_factory=list)
+    suggested_followups: list[str] = Field(default_factory=list)
+    slash_command_response: dict[str, Any] | None = None
     created_at: datetime | str | None = None
 
 
@@ -316,7 +325,9 @@ async def get_conversation_messages(
 ) -> list[ConversationMessageResponse]:
     await _require_access(request, conversation_id)
     rows = await _repo(request).list_messages(conversation_id, limit=limit, before_id=before_id)
-    return [ConversationMessageResponse.model_validate(row) for row in rows]
+    return [
+        ConversationMessageResponse.model_validate(_message_response_payload(row)) for row in rows
+    ]
 
 
 @chat_router.post("/{conversation_id}/messages")
@@ -337,6 +348,7 @@ async def send_conversation_message(
         artifact_repo=getattr(ctx, "artifact_repo", None),
         mcp_manager=getattr(ctx, "mcp_manager", None),
         llm_usage_repo=getattr(ctx, "llm_usage_repo", None),
+        graph_grounding_service=getattr(ctx, "graph_grounding_service", None),
     )
 
     async def _events():
@@ -356,6 +368,24 @@ async def send_conversation_message(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def _message_response_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(row)
+    metadata = extract_grounding_metadata(payload.get("tool_calls"))
+    for key in (
+        "source_pills",
+        "graph_context",
+        "graph_context_entities",
+        "cited_entity_ids",
+        "asker_visibility",
+        "per_asker_addenda",
+        "suggested_followups",
+        "slash_command_response",
+    ):
+        if key in metadata:
+            payload[key] = metadata[key]
+    return payload
 
 
 def _usage_response(row: dict[str, Any]) -> UsageSummaryResponse:

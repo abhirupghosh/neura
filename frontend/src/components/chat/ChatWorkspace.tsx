@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
-import { FolderKanban, Menu, MessageSquare, MessageSquarePlus } from "lucide-react";
+import {
+  FolderKanban,
+  GitBranch,
+  Menu,
+  MessageSquare,
+  MessageSquarePlus,
+  Network,
+} from "lucide-react";
 import { useSession } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -22,6 +29,7 @@ import { Composer } from "./Composer";
 import { ErrorBanner } from "./ErrorBanner";
 import { MessageList } from "./MessageList";
 import type { ReasoningEffort } from "./IntelligencePicker";
+import { extractMessageGrounding } from "./grounding";
 
 const DEFAULT_REASONING: ReasoningEffort = "medium";
 
@@ -69,6 +77,16 @@ export function ChatWorkspace({
     () => conversations.find((conversation) => conversation.id === activeId) || null,
     [activeId, conversations]
   );
+  const activeGraphContext = useMemo(() => {
+    for (const message of [...messages].reverse()) {
+      if (message.role === "user") continue;
+      const context = extractMessageGrounding(message).graph_context;
+      if (context && (context.entities.length > 0 || context.trace.length > 0)) {
+        return context;
+      }
+    }
+    return null;
+  }, [messages]);
 
   useEffect(() => {
     if (defaults && !defaultsApplied) {
@@ -198,6 +216,8 @@ export function ChatWorkspace({
               )
             );
             await mutate();
+            const loaded = await getConversationMessages(conversation.id);
+            setMessages(loaded);
           } else if (event.type === "error") {
             setError({ type: event.error_type, message: event.message });
           }
@@ -240,6 +260,11 @@ export function ChatWorkspace({
   );
 
   const headerTitle = activeConversation?.title || "New conversation";
+
+  const handleFollowupSelect = useCallback((text: string) => {
+    setInput(text);
+    document.querySelector<HTMLTextAreaElement>("[aria-label='Message composer']")?.focus();
+  }, []);
 
   return (
     <div className="flex h-full w-full min-w-0 overflow-hidden">
@@ -290,34 +315,113 @@ export function ChatWorkspace({
           </Button>
         </header>
 
-        {activeId ? (
-          <MessageList messages={messages} />
-        ) : (
-          <div className="flex flex-1 items-center justify-center px-4">
-            <div className="w-full max-w-3xl">
-              <div className="mb-6 text-center">
-                <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
-                  <ScopeIcon className="h-5 w-5" />
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            {activeId ? (
+              <MessageList messages={messages} onFollowupSelect={handleFollowupSelect} />
+            ) : (
+              <div className="flex flex-1 items-center justify-center px-4">
+                <div className="w-full max-w-3xl">
+                  <div className="mb-6 text-center">
+                    <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
+                      <ScopeIcon className="h-5 w-5" />
+                    </div>
+                    <div className="text-2xl font-semibold text-foreground">
+                      Good to see you, {userName}.
+                    </div>
+                    <p className="mt-2 text-sm text-muted-foreground">{scopeDescription}</p>
+                  </div>
+                  {composer}
                 </div>
-                <div className="text-2xl font-semibold text-foreground">
-                  Good to see you, {userName}.
-                </div>
-                <p className="mt-2 text-sm text-muted-foreground">{scopeDescription}</p>
               </div>
-              {composer}
-            </div>
-          </div>
-        )}
+            )}
 
-        {activeId && (
-          <div className="border-t bg-background px-4 py-3 md:px-8">
-            <div className="mx-auto max-w-3xl space-y-3">
-              {error && <ErrorBanner errorType={error.type} message={error.message} />}
-              {composer}
-            </div>
+            {activeId && (
+              <div className="border-t bg-background px-4 py-3 md:px-8">
+                <div className="mx-auto max-w-3xl space-y-3">
+                  {error && <ErrorBanner errorType={error.type} message={error.message} />}
+                  {composer}
+                </div>
+              </div>
+            )}
           </div>
-        )}
+          <GraphContextPanel context={activeGraphContext} />
+        </div>
       </div>
     </div>
+  );
+}
+
+function GraphContextPanel({
+  context,
+}: {
+  context: {
+    entities: Array<{
+      id: string;
+      type: string;
+      label: string;
+      subtitle?: string | null;
+      source_system?: string | null;
+    }>;
+    trace: Array<{
+      id: string;
+      title: string;
+      description?: string | null;
+      source_system?: string | null;
+      url?: string | null;
+    }>;
+  } | null;
+}) {
+  if (!context || (!context.entities.length && !context.trace.length)) {
+    return null;
+  }
+
+  return (
+    <aside
+      data-testid="chat-graph-context-panel"
+      className="hidden w-80 shrink-0 overflow-y-auto border-l bg-background px-4 py-4 xl:block"
+    >
+      <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-foreground">
+        <Network className="h-4 w-4 text-muted-foreground" />
+        Graph context
+      </div>
+      <div className="space-y-5">
+        <section>
+          <div className="mb-2 text-xs font-semibold uppercase text-muted-foreground">
+            Linked entities
+          </div>
+          <div className="space-y-2">
+            {context.entities.map((entity) => (
+              <div key={entity.id} className="rounded-md border px-3 py-2">
+                <div className="truncate text-sm font-medium text-foreground">{entity.label}</div>
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  {entity.type}
+                  {entity.subtitle ? ` - ${entity.subtitle}` : ""}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section>
+          <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase text-muted-foreground">
+            <GitBranch className="h-3.5 w-3.5" />
+            Trace
+          </div>
+          <div className="space-y-2">
+            {context.trace.map((item) => (
+              <div key={item.id} className="rounded-md border px-3 py-2">
+                <div className="text-sm font-medium text-foreground">{item.title}</div>
+                {item.description && (
+                  <div className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {item.description}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </aside>
   );
 }

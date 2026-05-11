@@ -8,6 +8,11 @@ export interface SourceEvidence {
   sourceUrl?: string
   confidence?: number
   status?: "default" | "low-confidence" | "contradicted"
+  askerVisibility?: {
+    visible?: boolean | null
+    label?: string | null
+    reason?: string | null
+  } | null
 }
 
 export const DEFAULT_EXCERPT_LIMIT = 200

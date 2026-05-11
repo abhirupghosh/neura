@@ -15,6 +15,7 @@ from neura.agents.openrouter_chat import (
     ToolResultEvent,
     ToolStartEvent,
 )
+from neura.brainstorm import DeterministicCrossSourceTraceService, reference_trace_questions
 from neura.llm_usage import LLMUsage
 
 
@@ -179,6 +180,153 @@ async def test_run_chat_turn_invokes_project_scoped_tool(
         "done",
     ]
     assert repo.updated["tool_calls"][1]["result"] == {"results": [{"identifier": "NEURA-1"}]}
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_attaches_graph_grounding_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    captured: dict[str, Any] = {}
+
+    async def fake_stream_completion(**kwargs: Any):
+        captured.update(kwargs)
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="The chat panel exists for graph context.")
+        yield DoneEvent(message_id="temp", model=kwargs["model"])
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Graph Title", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="Why does the chat panel exist? Trace it from commits.",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    tool_result = repo.updated["tool_calls"][-1]
+    assert tool_result["tool_name"] == "graph.grounding"
+    assert tool_result["result"]["type"] == "graph.grounding"
+    assert tool_result["result"]["cited_entity_ids"]
+    assert tool_result["result"]["graph_context"]["entities"][0]["id"]
+    streaming_grounding = next(event for event in events if event.type == "tool.result")
+    assert streaming_grounding.result["type"] == "graph.grounding"
+    assert "Source pills" in captured["messages"][0]["content"]
+    assert events[-1].type == "done"
+
+
+@pytest.mark.asyncio
+async def test_slash_profile_short_circuits_with_profile_grounding() -> None:
+    repo = FakeConversationRepo()
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="/profile sapna-g",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert [event.type for event in events] == ["message.created", "message.delta", "done"]
+    assert "Sapna G profile" in repo.updated["content"]
+    grounding = repo.updated["tool_calls"][0]["result"]
+    assert grounding["slash_command_response"]["command"] == "profile"
+    assert grounding["cited_entity_ids"] == ["person-sapna-g"]
+
+
+@pytest.mark.asyncio
+async def test_slash_trace_unknown_artifact_does_not_fabricate_trace() -> None:
+    repo = FakeConversationRepo()
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="/trace unknown-artifact",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert [event.type for event in events] == ["message.created", "message.delta", "done"]
+    assert "No graph trace found for unknown-artifact." in repo.updated["content"]
+    grounding = repo.updated["tool_calls"][0]["result"]
+    assert grounding["source_pills"] == []
+    assert grounding["cited_entity_ids"] == []
+    assert grounding["slash_command_response"]["command"] == "trace"
+
+
+@pytest.mark.asyncio
+async def test_cross_source_trace_covers_reference_questions() -> None:
+    service = DeterministicCrossSourceTraceService()
+
+    traces = [await service.trace(question) for question in reference_trace_questions()]
+
+    assert len(traces) == 5
+    for trace in traces:
+        assert trace is not None
+        systems = {step["source_system"] for step in trace.result.graph_context["trace"]}
+        assert {"github", "slack", "linear", "notion", "figma"} <= systems
+        assert trace.result.cited_entity_ids
+        assert trace.result.source_pills
+
+
+@pytest.mark.asyncio
+async def test_cross_source_trace_caches_per_artifact_for_one_hour() -> None:
+    service = DeterministicCrossSourceTraceService()
+
+    first = await service.trace("Why does the chat panel exist?")
+    second = await service.trace("chat-panel")
+
+    assert first is not None
+    assert second is not None
+    assert first.artifact_id == "chat-panel"
+    assert second.artifact_id == "chat-panel"
+    assert first.cached_until == second.cached_until
+
+
+@pytest.mark.asyncio
+async def test_per_asker_addenda_requires_prior_touchpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    repo.messages.append(
+        {
+            "id": 1,
+            "conversation_id": 42,
+            "role": "user",
+            "content": "Earlier Sapna mentioned rollback risk.",
+        }
+    )
+
+    async def fake_stream_completion(**_: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="Canonical answer.")
+        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+
+    _ = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="What's Sapna's stance on Postgres?",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    grounding = repo.updated["tool_calls"][-1]["result"]
+    assert grounding["per_asker_addenda"][0]["id"] == "sapna-postgres-personal-touchpoint"
 
 
 @pytest.mark.asyncio

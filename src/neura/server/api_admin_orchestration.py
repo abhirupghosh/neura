@@ -516,12 +516,16 @@ def _pr_companion_payload(
     decision_rows: list[dict[str, Any]],
 ) -> dict[str, Any]:
     properties = _json_loads(pr_row.get("properties"), {})
+    metadata = _json_loads(pr_row.get("metadata"), {})
+    properties = properties if isinstance(properties, dict) else {}
+    metadata = metadata if isinstance(metadata, dict) else {}
     pr = properties.get("pr") if isinstance(properties, dict) else {}
     repository = properties.get("repository") if isinstance(properties, dict) else {}
     pr_data = pr if isinstance(pr, dict) else {}
     repo_data = repository if isinstance(repository, dict) else {}
     source = _pr_companion_source(pr_row, pr_data, repo_data)
     decision_items = _decision_linked_items(decision_rows, source)
+    discussed_in = _trace_discussed_in(properties, metadata, source)
     number = _int_value(pr_data.get("number")) or 0
     return {
         "number": number,
@@ -540,7 +544,7 @@ def _pr_companion_payload(
         "linked_work": [],
         "artifacts": decision_items,
         "test_media": [],
-        "discussed_in": [],
+        "discussed_in": discussed_in,
         "compiled_summary": _pr_compiled_summary(pr_data, repo_data, decision_items, source),
         "per_asker_addenda": [],
         "decision_references": properties.get("decision_references", []),
@@ -548,6 +552,64 @@ def _pr_companion_payload(
         "entity_id": pr_row.get("id"),
         "source_id": pr_row.get("source_id"),
     }
+
+
+def _trace_discussed_in(
+    properties: dict[str, Any],
+    metadata: dict[str, Any],
+    source: dict[str, Any],
+) -> list[dict[str, Any]]:
+    trace_payloads = (
+        properties.get("discussed_in"),
+        metadata.get("discussed_in"),
+        _nested_value(properties, "trace", "discussed_in"),
+        _nested_value(metadata, "trace", "discussed_in"),
+        _nested_value(properties, "cross_source_trace", "discussed_in"),
+        _nested_value(metadata, "cross_source_trace", "discussed_in"),
+    )
+    items: list[dict[str, Any]] = []
+    for payload in trace_payloads:
+        if not isinstance(payload, list):
+            continue
+        for raw_item in payload:
+            if not isinstance(raw_item, dict):
+                continue
+            normalized = _discussed_in_item(raw_item, source)
+            if normalized["id"] not in {item["id"] for item in items}:
+                items.append(normalized)
+    return items
+
+
+def _discussed_in_item(raw_item: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    item_source = raw_item.get("source") if isinstance(raw_item.get("source"), dict) else source
+    item_id = (
+        raw_item.get("id")
+        or raw_item.get("entity_id")
+        or raw_item.get("source_id")
+        or raw_item.get("url")
+        or raw_item.get("title")
+        or "discussion"
+    )
+    return {
+        "id": str(item_id),
+        "title": str(raw_item.get("title") or raw_item.get("display_name") or item_id),
+        "description": raw_item.get("description") or raw_item.get("excerpt"),
+        "location": raw_item.get("location") or raw_item.get("source_system"),
+        "occurred_at": raw_item.get("occurred_at") or raw_item.get("timestamp"),
+        "url": raw_item.get("url") or raw_item.get("source_url"),
+        "source_system": raw_item.get("source_system") or item_source.get("source_system"),
+        "asker_visibility": raw_item.get("asker_visibility") or {"visible": True},
+        "sources": [item_source],
+    }
+
+
+def _nested_value(value: dict[str, Any], *path: str) -> Any:
+    current: Any = value
+    for key in path:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return current
 
 
 def _pr_companion_source(

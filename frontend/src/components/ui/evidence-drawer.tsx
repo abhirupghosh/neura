@@ -86,6 +86,19 @@ export function EvidenceDrawer({
                 {isExpanded ? source.excerpt : excerpt.text}
               </p>
 
+              {source.askerVisibility && (
+                <div className="mt-3 rounded-md border border-surface-success-border bg-surface-success px-3 py-2 text-xs text-surface-success-foreground">
+                  <div className="font-medium">
+                    {source.askerVisibility.label || "Asker visibility"}
+                  </div>
+                  {source.askerVisibility.reason && (
+                    <div className="mt-1 text-surface-success-foreground/80">
+                      {source.askerVisibility.reason}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {excerpt.isTruncated && (
                 <Button
                   type="button"
