@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import mysql, postgresql
+from sqlalchemy.exc import NoInspectionAvailable
 
 from neura.db.migrations.dialect_helpers import (
     boolean_default,
@@ -81,15 +82,26 @@ def _updated_at_column() -> sa.Column:
     )
 
 
+def _table_names() -> set[str] | None:
+    try:
+        inspector = sa.inspect(op.get_bind())
+    except NoInspectionAvailable:
+        return None
+    return set(inspector.get_table_names())
+
+
 def _table_exists(table_name: str) -> bool:
-    inspector = sa.inspect(op.get_bind())
-    return table_name in inspector.get_table_names()
+    existing = _table_names()
+    if existing is None:
+        return False
+    return table_name in existing
 
 
 def _drop_empty_partial_tables() -> None:
     bind = op.get_bind()
-    inspector = sa.inspect(bind)
-    existing = set(inspector.get_table_names())
+    existing = _table_names()
+    if existing is None:
+        return
     if not any(table in existing for table in ORG_BRAIN_TABLES):
         return
 
