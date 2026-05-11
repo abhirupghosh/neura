@@ -128,6 +128,7 @@ test("project and personal chats can be created and persist", async ({ page }, t
   await expect(page.getByText("Artifacts")).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Model and reasoning" }).click();
+  await page.getByRole("button", { name: "Configure intelligence" }).click();
   await page.getByRole("button", { name: "Standard" }).click();
   await page.keyboard.press("Escape");
 
