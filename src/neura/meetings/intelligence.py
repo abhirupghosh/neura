@@ -217,24 +217,31 @@ class MeetingIntelligenceService:
         meeting = await self._load_or_ensure_meeting(tenant_id=tenant_id, meeting_id=meeting_id)
         low_data = bool(args.get("low_data"))
         brief = self._brief_payload(meeting, user_id=user_id, low_data=low_data)
+        blocks = build_pre_meeting_brief_blocks(brief)
         slack_response: dict[str, Any] | None = None
+        delivered = 0
+        delivery_status = "missing_slack_channel"
         channel = args.get("slack_channel")
+        if channel:
+            delivery_status = "missing_slack_client"
         if channel and self._slack_client is not None:
-            blocks = build_pre_meeting_brief_blocks(brief)
             text = pre_meeting_brief_fallback_text(brief)
             post_blocks = getattr(self._slack_client, "post_blocks", None)
             if post_blocks is not None:
                 slack_response = await post_blocks(channel=str(channel), text=text, blocks=blocks)
+                delivered = 1 if slack_response.get("ok") is not False else 0
+                delivery_status = "delivered" if delivered else "failed"
 
         return {
             "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
             "status": "completed",
             "cron": "pre-meeting-brief",
             "tenant_id": tenant_id,
-            "delivered": 1,
+            "delivered": delivered,
             "suppressed": 0,
+            "delivery_status": delivery_status,
             "brief": brief,
-            "blocks": build_pre_meeting_brief_blocks(brief),
+            "blocks": blocks,
             "slack_response": slack_response,
         }
 

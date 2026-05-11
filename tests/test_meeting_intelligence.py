@@ -167,6 +167,7 @@ async def test_pre_meeting_brief_posts_blocks_and_low_data_copy() -> None:
 
     assert result["delivered"] == 1
     assert result["suppressed"] == 0
+    assert result["delivery_status"] == "delivered"
     assert result["brief"]["low_data"] is True
     assert "We're still learning about Priya" in result["blocks"][2]["text"]["text"]
     assert slack.calls[0]["channel"] == "D123"
@@ -202,8 +203,25 @@ async def test_pre_meeting_brief_accepts_null_run_opt_out_list() -> None:
         args={"user_id": "person-priya-acme", "opt_out_user_ids": None},
     )
 
-    assert result["delivered"] == 1
+    assert result["delivered"] == 0
     assert result["suppressed"] == 0
+    assert result["delivery_status"] == "missing_slack_channel"
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_does_not_count_missing_slack_client_as_delivered() -> None:
+    service = MeetingIntelligenceService()
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"user_id": "person-priya-acme", "slack_channel": "D123"},
+    )
+
+    assert result["delivered"] == 0
+    assert result["suppressed"] == 0
+    assert result["delivery_status"] == "missing_slack_client"
+    assert result["blocks"]
 
 
 @pytest.mark.asyncio
