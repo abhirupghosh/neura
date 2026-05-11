@@ -206,6 +206,10 @@ async def test_phase_1_materializer_creates_railway_deployment_artifact() -> Non
     assert [args[2] for args in entities].count("artifact") == 1
     assert [args[2] for args in entities].count("person") == 1
     assert json.loads(entities[0][6])["subtype"] == "railway_deployment"
+    person = next(args for args in entities if args[2] == "person")
+    person_properties = json.loads(person[6])
+    assert person_properties["source_mix"] == ["railway"]
+    assert person_properties["source_system"] == "railway"
     assert edges[0][4] == "RAILWAY_DEPLOYED"
 
 

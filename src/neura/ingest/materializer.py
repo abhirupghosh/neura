@@ -441,7 +441,11 @@ def _person_entity(event: IngestEventRecord, email: str) -> MaterializedEntity:
         entity_type="person",
         slug=_slug("person", normalized),
         display_name=_display_name_from_email(normalized),
-        properties={"email": normalized},
+        properties={
+            "email": normalized,
+            "source_mix": [event.source],
+            "source_system": event.source,
+        },
         metadata={"materialized_from": "ingest_event", "source": event.source},
         source=event.source,
         source_id=normalized,
