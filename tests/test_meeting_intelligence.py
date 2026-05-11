@@ -242,6 +242,36 @@ async def test_pre_meeting_brief_persists_opt_out_through_repository() -> None:
 
 
 @pytest.mark.asyncio
+async def test_set_brief_preference_updates_repository_and_meeting_payload() -> None:
+    preferences_repo = RecordingMeetingPreferencesRepository()
+    service = MeetingIntelligenceService(meeting_preferences_repository=preferences_repo)
+
+    disabled = await service.set_brief_preference(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+        user_id="person-priya-acme",
+        enabled=False,
+    )
+    suppressed = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"user_id": "person-priya-acme", "slack_channel": "D123"},
+    )
+    enabled = await service.set_brief_preference(
+        tenant_id="tenant-e2e",
+        meeting_id="phase3-identity-resolver",
+        user_id="person-priya-acme",
+        enabled=True,
+    )
+
+    assert disabled["preferences"]["briefs_enabled"] is False
+    assert suppressed["suppressed"] == 1
+    assert suppressed["reason"] == "user_opted_out"
+    assert enabled["preferences"]["briefs_enabled"] is True
+    assert preferences_repo.preferences[("tenant-e2e", "person-priya-acme")] is True
+
+
+@pytest.mark.asyncio
 async def test_pre_meeting_brief_accepts_null_run_opt_out_list() -> None:
     service = MeetingIntelligenceService()
 

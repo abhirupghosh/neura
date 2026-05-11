@@ -165,6 +165,39 @@ class MeetingIntelligenceService:
         await self._persist_meeting(tenant_id=tenant_id, meeting=meeting)
         return {"meeting_id": meeting_id, "action_item": deepcopy(action)}
 
+    async def set_brief_preference(
+        self,
+        *,
+        meeting_id: str,
+        enabled: bool,
+        tenant_id: str = DEFAULT_TENANT_ID,
+        user: Any | None = None,
+        user_id: str | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        """Persist the caller's pre-meeting brief preference."""
+        resolved_user_id = user_id or _user_value(user, "id")
+        if not resolved_user_id:
+            raise ValueError("user_id is required to update meeting brief preferences")
+        if enabled:
+            self._opted_out_user_ids.discard(str(resolved_user_id))
+        else:
+            self._opted_out_user_ids.add(str(resolved_user_id))
+        await self._set_briefs_enabled(
+            tenant_id=tenant_id,
+            user_id=str(resolved_user_id),
+            enabled=enabled,
+        )
+        meeting = await self.get_meeting(
+            tenant_id=tenant_id,
+            meeting_id=meeting_id,
+            user={"id": str(resolved_user_id)},
+        )
+        return {
+            "meeting_id": meeting_id,
+            "preferences": deepcopy(meeting.get("preferences") or {}),
+        }
+
     async def _run_meeting_ingest(
         self,
         *,

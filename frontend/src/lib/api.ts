@@ -76,6 +76,7 @@ import type {
   AdminPurgeMode,
   AdminPurgePreviewResponse,
   MeetingActionMutationResponse,
+  MeetingBriefPreferenceMutationResponse,
   MeetingPayload,
   SlackChannel,
 } from "./types";
@@ -211,6 +212,16 @@ export async function discardMeetingActionItem(
   return apiFetch<MeetingActionMutationResponse>(
     `/api/meetings/${meetingId}/action-items/${actionItemId}/discard`,
     { method: "POST", body: JSON.stringify({}) }
+  );
+}
+
+export async function setMeetingBriefPreference(
+  meetingId: string,
+  enabled: boolean
+): Promise<MeetingBriefPreferenceMutationResponse> {
+  return apiFetch<MeetingBriefPreferenceMutationResponse>(
+    `/api/meetings/${meetingId}/preferences/briefs`,
+    { method: "POST", body: JSON.stringify({ enabled }) }
   );
 }
 

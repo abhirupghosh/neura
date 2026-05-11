@@ -72,6 +72,21 @@ test("Meeting Intelligence shows action drafts and approves Linear write-back", 
       });
     }
   );
+  await page.route(
+    "**/api/proxy/meetings/phase3-identity-resolver/preferences/briefs",
+    async (route) => {
+      const body = route.request().postDataJSON() as { enabled: boolean };
+      meeting.preferences = { briefs_enabled: body.enabled };
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          meeting_id: meeting.id,
+          preferences: meeting.preferences,
+        }),
+      });
+    }
+  );
 
   await page.goto("/meetings/phase3-identity-resolver");
 
@@ -90,6 +105,10 @@ test("Meeting Intelligence shows action drafts and approves Linear write-back", 
 
   await expect(page.getByText("Linear draft: NEURA-DRAFT-1 - from-neura")).toBeVisible();
   await expect(page.getByText("approved", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Turn off" }).click();
+  await expect(page.getByText("Briefs off")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on" })).toBeVisible();
 });
 
 const meetingFixture: MeetingPayload = {

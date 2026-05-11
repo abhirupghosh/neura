@@ -360,6 +360,11 @@ export interface MeetingActionMutationResponse {
   action_item: MeetingActionItem;
 }
 
+export interface MeetingBriefPreferenceMutationResponse {
+  meeting_id: string;
+  preferences: { briefs_enabled?: boolean };
+}
+
 // Chat playground message with intermediate outputs
 export interface PlaygroundMessage {
   id: string;

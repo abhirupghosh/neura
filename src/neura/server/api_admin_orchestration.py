@@ -99,6 +99,19 @@ class MeetingActionRequest(BaseModel):
     description: str | None = None
 
 
+class MeetingBriefPreferenceRequest(BaseModel):
+    """Request body for per-user pre-meeting brief preferences."""
+
+    enabled: bool
+
+
+class MeetingBriefPreferenceResponse(BaseModel):
+    """Response for per-user pre-meeting brief preference updates."""
+
+    meeting_id: str
+    preferences: dict[str, Any] = Field(default_factory=dict)
+
+
 _DEFAULT_MEETING_ACTION_BODY = Body(default_factory=MeetingActionRequest)
 
 
@@ -391,6 +404,40 @@ async def discard_meeting_action_item(
     return MeetingActionResponse(
         meeting_id=str(payload.get("meeting_id") or meeting_id),
         action_item=dict(payload.get("action_item") or {}),
+    )
+
+
+@admin_orchestration_router.post(
+    "/proxy/meetings/{meeting_id}/preferences/briefs",
+    response_model=MeetingBriefPreferenceResponse,
+)
+async def set_meeting_brief_preference(
+    meeting_id: str,
+    body: MeetingBriefPreferenceRequest,
+    request: Request,
+    tenant_id: str | None = Query(default=None),
+) -> MeetingBriefPreferenceResponse:
+    """Persist the caller's opt-in/out state for pre-meeting briefs."""
+    user = _require_authenticated_user(request)
+    result = await _call_ctx_service(
+        request,
+        service_attrs=(
+            "meeting_preferences_service",
+            "meeting_intelligence_service",
+            "admin_orchestration_service",
+        ),
+        method_names=("set_brief_preference", "set_meeting_brief_preference"),
+        unavailable_detail="Meeting preference service unavailable",
+        tenant_id=_tenant_id(request, tenant_id),
+        user=user,
+        user_id=_user_value(user, "id"),
+        meeting_id=meeting_id,
+        enabled=body.enabled,
+    )
+    payload = _as_mapping(result)
+    return MeetingBriefPreferenceResponse(
+        meeting_id=str(payload.get("meeting_id") or meeting_id),
+        preferences=dict(payload.get("preferences") or {}),
     )
 
 

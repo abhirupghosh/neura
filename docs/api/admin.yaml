@@ -328,6 +328,37 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /proxy/meetings/{id}/preferences/briefs:
+    post:
+      tags: [proxy]
+      summary: Update pre-meeting brief preference
+      description: Authenticated opt-in/out mutation for the caller's Pre-Meeting Brief delivery preference.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeetingBriefPreferenceRequest'
+      responses:
+        '200':
+          description: Updated meeting preference payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeetingBriefPreferenceResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /proxy/admin/seed-test-data:
     post:
       tags: [admin-orchestration]
@@ -495,5 +526,20 @@ components:
         meeting_id:
           type: string
         action_item:
+          type: object
+          additionalProperties: true
+    MeetingBriefPreferenceRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+    MeetingBriefPreferenceResponse:
+      type: object
+      required: [meeting_id, preferences]
+      properties:
+        meeting_id:
+          type: string
+        preferences:
           type: object
           additionalProperties: true

@@ -89,6 +89,13 @@ class RecordingProxyService:
             "action_item": {"id": kwargs["action_item_id"], "status": "discarded"},
         }
 
+    async def set_brief_preference(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("set_brief_preference", kwargs))
+        return {
+            "meeting_id": kwargs["meeting_id"],
+            "preferences": {"briefs_enabled": kwargs["enabled"]},
+        }
+
 
 class RecordingEntityReadRepository:
     def __init__(self, entity: dict[str, Any] | None) -> None:
@@ -415,6 +422,35 @@ def test_meeting_action_loop_mutations_delegate_to_service() -> None:
         "discard_action_item",
     ]
     assert service.calls[0][1]["tenant_id"] == "platform"
+    assert service.calls[0][1]["user"].role == "viewer"
+
+
+def test_meeting_brief_preference_mutation_delegates_to_service() -> None:
+    service = RecordingProxyService()
+    client = _client(SimpleNamespace(meeting_preferences_service=service), role="viewer")
+
+    response = client.post(
+        "/api/proxy/meetings/meeting-1/preferences/briefs",
+        json={"enabled": False},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "meeting_id": "meeting-1",
+        "preferences": {"briefs_enabled": False},
+    }
+    assert service.calls == [
+        (
+            "set_brief_preference",
+            {
+                "tenant_id": "platform",
+                "user": service.calls[0][1]["user"],
+                "user_id": "admin-1",
+                "meeting_id": "meeting-1",
+                "enabled": False,
+            },
+        )
+    ]
     assert service.calls[0][1]["user"].role == "viewer"
 
 

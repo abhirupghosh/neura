@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useParams } from "next/navigation";
 import {
+  Bell,
+  BellOff,
   CalendarClock,
   CheckCircle2,
   ExternalLink,
@@ -20,6 +22,7 @@ import {
   approveMeetingActionItem,
   discardMeetingActionItem,
   getMeeting,
+  setMeetingBriefPreference,
 } from "@/lib/api";
 import type { MeetingActionItem, MeetingPayload } from "@/lib/types";
 
@@ -64,6 +67,18 @@ export function MeetingSurface({
   const actionItems = meeting.action_items ?? [];
   const attendees = meeting.attendees ?? [];
   const decisions = meeting.decisions ?? [];
+  const briefsEnabled = meeting.preferences?.briefs_enabled !== false;
+  const [preferencePending, setPreferencePending] = useState(false);
+
+  async function toggleBriefs() {
+    setPreferencePending(true);
+    try {
+      await setMeetingBriefPreference(meeting.id, !briefsEnabled);
+      onRefresh?.();
+    } finally {
+      setPreferencePending(false);
+    }
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-5">
@@ -77,9 +92,27 @@ export function MeetingSurface({
           </div>
           <h1 className="text-2xl font-semibold tracking-normal">{meeting.title}</h1>
         </div>
-        <Badge variant={meeting.preferences?.briefs_enabled === false ? "outline" : "default"}>
-          {meeting.preferences?.briefs_enabled === false ? "Briefs off" : "Briefs on"}
-        </Badge>
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge variant={briefsEnabled ? "default" : "outline"}>
+            {briefsEnabled ? "Briefs on" : "Briefs off"}
+          </Badge>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={toggleBriefs}
+            disabled={preferencePending}
+          >
+            {preferencePending ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden />
+            ) : briefsEnabled ? (
+              <BellOff className="size-4" aria-hidden />
+            ) : (
+              <Bell className="size-4" aria-hidden />
+            )}
+            {briefsEnabled ? "Turn off" : "Turn on"}
+          </Button>
+        </div>
       </header>
 
       {backendPending ? (
