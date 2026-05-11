@@ -158,6 +158,7 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
     edges = _edge_args(db)
     meeting = next(args for args in entities if args[2] == "meeting")
     properties = json.loads(meeting[6])
+    visibility_scope = json.loads(meeting[11])
     assert meeting[8] == "notion"
     assert meeting[9] == "notion-page-1"
     assert meeting[10] == "https://notion.so/platform/notion-page-1"
@@ -169,6 +170,13 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
     ]
     assert properties["source"] == {"notion_page_id": "notion-page-1"}
     assert properties["source_links"][0]["source_system"] == "notion"
+    assert visibility_scope == {
+        "scope": "calendar_participants",
+        "participant_user_ids": [],
+        "attendee_emails": ["sapna@abhirupghosh.com", "priya@acme.example"],
+        "source": "notion",
+        "restricted": True,
+    }
     assert [args[2] for args in entities].count("person") == 2
     assert {args[4] for args in edges} == {"ATTENDED"}
 

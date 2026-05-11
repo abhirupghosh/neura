@@ -104,6 +104,25 @@ async def test_get_meeting_decodes_payload_and_enforces_visibility() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_meeting_queries_raw_and_prefixed_source_ids() -> None:
+    db = RecordingDb()
+    repo = MeetingRepository(db)  # type: ignore[arg-type]
+
+    await repo.get_meeting(tenant_id="tenant-e2e", meeting_id="canvas-1")
+
+    _query, args = db.calls[0]
+    assert args == (
+        "tenant-e2e",
+        "meeting",
+        "canvas-1",
+        "canvas-1",
+        "canvas-1",
+        "meeting:canvas-1",
+        "canvas-1",
+    )
+
+
+@pytest.mark.asyncio
 async def test_list_meetings_starting_between_filters_decoded_payloads() -> None:
     db = RecordingDb()
     db.rows = [

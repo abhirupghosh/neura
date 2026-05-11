@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from neura.meetings import MeetingIntelligenceService
-from neura.meetings.intelligence import MeetingNotFoundError
+from neura.meetings.intelligence import LinearWritebackUnavailableError, MeetingNotFoundError
 from neura.meetings.slack_templates import (
     build_pre_meeting_brief_blocks,
     pre_meeting_brief_fallback_text,
@@ -87,11 +87,24 @@ class RecordingLinearConfigRepo:
         return "linear-token"
 
 
+class MissingLinearConfigRepo:
+    async def get_workspace_api_key(self) -> str | None:
+        return None
+
+
 class RecordingLinearClient:
     calls: list[dict[str, Any]] = []
+    label_calls: list[str] = []
 
     def __init__(self, token: str) -> None:
         self.token = token
+
+    async def get_labels(self, team_id: str) -> list[dict[str, Any]]:
+        self.label_calls.append(team_id)
+        return [
+            {"id": "label-from-neura", "name": "from-neura"},
+            {"id": "label-other", "name": "triage"},
+        ]
 
     async def create_issue(self, input_data: dict[str, Any]) -> dict[str, Any]:
         self.calls.append({"token": self.token, "input": input_data})
@@ -461,6 +474,7 @@ async def test_pre_meeting_brief_cron_scans_repository_backed_meetings() -> None
             "attendees": [
                 {
                     "id": "person-priya-acme",
+                    "user_id": "user-priya-acme",
                     "name": "Priya from Acme",
                     "email": "priya@abhirupghosh.com",
                 }
@@ -490,6 +504,50 @@ async def test_pre_meeting_brief_cron_scans_repository_backed_meetings() -> None
     assert slack.opened_dms == ["U123"]
     assert slack.calls[0]["channel"] == "D-U123"
     assert "list_meetings_for_brief_delivery" in [name for name, _payload in repo.calls]
+
+
+@pytest.mark.asyncio
+async def test_pre_meeting_brief_cron_ignores_scan_wide_slack_channel_override() -> None:
+    slack = RecordingSlackClient()
+    slack.email_to_user = {}
+    repo = RecordingMeetingRepository()
+    now = datetime(2030, 1, 1, 17, 54, tzinfo=UTC)
+    await repo.upsert_meeting(
+        tenant_id="tenant-e2e",
+        meeting={
+            "id": "repo-calendar-event",
+            "title": "Repository calendar event",
+            "starts_at": (now + timedelta(minutes=5)).isoformat(),
+            "duration_minutes": 30,
+            "location": "Zoom",
+            "attendees": [
+                {
+                    "id": "person-priya-acme",
+                    "user_id": "user-priya-acme",
+                    "name": "Priya from Acme",
+                }
+            ],
+            "minutes": "TODO: Priya to confirm pricing by Tuesday.",
+            "action_items": [],
+            "source_links": [],
+        },
+    )
+    service = MeetingIntelligenceService(slack_client=slack, meeting_repository=repo)
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={
+            "now": now.isoformat(),
+            "window_minutes": 30,
+            "slack_channel": "C-scan-wide-should-not-be-used",
+        },
+    )
+
+    assert result["delivered"] == 0
+    assert result["delivery_status"] == "no_upcoming_meetings"
+    assert result["results"] == []
+    assert slack.calls == []
 
 
 @pytest.mark.asyncio
@@ -892,6 +950,7 @@ async def test_repository_backed_meeting_missing_or_hidden_fails_closed() -> Non
 @pytest.mark.asyncio
 async def test_action_item_approval_can_create_real_linear_issue() -> None:
     RecordingLinearClient.calls = []
+    RecordingLinearClient.label_calls = []
     service = MeetingIntelligenceService(
         linear_oauth_config_repo=RecordingLinearConfigRepo(),
         linear_client_factory=RecordingLinearClient,
@@ -926,6 +985,89 @@ async def test_action_item_approval_can_create_real_linear_issue() -> None:
             },
         }
     ]
+    assert RecordingLinearClient.label_calls == []
+
+
+@pytest.mark.asyncio
+async def test_action_item_approval_uses_default_linear_team_and_from_neura_label() -> None:
+    RecordingLinearClient.calls = []
+    RecordingLinearClient.label_calls = []
+    service = MeetingIntelligenceService(
+        linear_oauth_config_repo=RecordingLinearConfigRepo(),
+        linear_client_factory=RecordingLinearClient,
+        default_linear_team_id="team-default",
+    )
+
+    approved = await service.approve_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+
+    assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
+    assert "from-neura" in approved["action_item"]["linear_issue"]["labels"]
+    assert RecordingLinearClient.label_calls == ["team-default"]
+    assert RecordingLinearClient.calls == [
+        {
+            "token": "linear-token",
+            "input": {
+                "teamId": "team-default",
+                "title": "Sapna to ship identity resolver by Friday",
+                "description": (
+                    "Created from Neura Meeting Action Loop for Identity resolver ship review.\n\n"
+                    "Assignee: Sapna G\n"
+                    "Due: Friday\n\n"
+                    "Minutes excerpt:\n"
+                    "TODO: Sapna to ship identity resolver by Friday."
+                ),
+                "labelIds": ["label-from-neura"],
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_action_item_approval_fails_without_fake_issue_when_linear_writeback_configured() -> (
+    None
+):
+    service = MeetingIntelligenceService(
+        linear_oauth_config_repo=MissingLinearConfigRepo(),
+        linear_client_factory=RecordingLinearClient,
+        default_linear_team_id="team-default",
+    )
+
+    with pytest.raises(LinearWritebackUnavailableError):
+        await service.approve_action_item(
+            meeting_id="phase3-identity-resolver",
+            action_item_id="action-identity-resolver",
+        )
+
+    meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
+    assert meeting["action_items"][0]["status"] == "draft"
+    assert meeting["action_items"][0].get("linear_issue") is None
+
+
+@pytest.mark.asyncio
+async def test_action_item_approval_with_existing_linear_issue_is_idempotent() -> None:
+    RecordingLinearClient.calls = []
+    RecordingLinearClient.label_calls = []
+    service = MeetingIntelligenceService(
+        linear_oauth_config_repo=RecordingLinearConfigRepo(),
+        linear_client_factory=RecordingLinearClient,
+        default_linear_team_id="team-default",
+    )
+
+    first = await service.approve_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+    second = await service.approve_action_item(
+        meeting_id="phase3-identity-resolver",
+        action_item_id="action-identity-resolver",
+    )
+
+    assert first["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
+    assert second["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
+    assert len(RecordingLinearClient.calls) == 1
 
 
 def test_pre_meeting_brief_template_snapshot() -> None:

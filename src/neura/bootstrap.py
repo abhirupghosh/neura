@@ -431,6 +431,7 @@ def create_app_context(settings: Settings) -> AppContext:
         db_pool=db_pool,
         meeting_preferences_repository=meeting_preferences_repo,
         linear_oauth_config_repo=linear_oauth_config_repo,
+        default_linear_team_id=settings.LINEAR_TEAM_ID,
     )
 
     logger.info("bootstrap.complete")

@@ -1334,8 +1334,26 @@ def _meeting_visibility_scope(event: IngestEventRecord, payload: dict[str, Any])
         return scope
     if event.source == "slack":
         channel = payload.get("channel") or event.provenance.get("channel")
-        return {"scope": "slack_channel", "channel": channel} if channel else {"scope": "workspace"}
-    return {"scope": "workspace"}
+        if channel:
+            return {"scope": "slack_channel", "channel": channel}
+    attendees = _meeting_attendees(payload)
+    participant_user_ids = [
+        str(attendee["user_id"]) for attendee in attendees if attendee.get("user_id")
+    ]
+    attendee_emails = [
+        str(attendee["email"]).lower()
+        for attendee in attendees
+        if isinstance(attendee.get("email"), str) and attendee.get("email")
+    ]
+    if participant_user_ids or attendee_emails:
+        return {
+            "scope": "calendar_participants",
+            "participant_user_ids": participant_user_ids,
+            "attendee_emails": attendee_emails,
+            "source": event.source,
+            "restricted": True,
+        }
+    return {"scope": "source_acl_unavailable", "source": event.source, "restricted": True}
 
 
 def _meeting_attendees(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1382,7 +1400,14 @@ def _meeting_attendee(value: Any) -> dict[str, Any]:
         attendee["name"] = _display_name_from_email(email)
     if email:
         attendee["email"] = email
-    for key in ("slack_user_id", "notion_user_id", "role", "slack_channel", "slack_dm_channel"):
+    for key in (
+        "user_id",
+        "slack_user_id",
+        "notion_user_id",
+        "role",
+        "slack_channel",
+        "slack_dm_channel",
+    ):
         item = value.get(key)
         if isinstance(item, str) and item.strip():
             attendee[key] = item.strip()

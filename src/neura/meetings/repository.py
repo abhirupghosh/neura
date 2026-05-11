@@ -38,13 +38,14 @@ class MeetingRepository(BaseRepository):
             FROM entities
             WHERE tenant_id = %s
               AND entity_type = %s
-              AND (id = %s OR slug = %s OR source_id = %s)
+              AND (id = %s OR slug = %s OR source_id = %s OR source_id = %s)
             ORDER BY CASE WHEN slug = %s THEN 0 ELSE 1 END
             LIMIT 1
             """,
             (
                 tenant_id,
                 "meeting",
+                meeting_id,
                 meeting_id,
                 meeting_id,
                 f"meeting:{meeting_id}",
