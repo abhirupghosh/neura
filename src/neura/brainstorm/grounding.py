@@ -369,7 +369,7 @@ def _chat_panel_trace() -> GroundingResult:
 
 def _sapna_postgres_grounding(context: GroundingContext) -> GroundingResult:
     addenda = []
-    if context.has_prior_sapna_touchpoint or "touchpoint" in context.asker_user_id:
+    if context.has_prior_sapna_touchpoint:
         addenda.append(
             {
                 "id": "sapna-postgres-personal-touchpoint",

@@ -10,6 +10,7 @@ import structlog
 
 from neura.agents.lifecycle import AgentLifecycleManager
 from neura.agents.registry import AgentRegistry
+from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
 from neura.flows.coding_task import CodingTaskFlow
 from neura.flows.merge_cleanup import MergeCleanupFlow
@@ -89,6 +90,7 @@ class AppContext:
     artifact_repo: Any | None = None
     llm_usage_repo: Any | None = None
     ingest_event_repo: Any | None = None
+    graph_grounding_service: Any | None = None
 
     # Slack OAuth Integration
     slack_oauth_config_repo: Any | None = None
@@ -443,6 +445,7 @@ def create_app_context(settings: Settings) -> AppContext:
         artifact_repo=artifact_repo,
         llm_usage_repo=llm_usage_repo,
         ingest_event_repo=ingest_event_repo,
+        graph_grounding_service=DeterministicGraphGroundingService(),
         slack_oauth_config_repo=slack_oauth_config_repo,
         user_slack_tokens_repo=user_slack_tokens_repo,
         user_devin_tokens_repo=user_devin_tokens_repo,

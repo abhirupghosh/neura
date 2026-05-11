@@ -176,8 +176,13 @@ test("flow 2b.3 suggests and submits slash profile command", async ({ page }) =>
 
   await page.goto("/chat");
   await page.getByRole("button", { name: /Slash commands/ }).click();
+  await page.getByRole("textbox", { name: "Message composer" }).fill("/");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
   await page.getByRole("textbox", { name: "Message composer" }).fill("/pro");
-  await expect(page.getByRole("option", { name: "/profile {name}" })).toBeVisible();
+  const profileOption = page.getByRole("option", { name: "/profile {name}" });
+  await expect(profileOption).toBeVisible();
+  await expect(profileOption).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("textbox", { name: "Message composer" })).toHaveValue("/profile ");
   await page.getByRole("textbox", { name: "Message composer" }).fill("/profile sapna-g");

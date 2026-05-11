@@ -10,6 +10,7 @@ import pytest
 from neura.agents.lifecycle import AgentLifecycleManager
 from neura.agents.registry import AgentRegistry
 from neura.bootstrap import AppContext, create_app_context
+from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
@@ -106,6 +107,13 @@ class TestCreateAppContext:
     ) -> None:
         ctx = create_app_context(settings)
         assert isinstance(ctx.event_router, EventRouter)
+
+    def test_graph_grounding_service_created_once(
+        self,
+        settings: Settings,
+    ) -> None:
+        ctx = create_app_context(settings)
+        assert isinstance(ctx.graph_grounding_service, DeterministicGraphGroundingService)
 
     def test_neura_agent_registered(
         self,

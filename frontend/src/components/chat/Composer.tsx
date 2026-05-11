@@ -51,6 +51,9 @@ export function Composer({
     [slashQuery]
   );
 
+  const selectedCommandIndex =
+    commandOptions.length > 0 ? Math.min(activeCommandIndex, commandOptions.length - 1) : 0;
+
   function selectCommand(command: string) {
     onChange(`${command} `);
     setActiveCommandIndex(0);
@@ -76,7 +79,9 @@ export function Composer({
           }
           if (commandOptions.length && event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
-            selectCommand(commandOptions[activeCommandIndex]?.command || commandOptions[0].command);
+            selectCommand(
+              commandOptions[selectedCommandIndex]?.command || commandOptions[0].command
+            );
             return;
           }
           if (event.key === "Enter" && !event.shiftKey) {
@@ -95,9 +100,9 @@ export function Composer({
               key={item.command}
               type="button"
               role="option"
-              aria-selected={index === activeCommandIndex}
+              aria-selected={index === selectedCommandIndex}
               className={
-                index === activeCommandIndex
+                index === selectedCommandIndex
                   ? "flex w-full items-center rounded px-2 py-1.5 text-left bg-muted text-foreground"
                   : "flex w-full items-center rounded px-2 py-1.5 text-left text-muted-foreground hover:bg-muted hover:text-foreground"
               }

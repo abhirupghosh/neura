@@ -159,6 +159,7 @@ class RecordingPrCompanionDb:
                                     "title": "#neura-dev PR review thread",
                                     "location": "Slack",
                                     "url": "https://slack.example.com/thread/pr-42",
+                                    "asker_visibility": {},
                                 }
                             ]
                         },
@@ -415,6 +416,7 @@ def test_proxy_pr_falls_back_to_materialized_github_pr_artifact() -> None:
     assert data["artifacts"][0]["title"] == "Decision ADR-004"
     assert data["discussed_in"][0]["title"] == "#neura-dev PR review thread"
     assert data["discussed_in"][0]["location"] == "Slack"
+    assert data["discussed_in"][0]["asker_visibility"] == {}
     assert data["decision_reference_state"]["status"] == "explicit_refs_found"
     assert [call[1] for call in db.calls] == [
         ("tenant-e2e", "artifact", "github", "%#42"),

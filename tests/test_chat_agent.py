@@ -295,6 +295,14 @@ async def test_cross_source_trace_caches_per_artifact_for_one_hour() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cross_source_trace_does_not_match_broad_design_terms() -> None:
+    service = DeterministicCrossSourceTraceService()
+
+    assert await service.trace("How do I write inline CSS?") is None
+    assert await service.trace("Should this use a full-bleed layout?") is None
+
+
+@pytest.mark.asyncio
 async def test_per_asker_addenda_requires_prior_touchpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

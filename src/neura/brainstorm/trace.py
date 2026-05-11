@@ -61,9 +61,9 @@ def _resolve_artifact_id(query_or_artifact: str) -> str | None:
     normalized = query_or_artifact.strip().lower()
     if not normalized:
         return None
-    if "chat-panel" in normalized or "chat panel" in normalized or "full-bleed" in normalized:
+    if "chat-panel" in normalized or "chat panel" in normalized:
         return "chat-panel"
-    if "source-pill" in normalized or "source pill" in normalized or "inline" in normalized:
+    if "source-pill" in normalized or "source pill" in normalized:
         return "source-pills"
     if "graph context" in normalized or "right rail" in normalized:
         return "graph-context-panel"

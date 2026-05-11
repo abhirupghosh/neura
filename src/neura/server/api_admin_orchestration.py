@@ -598,7 +598,9 @@ def _discussed_in_item(raw_item: dict[str, Any], source: dict[str, Any]) -> dict
         "occurred_at": raw_item.get("occurred_at") or raw_item.get("timestamp"),
         "url": raw_item.get("url") or raw_item.get("source_url"),
         "source_system": raw_item.get("source_system") or item_source.get("source_system"),
-        "asker_visibility": raw_item.get("asker_visibility") or {"visible": True},
+        "asker_visibility": raw_item.get("asker_visibility")
+        if raw_item.get("asker_visibility") is not None
+        else {"visible": True},
         "sources": [item_source],
     }
 
