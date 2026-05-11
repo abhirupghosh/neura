@@ -193,6 +193,20 @@ async def test_pre_meeting_brief_respects_opt_out() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pre_meeting_brief_accepts_null_run_opt_out_list() -> None:
+    service = MeetingIntelligenceService()
+
+    result = await service.run_now(
+        name="pre-meeting-brief",
+        tenant_id="tenant-e2e",
+        args={"user_id": "person-priya-acme", "opt_out_user_ids": None},
+    )
+
+    assert result["delivered"] == 1
+    assert result["suppressed"] == 0
+
+
+@pytest.mark.asyncio
 async def test_action_item_approval_and_discard_are_review_gated() -> None:
     service = MeetingIntelligenceService()
 

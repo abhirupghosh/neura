@@ -203,7 +203,8 @@ class MeetingIntelligenceService:
     ) -> dict[str, Any]:
         meeting_id = str(args.get("meeting_id") or "phase3-identity-resolver")
         user_id = str(args.get("user_id") or "user-phase3-attendee")
-        if user_id in self._opted_out_user_ids or user_id in set(args.get("opt_out_user_ids", [])):
+        run_opt_out_user_ids = set(args.get("opt_out_user_ids") or [])
+        if user_id in self._opted_out_user_ids or user_id in run_opt_out_user_ids:
             return {
                 "run_id": f"pre-meeting-brief-{uuid.uuid4()}",
                 "status": "completed",
