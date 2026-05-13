@@ -25,10 +25,11 @@ export default function ProjectLayout({
   const params = useParams();
   const projectId = params.projectId as string;
   const base = `/projects/${projectId}`;
+  const isFullBleed = pathname?.endsWith("/chat") ?? false;
 
   return (
-    <div className="space-y-4">
-      <nav className="flex gap-1 border-b">
+    <div className={cn(isFullBleed ? "flex h-full min-h-0 flex-col" : "space-y-4")}>
+      <nav className={cn("flex gap-1 border-b", isFullBleed && "shrink-0")}>
         {TABS.map((tab) => {
           const href = `${base}/${tab.href}`;
           const isActive =
@@ -49,7 +50,11 @@ export default function ProjectLayout({
           );
         })}
       </nav>
-      {children}
+      {isFullBleed ? (
+        <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
+      ) : (
+        children
+      )}
     </div>
   );
 }
