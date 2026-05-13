@@ -55,8 +55,10 @@ async function handler(
     url.searchParams.set(key, value);
   });
 
+  const incomingContentType = req.headers.get("content-type") || "application/json";
+  const isMultipart = incomingContentType.toLowerCase().startsWith("multipart/");
   const headers: Record<string, string> = {
-    "Content-Type": req.headers.get("content-type") || "application/json",
+    "Content-Type": incomingContentType,
   };
 
   if (API_AUTH_TOKEN) {
@@ -92,10 +94,16 @@ async function handler(
     }
   }
 
-  // Forward the request body for non-GET methods
-  let body: string | null = null;
+  // Forward the request body for non-GET methods. For multipart uploads we
+  // must preserve the raw bytes (and the boundary in Content-Type) so the
+  // backend can parse the binary payload — text decoding would corrupt it.
+  let body: BodyInit | null = null;
   if (req.method !== "GET" && req.method !== "HEAD") {
-    body = await req.text();
+    if (isMultipart) {
+      body = await req.arrayBuffer();
+    } else {
+      body = await req.text();
+    }
   }
 
   // OAuth callback routes return redirects that must reach the browser.

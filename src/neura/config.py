@@ -284,6 +284,28 @@ class Settings(BaseSettings):
     BROWSER_TEST_ARTIFACTS_DIR: Path = Path("/tmp/neura-work/browser-artifacts")
     AGENT_BROWSER_PATH: str = "agent-browser"  # CLI binary path
 
+    # S3 / MinIO blob storage
+    S3_ENDPOINT_URL: str = ""  # e.g. https://minio-production-xxx.up.railway.app
+    S3_ACCESS_KEY: str = ""  # MINIO_ROOT_USER on MinIO
+    S3_SECRET_KEY: str = ""  # MINIO_ROOT_PASSWORD on MinIO
+    S3_BUCKET: str = "neura-uploads"
+    S3_REGION: str = "us-east-1"  # MinIO ignores but boto3 wants it
+    S3_PUBLIC_BASE_URL: str = ""  # Public-facing base, defaults to S3_ENDPOINT_URL/{bucket}
+    S3_FORCE_PATH_STYLE: bool = True  # MinIO requires path-style addressing
+    S3_MAX_UPLOAD_BYTES: int = 100 * 1024 * 1024  # 100 MB
+
+    @property
+    def s3_enabled(self) -> bool:
+        return bool(self.S3_ENDPOINT_URL and self.S3_ACCESS_KEY and self.S3_SECRET_KEY)
+
+    @property
+    def s3_public_base(self) -> str:
+        if self.S3_PUBLIC_BASE_URL:
+            return self.S3_PUBLIC_BASE_URL.rstrip("/")
+        if self.S3_ENDPOINT_URL:
+            return f"{self.S3_ENDPOINT_URL.rstrip('/')}/{self.S3_BUCKET}"
+        return ""
+
 
 @lru_cache
 def get_settings() -> Settings:

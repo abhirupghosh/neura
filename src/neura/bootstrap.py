@@ -89,6 +89,7 @@ class AppContext:
     project_member_repo: Any | None = None
     conversation_repo: Any | None = None
     artifact_repo: Any | None = None
+    file_repo: Any | None = None
     llm_usage_repo: Any | None = None
     ingest_event_repo: Any | None = None
     graph_grounding_service: Any | None = None
@@ -112,6 +113,9 @@ class AppContext:
     github_app_config_repo: Any | None = None
     github_app_installations_repo: Any | None = None
     user_github_installations_repo: Any | None = None
+
+    # File storage (S3 / MinIO)
+    s3_storage: Any | None = None
 
 
 def create_app_context(settings: Settings) -> AppContext:
@@ -275,6 +279,7 @@ def create_app_context(settings: Settings) -> AppContext:
     project_member_repo = None
     conversation_repo = None
     artifact_repo = None
+    file_repo = None
     llm_usage_repo = None
     ingest_event_repo = None
     meeting_preferences_repo = None
@@ -285,6 +290,7 @@ def create_app_context(settings: Settings) -> AppContext:
     github_app_config_repo = None
     github_app_installations_repo = None
     user_github_installations_repo = None
+    s3_storage = None
 
     # Boot the DB pool when either MySQL or Postgres connection settings are configured.
     # The dialect is sourced from settings.database_dialect (URL scheme +
@@ -303,6 +309,7 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.browser_tests import BrowserTestRepository
             from neura.db.repositories.conversation_repo import ConversationRepository
+            from neura.db.repositories.file_repo import FileRepository
             from neura.db.repositories.github_app_config_repo import (
                 GitHubAppConfigRepo,
             )
@@ -379,6 +386,7 @@ def create_app_context(settings: Settings) -> AppContext:
             project_member_repo = ProjectMemberRepository(db_pool)
             conversation_repo = ConversationRepository(db_pool)
             artifact_repo = ArtifactRepository(db_pool)
+            file_repo = FileRepository(db_pool)
             llm_usage_repo = LLMUsageRepository(db_pool)
             ingest_event_repo = IngestEventRepository(db_pool)
             meeting_preferences_repo = MeetingPreferenceRepository(db_pool)
@@ -400,6 +408,21 @@ def create_app_context(settings: Settings) -> AppContext:
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
+
+    # S3 / MinIO blob storage (optional)
+    if settings.s3_enabled:
+        from neura.storage.s3 import S3Storage
+
+        s3_storage = S3Storage(
+            endpoint_url=settings.S3_ENDPOINT_URL,
+            access_key=settings.S3_ACCESS_KEY,
+            secret_key=settings.S3_SECRET_KEY,
+            bucket=settings.S3_BUCKET,
+            region=settings.S3_REGION,
+            public_base_url=settings.s3_public_base,
+            force_path_style=settings.S3_FORCE_PATH_STYLE,
+        )
+        logger.info("bootstrap.s3_storage_created", bucket=settings.S3_BUCKET)
 
     # Wire DB-backed Slack user resolution into the thread store
     if user_slack_tokens_repo and user_repo:
@@ -460,6 +483,7 @@ def create_app_context(settings: Settings) -> AppContext:
         project_member_repo=project_member_repo,
         conversation_repo=conversation_repo,
         artifact_repo=artifact_repo,
+        file_repo=file_repo,
         llm_usage_repo=llm_usage_repo,
         ingest_event_repo=ingest_event_repo,
         graph_grounding_service=DeterministicGraphGroundingService(),
@@ -475,6 +499,7 @@ def create_app_context(settings: Settings) -> AppContext:
         github_app_config_repo=github_app_config_repo,
         github_app_installations_repo=github_app_installations_repo,
         user_github_installations_repo=user_github_installations_repo,
+        s3_storage=s3_storage,
     )
 
 
