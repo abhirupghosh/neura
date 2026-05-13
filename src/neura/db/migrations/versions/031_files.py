@@ -17,8 +17,8 @@ from neura.db.migrations.dialect_helpers import (
     updated_at_default,
 )
 
-revision = "030_files"
-down_revision = "029_org_brain_rls"
+revision = "031_files"
+down_revision = "030_meeting_user_preferences"
 branch_labels = None
 depends_on = None
 
