@@ -24,6 +24,19 @@ from neura.server.api_admin_purge import admin_purge_router
 from neura.server.api_auth import rate_limit_dependency
 from neura.server.api_entities import entity_router
 
+# Re-export the canonical task models so callers that still import them from
+# ``neura.server.api`` (the pre-split path) keep working. The canonical home
+# is :mod:`neura.server.models.tasks`; new code should import from there.
+# PR 2 retired the legacy in-memory ``/api/tasks`` placeholder routes and
+# the ``_LegacyTask*`` shapes that backed them — only the model re-exports
+# remain.
+from neura.server.models.tasks import (
+    TaskCreateRequest,
+    TaskCreateResponse,
+    TaskListResponse,
+    TaskResponse,
+)
+
 logger = structlog.get_logger(__name__)
 
 api_router = APIRouter(
@@ -32,30 +45,6 @@ api_router = APIRouter(
     dependencies=[Depends(rate_limit_dependency)],
 )
 
-
-# ---------------------------------------------------------------------------
-# Pydantic response / request models
-# ---------------------------------------------------------------------------
-
-
-# The canonical task models live in ``neura.server.models.tasks`` and are
-# re-exported here (with explicit ``as`` aliases so ruff treats them as
-# public names) so callers that import them from ``neura.server.api`` —
-# the legacy import path used before the PR 1 split — keep working.
-# PR 2 retires the in-memory ``_LegacyTask*`` shapes below along with
-# the global ``/api/tasks`` placeholder routes
-# (see docs/designs/tasks-linear-sync-stacked-prs.md).
-from neura.server.models.tasks import (  # noqa: E402, F401
-    TaskCreateRequest,
-    TaskCreateResponse,
-    TaskListResponse,
-    TaskResponse,
-)
-
-# Re-export the canonical task models so the legacy ``neura.server.api``
-# import path keeps working. PR 2 retires the placeholder routes below
-# and these re-exports go away (the canonical home is
-# ``neura.server.models.tasks``).
 __all__ = [
     "TaskCreateRequest",
     "TaskCreateResponse",
@@ -64,41 +53,9 @@ __all__ = [
 ]
 
 
-class _LegacyTaskCreateRequest(BaseModel):
-    """Legacy in-memory POST /api/tasks body — preserved until PR 2."""
-
-    title: str
-    description: str = ""
-    assigned_to: str = ""
-
-
-class _LegacyTaskResponse(BaseModel):
-    """Legacy in-memory task — preserved until PR 2 retires the route."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    title: str
-    description: str = ""
-    assigned_to: str = ""
-    status: str = "pending"
-    result: str | None = None
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-
-
-class _LegacyTaskCreateResponse(BaseModel):
-    """Legacy create response — preserved until PR 2."""
-
-    id: str
-    status: str = "created"
-
-
-class _LegacyTaskListResponse(BaseModel):
-    """Legacy list response (``tasks``/``count``) — preserved until PR 2."""
-
-    tasks: list[_LegacyTaskResponse]
-    count: int
+# ---------------------------------------------------------------------------
+# Pydantic response / request models
+# ---------------------------------------------------------------------------
 
 
 class SessionResponse(BaseModel):
@@ -282,7 +239,6 @@ class CLISessionListResponse(BaseModel):
 # production deployment to support multi-instance scaling.
 # ---------------------------------------------------------------------------
 
-_tasks: dict[str, _LegacyTaskResponse] = {}
 _sessions: dict[str, SessionResponse] = {}
 _actions: dict[str, list[ActionResponse]] = {}  # session_id -> actions
 _memory: dict[str, dict[str, MemoryEntry]] = {}  # namespace -> {key -> entry}
@@ -293,41 +249,11 @@ _mcp_servers: dict[str, MCPServerStatusResponse] = {}
 # ---------------------------------------------------------------------------
 # Task endpoints
 # ---------------------------------------------------------------------------
-
-
-@api_router.post("/tasks", response_model=_LegacyTaskCreateResponse, status_code=201)
-async def create_task(body: _LegacyTaskCreateRequest) -> _LegacyTaskCreateResponse:
-    """Create a new task.
-
-    Returns the task ID and status.
-    """
-    import uuid
-
-    task_id = uuid.uuid4().hex[:12]
-    now = datetime.now(UTC)
-    task = _LegacyTaskResponse(
-        id=task_id,
-        title=body.title,
-        description=body.description,
-        assigned_to=body.assigned_to,
-        status="pending",
-        created_at=now,
-        updated_at=now,
-    )
-    _tasks[task_id] = task
-    logger.info("api.task_created", task_id=task_id, title=body.title)
-    return _LegacyTaskCreateResponse(id=task_id, status="created")
-
-
-@api_router.get("/tasks", response_model=_LegacyTaskListResponse)
-async def list_tasks(
-    status: str | None = Query(default=None),
-) -> _LegacyTaskListResponse:
-    """List all tasks, optionally filtered by status."""
-    tasks = list(_tasks.values())
-    if status is not None:
-        tasks = [t for t in tasks if t.status == status]
-    return _LegacyTaskListResponse(tasks=tasks, count=len(tasks))
+#
+# The legacy global ``POST /api/tasks`` and ``GET /api/tasks`` placeholder
+# routes (in-memory ``_tasks`` dict) were retired in PR 2 of the
+# tasks-linear-sync stack. The canonical task surface is project-scoped:
+# see :mod:`neura.server.api_projects` for the new routes.
 
 
 # ---------------------------------------------------------------------------
