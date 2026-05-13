@@ -45,10 +45,23 @@ api_router = APIRouter(
 # PR 2 retires the in-memory ``_LegacyTask*`` shapes below along with
 # the global ``/api/tasks`` placeholder routes
 # (see docs/designs/tasks-linear-sync-stacked-prs.md).
-from neura.server.models.tasks import TaskCreateRequest as TaskCreateRequest  # noqa: E402
-from neura.server.models.tasks import TaskCreateResponse as TaskCreateResponse  # noqa: E402
-from neura.server.models.tasks import TaskListResponse as TaskListResponse  # noqa: E402
-from neura.server.models.tasks import TaskResponse as TaskResponse  # noqa: E402
+from neura.server.models.tasks import (  # noqa: E402, F401
+    TaskCreateRequest,
+    TaskCreateResponse,
+    TaskListResponse,
+    TaskResponse,
+)
+
+# Re-export the canonical task models so the legacy ``neura.server.api``
+# import path keeps working. PR 2 retires the placeholder routes below
+# and these re-exports go away (the canonical home is
+# ``neura.server.models.tasks``).
+__all__ = [
+    "TaskCreateRequest",
+    "TaskCreateResponse",
+    "TaskListResponse",
+    "TaskResponse",
+]
 
 
 class _LegacyTaskCreateRequest(BaseModel):

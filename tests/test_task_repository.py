@@ -390,10 +390,14 @@ async def test_delete_returns_true_on_hit_false_on_miss(repo: TaskRepository) ->
         status="pending",
         project_id="p",
     )
-    assert await repo.delete("task-1") is True
-    assert await repo.get("task-1") is None
-    assert await repo.delete("task-1") is False
-    assert await repo.delete("nonexistent") is False
+    first_delete = await repo.delete("task-1")
+    refetched = await repo.get("task-1")
+    second_delete = await repo.delete("task-1")
+    missing_delete = await repo.delete("nonexistent")
+    assert first_delete is True
+    assert refetched is None
+    assert second_delete is False
+    assert missing_delete is False
 
 
 @pytest.mark.asyncio

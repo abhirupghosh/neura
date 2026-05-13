@@ -113,7 +113,7 @@ async def _build_response_with_download(request: Request, row: dict) -> FileResp
 @file_router.post("", response_model=FileResponse, status_code=201)
 async def upload_file(
     request: Request,
-    upload: Annotated[UploadFile, File(...)],
+    file: Annotated[UploadFile, File(...)],
     project_id: Annotated[str | None, Form()] = None,
     visibility: Annotated[FileVisibility, Form()] = "private",
 ) -> FileResponse:
@@ -134,14 +134,14 @@ async def upload_file(
             not_found_on_denied=True,
         )
 
-    data = await upload.read()
+    data = await file.read()
     if len(data) > settings.S3_MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Uploaded file exceeds maximum allowed size")
     if not data:
         raise HTTPException(422, "Uploaded file is empty")
 
-    filename = upload.filename or "file"
-    content_type = upload.content_type or "application/octet-stream"
+    filename = file.filename or "file"
+    content_type = file.content_type or "application/octet-stream"
     storage_key = _make_storage_key(scope, owner_id, project_id, filename)
 
     stored = await storage.upload(
