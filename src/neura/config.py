@@ -291,7 +291,8 @@ class Settings(BaseSettings):
     S3_BUCKET: str = "neura-uploads"
     S3_REGION: str = "us-east-1"  # MinIO ignores but boto3 wants it
     S3_PUBLIC_BASE_URL: str = ""  # Public-facing base, defaults to S3_ENDPOINT_URL/{bucket}
-    S3_FORCE_PATH_STYLE: bool = True  # MinIO requires path-style addressing
+    S3_FORCE_PATH_STYLE: bool = True  # MinIO requires path-style; R2 also works with it
+    S3_SUPPORTS_OBJECT_ACL: bool = False  # MinIO/AWS S3: True. Cloudflare R2: False.
     S3_MAX_UPLOAD_BYTES: int = 100 * 1024 * 1024  # 100 MB
 
     @property

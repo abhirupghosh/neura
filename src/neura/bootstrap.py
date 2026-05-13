@@ -421,6 +421,7 @@ def create_app_context(settings: Settings) -> AppContext:
             region=settings.S3_REGION,
             public_base_url=settings.s3_public_base,
             force_path_style=settings.S3_FORCE_PATH_STYLE,
+            supports_object_acl=settings.S3_SUPPORTS_OBJECT_ACL,
         )
         logger.info("bootstrap.s3_storage_created", bucket=settings.S3_BUCKET)
 

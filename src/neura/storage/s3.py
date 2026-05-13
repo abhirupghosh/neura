@@ -31,6 +31,7 @@ class S3Storage:
         region: str = "us-east-1",
         public_base_url: str = "",
         force_path_style: bool = True,
+        supports_object_acl: bool = False,
     ) -> None:
         self._endpoint = endpoint_url.rstrip("/") if endpoint_url else None
         self._access_key = access_key
@@ -42,6 +43,7 @@ class S3Storage:
             if public_base_url
             else (f"{self._endpoint}/{bucket}" if self._endpoint else "")
         )
+        self._supports_object_acl = supports_object_acl
         self._config = BotoConfig(
             signature_version="s3v4",
             s3={"addressing_style": "path" if force_path_style else "auto"},
@@ -79,7 +81,7 @@ class S3Storage:
     ) -> StoredObject:
         digest = hashlib.sha256(data).hexdigest()
         extra: dict[str, str] = {"ContentType": content_type}
-        if public:
+        if public and self._supports_object_acl:
             extra["ACL"] = "public-read"
         async with self._client() as s3:
             await s3.put_object(
