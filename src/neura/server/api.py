@@ -38,16 +38,29 @@ api_router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-class TaskCreateRequest(BaseModel):
-    """Request body for creating a new task."""
+# The canonical task models live in ``neura.server.models.tasks`` and are
+# re-exported here (with explicit ``as`` aliases so ruff treats them as
+# public names) so callers that import them from ``neura.server.api`` —
+# the legacy import path used before the PR 1 split — keep working.
+# PR 2 retires the in-memory ``_LegacyTask*`` shapes below along with
+# the global ``/api/tasks`` placeholder routes
+# (see docs/designs/tasks-linear-sync-stacked-prs.md).
+from neura.server.models.tasks import TaskCreateRequest as TaskCreateRequest  # noqa: E402
+from neura.server.models.tasks import TaskCreateResponse as TaskCreateResponse  # noqa: E402
+from neura.server.models.tasks import TaskListResponse as TaskListResponse  # noqa: E402
+from neura.server.models.tasks import TaskResponse as TaskResponse  # noqa: E402
+
+
+class _LegacyTaskCreateRequest(BaseModel):
+    """Legacy in-memory POST /api/tasks body — preserved until PR 2."""
 
     title: str
     description: str = ""
     assigned_to: str = ""
 
 
-class TaskResponse(BaseModel):
-    """A single task returned by the API."""
+class _LegacyTaskResponse(BaseModel):
+    """Legacy in-memory task — preserved until PR 2 retires the route."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -61,17 +74,17 @@ class TaskResponse(BaseModel):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
-class TaskCreateResponse(BaseModel):
-    """Response after creating a task."""
+class _LegacyTaskCreateResponse(BaseModel):
+    """Legacy create response — preserved until PR 2."""
 
     id: str
     status: str = "created"
 
 
-class TaskListResponse(BaseModel):
-    """Paginated list of tasks."""
+class _LegacyTaskListResponse(BaseModel):
+    """Legacy list response (``tasks``/``count``) — preserved until PR 2."""
 
-    tasks: list[TaskResponse]
+    tasks: list[_LegacyTaskResponse]
     count: int
 
 
@@ -256,7 +269,7 @@ class CLISessionListResponse(BaseModel):
 # production deployment to support multi-instance scaling.
 # ---------------------------------------------------------------------------
 
-_tasks: dict[str, TaskResponse] = {}
+_tasks: dict[str, _LegacyTaskResponse] = {}
 _sessions: dict[str, SessionResponse] = {}
 _actions: dict[str, list[ActionResponse]] = {}  # session_id -> actions
 _memory: dict[str, dict[str, MemoryEntry]] = {}  # namespace -> {key -> entry}
@@ -269,8 +282,8 @@ _mcp_servers: dict[str, MCPServerStatusResponse] = {}
 # ---------------------------------------------------------------------------
 
 
-@api_router.post("/tasks", response_model=TaskCreateResponse, status_code=201)
-async def create_task(body: TaskCreateRequest) -> TaskCreateResponse:
+@api_router.post("/tasks", response_model=_LegacyTaskCreateResponse, status_code=201)
+async def create_task(body: _LegacyTaskCreateRequest) -> _LegacyTaskCreateResponse:
     """Create a new task.
 
     Returns the task ID and status.
@@ -279,7 +292,7 @@ async def create_task(body: TaskCreateRequest) -> TaskCreateResponse:
 
     task_id = uuid.uuid4().hex[:12]
     now = datetime.now(UTC)
-    task = TaskResponse(
+    task = _LegacyTaskResponse(
         id=task_id,
         title=body.title,
         description=body.description,
@@ -290,18 +303,18 @@ async def create_task(body: TaskCreateRequest) -> TaskCreateResponse:
     )
     _tasks[task_id] = task
     logger.info("api.task_created", task_id=task_id, title=body.title)
-    return TaskCreateResponse(id=task_id, status="created")
+    return _LegacyTaskCreateResponse(id=task_id, status="created")
 
 
-@api_router.get("/tasks", response_model=TaskListResponse)
+@api_router.get("/tasks", response_model=_LegacyTaskListResponse)
 async def list_tasks(
     status: str | None = Query(default=None),
-) -> TaskListResponse:
+) -> _LegacyTaskListResponse:
     """List all tasks, optionally filtered by status."""
     tasks = list(_tasks.values())
     if status is not None:
         tasks = [t for t in tasks if t.status == status]
-    return TaskListResponse(tasks=tasks, count=len(tasks))
+    return _LegacyTaskListResponse(tasks=tasks, count=len(tasks))
 
 
 # ---------------------------------------------------------------------------

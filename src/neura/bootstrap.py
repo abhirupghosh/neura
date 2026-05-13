@@ -275,6 +275,7 @@ def create_app_context(settings: Settings) -> AppContext:
     linear_workflow_state_repo = None
     linear_team_repo = None
     project_repo = None
+    task_repo = None
     project_integration_repo = None
     project_member_repo = None
     conversation_repo = None
@@ -333,6 +334,7 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.slack_oauth_config_repo import (
                 SlackOAuthConfigRepository,
             )
+            from neura.db.repositories.tasks import TaskRepository
             from neura.db.repositories.user_chatgpt_tokens_repo import (
                 UserChatGPTTokensRepository,
             )
@@ -382,6 +384,7 @@ def create_app_context(settings: Settings) -> AppContext:
             linear_workflow_state_repo = LinearWorkflowStateRepository(db_pool)
             linear_team_repo = LinearTeamRepository(db_pool)
             project_repo = ProjectRepository(db_pool)
+            task_repo = TaskRepository(db_pool)
             project_integration_repo = ProjectIntegrationRepository(db_pool)
             project_member_repo = ProjectMemberRepository(db_pool)
             conversation_repo = ConversationRepository(db_pool)
@@ -480,6 +483,7 @@ def create_app_context(settings: Settings) -> AppContext:
         linear_workflow_state_repo=linear_workflow_state_repo,
         linear_team_repo=linear_team_repo,
         project_repo=project_repo,
+        task_repo=task_repo,
         project_integration_repo=project_integration_repo,
         project_member_repo=project_member_repo,
         conversation_repo=conversation_repo,
