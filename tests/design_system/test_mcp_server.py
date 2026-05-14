@@ -592,16 +592,24 @@ class TestTokenTools:
         result = await _tool_fn(mcp, "list_tokens")(family="color")
         assert result == []
 
-    async def test_get_token_returns_none(
+    async def test_get_token_missing_returns_not_found_envelope(
         self,
         monkeypatch: pytest.MonkeyPatch,
         patched_pool: object,
     ) -> None:
+        """``get_token`` on a missing row returns the standard error envelope.
+
+        Previously the tool returned a bare ``None``, which the FastMCP
+        serializer wrapped as ``{"result": null}`` while every other
+        ``get_*`` tool surfaced a flat ``{"error": ...}`` envelope. Clients
+        had to special-case ``get_token`` — see SAI bug fix. Now uniform.
+        """
         repo = AsyncMock()
         repo.get = AsyncMock(return_value=None)
         _patch_repo(monkeypatch, "TokensRepo", repo)
         mcp = mcp_module._build_mcp()
-        assert await _tool_fn(mcp, "get_token")("color", "primary-600") is None
+        result = await _tool_fn(mcp, "get_token")("color", "primary-600")
+        _assert_error(result, category="client", code="not_found")
 
     async def test_list_token_families(
         self,

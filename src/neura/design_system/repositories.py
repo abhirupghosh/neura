@@ -10,6 +10,53 @@ Pydantic models are constructed from ``asyncpg.Record`` mappings via
 ``model_validate``. JSONB columns arrive as Python ``dict`` already
 (thanks to asyncpg's codecs once we register them — see
 :func:`_register_json_codec`).
+
+Schema reference (May 2026 — the live ``design_system`` Postgres). Update
+this block whenever schema migrations land and re-run the integration
+suite in ``tests/design_system/test_repositories_schema_parity.py``:
+
+::
+
+    flows:          id, slug, name, description, user_persona, surface,
+                    success_criteria, design_principles, anti_patterns,
+                    use_cases, actions_summary, canonical_prototype_id,
+                    embedding, status, version, created_by, created_at,
+                    updated_at
+                    (NO when_used / how_behaves / interactions /
+                     information / feature_area)
+    pages:          id, slug, name, description, route_path, purpose,
+                    when_used, how_behaves, interactions, information,
+                    canonical_prototype_id, embedding, status, version,
+                    created_by, created_at, updated_at
+                    (NO surface, NO parent_page_id)
+    screens:        id, slug, name, description, page_id,
+                    position_in_screen, is_default_screen, when_used,
+                    how_behaves, interactions, information, purpose,
+                    storybook_ref, canonical_prototype_id, embedding,
+                    status, version, created_by, created_at, updated_at
+                    (column is ``position_in_screen``, not
+                     ``screen_position``; NO ``surface``)
+    components:     id, slug, name, when_used, how_behaves, interactions,
+                    information, storybook_ref, component_path,
+                    props_schema, default_props, canonical_prototype_id,
+                    category, tags, embedding, status, version,
+                    created_by, created_at, updated_at, description
+    sections:       id, slug, name, parent_section_id, when_used,
+                    how_behaves, interactions, information, shell_area,
+                    layout_config, storybook_ref, canonical_prototype_id,
+                    embedding, status, version, created_by, created_at,
+                    updated_at, description
+    design_tokens:  id, family, name, value, description, usage_notes,
+                    alias_of, canonical_prototype_id, embedding,
+                    created_at, updated_at
+                    (NO status, NO version — append-only registry)
+    action_sequences:
+                    id, slug, name, description, feature_area,
+                    starts_on_kind, starts_on_id, ends_on_kind,
+                    ends_on_id, when_used, user_goal, preconditions,
+                    expected_outcome, emits_signals,
+                    canonical_prototype_id, embedding, status, version,
+                    created_by, created_at, updated_at
 """
 
 from __future__ import annotations
@@ -215,14 +262,20 @@ class SectionsRepo:
 
 _SCREEN_COLUMNS = (
     "id, slug, name, when_used, how_behaves, interactions, information, "
-    "screen_position, surface, page_id, is_default_screen, description, "
+    "position_in_screen, page_id, is_default_screen, description, "
     "storybook_ref, purpose, status, version, created_by, created_at, "
     "updated_at, canonical_prototype_id"
 )
 
 
 class ScreensRepo:
-    """Read access over the ``screens`` table."""
+    """Read access over the ``screens`` table.
+
+    ``screens`` does NOT have a ``surface`` column — surface is a property
+    of the parent page, not the screen. The ``surface`` keyword on
+    :meth:`list` is retained for API back-compat but is silently ignored;
+    callers that need surface-based filtering should join through pages.
+    """
 
     def __init__(self, conn_or_pool: ConnLike) -> None:
         self._conn = conn_or_pool
@@ -231,7 +284,7 @@ class ScreensRepo:
         self,
         *,
         status: str | None = None,
-        surface: str | None = None,
+        surface: str | None = None,  # noqa: ARG002 — kept for API back-compat
         search: str | None = None,
     ) -> list[Screen]:
         clauses: list[str] = []
@@ -239,9 +292,7 @@ class ScreensRepo:
         if status:
             params.append(status)
             clauses.append(f"status = ${len(params)}")
-        if surface:
-            params.append(surface)
-            clauses.append(f"surface = ${len(params)}")
+        # ``surface`` is intentionally ignored — see class docstring.
         if search:
             params.append(f"%{search}%")
             idx = len(params)
@@ -276,13 +327,19 @@ class ScreensRepo:
 
 _PAGE_COLUMNS = (
     "id, slug, name, when_used, how_behaves, interactions, information, "
-    "surface, parent_page_id, route_path, purpose, description, "
+    "route_path, purpose, description, "
     "status, version, created_by, created_at, updated_at, canonical_prototype_id"
 )
 
 
 class PagesRepo:
-    """Read access over the ``pages`` table."""
+    """Read access over the ``pages`` table.
+
+    ``pages`` has no ``surface`` or ``parent_page_id`` column in the
+    production schema; the ``surface`` kwarg on :meth:`list` is kept for
+    API back-compat but silently ignored. Use flows' ``surface`` if you
+    need product-line filtering.
+    """
 
     def __init__(self, conn_or_pool: ConnLike) -> None:
         self._conn = conn_or_pool
@@ -291,7 +348,7 @@ class PagesRepo:
         self,
         *,
         status: str | None = None,
-        surface: str | None = None,
+        surface: str | None = None,  # noqa: ARG002 — kept for API back-compat
         search: str | None = None,
     ) -> list[Page]:
         clauses: list[str] = []
@@ -299,9 +356,7 @@ class PagesRepo:
         if status:
             params.append(status)
             clauses.append(f"status = ${len(params)}")
-        if surface:
-            params.append(surface)
-            clauses.append(f"surface = ${len(params)}")
+        # ``surface`` ignored — see class docstring.
         if search:
             params.append(f"%{search}%")
             idx = len(params)
@@ -335,9 +390,8 @@ class PagesRepo:
 
 
 _FLOW_COLUMNS = (
-    "id, slug, name, when_used, how_behaves, interactions, information, "
-    "user_persona, surface, success_criteria, design_principles, anti_patterns, "
-    "feature_area, actions_summary, use_cases, description, "
+    "id, slug, name, description, user_persona, surface, success_criteria, "
+    "design_principles, anti_patterns, use_cases, actions_summary, "
     "status, version, created_by, created_at, updated_at, canonical_prototype_id"
 )
 
@@ -402,7 +456,7 @@ class FlowsRepo:
 
 _TOKEN_COLUMNS = (
     "id, family, name, value, description, usage_notes, alias_of, "
-    "canonical_prototype_id, status, version, created_at, updated_at"
+    "canonical_prototype_id, created_at, updated_at"
 )
 
 

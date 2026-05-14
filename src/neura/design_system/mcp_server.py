@@ -741,7 +741,7 @@ def _build_mcp() -> FastMCP:
         await _check_pool_breaker()
         pool = await get_pool()
         rows = await FlowsRepo(pool).list(status=status)
-        return _paginate_blocks(rows, limit, offset)
+        return _paginate_flows(rows, limit, offset)
 
     # ------------------------------------------------------------------
     # Tokens
@@ -754,7 +754,7 @@ def _build_mcp() -> FastMCP:
     @_instrumented("list_tokens")
     async def list_tokens(
         family: str | None = None,
-        status: str | None = _DEFAULT_STATUS,
+        status: str | None = _DEFAULT_STATUS,  # noqa: ARG001 — kept for API stability
     ) -> list[dict[str, Any]]:
         """Return design tokens. The table is currently empty — expect ``[]``.
 
@@ -763,8 +763,10 @@ def _build_mcp() -> FastMCP:
                 ``spacing``, ``typography``, ``radius``, ``shadow``,
                 ``motion``, ``opacity``, ``z_index``, ``breakpoint``,
                 ``icon``).
-            status: Defaults to ``"approved"`` — but since no rows exist,
-                this is moot today.
+            status: Accepted for API symmetry with the other ``list_*``
+                tools but silently ignored — the production
+                ``design_tokens`` table has no ``status`` column (tokens
+                are an append-only registry).
 
         Returns:
             List of token records, or ``[]`` when no tokens are seeded.
@@ -774,8 +776,6 @@ def _build_mcp() -> FastMCP:
             return []
         pool = await get_pool()
         rows = await TokensRepo(pool).list_by_family(family)
-        if status:
-            rows = [r for r in rows if r.status == status]
         return [_dump(r) for r in rows if _dump(r) is not None]
 
     @mcp.tool(
@@ -783,16 +783,22 @@ def _build_mcp() -> FastMCP:
         meta=_CAPS_META,
     )
     @_instrumented("get_token")
-    async def get_token(family: str, name: str) -> dict[str, Any] | None:
-        """Return a single token row, or ``None`` when no row matches.
+    async def get_token(family: str, name: str) -> dict[str, Any]:
+        """Return a single token row.
 
-        Tokens are intentionally a soft miss: today the table is empty
-        and ``None`` is the expected steady-state response.
+        Raises a structured ``client:not_found`` error when no row matches,
+        for consistency with every other ``get_*`` tool. (Previously this
+        tool returned ``None`` on miss, which the FastMCP serializer
+        wrapped as ``{"result": null}`` while errors from elsewhere
+        surfaced as a flat ``{"error": ...}`` envelope — clients had to
+        special-case ``get_token``. The behaviour is now uniform.)
         """
         await _check_pool_breaker()
         pool = await get_pool()
         row = await TokensRepo(pool).get(family, name)
-        return _dump(row)
+        if row is None:
+            raise _not_found("token", f"{family}/{name}")
+        return _dump(row)  # type: ignore[return-value]
 
     @mcp.tool(
         description="List token families present in the database.",
@@ -1054,7 +1060,12 @@ def _paginate(
 
 
 def _paginate_blocks(rows: list[Any], limit: int, offset: int) -> dict[str, Any]:
-    """Standard ``_paginate`` shape for block-level rows."""
+    """``_paginate`` shape for block rows that carry the four prose fields.
+
+    Use this for components / sections / screens / pages. Flows lack the
+    prose fields in the production schema, so they route through
+    :func:`_paginate_flows` instead.
+    """
     return _paginate(
         rows,
         limit=limit,
@@ -1064,6 +1075,21 @@ def _paginate_blocks(rows: list[Any], limit: int, offset: int) -> dict[str, Any]
             "name": r.name,
             "status": r.status,
             "when_used": r.when_used,
+        },
+    )
+
+
+def _paginate_flows(rows: list[Any], limit: int, offset: int) -> dict[str, Any]:
+    """``_paginate`` shape for flows — uses ``description`` in place of prose."""
+    return _paginate(
+        rows,
+        limit=limit,
+        offset=offset,
+        shape=lambda r: {
+            "slug": r.slug,
+            "name": r.name,
+            "status": r.status,
+            "description": r.description,
         },
     )
 

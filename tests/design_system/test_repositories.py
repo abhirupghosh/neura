@@ -417,15 +417,22 @@ class TestSectionsRepo:
 
 
 class TestScreensRepo:
-    async def test_list_with_surface_filter(self, conn: AsyncMock) -> None:
+    async def test_list_ignores_surface_filter_silently(self, conn: AsyncMock) -> None:
+        """``surface`` is accepted for API back-compat but never reaches SQL.
+
+        The production ``screens`` table has no ``surface`` column — pushing
+        the filter into SQL would raise ``UndefinedColumnError`` against
+        the real DB. The repo silently drops the kwarg so existing call
+        sites do not crash.
+        """
         conn.fetch.return_value = [_screen_row()]
         repo = ScreensRepo(conn)
         result = await repo.list(surface="workshop")
         assert len(result) == 1
         assert isinstance(result[0], Screen)
         sql, *params = conn.fetch.call_args.args
-        assert "surface = $1" in sql
-        assert params == ["workshop"]
+        assert "surface" not in sql
+        assert params == []
 
     async def test_get_returns_screen(self, conn: AsyncMock) -> None:
         conn.fetchrow.return_value = _screen_row(slug="inbox")
@@ -437,10 +444,12 @@ class TestScreensRepo:
 
 class TestPagesRepo:
     async def test_list_with_combined_filters(self, conn: AsyncMock) -> None:
+        """``surface`` is silently dropped (no such column on ``pages``)."""
         repo = PagesRepo(conn)
         await repo.list(status="approved", surface="workshop", search="inbox")
-        _, *params = conn.fetch.call_args.args
-        assert params == ["approved", "workshop", "%inbox%"]
+        sql, *params = conn.fetch.call_args.args
+        assert "surface" not in sql
+        assert params == ["approved", "%inbox%"]
 
     async def test_get_returns_page(self, conn: AsyncMock) -> None:
         conn.fetchrow.return_value = _page_row(slug="inbox")

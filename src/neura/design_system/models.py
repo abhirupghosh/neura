@@ -118,22 +118,44 @@ class _ORMModel(BaseModel):
     )
 
 
-class _BlockBase(_ORMModel):
-    """Shape every block row (component/section/screen/page/flow) shares."""
+class _HierarchyBase(_ORMModel):
+    """Common identity + lifecycle fields shared by every hierarchy row.
+
+    Production schema parity (May 2026): every row in components, sections,
+    screens, pages, **and flows** carries the columns below. The four prose
+    fields (``when_used``/``how_behaves``/``interactions``/``information``)
+    live one layer down on :class:`_BlockBase` because the ``flows`` table
+    does NOT have them — only component/section/screen/page do.
+
+    Keeping the two bases narrow means model-validation faithfully reflects
+    the column-level contract on each table. Use ``Flow`` (this base) when
+    you don't want to require prose, and ``_BlockBase`` when you do.
+    """
 
     id: UUID
     slug: str
     name: str
-    when_used: str
-    how_behaves: str
-    interactions: str
-    information: str
+    description: str | None = None
     status: BlockStatus = "draft"
     version: int = 1
     created_by: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     canonical_prototype_id: UUID | None = None
+
+
+class _BlockBase(_HierarchyBase):
+    """Hierarchy rows that ALSO carry the four agent-facing prose fields.
+
+    Production tables that match: ``components``, ``sections``, ``screens``,
+    ``pages``. The ``flows`` table is intentionally narrower and extends
+    :class:`_HierarchyBase` directly.
+    """
+
+    when_used: str
+    how_behaves: str
+    interactions: str
+    information: str
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +172,6 @@ class Component(_BlockBase):
     props_schema: dict[str, Any] | None = None
     default_props: dict[str, Any] | None = None
     storybook_ref: str | None = None
-    description: str | None = None
 
 
 class Section(_BlockBase):
@@ -160,21 +181,17 @@ class Section(_BlockBase):
     layout_config: dict[str, Any] | None = None
     parent_section_id: UUID | None = None
     storybook_ref: str | None = None
-    description: str | None = None
 
 
 class Screen(_BlockBase):
     """A full-screen canvas filling one layout region of its parent page."""
 
-    # ``screen_position`` is intentionally widened to ``str``: the schema doc
-    # documents 10 layout-region values, the agent guide documents 5
-    # narrative-position values. Both shapes can coexist in older rows; the
-    # frontend will normalize for display.
-    screen_position: str | None = None
-    surface: Surface | None = None
+    # Production column is ``position_in_screen`` (text). Aliased here so
+    # existing consumers can also pass ``screen_position`` thanks to
+    # ``populate_by_name=True`` on :class:`_ORMModel`.
+    position_in_screen: str | None = Field(default=None, alias="screen_position")
     page_id: UUID | None = None
     is_default_screen: bool = False
-    description: str | None = None
     storybook_ref: str | None = None
     purpose: str | None = None
 
@@ -182,25 +199,25 @@ class Screen(_BlockBase):
 class Page(_BlockBase):
     """A route-bound product page; one row per URL pattern."""
 
-    surface: Surface | None = None
-    parent_page_id: UUID | None = None
     route_path: str | None = None
     purpose: str | None = None
-    description: str | None = None
 
 
-class Flow(_BlockBase):
-    """A high-level user journey across pages."""
+class Flow(_HierarchyBase):
+    """A high-level user journey across pages.
+
+    ``flows`` is the one hierarchy table without the four prose fields, so
+    we extend :class:`_HierarchyBase` directly. Keeps the contract honest:
+    a ``Flow`` instance never claims to have ``when_used`` etc.
+    """
 
     user_persona: str | None = None
     surface: Surface | None = None
     success_criteria: str | None = None
     design_principles: str | None = None
     anti_patterns: str | None = None
-    feature_area: str | None = None
     actions_summary: dict[str, Any] | None = None
     use_cases: list[str] = Field(default_factory=list)
-    description: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +313,13 @@ class StateTransition(_ORMModel):
 
 
 class Token(_ORMModel):
-    """A design token row (color/spacing/typography/…)."""
+    """A design token row (color/spacing/typography/…).
+
+    The production ``design_tokens`` table intentionally omits ``status``
+    and ``version`` — tokens are an append-only registry, not a lifecycle-
+    managed block. Do NOT add those fields back unless the schema gains
+    matching columns.
+    """
 
     id: UUID
     family: TokenFamily
@@ -306,8 +329,6 @@ class Token(_ORMModel):
     usage_notes: str | None = None
     alias_of: UUID | None = None
     canonical_prototype_id: UUID | None = None
-    status: BlockStatus = "draft"
-    version: int = 1
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -408,16 +429,63 @@ class SectionComponent(_ORMModel):
 # ---------------------------------------------------------------------------
 
 
-class _FullBase(_BlockBase):
-    """Shared shape for the ``*_full`` materialized views.
+def _unpack_full_view_payload(data: Any) -> Any:
+    """Flatten a ``*_full`` materialized-view row.
 
-    The views return the parent block as a nested JSON column (``component``
-    / ``section`` / ``screen`` / ``page`` / ``flow``) plus flat satellite
-    arrays (states, prototypes, actions, animations, revisions). The
-    ``_unpack_block_json`` validator flattens that nested column into the
-    base block fields before pydantic validates, so consumers see the
-    familiar ``when_used``/``how_behaves``/``interactions``/``information``
-    fields inherited from ``_BlockBase``.
+    The views serialize the parent block as a nested JSON column
+    (``component`` / ``section`` / ``screen`` / ``page`` / ``flow``) plus
+    satellite arrays (states, prototypes, actions, …) that can arrive as
+    JSON strings or NULL. This helper is shared by every ``_Full*Base`` so
+    the unpacking logic lives in one place.
+    """
+    if not isinstance(data, dict):
+        return data
+    for key in ("component", "section", "screen", "page", "flow"):
+        nested = data.get(key)
+        if nested is None:
+            continue
+        if isinstance(nested, str):
+            try:
+                nested = json.loads(nested)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(nested, dict):
+            # Top-level keys already in `data` (id, slug, status, etc.) win
+            # — they're the canonical view-level identifiers.
+            for k, v in nested.items():
+                data.setdefault(k, v)
+    # Materialized views serialize satellite arrays as a json column
+    # (asyncpg returns those as raw strings, not parsed lists) and use NULL
+    # when the aggregated set is empty. Decode + coerce to [].
+    for arr_key in (
+        "states",
+        "prototypes",
+        "actions",
+        "animations",
+        "revisions",
+        "components",
+        "child_sections",
+        "sections",
+        "screens",
+        "pages",
+    ):
+        value = data.get(arr_key)
+        if value is None:
+            data[arr_key] = []
+        elif isinstance(value, str):
+            try:
+                data[arr_key] = json.loads(value)
+            except json.JSONDecodeError:
+                data[arr_key] = []
+    return data
+
+
+class _FullSatellitesMixin(_ORMModel):
+    """Shared satellite-array fields for every ``*_full`` view.
+
+    Doesn't define the validator — each concrete ``*Full`` model picks
+    the right hierarchy base (block-prose vs hierarchy-only for flows)
+    and applies :func:`_unpack_full_view_payload` via its own validator.
     """
 
     canonical_image_url: str | None = None
@@ -427,49 +495,28 @@ class _FullBase(_BlockBase):
     animations: list[dict[str, Any]] = Field(default_factory=list)
     revisions: list[dict[str, Any]] = Field(default_factory=list)
 
+
+class _FullBase(_FullSatellitesMixin, _BlockBase):
+    """``*_full`` shape for tables that carry the four prose fields.
+
+    Used by ComponentFull / SectionFull / ScreenFull / PageFull.
+    FlowFull uses :class:`_FullFlowBase` because the ``flows`` table
+    (and therefore ``flow_full``) does not carry the prose fields.
+    """
+
     @model_validator(mode="before")
     @classmethod
     def _unpack_block_json(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        for key in ("component", "section", "screen", "page", "flow"):
-            nested = data.get(key)
-            if nested is None:
-                continue
-            if isinstance(nested, str):
-                try:
-                    nested = json.loads(nested)
-                except json.JSONDecodeError:
-                    continue
-            if isinstance(nested, dict):
-                # Top-level keys already in `data` (id, slug, status, etc.)
-                # win — they're the canonical view-level identifiers.
-                for k, v in nested.items():
-                    data.setdefault(k, v)
-        # Materialized views serialize satellite arrays as a json column
-        # (asyncpg returns those as raw strings, not parsed lists) and use
-        # NULL when the aggregated set is empty. Decode + coerce to [].
-        for arr_key in (
-            "states",
-            "prototypes",
-            "actions",
-            "animations",
-            "revisions",
-            "components",
-            "child_sections",
-            "sections",
-            "screens",
-            "pages",
-        ):
-            value = data.get(arr_key)
-            if value is None:
-                data[arr_key] = []
-            elif isinstance(value, str):
-                try:
-                    data[arr_key] = json.loads(value)
-                except json.JSONDecodeError:
-                    data[arr_key] = []
-        return data
+        return _unpack_full_view_payload(data)
+
+
+class _FullFlowBase(_FullSatellitesMixin, _HierarchyBase):
+    """``flow_full`` shape — narrower because ``flows`` lacks prose fields."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unpack_block_json(cls, data: Any) -> Any:
+        return _unpack_full_view_payload(data)
 
 
 class ComponentFull(_FullBase):
@@ -495,9 +542,11 @@ class SectionFull(_FullBase):
 class ScreenFull(_FullBase):
     """``screen_full`` — a screen plus its sections (in order) + satellites."""
 
-    screen_position: str | None = None
-    surface: Surface | None = None
+    position_in_screen: str | None = Field(default=None, alias="screen_position")
     page_id: UUID | None = None
+    is_default_screen: bool = False
+    storybook_ref: str | None = None
+    purpose: str | None = None
     sections: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -505,20 +554,24 @@ class PageFull(_FullBase):
     """``page_full`` — a page plus its screens (default first, then by position)."""
 
     route_path: str | None = None
-    surface: Surface | None = None
     purpose: str | None = None
     screens: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class FlowFull(_FullBase):
-    """``flow_full`` — a flow plus its pages (in journey order) + satellites."""
+class FlowFull(_FullFlowBase):
+    """``flow_full`` — a flow plus its pages (in journey order) + satellites.
+
+    Uses :class:`_FullFlowBase` (no prose fields) because the underlying
+    ``flows`` table doesn't carry ``when_used``/``how_behaves`` etc.
+    """
 
     user_persona: str | None = None
     surface: Surface | None = None
     success_criteria: str | None = None
     design_principles: str | None = None
     anti_patterns: str | None = None
-    feature_area: str | None = None
+    actions_summary: dict[str, Any] | None = None
+    use_cases: list[str] = Field(default_factory=list)
     pages: list[dict[str, Any]] = Field(default_factory=list)
 
 

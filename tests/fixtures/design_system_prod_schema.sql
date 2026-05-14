@@ -1,0 +1,259 @@
+-- Production design_system schema snapshot (May 2026).
+--
+-- This file is the structural source of truth for
+-- ``tests/design_system/test_repositories_schema_parity.py``. It is
+-- deliberately minimal: enough columns + enum types to let every repo
+-- SELECT exercise itself end-to-end against a real Postgres, and just
+-- enough types/defaults to permit a single fixture INSERT per table.
+--
+-- When the live ``design_system`` schema changes, update this file AND
+-- the column reference comment block at the top of
+-- ``src/neura/design_system/repositories.py``. The parity suite will
+-- then catch any model/repo column drift on the next test run.
+--
+-- We do NOT include indexes, materialized views, triggers, RLS policies,
+-- or extension dependencies (pgvector, etc.) — the parity suite is
+-- about column existence + the SELECT lists in the repos. The embedding
+-- column is declared as ``bytea`` here so we don't need pgvector loaded
+-- in the test container.
+
+-- ---------------------------------------------------------------------
+-- Enum types referenced by repos / models. Names match production.
+-- ---------------------------------------------------------------------
+
+CREATE TYPE block_status AS ENUM (
+    'draft', 'proposed', 'approved', 'rejected', 'deprecated'
+);
+
+CREATE TYPE block_kind AS ENUM (
+    'flow', 'page', 'screen', 'section', 'component',
+    'token', 'animation', 'sequence'
+);
+
+CREATE TYPE component_category AS ENUM (
+    'form', 'navigation', 'feedback', 'data_display', 'layout',
+    'overlay', 'utility', 'typography', 'media', 'disclosure', 'action'
+);
+
+CREATE TYPE shell_area AS ENUM (
+    'main', 'sidebar_left', 'sidebar_right', 'header', 'modal'
+);
+
+CREATE TYPE surface AS ENUM ('extension', 'workshop', 'both');
+
+CREATE TYPE token_family AS ENUM (
+    'color', 'typography', 'spacing', 'radius', 'shadow', 'motion',
+    'opacity', 'z_index', 'breakpoint', 'icon'
+);
+
+CREATE TYPE prototype_source AS ENUM (
+    'llm_generated', 'sketch', 'rendered', 'figma', 'screenshot', 'video'
+);
+
+CREATE TYPE prototype_model AS ENUM (
+    'claude_opus_4_7', 'dalle_3', 'figma_export', 'storybook_capture', 'other'
+);
+
+CREATE TYPE sequence_signal AS ENUM ('signal_1', 'signal_2', 'signal_3');
+
+-- ---------------------------------------------------------------------
+-- Hierarchy tables
+-- ---------------------------------------------------------------------
+
+CREATE TABLE components (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug text NOT NULL UNIQUE,
+    name text NOT NULL,
+    when_used text NOT NULL,
+    how_behaves text NOT NULL,
+    interactions text NOT NULL,
+    information text NOT NULL,
+    storybook_ref text,
+    component_path text,
+    props_schema jsonb,
+    default_props jsonb,
+    canonical_prototype_id uuid,
+    category component_category,
+    tags text[] DEFAULT '{}',
+    embedding bytea,
+    status block_status NOT NULL DEFAULT 'draft',
+    version int NOT NULL DEFAULT 1,
+    created_by text,
+    created_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now(),
+    description text
+);
+
+CREATE TABLE sections (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug text NOT NULL UNIQUE,
+    name text NOT NULL,
+    parent_section_id uuid,
+    when_used text NOT NULL,
+    how_behaves text NOT NULL,
+    interactions text NOT NULL,
+    information text NOT NULL,
+    shell_area shell_area,
+    layout_config jsonb,
+    storybook_ref text,
+    canonical_prototype_id uuid,
+    embedding bytea,
+    status block_status NOT NULL DEFAULT 'draft',
+    version int NOT NULL DEFAULT 1,
+    created_by text,
+    created_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now(),
+    description text
+);
+
+CREATE TABLE pages (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug text NOT NULL UNIQUE,
+    name text NOT NULL,
+    description text,
+    route_path text,
+    purpose text,
+    when_used text NOT NULL,
+    how_behaves text NOT NULL,
+    interactions text NOT NULL,
+    information text NOT NULL,
+    canonical_prototype_id uuid,
+    embedding bytea,
+    status block_status NOT NULL DEFAULT 'draft',
+    version int NOT NULL DEFAULT 1,
+    created_by text,
+    created_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE screens (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug text NOT NULL UNIQUE,
+    name text NOT NULL,
+    description text,
+    page_id uuid,
+    position_in_screen text,
+    is_default_screen boolean NOT NULL DEFAULT false,
+    when_used text NOT NULL,
+    how_behaves text NOT NULL,
+    interactions text NOT NULL,
+    information text NOT NULL,
+    purpose text,
+    storybook_ref text,
+    canonical_prototype_id uuid,
+    embedding bytea,
+    status block_status NOT NULL DEFAULT 'draft',
+    version int NOT NULL DEFAULT 1,
+    created_by text,
+    created_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now()
+);
+
+-- ``flows`` has NO when_used / how_behaves / interactions / information /
+-- feature_area. This is the table whose model needed to be narrowed.
+CREATE TABLE flows (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug text NOT NULL UNIQUE,
+    name text NOT NULL,
+    description text,
+    user_persona text,
+    surface surface,
+    success_criteria text,
+    design_principles text,
+    anti_patterns text,
+    use_cases text[] DEFAULT '{}',
+    actions_summary jsonb,
+    canonical_prototype_id uuid,
+    embedding bytea,
+    status block_status NOT NULL DEFAULT 'draft',
+    version int NOT NULL DEFAULT 1,
+    created_by text,
+    created_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------
+-- Tokens (no status / version — append-only registry)
+-- ---------------------------------------------------------------------
+
+CREATE TABLE design_tokens (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    family token_family NOT NULL,
+    name text NOT NULL,
+    value jsonb NOT NULL,
+    description text,
+    usage_notes text,
+    alias_of uuid,
+    canonical_prototype_id uuid,
+    embedding bytea,
+    created_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now(),
+    UNIQUE (family, name)
+);
+
+-- ---------------------------------------------------------------------
+-- Action sequences + steps
+-- ---------------------------------------------------------------------
+
+CREATE TABLE action_sequences (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug text NOT NULL UNIQUE,
+    name text NOT NULL,
+    description text NOT NULL,
+    feature_area text,
+    starts_on_kind block_kind,
+    starts_on_id uuid,
+    ends_on_kind block_kind,
+    ends_on_id uuid,
+    when_used text NOT NULL,
+    user_goal text NOT NULL,
+    preconditions text,
+    expected_outcome text,
+    emits_signals sequence_signal[] DEFAULT '{}',
+    canonical_prototype_id uuid,
+    embedding bytea,
+    status block_status NOT NULL DEFAULT 'draft',
+    version int NOT NULL DEFAULT 1,
+    created_by text,
+    created_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE sequence_steps (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    sequence_id uuid NOT NULL REFERENCES action_sequences(id),
+    parent_step_id uuid,
+    branch_label text,
+    position int NOT NULL,
+    action_id uuid,
+    on_kind block_kind NOT NULL,
+    on_id uuid NOT NULL,
+    precondition_state_id uuid,
+    postcondition_state_id uuid,
+    branch_condition jsonb,
+    emits_signal sequence_signal,
+    input_example jsonb,
+    notes text,
+    created_at timestamptz DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------
+-- Prototypes (polymorphic, used by canonical-image resolution)
+-- ---------------------------------------------------------------------
+
+CREATE TABLE prototypes (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    target_kind block_kind NOT NULL,
+    target_id uuid NOT NULL,
+    source prototype_source NOT NULL,
+    image_url text NOT NULL,
+    video_url text,
+    thumbnail_url text,
+    is_live_rendition boolean NOT NULL DEFAULT false,
+    prompt text,
+    model prototype_model,
+    parent_id uuid,
+    notes text,
+    created_by text,
+    created_at timestamptz DEFAULT now()
+);
