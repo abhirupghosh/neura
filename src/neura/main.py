@@ -9,6 +9,7 @@ import structlog
 from fastapi import FastAPI
 
 from neura.design_system import router as design_system_router
+from neura.design_system.mcp_server import register_design_system_mcp
 from neura.design_system.pool import close_pool as close_design_system_pool
 from neura.server.api import api_router
 from neura.server.api_artifacts import artifact_router
@@ -85,6 +86,10 @@ def create_app() -> FastAPI:
     application.include_router(project_router)
     application.include_router(project_members_router)
     application.include_router(design_system_router)
+
+    # Hosted MCP server exposing the design-system DB to remote agents.
+    # Mounted at /mcp/design-system with bearer-auth middleware.
+    register_design_system_mcp(application)
 
     # Bootstrap all services
     ctx = create_app_context(settings)
