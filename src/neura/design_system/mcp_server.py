@@ -328,6 +328,68 @@ async def _check_pool_breaker() -> None:
         )
 
 
+def _authorize_write_or_raise() -> dict[str, Any]:
+    """Gate for every ``create_*`` / ``add_*`` write tool.
+
+    Reads the auth context the middleware stashed under
+    ``scope[_scope_key_auth()]`` via the ``_request_scope_var`` contextvar.
+    Returns the context dict (``{kind, client_id, user_id, email}``) on
+    success — writers stamp ``created_by`` from ``ctx["email"]``.
+
+    Three rejection branches, each raising :class:`MCPToolError`:
+
+    - No auth context at all (e.g. a unit test that built the FastMCP
+      instance directly and never went through the middleware): treat as
+      shared-token equivalent → ``write_requires_user_token``. We never
+      want a write to slip past the gate just because the harness skipped
+      the middleware.
+    - Shared-token auth (``kind="shared"``): rejected with
+      ``write_requires_user_token`` and a message that points the caller
+      at the per-user token mint UI.
+    - Per-user auth but missing ``email`` field: ``write_requires_user_token``
+      with a different message — defensive against a future where the
+      middleware widens the context shape and forgets to plumb email.
+
+    Returns:
+        The auth context dict. Always has a non-empty ``email`` field on
+        the happy path.
+
+    Raises:
+        MCPToolError: client/write_requires_user_token on any rejection.
+    """
+    scope = _current_scope()
+    ctx = scope.get(_scope_key_auth()) if isinstance(scope, dict) else None
+    if not isinstance(ctx, dict):
+        raise MCPToolError(
+            category="client",
+            code="write_requires_user_token",
+            message=(
+                "Writes require an authenticated per-user token. "
+                "Mint one at /settings/api-keys and send it as the bearer."
+            ),
+        )
+    if ctx.get("kind") != "user":
+        raise MCPToolError(
+            category="client",
+            code="write_requires_user_token",
+            message=(
+                "Writes are not allowed via the shared service token. "
+                "Use a per-user token from /settings/api-keys."
+            ),
+        )
+    email = ctx.get("email")
+    if not isinstance(email, str) or not email:
+        raise MCPToolError(
+            category="client",
+            code="write_requires_user_token",
+            message=(
+                "Authenticated per-user token is missing an email — "
+                "cannot stamp created_by."
+            ),
+        )
+    return ctx
+
+
 def _client_id_from_scope(scope: Scope | None) -> str:
     """Stable, log-safe identifier for the calling client.
 
