@@ -63,11 +63,24 @@ ComponentCategory = Literal[
 ]
 """Coarse grouping for components (11 values per AGENT_DB_GUIDE.md)."""
 
-ShellArea = Literal["main", "sidebar_left", "sidebar_right", "header", "modal"]
-"""Where in the screen shell a section lives."""
+ShellArea = Literal[
+    "main", "sidebar_left", "sidebar_right", "header", "modal", "footer_bar"
+]
+"""Where in the screen shell a section lives.
+
+``footer_bar`` was added in design-system v2.4 (migration 004) for fixed
+bottom regions of chat composer screens (send button, model picker, etc.).
+"""
 
 Surface = Literal["extension", "workshop", "both"]
-"""Which Neura product surface a block belongs to."""
+"""Legacy Neura surface enum.
+
+The underlying ``flows.surface`` column was dropped in v2.3 (migration 003)
+because surface is a block-level property, not a journey-level one. This
+``Literal`` alias is kept temporarily so other modules (inputs / writers /
+mcp_server) that still reference it keep importing — they will be cleaned
+up by the Pydantic-side fix task. Do NOT add this back to any persisted
+model class."""
 
 TokenFamily = Literal[
     "color",
@@ -101,6 +114,9 @@ PrototypeModel = Literal[
 ]
 
 SequenceSignal = Literal["signal_1", "signal_2", "signal_3"]
+
+ActionKind = Literal["click", "submit", "change", "navigate", "shortcut"]
+"""The five kinds of structured events an action can represent (per schema_v2 §11)."""
 
 
 # ---------------------------------------------------------------------------
@@ -209,10 +225,14 @@ class Flow(_HierarchyBase):
     ``flows`` is the one hierarchy table without the four prose fields, so
     we extend :class:`_HierarchyBase` directly. Keeps the contract honest:
     a ``Flow`` instance never claims to have ``when_used`` etc.
+
+    v2.3 (migration 003) removed the ``surface`` column from this table —
+    a flow is a journey across blocks, not a place. Per-block surface
+    metadata, if needed, lives on pages / screens / sections / components.
+    ``user_persona`` is NOT-NULL at the DB layer.
     """
 
-    user_persona: str | None = None
-    surface: Surface | None = None
+    user_persona: str
     success_criteria: str | None = None
     design_principles: str | None = None
     anti_patterns: str | None = None
@@ -334,6 +354,33 @@ class Token(_ORMModel):
 
 
 # ---------------------------------------------------------------------------
+# Actions (the named events sequence_steps reference)
+# ---------------------------------------------------------------------------
+
+
+class Action(_ORMModel):
+    """A structured, named event a user (or system) can perform on a block.
+
+    Actions live polymorphically: ``owner_kind`` + ``owner_id`` point at any
+    block in the hierarchy. They're the named vocabulary that
+    ``sequence_steps.action_id`` references and ``state_transitions.action_id``
+    fires; per schema_v2 §11.
+    """
+
+    id: UUID
+    owner_kind: BlockKind
+    owner_id: UUID
+    name: str
+    kind: ActionKind
+    description: str | None = None
+    event_name: str | None = None
+    destination_screen: UUID | None = None
+    destination_page: UUID | None = None
+    payload_schema: dict[str, Any] | None = None
+    created_at: datetime | None = None
+
+
+# ---------------------------------------------------------------------------
 # Action sequences
 # ---------------------------------------------------------------------------
 
@@ -397,6 +444,24 @@ class FlowPage(_ORMModel):
     is_entry: bool = False
     is_exit: bool = False
     transitions: dict[str, Any] | None = None
+
+
+class FlowFlow(_ORMModel):
+    """flow_flows junction (v2.3, migration 003) — parent → child flow nesting.
+
+    A parent flow decomposes into one or more named child branches; the
+    parent's "summation" action_sequence is computed by traversing children
+    in ``(branch_label NULLS FIRST, position)`` order. ``branch_label`` is
+    NULL for the primary spine and a string for alt / failure branches
+    (``'edit'``, ``'regenerate'``, ``'failure:popup_blocked'``, …).
+    """
+
+    id: UUID | None = None
+    parent_id: UUID
+    child_id: UUID
+    branch_label: str | None = None
+    position: int
+    created_at: datetime | None = None
 
 
 class ScreenSection(_ORMModel):
@@ -465,6 +530,7 @@ def _unpack_full_view_payload(data: Any) -> Any:
         "revisions",
         "components",
         "child_sections",
+        "child_flows",
         "sections",
         "screens",
         "pages",
@@ -559,20 +625,25 @@ class PageFull(_FullBase):
 
 
 class FlowFull(_FullFlowBase):
-    """``flow_full`` — a flow plus its pages (in journey order) + satellites.
+    """``flow_full`` — a flow plus its pages, child flows, and satellites.
 
     Uses :class:`_FullFlowBase` (no prose fields) because the underlying
     ``flows`` table doesn't carry ``when_used``/``how_behaves`` etc.
+
+    v2.3 (migration 003): ``surface`` was dropped; ``child_flows`` was added
+    as a satellite aggregation over the ``flow_flows`` junction (ordered by
+    branch_label NULLS FIRST, then position). ``user_persona`` is NOT-NULL
+    at the DB layer.
     """
 
-    user_persona: str | None = None
-    surface: Surface | None = None
+    user_persona: str
     success_criteria: str | None = None
     design_principles: str | None = None
     anti_patterns: str | None = None
     actions_summary: dict[str, Any] | None = None
     use_cases: list[str] = Field(default_factory=list)
     pages: list[dict[str, Any]] = Field(default_factory=list)
+    child_flows: list[dict[str, Any]] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

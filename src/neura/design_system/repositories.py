@@ -17,7 +17,7 @@ suite in ``tests/design_system/test_repositories_schema_parity.py``:
 
 ::
 
-    flows:          id, slug, name, description, user_persona, surface,
+    flows:          id, slug, name, description, user_persona, (NO surface — dropped v2.3),
                     success_criteria, design_principles, anti_patterns,
                     use_cases, actions_summary, canonical_prototype_id,
                     embedding, status, version, created_by, created_at,
@@ -70,6 +70,7 @@ from uuid import UUID
 import asyncpg
 
 from neura.design_system.models import (
+    Action,
     ActionSequence,
     Component,
     ComponentFull,
@@ -427,14 +428,19 @@ class PagesRepo:
 
 
 _FLOW_COLUMNS = (
-    "id, slug, name, description, user_persona, surface, success_criteria, "
+    "id, slug, name, description, user_persona, success_criteria, "
     "design_principles, anti_patterns, use_cases, actions_summary, "
     "status, version, created_by, created_at, updated_at, canonical_prototype_id"
 )
 
 
 class FlowsRepo:
-    """Read access over the ``flows`` table."""
+    """Read access over the ``flows`` table.
+
+    v2.3 (migration 003) dropped ``flows.surface``. The ``surface`` kwarg
+    on :meth:`list` is kept for API back-compat (silent-ignore) so existing
+    callers in ``router.py`` don't have to be touched in lock-step.
+    """
 
     def __init__(self, conn_or_pool: ConnLike) -> None:
         self._conn = conn_or_pool
@@ -443,7 +449,7 @@ class FlowsRepo:
         self,
         *,
         status: StatusFilter = None,
-        surface: str | None = None,
+        surface: str | None = None,  # noqa: ARG002 — kept for API back-compat
         search: str | None = None,
     ) -> list[Flow]:
         clauses: list[str] = []
@@ -451,9 +457,7 @@ class FlowsRepo:
         status_clause = _build_status_clause(status, params)
         if status_clause is not None:
             clauses.append(status_clause)
-        if surface:
-            params.append(surface)
-            clauses.append(f"surface = ${len(params)}")
+        # ``surface`` ignored — dropped from flows in v2.3.
         if search:
             params.append(f"%{search}%")
             idx = len(params)
@@ -593,6 +597,95 @@ class SequencesRepo:
         finally:
             await _release(self._conn, conn, must_release)
         return _rows_to_models(rows, SequenceStep)
+
+
+_ACTION_COLUMNS = (
+    "id, owner_kind, owner_id, name, kind, description, event_name, "
+    "destination_screen, destination_page, payload_schema, created_at"
+)
+
+
+class ActionsRepo:
+    """Read access over the polymorphic ``actions`` table.
+
+    Actions live at the bottom of the satellite stack — they're the named
+    event vocabulary referenced by ``sequence_steps.action_id`` and
+    ``state_transitions.action_id``. They attach polymorphically via
+    ``(owner_kind, owner_id)`` and have NO ``slug`` column; the natural
+    key is ``(owner_kind, owner_id, name)``.
+
+    The repo deliberately keeps the surface narrow — list + get by id +
+    find by ``(owner_kind, owner_slug, name)``. Seed flows commonly want
+    "did the action I'm about to reference already exist?", so the
+    ``find`` accessor is the load-bearing one.
+    """
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list(
+        self,
+        *,
+        owner_kind: str | None = None,
+        owner_id: UUID | None = None,
+    ) -> list[Action]:
+        """List actions, optionally filtered to one owner.
+
+        Pass both ``owner_kind`` and ``owner_id`` to scope to a single
+        block; pass neither for the full table (use with care — the
+        actions table grows linearly with the design system).
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if owner_kind is not None:
+            params.append(owner_kind)
+            clauses.append(f"owner_kind = ${len(params)}::block_kind")
+        if owner_id is not None:
+            params.append(owner_id)
+            clauses.append(f"owner_id = ${len(params)}")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            f"SELECT {_ACTION_COLUMNS} FROM actions {where} "
+            "ORDER BY owner_kind, owner_id, name"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Action)
+
+    async def get(self, action_id: UUID) -> Action | None:
+        """Look up a single action by primary key."""
+        sql = f"SELECT {_ACTION_COLUMNS} FROM actions WHERE id = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, action_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Action.model_validate(dict(row)) if row else None
+
+    async def find(
+        self, *, owner_kind: str, owner_id: UUID, name: str
+    ) -> Action | None:
+        """Look up an action by its natural key.
+
+        Returns ``None`` on miss — the MCP tool layer translates that into
+        ``client:not_found`` if the caller's contract requires the row
+        to exist. Most seed pipelines treat the miss as a sentinel and
+        fall through to ``create_action``.
+        """
+        sql = (
+            f"SELECT {_ACTION_COLUMNS} FROM actions "
+            "WHERE owner_kind = $1::block_kind AND owner_id = $2 AND name = $3 "
+            "LIMIT 1"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, owner_kind, owner_id, name)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Action.model_validate(dict(row)) if row else None
 
 
 _PROTOTYPE_COLUMNS = (

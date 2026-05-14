@@ -28,8 +28,10 @@ import asyncpg
 import pytest
 
 from neura.design_system.inputs import (
+    ActionCreate,
     ComponentCreate,
     FlowCreate,
+    FlowFlowAdd,
     FlowPageAdd,
     PageCreate,
     ScreenCreate,
@@ -41,7 +43,9 @@ from neura.design_system.inputs import (
     TokenCreate,
 )
 from neura.design_system.writers import (
+    ActionsWriter,
     ComponentsWriter,
+    FlowFlowWriter,
     FlowPageWriter,
     FlowsWriter,
     PagesWriter,
@@ -148,13 +152,50 @@ def _screen_payload(**overrides: Any) -> ScreenCreate:
 
 
 def _flow_payload(**overrides: Any) -> FlowCreate:
+    # ``user_persona`` is required by FlowCreate (NOT-NULL in the live DB
+    # post-v2.3); ``surface`` was dropped in migration 003 so the helper
+    # never passes it. Callers can still override ``user_persona`` or any
+    # optional flow field via ``**overrides``.
     base: dict[str, Any] = {
         "slug": "flw",
         "name": "Flow",
         "description": "Test flow description that is long enough.",
+        "user_persona": "first-time user",
     }
     base.update(overrides)
     return FlowCreate(**base)
+
+
+def _action_payload(**overrides: Any) -> ActionCreate:
+    """Factory for the ``actions`` writer.
+
+    Defaults attach to a ``component`` owner; tests that need a different
+    owner_kind pass ``owner_kind=<kind>, owner_slug=<slug>`` overrides.
+    The owner block must already exist when the writer runs — see
+    :class:`TestActionsWriter` for the seed pattern.
+    """
+    base: dict[str, Any] = {
+        "owner_kind": "component",
+        "owner_slug": "act-owner",
+        "name": "submit",
+        "kind": "submit",
+    }
+    base.update(overrides)
+    return ActionCreate(**base)
+
+
+def _flow_flow_payload(**overrides: Any) -> FlowFlowAdd:
+    """Factory for the ``flow_flows`` writer.
+
+    Defaults to no ``branch_label`` (the primary spine) and position 1.
+    """
+    base: dict[str, Any] = {
+        "parent_slug": "ff-parent",
+        "child_slug": "ff-child",
+        "position": 1,
+    }
+    base.update(overrides)
+    return FlowFlowAdd(**base)
 
 
 def _sequence_payload(**overrides: Any) -> SequenceCreate:
@@ -375,19 +416,23 @@ class TestScreensWriter:
 
 class TestFlowsWriter:
     async def test_round_trip(self, asyncpg_pool: asyncpg.Pool) -> None:
+        # v2.3 (migration 003) dropped ``flows.surface`` and made
+        # ``user_persona`` NOT-NULL. The payload no longer passes a
+        # ``surface`` override, and the row no longer carries one.
         async with asyncpg_pool.acquire() as conn:
             row = await FlowsWriter(conn).create(
                 _flow_payload(
                     slug="onboarding",
-                    surface="extension",
                     user_persona="first-time user",
                     use_cases=["install", "first-run"],
                     actions_summary={"primary": "install"},
                 ),
                 created_by="a@b",
             )
-        assert row["surface"] == "extension"
+        assert row["user_persona"] == "first-time user"
         assert row["use_cases"] == ["install", "first-run"]
+        # ``surface`` was dropped — the RETURNING clause must not carry it.
+        assert "surface" not in row
         # asyncpg returns JSONB as str unless a codec is registered.
         import json
 
@@ -664,6 +709,9 @@ class TestScreenSectionWriter:
 
 class TestFlowPageWriter:
     async def test_round_trip(self, asyncpg_pool: asyncpg.Pool) -> None:
+        # ``is_entry`` / ``is_exit`` are exposed on the input model so a
+        # designer can mark the entry / exit page of a flow at link time;
+        # the live ``flow_pages`` columns are NOT NULL with defaults.
         async with asyncpg_pool.acquire() as conn:
             await FlowsWriter(conn).create(_flow_payload(slug="link-flw"), created_by="a@b")
             await PagesWriter(conn).create(_page_payload(slug="link-pg"), created_by="a@b")
@@ -672,11 +720,16 @@ class TestFlowPageWriter:
                     flow_slug="link-flw",
                     page_slug="link-pg",
                     position=1,
+                    is_entry=True,
+                    is_exit=False,
                     transition_kind="submit",
                     transition_params={"target": "next"},
                 )
             )
         assert row["position"] == 1
+        # is_entry / is_exit round-trip exactly as supplied.
+        assert row["is_entry"] is True
+        assert row["is_exit"] is False
         # asyncpg returns jsonb as text without a codec.
         import json
 
@@ -684,6 +737,23 @@ class TestFlowPageWriter:
         if isinstance(transitions, str):
             transitions = json.loads(transitions)
         assert transitions == {"kind": "submit", "params": {"target": "next"}}
+
+    async def test_round_trip_defaults_no_entry_no_exit(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """Omitting ``is_entry`` / ``is_exit`` defaults both to False.
+
+        Documents the model default so a future change to the Pydantic
+        ``Field(default=...)`` surfaces here before it lands in prod.
+        """
+        async with asyncpg_pool.acquire() as conn:
+            await FlowsWriter(conn).create(_flow_payload(slug="def-flw"), created_by="a@b")
+            await PagesWriter(conn).create(_page_payload(slug="def-pg"), created_by="a@b")
+            row = await FlowPageWriter(conn).create(
+                FlowPageAdd(flow_slug="def-flw", page_slug="def-pg", position=1)
+            )
+        assert row["is_entry"] is False
+        assert row["is_exit"] is False
 
     async def test_unknown_flow_rejected(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
@@ -847,3 +917,240 @@ class TestSequenceStepWriter:
             )
         assert child["parent_step_id"] == root["id"]
         assert child["position"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Link writers — flow_flows (parent → child flow nesting, v2.3 migration 003)
+# ---------------------------------------------------------------------------
+
+
+class TestFlowFlowWriter:
+    """Parity coverage for :class:`FlowFlowWriter`.
+
+    ``flow_flows`` is the junction introduced by migration 003 (v2.3) that
+    nests a child flow under a parent flow. Unique key is
+    ``(parent_id, branch_label, position)`` so parallel branches can share
+    position numbers. The Pydantic model rejects ``parent_slug == child_slug``
+    before the SQL runs, so we exercise that path on the input layer.
+    """
+
+    async def test_round_trip(self, asyncpg_pool: asyncpg.Pool) -> None:
+        async with asyncpg_pool.acquire() as conn:
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-parent"), created_by="a@b")
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-child"), created_by="a@b")
+            row = await FlowFlowWriter(conn).create(
+                _flow_flow_payload(
+                    parent_slug="ff-parent",
+                    child_slug="ff-child",
+                    branch_label="happy",
+                    position=1,
+                )
+            )
+        assert row["branch_label"] == "happy"
+        assert row["position"] == 1
+
+    async def test_duplicate_parent_branch_position_rejected(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """``(parent_id, branch_label, position)`` is the natural key."""
+        async with asyncpg_pool.acquire() as conn:
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-dup-p"), created_by="a@b")
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-dup-c1"), created_by="a@b")
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-dup-c2"), created_by="a@b")
+            await FlowFlowWriter(conn).create(
+                _flow_flow_payload(
+                    parent_slug="ff-dup-p",
+                    child_slug="ff-dup-c1",
+                    branch_label="b1",
+                    position=1,
+                )
+            )
+            with pytest.raises(WriterError) as exc:
+                await FlowFlowWriter(conn).create(
+                    _flow_flow_payload(
+                        parent_slug="ff-dup-p",
+                        child_slug="ff-dup-c2",
+                        branch_label="b1",
+                        position=1,
+                    )
+                )
+        assert exc.value.code == "position_taken"
+
+    async def test_self_parent_rejected(self) -> None:
+        """A flow cannot be its own child — model validator catches it."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as exc:
+            FlowFlowAdd(parent_slug="self", child_slug="self", position=1)
+        # The validator message names the constraint so an agent can fix it
+        # without re-reading the schema.
+        assert "cannot nest itself" in str(exc.value) or "must differ" in str(exc.value)
+
+    async def test_unknown_parent_rejected(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """``parent_slug`` that doesn't resolve to a flow returns a tidy FK error."""
+        async with asyncpg_pool.acquire() as conn:
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-orphan-c"), created_by="a@b")
+            with pytest.raises(WriterError) as exc:
+                await FlowFlowWriter(conn).create(
+                    _flow_flow_payload(parent_slug="ghost", child_slug="ff-orphan-c", position=1)
+                )
+        assert exc.value.code == "foreign_key_not_found"
+
+    async def test_unknown_child_rejected(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """``child_slug`` that doesn't resolve to a flow returns a tidy FK error."""
+        async with asyncpg_pool.acquire() as conn:
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-real-p"), created_by="a@b")
+            with pytest.raises(WriterError) as exc:
+                await FlowFlowWriter(conn).create(
+                    _flow_flow_payload(parent_slug="ff-real-p", child_slug="ghost", position=1)
+                )
+        assert exc.value.code == "foreign_key_not_found"
+
+    async def test_branches_share_positions(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """Two children in different branches can both sit at position 1.
+
+        This is the whole reason the unique key carries ``branch_label``:
+        parallel branches (happy / escalation / failure) shouldn't compete
+        for position slots.
+        """
+        async with asyncpg_pool.acquire() as conn:
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-bp"), created_by="a@b")
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-bc1"), created_by="a@b")
+            await FlowsWriter(conn).create(_flow_payload(slug="ff-bc2"), created_by="a@b")
+            await FlowFlowWriter(conn).create(
+                _flow_flow_payload(
+                    parent_slug="ff-bp",
+                    child_slug="ff-bc1",
+                    branch_label="happy",
+                    position=1,
+                )
+            )
+            row = await FlowFlowWriter(conn).create(
+                _flow_flow_payload(
+                    parent_slug="ff-bp",
+                    child_slug="ff-bc2",
+                    branch_label="escalation",
+                    position=1,
+                )
+            )
+        assert row["branch_label"] == "escalation"
+        assert row["position"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Action writer — polymorphic owner + (owner_kind, owner_id, name) uniqueness
+# ---------------------------------------------------------------------------
+
+
+class TestActionsWriter:
+    """Parity coverage for :class:`ActionsWriter`.
+
+    Actions are NOT slug-keyed; the natural key is
+    ``(owner_kind, owner_id, name)``. The writer resolves ``owner_slug`` to
+    a UUID via the same ``_resolve_slug_to_id`` helper used by other writers,
+    surfacing :func:`_action_already_exists` on collision and
+    :func:`_fk_not_found` on unknown owners.
+    """
+
+    async def test_round_trip(self, asyncpg_pool: asyncpg.Pool) -> None:
+        async with asyncpg_pool.acquire() as conn:
+            await ComponentsWriter(conn).create(
+                _component_payload(slug="act-owner"), created_by="a@b"
+            )
+            row = await ActionsWriter(conn).create(
+                _action_payload(name="submit-reply", kind="submit"),
+                created_by="a@b",
+            )
+        assert row["name"] == "submit-reply"
+        assert row["kind"] == "submit"
+        assert row["owner_kind"] == "component"
+        # ``destination_screen`` / ``destination_page`` default to NULL.
+        assert row["destination_screen"] is None
+        assert row["destination_page"] is None
+
+    async def test_duplicate_owner_name_rejected(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """Same ``(owner_kind, owner_id, name)`` triple → action_already_exists."""
+        async with asyncpg_pool.acquire() as conn:
+            await ComponentsWriter(conn).create(
+                _component_payload(slug="act-owner"), created_by="a@b"
+            )
+            await ActionsWriter(conn).create(
+                _action_payload(name="dup-act"), created_by="a@b"
+            )
+            with pytest.raises(WriterError) as exc:
+                await ActionsWriter(conn).create(
+                    _action_payload(name="dup-act"), created_by="a@b"
+                )
+        assert exc.value.code == "action_already_exists"
+        assert exc.value.category == "client"
+
+    async def test_unknown_owner_rejected(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """``owner_slug`` that doesn't resolve to a block returns a tidy FK error."""
+        async with asyncpg_pool.acquire() as conn:
+            with pytest.raises(WriterError) as exc:
+                await ActionsWriter(conn).create(
+                    _action_payload(owner_kind="component", owner_slug="ghost-owner"),
+                    created_by="a@b",
+                )
+        assert exc.value.code == "foreign_key_not_found"
+
+    async def test_same_name_different_owners_ok(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """Two distinct owners can both have an action called 'submit'.
+
+        Uniqueness is on the full ``(owner_kind, owner_id, name)`` triple —
+        the same action name on a different block is a different row.
+        """
+        async with asyncpg_pool.acquire() as conn:
+            await ComponentsWriter(conn).create(
+                _component_payload(slug="act-owner"), created_by="a@b"
+            )
+            await ComponentsWriter(conn).create(
+                _component_payload(slug="act-other"), created_by="a@b"
+            )
+            await ActionsWriter(conn).create(
+                _action_payload(name="shared", owner_slug="act-owner"),
+                created_by="a@b",
+            )
+            row = await ActionsWriter(conn).create(
+                _action_payload(name="shared", owner_slug="act-other"),
+                created_by="a@b",
+            )
+        assert row["name"] == "shared"
+
+    async def test_destination_screen_slug_resolves(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """``destination_screen_slug`` resolves to the screen's UUID."""
+        async with asyncpg_pool.acquire() as conn:
+            await ComponentsWriter(conn).create(
+                _component_payload(slug="act-owner"), created_by="a@b"
+            )
+            screen = await ScreensWriter(conn).create(
+                _screen_payload(slug="dest-scr"), created_by="a@b"
+            )
+            row = await ActionsWriter(conn).create(
+                _action_payload(
+                    name="navigate-act",
+                    kind="navigate",
+                    destination_screen_slug="dest-scr",
+                ),
+                created_by="a@b",
+            )
+        assert row["destination_screen"] == screen["id"]
+
+    async def test_destination_screen_unknown_rejected(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """An unknown ``destination_screen_slug`` is a precise FK error."""
+        async with asyncpg_pool.acquire() as conn:
+            await ComponentsWriter(conn).create(
+                _component_payload(slug="act-owner"), created_by="a@b"
+            )
+            with pytest.raises(WriterError) as exc:
+                await ActionsWriter(conn).create(
+                    _action_payload(
+                        name="bad-nav",
+                        kind="navigate",
+                        destination_screen_slug="ghost-scr",
+                    ),
+                    created_by="a@b",
+                )
+        assert exc.value.code == "foreign_key_not_found"

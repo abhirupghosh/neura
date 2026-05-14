@@ -220,8 +220,7 @@ def _make_flow(**overrides: Any):
         "id": uuid4(),
         "slug": "onboarding",
         "name": "Onboarding",
-        **_block_prose(),
-        "surface": "extension",
+        "user_persona": "first-time user",
         "status": "approved",
         "version": 1,
     }

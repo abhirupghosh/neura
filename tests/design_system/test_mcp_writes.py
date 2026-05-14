@@ -171,9 +171,11 @@ class TestWriteAuthorizationGate:
             "create_flow",
             "create_sequence",
             "create_token",
+            "create_action",
             "add_section_component",
             "add_screen_section",
             "add_flow_page",
+            "add_flow_flow",
             "add_sequence_step",
         ],
     )
@@ -204,9 +206,11 @@ class TestWriteAuthorizationGate:
             "create_flow",
             "create_sequence",
             "create_token",
+            "create_action",
             "add_section_component",
             "add_screen_section",
             "add_flow_page",
+            "add_flow_flow",
             "add_sequence_step",
         ],
     )
@@ -247,8 +251,10 @@ def _minimal_payload_for(tool_name: str) -> Any:
     from uuid import uuid4
 
     from neura.design_system.inputs import (
+        ActionCreate,
         ComponentCreate,
         FlowCreate,
+        FlowFlowAdd,
         FlowPageAdd,
         PageCreate,
         ScreenCreate,
@@ -275,7 +281,13 @@ def _minimal_payload_for(tool_name: str) -> Any:
     if tool_name == "create_page":
         return PageCreate(slug="p", name="P", **prose)
     if tool_name == "create_flow":
-        return FlowCreate(slug="f", name="F", description="long enough description.")
+        # ``user_persona`` is required post-v2.3 (NOT-NULL in the live DB).
+        return FlowCreate(
+            slug="f",
+            name="F",
+            description="long enough description.",
+            user_persona="first-time user",
+        )
     if tool_name == "create_sequence":
         return SequenceCreate(
             slug="q",
@@ -286,12 +298,21 @@ def _minimal_payload_for(tool_name: str) -> Any:
         )
     if tool_name == "create_token":
         return TokenCreate(family="color", name="x", value={"hex": "#000"})
+    if tool_name == "create_action":
+        return ActionCreate(
+            owner_kind="component",
+            owner_slug="c",
+            name="submit",
+            kind="submit",
+        )
     if tool_name == "add_section_component":
         return SectionComponentAdd(section_slug="s", component_slug="c", position=1)
     if tool_name == "add_screen_section":
         return ScreenSectionAdd(screen_slug="sc", section_slug="s", position=1)
     if tool_name == "add_flow_page":
         return FlowPageAdd(flow_slug="f", page_slug="p", position=1)
+    if tool_name == "add_flow_flow":
+        return FlowFlowAdd(parent_slug="f", child_slug="f2", position=1)
     if tool_name == "add_sequence_step":
         return SequenceStepAdd(
             sequence_slug="q",
@@ -524,6 +545,111 @@ class TestAddFlowPageTool:
         assert result["position"] == 1
 
 
+class TestAddFlowFlowTool:
+    """``add_flow_flow`` wires a child flow under a parent (v2.3 / migration 003).
+
+    Mirrors :class:`TestAddScreenSectionTool` — the writer mock just has to
+    return; the test asserts the tool is wired and the response flows
+    through the @_instrumented decorator without losing the writer payload.
+    """
+
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            return_value={"position": 1, "branch_label": None, "parent_id": "p", "child_id": "c"}
+        )
+        _patch_writer(monkeypatch, "FlowFlowWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "add_flow_flow")(_minimal_payload_for("add_flow_flow"))
+        assert result["position"] == 1
+        # Writer was called exactly once and the input payload reached it.
+        writer.create.assert_awaited_once()
+
+    async def test_self_parent_rejected_before_writer(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        """Self-parent is a Pydantic-layer rejection — the writer never runs."""
+        from pydantic import ValidationError
+
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock()  # would fail loudly if called
+        _patch_writer(monkeypatch, "FlowFlowWriter", writer)
+        # The input model raises during construction; this happens before
+        # the tool body, so the writer never sees the call.
+        with pytest.raises(ValidationError):
+            from neura.design_system.inputs import FlowFlowAdd
+
+            FlowFlowAdd(parent_slug="same", child_slug="same", position=1)
+        writer.create.assert_not_awaited()
+
+
+class TestCreateActionTool:
+    """``create_action`` adds a named event row to ``actions``.
+
+    Actions are NOT slug-keyed — uniqueness is ``(owner_kind, owner_id, name)``.
+    The tool layer surfaces writer errors via the @_instrumented decorator
+    in the same shape as every other create tool.
+    """
+
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            return_value={
+                "id": "00000000-0000-0000-0000-000000000001",
+                "name": "submit",
+                "kind": "submit",
+                "owner_kind": "component",
+            }
+        )
+        _patch_writer(monkeypatch, "ActionsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_action")(_minimal_payload_for("create_action"))
+        assert result["name"] == "submit"
+        assert result["kind"] == "submit"
+        writer.create.assert_awaited_once()
+        # ``created_by`` from the auth context flows through.
+        assert writer.create.call_args.kwargs["created_by"] == "agent@abhirupghosh.com"
+
+    async def test_duplicate_action_passthrough(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        """``action_already_exists`` from the writer surfaces verbatim."""
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(
+                category="client",
+                code="action_already_exists",
+                message="dup",
+            )
+        )
+        _patch_writer(monkeypatch, "ActionsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_action")(_minimal_payload_for("create_action"))
+        _assert_error(result, category="client", code="action_already_exists")
+
+    async def test_unknown_owner_passthrough(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        """``foreign_key_not_found`` from the writer surfaces verbatim."""
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(
+                category="client",
+                code="foreign_key_not_found",
+                message="missing owner",
+            )
+        )
+        _patch_writer(monkeypatch, "ActionsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_action")(_minimal_payload_for("create_action"))
+        _assert_error(result, category="client", code="foreign_key_not_found")
+
+
 class TestAddSequenceStepTool:
     async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
         _set_user_scope(monkeypatch)
@@ -711,8 +837,10 @@ class TestListBlockSchemas:
         assert "schemas" in result
         kinds = set(result["schemas"].keys())
         assert kinds == set(ALL_CREATE_INPUTS.keys())
-        # 7 blocks + 4 link tables = 11.
-        assert len(kinds) == 11
+        # 8 blocks (component, section, screen, page, flow, sequence, token,
+        # action) + 5 link tables (section_component, screen_section,
+        # flow_page, flow_flow, sequence_step) = 13.
+        assert len(kinds) == 13
 
     async def test_single_kind_lookup(self) -> None:
         mcp = mcp_module._build_mcp()
@@ -775,10 +903,15 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 19 read + 11 write + 2 introspection = 32 tools."""
+        """Sanity: 21 read + 13 write + 2 introspection = 36 tools.
+
+        The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
+        two writes (``create_action``, ``add_flow_flow``). If a new tool
+        lands without updating this count, the test fires.
+        """
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == 32, [t.name for t in tools]
+        assert len(tools) == 36, [t.name for t in tools]
 
     def test_write_tools_carry_write_capability(self) -> None:
         mcp = mcp_module._build_mcp()
@@ -791,9 +924,11 @@ class TestRegistration:
             "create_flow",
             "create_sequence",
             "create_token",
+            "create_action",
             "add_section_component",
             "add_screen_section",
             "add_flow_page",
+            "add_flow_flow",
             "add_sequence_step",
         }
         for tool in tools:

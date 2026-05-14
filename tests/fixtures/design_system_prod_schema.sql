@@ -36,10 +36,14 @@ CREATE TYPE component_category AS ENUM (
 );
 
 CREATE TYPE shell_area AS ENUM (
-    'main', 'sidebar_left', 'sidebar_right', 'header', 'modal'
+    'main', 'sidebar_left', 'sidebar_right', 'header', 'modal', 'footer_bar'
 );
 
-CREATE TYPE surface AS ENUM ('extension', 'workshop', 'both');
+-- ``surface`` enum was dropped in design-system v2.3 (migration 003).
+-- The ``flows`` table no longer carries a ``surface`` column; surface is a
+-- block-level property (page / screen / section / component) rather than a
+-- journey-level property. Do NOT re-add it here without a corresponding
+-- migration that brings the type back.
 
 CREATE TYPE token_family AS ENUM (
     'color', 'typography', 'spacing', 'radius', 'shadow', 'motion',
@@ -55,6 +59,10 @@ CREATE TYPE prototype_model AS ENUM (
 );
 
 CREATE TYPE sequence_signal AS ENUM ('signal_1', 'signal_2', 'signal_3');
+
+CREATE TYPE action_kind AS ENUM (
+    'click', 'submit', 'change', 'navigate', 'shortcut'
+);
 
 -- ---------------------------------------------------------------------
 -- Hierarchy tables
@@ -151,13 +159,14 @@ CREATE TABLE screens (
 
 -- ``flows`` has NO when_used / how_behaves / interactions / information /
 -- feature_area. This is the table whose model needed to be narrowed.
+-- v2.3 (migration 003) dropped the ``surface`` column. A flow is a journey
+-- across blocks, not a place — surface is now a block-level property.
 CREATE TABLE flows (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     slug text NOT NULL UNIQUE,
     name text NOT NULL,
     description text,
     user_persona text,
-    surface surface,
     success_criteria text,
     design_principles text,
     anti_patterns text,
@@ -294,6 +303,40 @@ CREATE TABLE flow_pages (
     is_exit boolean NOT NULL DEFAULT false,
     transitions jsonb,
     UNIQUE (flow_id, position)
+);
+
+-- ``flow_flows`` (v2.3, migration 003) — parent → child flow junction.
+-- A parent flow decomposes into named child branches; each child is itself
+-- a full flow (own pages / screens / sections / action_sequences). The
+-- parent's "summation" action_sequence is computed by traversing children
+-- in (branch_label, position) order; no flag column on action_sequences.
+CREATE TABLE flow_flows (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    parent_id uuid NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    child_id uuid NOT NULL REFERENCES flows(id) ON DELETE RESTRICT,
+    branch_label text,
+    position int NOT NULL,
+    created_at timestamptz DEFAULT now(),
+    UNIQUE (parent_id, branch_label, position),
+    CHECK (parent_id <> child_id)
+);
+
+-- ---------------------------------------------------------------------
+-- Actions (named events sequence_steps reference; polymorphic owner)
+-- ---------------------------------------------------------------------
+
+CREATE TABLE actions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_kind block_kind NOT NULL,
+    owner_id uuid NOT NULL,
+    name text NOT NULL,
+    kind action_kind NOT NULL,
+    description text,
+    event_name text,
+    destination_screen uuid REFERENCES screens(id),
+    destination_page uuid REFERENCES pages(id),
+    payload_schema jsonb,
+    created_at timestamptz DEFAULT now()
 );
 
 -- ---------------------------------------------------------------------
