@@ -49,3 +49,27 @@ Every MCP create writes a `revisions` row with the full create payload.
 At the current scale (low thousands of rows) this is fine. Once the
 table grows past ~100k revisions we should prune drafts that never got
 promoted, or move them to a `revisions_archive` table.
+
+## Smoke probes from the 2026-05-14 Pepper seed run
+
+Three throw-away flow drafts were left in production by the initial
+Pepper hero-flows seed run. The MCP write surface has no delete tool;
+they're status=`draft` so they don't appear in the default
+(approved-only) `list_flows` view. Non-urgent.
+
+| slug                       | note                                          |
+|----------------------------|-----------------------------------------------|
+| `smoke-test-seed-probe`    | Failed insert (NOT-NULL user_persona).        |
+| `smoke-test-seed-probe-2`  | Failed insert (NOT-NULL surface).             |
+| `smoke-test-seed-probe-3`  | Succeeded — confirmed write auth before seed. |
+
+To clean up (operator with psql access to design-system Postgres):
+
+```sql
+DELETE FROM flows WHERE slug LIKE 'smoke-test-seed-probe%';
+DELETE FROM revisions WHERE target_kind = 'flow'
+  AND payload->>'slug' LIKE 'smoke-test-seed-probe%';
+```
+
+See `.context/seed-pepper-flows/README.md` in the seed-run workspace
+for the full Pepper-seed deliverable.
