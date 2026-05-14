@@ -26,7 +26,9 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+import json
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # Enums (mirrored as Literal aliases for typed import sites)
@@ -410,9 +412,13 @@ class SectionComponent(_ORMModel):
 class _FullBase(_BlockBase):
     """Shared shape for the ``*_full`` materialized views.
 
-    Each view aggregates the base block row plus its polymorphic satellites
-    as JSONB arrays. The shape of nested JSON varies per view; we expose
-    them as ``list[dict]`` and let consumers walk them.
+    The views return the parent block as a nested JSON column (``component``
+    / ``section`` / ``screen`` / ``page`` / ``flow``) plus flat satellite
+    arrays (states, prototypes, actions, animations, revisions). The
+    ``_unpack_block_json`` validator flattens that nested column into the
+    base block fields before pydantic validates, so consumers see the
+    familiar ``when_used``/``how_behaves``/``interactions``/``information``
+    fields inherited from ``_BlockBase``.
     """
 
     canonical_image_url: str | None = None
@@ -421,6 +427,50 @@ class _FullBase(_BlockBase):
     actions: list[dict[str, Any]] = Field(default_factory=list)
     animations: list[dict[str, Any]] = Field(default_factory=list)
     revisions: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unpack_block_json(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        for key in ("component", "section", "screen", "page", "flow"):
+            nested = data.get(key)
+            if nested is None:
+                continue
+            if isinstance(nested, str):
+                try:
+                    nested = json.loads(nested)
+                except json.JSONDecodeError:
+                    continue
+            if isinstance(nested, dict):
+                # Top-level keys already in `data` (id, slug, status, etc.)
+                # win — they're the canonical view-level identifiers.
+                for k, v in nested.items():
+                    data.setdefault(k, v)
+        # Materialized views serialize satellite arrays as a json column
+        # (asyncpg returns those as raw strings, not parsed lists) and use
+        # NULL when the aggregated set is empty. Decode + coerce to [].
+        for arr_key in (
+            "states",
+            "prototypes",
+            "actions",
+            "animations",
+            "revisions",
+            "components",
+            "child_sections",
+            "sections",
+            "screens",
+            "pages",
+        ):
+            value = data.get(arr_key)
+            if value is None:
+                data[arr_key] = []
+            elif isinstance(value, str):
+                try:
+                    data[arr_key] = json.loads(value)
+                except json.JSONDecodeError:
+                    data[arr_key] = []
+        return data
 
 
 class ComponentFull(_FullBase):
