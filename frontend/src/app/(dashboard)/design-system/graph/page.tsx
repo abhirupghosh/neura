@@ -1,16 +1,19 @@
-import { LensComingSoon } from "@/components/design-system/lens-coming-soon";
+import { GraphLens } from "@/components/design-system/graph/GraphLens";
 
-export default function GraphLensPage() {
+export const metadata = {
+  title: "Graph · Design System · Neura",
+  description:
+    "Hierarchical view of the design system: flows → pages → screens → sections → components.",
+};
+
+export default function DesignSystemGraphPage() {
+  // The dashboard layout pads non-fullbleed routes with p-6. We pull the
+  // canvas back out to the viewport edges so the graph reads as a single
+  // full-bleed visualization with overlays, while leaving the shell shared
+  // sidebar / header untouched.
   return (
-    <LensComingSoon
-      lens="Graph"
-      description="See the design system as a force-directed network: flows fan into pages, pages compose screens, screens compose sections, sections compose components. Click a node to zoom; click an edge to read its junction row."
-      capabilities={[
-        "5-level hierarchy (flow → page → screen → section → component) rendered as a graph.",
-        "Junction edges expose position, slot_name, and props_override on hover.",
-        "Filter by surface (extension / workshop / both) and status.",
-        "Cycle detection for action_sequences that loop back to earlier screens.",
-      ]}
-    />
+    <div className="-m-6 h-[calc(100vh-0px)] min-h-0">
+      <GraphLens />
+    </div>
   );
 }
