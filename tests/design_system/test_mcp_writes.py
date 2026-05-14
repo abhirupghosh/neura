@@ -1031,12 +1031,13 @@ class _RecordingPool:
 
     def acquire(self) -> Any:
         conns_list = self.calls  # shared list across acquires
+        outer = self
 
         class _CtxMgr:
-            async def __aenter__(self_inner) -> Any:  # noqa: N805
+            async def __aenter__(self) -> Any:
                 inner = _RecordingConn(
-                    raise_on=self._raise_on,
-                    feature_not_supported_views=self._feature_not_supported_views,
+                    raise_on=outer._raise_on,
+                    feature_not_supported_views=outer._feature_not_supported_views,
                 )
                 # Mirror inner calls into the shared pool-level list.
                 orig_execute = inner.execute
@@ -1048,7 +1049,7 @@ class _RecordingPool:
                 inner.execute = _execute  # type: ignore[assignment]
                 return inner
 
-            async def __aexit__(self_inner, *_a: Any) -> None:  # noqa: N805
+            async def __aexit__(self, *_a: Any) -> None:
                 return None
 
         return _CtxMgr()

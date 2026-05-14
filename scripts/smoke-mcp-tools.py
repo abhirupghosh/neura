@@ -213,10 +213,14 @@ async def _smoke(
             run against production — the refresh is idempotent and
             ``CONCURRENTLY`` does not lock readers.
     """
-    if include_writes and (test_url := os.getenv("DESIGN_SYSTEM_TEST_DATABASE_URL")):
-        # Route writes at the test DB by overriding the URL the pool
-        # helper reads. We re-export it back to the parent env after,
-        # which is fine because this is a one-shot script.
+    if (include_writes or include_deletes) and (
+        test_url := os.getenv("DESIGN_SYSTEM_TEST_DATABASE_URL")
+    ):
+        # Route destructive probes at the test DB by overriding the URL
+        # the pool helper reads. Applies to both --include-writes and
+        # --include-deletes — the latter's docstring promises the same
+        # behaviour, and without this override `DELETE FROM` would land
+        # on whatever DESIGN_SYSTEM_DATABASE_URL points at.
         os.environ["DESIGN_SYSTEM_DATABASE_URL"] = test_url
 
     # Hard guardrail before we open the pool: refuse to run destructive

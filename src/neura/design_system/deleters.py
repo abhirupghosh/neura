@@ -119,30 +119,35 @@ plain DELETE (same as hard) and the response carries
 # which we swallow so a leaner test schema doesn't break the probe.
 _INBOUND_FKS_BY_KIND: dict[str, list[tuple[str, str]]] = {
     "component": [
+        # section_components.component_id is ON DELETE RESTRICT — actually blocks.
         ("section_components", "component_id"),
         ("prototypes", "target_id"),  # target_kind='component'
         ("block_states", "target_id"),  # target_kind='component'
     ],
     "section": [
+        # screen_sections.section_id is ON DELETE RESTRICT — actually blocks.
+        # (section_components.section_id is ON DELETE CASCADE — auto-cleared, not a blocker.)
         ("screen_sections", "section_id"),
-        ("section_components", "section_id"),
         ("sections", "parent_section_id"),
         ("prototypes", "target_id"),
         ("block_states", "target_id"),
     ],
     "screen": [
-        ("screen_sections", "screen_id"),
+        # screen_sections.screen_id is ON DELETE CASCADE in prod — never the cause of a
+        # ForeignKeyViolation, so it's excluded from the probe list.
         ("prototypes", "target_id"),
         ("block_states", "target_id"),
     ],
     "page": [
+        # flow_pages.page_id and screens.page_id are ON DELETE RESTRICT — actually block.
         ("flow_pages", "page_id"),
         ("screens", "page_id"),
         ("prototypes", "target_id"),
         ("block_states", "target_id"),
     ],
     "flow": [
-        ("flow_pages", "flow_id"),
+        # flow_pages.flow_id is ON DELETE CASCADE in prod — never the cause of a
+        # ForeignKeyViolation, so it's excluded from the probe list.
         ("prototypes", "target_id"),
         ("block_states", "target_id"),
     ],
@@ -154,10 +159,14 @@ _INBOUND_FKS_BY_KIND: dict[str, list[tuple[str, str]]] = {
 }
 """Inbound FK probe list per block kind.
 
-When a hard delete raises ``ForeignKeyViolationError`` we COUNT(*) each
-of these to attribute the violation. Tables that don't exist in the
-connected schema are silently skipped — the test schema is a strict
-subset of prod and shouldn't trip the probe."""
+Only ``ON DELETE RESTRICT`` (or ``NO ACTION``) FKs appear here — those
+are the only constraints that can produce a ``ForeignKeyViolationError``
+on a hard delete. CASCADE FKs auto-clear and would otherwise pollute the
+``references`` array of the structured error with non-causal counts,
+misdirecting the caller to remove links that aren't actually blocking.
+
+Tables that don't exist in the connected schema are silently skipped —
+the test fixture is a strict subset of prod."""
 
 
 # ---------------------------------------------------------------------------
