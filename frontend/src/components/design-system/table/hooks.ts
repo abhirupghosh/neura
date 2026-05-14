@@ -1,9 +1,9 @@
 "use client";
 
-// Local data hooks for the Table lens. Mirrors the shape that
-// `src/lib/design-system/*` will eventually export (useComponents,
-// useSections, ...). Kept inside the Table lens folder so this lens
-// stays self-contained and the foundation hooks layer is free to evolve.
+// TODO(design-system): Replace these mock hooks with the foundation hooks at
+// @/lib/design-system/hooks. A type-mapping shim is required because Table
+// defined its own ComponentRow/SectionRow/ComponentStatus shapes (e.g.
+// "in_review" vs foundation's "proposed"). Tracked as a follow-up.
 
 import { useMemo } from "react";
 
