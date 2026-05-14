@@ -22,11 +22,10 @@ References:
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
-
-import json
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
