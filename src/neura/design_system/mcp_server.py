@@ -1688,10 +1688,7 @@ def _build_mcp() -> FastMCP:
             raise MCPToolError(
                 category="client",
                 code="invalid_input",
-                message=(
-                    "owner_kind and owner_slug must be set together "
-                    "(or both omitted)."
-                ),
+                message=("owner_kind and owner_slug must be set together (or both omitted)."),
             )
         owner_id = None
         if owner_kind is not None and owner_slug is not None:

@@ -644,10 +644,7 @@ class ActionsRepo:
             params.append(owner_id)
             clauses.append(f"owner_id = ${len(params)}")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = (
-            f"SELECT {_ACTION_COLUMNS} FROM actions {where} "
-            "ORDER BY owner_kind, owner_id, name"
-        )
+        sql = f"SELECT {_ACTION_COLUMNS} FROM actions {where} ORDER BY owner_kind, owner_id, name"
         conn, must_release = await _acquire(self._conn)
         try:
             rows = await conn.fetch(sql, *params)
@@ -665,9 +662,7 @@ class ActionsRepo:
             await _release(self._conn, conn, must_release)
         return Action.model_validate(dict(row)) if row else None
 
-    async def find(
-        self, *, owner_kind: str, owner_id: UUID, name: str
-    ) -> Action | None:
+    async def find(self, *, owner_kind: str, owner_id: UUID, name: str) -> Action | None:
         """Look up an action by its natural key.
 
         Returns ``None`` on miss — the MCP tool layer translates that into

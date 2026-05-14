@@ -63,9 +63,7 @@ ComponentCategory = Literal[
 ]
 """Coarse grouping for components (11 values per AGENT_DB_GUIDE.md)."""
 
-ShellArea = Literal[
-    "main", "sidebar_left", "sidebar_right", "header", "modal", "footer_bar"
-]
+ShellArea = Literal["main", "sidebar_left", "sidebar_right", "header", "modal", "footer_bar"]
 """Where in the screen shell a section lives.
 
 ``footer_bar`` was added in design-system v2.4 (migration 004) for fixed

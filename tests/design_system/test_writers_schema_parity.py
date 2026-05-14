@@ -738,9 +738,7 @@ class TestFlowPageWriter:
             transitions = json.loads(transitions)
         assert transitions == {"kind": "submit", "params": {"target": "next"}}
 
-    async def test_round_trip_defaults_no_entry_no_exit(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_round_trip_defaults_no_entry_no_exit(self, asyncpg_pool: asyncpg.Pool) -> None:
         """Omitting ``is_entry`` / ``is_exit`` defaults both to False.
 
         Documents the model default so a future change to the Pydantic
@@ -1074,13 +1072,9 @@ class TestActionsWriter:
             await ComponentsWriter(conn).create(
                 _component_payload(slug="act-owner"), created_by="a@b"
             )
-            await ActionsWriter(conn).create(
-                _action_payload(name="dup-act"), created_by="a@b"
-            )
+            await ActionsWriter(conn).create(_action_payload(name="dup-act"), created_by="a@b")
             with pytest.raises(WriterError) as exc:
-                await ActionsWriter(conn).create(
-                    _action_payload(name="dup-act"), created_by="a@b"
-                )
+                await ActionsWriter(conn).create(_action_payload(name="dup-act"), created_by="a@b")
         assert exc.value.code == "action_already_exists"
         assert exc.value.category == "client"
 
@@ -1136,9 +1130,7 @@ class TestActionsWriter:
             )
         assert row["destination_screen"] == screen["id"]
 
-    async def test_destination_screen_unknown_rejected(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_destination_screen_unknown_rejected(self, asyncpg_pool: asyncpg.Pool) -> None:
         """An unknown ``destination_screen_slug`` is a precise FK error."""
         async with asyncpg_pool.acquire() as conn:
             await ComponentsWriter(conn).create(

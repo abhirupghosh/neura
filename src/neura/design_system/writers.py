@@ -128,10 +128,7 @@ def _action_already_exists(owner_kind: str, owner_slug: str, name: str) -> Write
     return WriterError(
         category="client",
         code="action_already_exists",
-        message=(
-            f"An action named {name!r} already exists on "
-            f"{owner_kind}={owner_slug!r}."
-        ),
+        message=(f"An action named {name!r} already exists on {owner_kind}={owner_slug!r}."),
     )
 
 
