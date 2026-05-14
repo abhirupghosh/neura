@@ -1,4 +1,4 @@
-"""Hosted MCP server exposing the design-system database to remote agents.
+"""Read-only MCP surface over the design_system DB. No writes, no cross-domain tools.
 
 Mounted on the Neura FastAPI app at ``/mcp/design-system`` over the
 **Streamable HTTP** transport (the current MCP spec; SSE is legacy). The
@@ -6,35 +6,60 @@ server wraps the existing read-only repositories in
 :mod:`neura.design_system.repositories` — never re-implementing SQL — and
 exposes them as MCP tools, plus three resources backed by committed docs.
 
+Design rules followed (per the MCP best-practices guide):
+
+- **Single responsibility:** every tool is a read over the design_system
+  Postgres or a search over the committed schema-docs artifact. No
+  writes, no admin operations, no cross-domain reach (Linear, GitHub,
+  filesystem, etc.).
+- **Defense in depth:** ASGI bearer-auth middleware, Pydantic argument
+  validation with hard caps on ``limit`` / ``offset`` / ``query`` length,
+  output sanitization (every tool body is wrapped — internal exceptions
+  are converted to a structured ``MCPToolError`` before they reach the
+  client; full tracebacks are logged server-side with a correlation ID).
+- **Fail-safe:** a closed asyncpg pool triggers a ``db_unavailable``
+  response with ``retry_after_s``; a broken ``schema_docs.json`` at
+  import time degrades the two offline tools to empty results rather
+  than crashing them.
+- **Observability:** each tool is wrapped in an ``@instrumented``
+  decorator that emits a structured JSON log line per call
+  (``tool``, ``duration_ms``, ``success``, ``error_category``,
+  ``error_code``, ``client_id``) using the existing structlog setup.
+- **Capabilities:** every tool carries a ``capabilities`` tag in its
+  MCP metadata (today all ``read:design_system``) so a richer authz
+  model can attach later without re-shaping the public surface.
+
 Authentication is bearer-token via ``Authorization: Bearer <API_AUTH_TOKEN>``,
 matching the gate on ``/api/design-system/*``. The check is enforced by a
 tiny ASGI middleware that wraps the mounted app; without a valid header
 every request — including the sibling ``/health`` endpoint — gets 401.
-
-Why a wrapper module?
-
-- The MCP SDK's ``FastMCP`` owns its own decorator-registered tool table;
-  we keep that table here, near the repos, so each tool docstring reads
-  cleanly to an agent on the other side of the wire.
-- The pool and repo classes already exist; we never open a second pool
-  and never duplicate SQL. New read methods (e.g. lexical component
-  search) live as small wrappers around existing repo primitives.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
-from functools import lru_cache
+import time
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from functools import lru_cache, wraps
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import FastAPI, Request
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from neura.design_system.pool import DesignSystemNotConfiguredError, get_pool
+from neura.design_system.pool import (
+    DesignSystemNotConfiguredError,
+    get_pool,
+    pool_status,
+)
 from neura.design_system.repositories import (
     ComponentsRepo,
     FlowsRepo,
@@ -47,6 +72,39 @@ from neura.design_system.repositories import (
 )
 
 logger = structlog.get_logger(__name__)
+
+# ---------------------------------------------------------------------------
+# Public capability tags (all ``read:*`` today; structure ready for ``write:*``)
+# ---------------------------------------------------------------------------
+
+CAP_READ_DESIGN_SYSTEM = "read:design_system"
+"""Default capability for every tool registered here today. The shared
+``API_AUTH_TOKEN`` grants this capability. A future per-token authz layer
+can attach more granular capabilities (``read:components``,
+``write:tokens``, etc.) without changing the tool surface."""
+
+# ---------------------------------------------------------------------------
+# Input limits (audit item #2 / #5 — hard caps on every tool)
+# ---------------------------------------------------------------------------
+
+_MAX_LIMIT = 200
+"""Hard upper bound on any ``limit`` parameter. The Pydantic
+``Field(le=_MAX_LIMIT)`` validator enforces this before the body runs."""
+
+_MAX_QUERY_LEN = 500
+"""Hard upper bound on free-text ``query`` parameters."""
+
+LimitInt = Annotated[int, Field(default=20, ge=1, le=_MAX_LIMIT)]
+"""20 by default; 1..200 inclusive."""
+
+ListLimitInt = Annotated[int, Field(default=50, ge=1, le=_MAX_LIMIT)]
+"""50 by default for paginated list tools; 1..200 inclusive."""
+
+OffsetInt = Annotated[int, Field(default=0, ge=0)]
+"""Non-negative offset."""
+
+QueryStr = Annotated[str, Field(min_length=1, max_length=_MAX_QUERY_LEN)]
+"""Non-empty free-text search query, max 500 chars."""
 
 # Where the committed copies of the schema docs live. They ship with the
 # Neura wheel so the MCP server can serve them as resources without
@@ -66,18 +124,36 @@ _SCHEMA_DOCS_JSON_PATH = _DOCS_DIR / "schema_docs.json"
 def _schema_docs_index() -> dict[str, Any]:
     """Read the committed schema-docs.json and flatten it into a search index.
 
-    Returns a dict with two keys:
+    Returns a dict with three keys:
 
     - ``raw``: the full parsed JSON, for the ``design-system://field-docs``
-      resource.
+      resource. ``None`` when load failed.
     - ``fields``: a flat list of ``{table, field, description, type,
       required, constraints}`` records to support
-      :func:`search_schema_docs` and :func:`get_schema_field`.
+      :func:`search_schema_docs` and :func:`get_schema_field`. Empty
+      list when load failed.
+    - ``loaded``: ``True`` iff the file parsed cleanly; ``False`` when
+      it was missing or malformed (in which case the dependent tools
+      degrade to empty results rather than crashing).
 
     Cached for the lifetime of the process; the file is committed to the
     repo and only changes via a deploy.
     """
-    raw = json.loads(_SCHEMA_DOCS_JSON_PATH.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(_SCHEMA_DOCS_JSON_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        # Audit item #3: fail-safe. A broken schema-docs.json should
+        # NOT crash the module import. Log loudly so the gap is
+        # noticed in startup logs, and return an empty index so
+        # search_schema_docs / get_schema_field return [] / None.
+        logger.warning(
+            "design_system_mcp.schema_docs.load_failed",
+            path=str(_SCHEMA_DOCS_JSON_PATH),
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return {"raw": None, "fields": [], "loaded": False}
+
     fields: list[dict[str, Any]] = []
     tables = raw.get("tables") or {}
     for table_name, table in tables.items():
@@ -92,12 +168,239 @@ def _schema_docs_index() -> dict[str, Any]:
                     "constraints": field.get("constraints") or [],
                 }
             )
-    return {"raw": raw, "fields": fields}
+    return {"raw": raw, "fields": fields, "loaded": True}
+
+
+@lru_cache(maxsize=256)
+def _cached_schema_field(table: str, field: str) -> dict[str, Any] | None:
+    """Memoized field lookup. The JSON is immutable per process, so
+    repeated ``get_schema_field`` calls hit this cache instead of
+    re-scanning the flattened index.
+    """
+    idx = _schema_docs_index()
+    for rec in idx["fields"]:
+        if rec.get("table") == table and rec.get("field") == field:
+            return rec
+    return None
 
 
 # Trigger an early load on import so a broken file is surfaced at app
-# startup, not on the first agent request.
+# startup, not on the first agent request. The helper above never raises,
+# so a broken file degrades the offline tools rather than crashing the
+# whole MCP server.
 _schema_docs_index()
+
+
+# ---------------------------------------------------------------------------
+# Structured errors + instrumentation (audit items #4 and #6)
+# ---------------------------------------------------------------------------
+
+
+ErrorCategory = Literal["client", "server", "external"]
+
+
+class MCPToolError(Exception):
+    """Structured error raised inside a tool and converted to a JSON shape.
+
+    Categories follow the audit's taxonomy:
+
+    - ``client``: 4xx-equivalent. The caller did something we can name —
+      ``not_found`` for an unknown slug, ``invalid_input`` for an empty
+      query, etc. Pydantic argument validation handles most of this for
+      free; this is for semantic errors that survive type checks.
+    - ``server``: 5xx-equivalent. Unexpected exception inside the tool;
+      the full traceback is logged with a correlation ID and a generic
+      message is returned to the client.
+    - ``external``: dependencies the tool talks to are unavailable
+      (asyncpg pool down, query timeout, etc.). Always paired with a
+      ``retry_after_s`` so well-behaved clients can back off.
+    """
+
+    def __init__(
+        self,
+        *,
+        category: ErrorCategory,
+        code: str,
+        message: str,
+        retry_after_s: int | None = None,
+    ) -> None:
+        self.category: ErrorCategory = category
+        self.code = code
+        self.message = message
+        self.retry_after_s = retry_after_s
+        super().__init__(f"[{category}:{code}] {message}")
+
+    def to_response(self, correlation_id: str | None = None) -> dict[str, Any]:
+        """Render this error as the public JSON payload returned to clients."""
+        payload: dict[str, Any] = {
+            "error": {
+                "category": self.category,
+                "code": self.code,
+                "message": self.message,
+            }
+        }
+        if self.retry_after_s is not None:
+            payload["error"]["retry_after_s"] = self.retry_after_s
+        if correlation_id is not None:
+            payload["error"]["correlation_id"] = correlation_id
+        return payload
+
+
+def _now_iso() -> str:
+    """ISO 8601 UTC timestamp used in logs and health JSON."""
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _new_correlation_id() -> str:
+    """Short, log-friendly correlation ID."""
+    return uuid.uuid4().hex[:16]
+
+
+async def _check_pool_breaker() -> None:
+    """Circuit-breaker guard before any DB-touching tool runs.
+
+    Returns silently when the pool is healthy. Raises
+    :class:`MCPToolError` (category=external, code=db_unavailable) when
+    the pool is unconfigured or already closing — so tools never end up
+    blocking on a dead connection or surfacing a generic 5xx.
+    """
+    try:
+        pool = await get_pool()
+    except DesignSystemNotConfiguredError as exc:
+        raise MCPToolError(
+            category="external",
+            code="db_not_configured",
+            message=("DESIGN_SYSTEM_DATABASE_URL is not configured on the Neura deployment."),
+            retry_after_s=60,
+        ) from exc
+
+    is_closing = getattr(pool, "is_closing", None)
+    if callable(is_closing) and is_closing():
+        raise MCPToolError(
+            category="external",
+            code="db_unavailable",
+            message="The design-system database pool is closing.",
+            retry_after_s=5,
+        )
+
+
+def _client_id_from_scope(scope: Scope | None) -> str:
+    """Stable, log-safe identifier for the calling client.
+
+    Today we hash the bearer token to a short hex digest. If/when the
+    auth model upgrades to JWTs we can read ``sub`` and surface that
+    instead — same call site.
+    """
+    if not scope:
+        return "anonymous"
+    headers = dict(scope.get("headers") or [])
+    auth = headers.get(b"authorization")
+    if not auth:
+        return "anonymous"
+    try:
+        text = auth.decode("latin-1")
+    except UnicodeDecodeError:
+        return "unparseable"
+    _, _, token = text.partition(" ")
+    token = token.strip()
+    if not token:
+        return "anonymous"
+    return "tok:" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+
+def _instrumented(tool_name: str) -> Callable[..., Any]:
+    """Decorator: log structured JSON about every tool call.
+
+    Emits one record per invocation with:
+    - ``tool`` — the registered tool name
+    - ``duration_ms`` — wall time the tool body took
+    - ``success`` — bool
+    - ``error_category`` / ``error_code`` — when ``success=False``
+    - ``correlation_id`` — used to grep server-side logs on user reports
+    - ``client_id`` — stable hash of the calling bearer (best-effort)
+    - ``ts`` — ISO 8601
+
+    Wraps the body in a single try/except that:
+    1. Lets ``MCPToolError`` through, attaching the correlation ID to
+       its public payload.
+    2. Catches every other exception, logs the traceback with the
+       correlation ID, and converts to a generic ``server:internal_error``
+       payload so raw asyncpg / SQL details never leak to the client.
+    """
+
+    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(fn)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            corr_id = _new_correlation_id()
+            client_id = _client_id_from_scope(_current_scope())
+            t0 = time.perf_counter()
+            try:
+                result = await fn(*args, **kwargs)
+            except MCPToolError as exc:
+                duration_ms = int((time.perf_counter() - t0) * 1000)
+                logger.info(
+                    "design_system_mcp.tool",
+                    ts=_now_iso(),
+                    tool=tool_name,
+                    duration_ms=duration_ms,
+                    success=False,
+                    error_category=exc.category,
+                    error_code=exc.code,
+                    correlation_id=corr_id,
+                    client_id=client_id,
+                )
+                return exc.to_response(correlation_id=corr_id)
+            except Exception:
+                duration_ms = int((time.perf_counter() - t0) * 1000)
+                logger.exception(
+                    "design_system_mcp.tool",
+                    ts=_now_iso(),
+                    tool=tool_name,
+                    duration_ms=duration_ms,
+                    success=False,
+                    error_category="server",
+                    error_code="internal_error",
+                    correlation_id=corr_id,
+                    client_id=client_id,
+                )
+                fallback = MCPToolError(
+                    category="server",
+                    code="internal_error",
+                    message=(
+                        f"Internal error in tool '{tool_name}'. "
+                        f"Reference correlation_id={corr_id} in server logs."
+                    ),
+                )
+                return fallback.to_response(correlation_id=corr_id)
+            duration_ms = int((time.perf_counter() - t0) * 1000)
+            logger.info(
+                "design_system_mcp.tool",
+                ts=_now_iso(),
+                tool=tool_name,
+                duration_ms=duration_ms,
+                success=True,
+                correlation_id=corr_id,
+                client_id=client_id,
+            )
+            return result
+
+        return wrapper
+
+    return decorate
+
+
+# Best-effort hook so the instrumented decorator can pick up the current
+# request's ASGI scope. FastMCP doesn't expose the scope on the tool
+# call, so the auth middleware stashes it in a contextvar.
+import contextvars  # noqa: E402
+
+_request_scope_var: contextvars.ContextVar[Scope | None] = contextvars.ContextVar(
+    "design_system_mcp_request_scope", default=None
+)
+
+
+def _current_scope() -> Scope | None:
+    return _request_scope_var.get()
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +412,13 @@ _DEFAULT_STATUS = "approved"
 """Per AGENT_DB_GUIDE.md: 'an agent doing UI composition should ONLY trust
 rows with status='approved'.' We default to that and let callers override
 when they explicitly want drafts."""
+
+
+_CAPS_META = {"capabilities": [CAP_READ_DESIGN_SYSTEM]}
+"""Default tool metadata. Every tool today is read-only over the
+design_system DB; the structure leaves room for richer capability
+strings later (``write:tokens``, ``admin:invalidate_cache``, etc.)
+without changing tool signatures."""
 
 
 def _build_mcp() -> FastMCP:
@@ -123,7 +433,10 @@ def _build_mcp() -> FastMCP:
             "Read-only access to the Neura design-system Postgres. "
             "Default status filter is 'approved' — pass status='draft' or "
             "status=None explicitly to see in-flight rows. Slugs are "
-            "kebab-case and stable; use them as your primary handle."
+            "kebab-case and stable; use them as your primary handle. "
+            "Tool errors are returned as structured "
+            "{error: {category, code, message, retry_after_s?, correlation_id?}} "
+            "objects; check for an 'error' key on every response."
         ),
         streamable_http_path="/",
         stateless_http=True,
@@ -134,12 +447,16 @@ def _build_mcp() -> FastMCP:
     # Block tools (component / section / screen / page / flow)
     # ------------------------------------------------------------------
 
-    @mcp.tool(description="Lexical ILIKE search over a component's prose fields.")
+    @mcp.tool(
+        description="Lexical ILIKE search over a component's prose fields.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("search_components")
     async def search_components(
-        query: str,
+        query: QueryStr,
         category: str | None = None,
         status: str | None = _DEFAULT_STATUS,
-        limit: int = 20,
+        limit: LimitInt = 20,
     ) -> list[dict[str, Any]]:
         """Search components by capability using lexical ILIKE matching.
 
@@ -149,17 +466,19 @@ def _build_mcp() -> FastMCP:
 
         Args:
             query: Free-text capability description, e.g. ``"date picker"``.
+                1..500 characters.
             category: Optional ``component_category`` filter (one of
                 ``form``, ``navigation``, ``feedback``, ``data_display``,
                 ``layout``, ``overlay``, ``utility``, ``typography``,
                 ``media``, ``disclosure``, ``action``).
             status: Defaults to ``"approved"`` (the only rows an agent
                 should trust). Pass ``None`` to ignore the status gate.
-            limit: Maximum rows to return (default 20).
+            limit: Maximum rows to return (1..200, default 20).
 
         Returns:
             List of ``{slug, name, category, status, when_used}`` summaries.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         rows = await ComponentsRepo(pool).list(status=status, category=category, search=query)
         return [
@@ -173,8 +492,12 @@ def _build_mcp() -> FastMCP:
             for r in rows[:limit]
         ]
 
-    @mcp.tool(description="Fetch the denormalized component_full row by slug.")
-    async def get_component(slug: str) -> dict[str, Any] | None:
+    @mcp.tool(
+        description="Fetch the denormalized component_full row by slug.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("get_component")
+    async def get_component(slug: str) -> dict[str, Any]:
         """Return the full component row (component_full materialized view).
 
         Includes the four prose fields, the canonical screenshot URL, all
@@ -184,125 +507,166 @@ def _build_mcp() -> FastMCP:
             slug: Kebab-case component slug.
 
         Returns:
-            The component_full record, or ``None`` if no row matches.
+            The component_full record. Raises a structured
+            ``client:not_found`` error when no row matches.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         row = await ComponentsRepo(pool).full(slug)
-        return _dump(row)
+        if row is None:
+            raise _not_found("component", slug)
+        return _dump(row)  # type: ignore[return-value]
 
-    @mcp.tool(description="Paginated list of components.")
+    @mcp.tool(description="Paginated list of components.", meta=_CAPS_META)
+    @_instrumented("list_components")
     async def list_components(
         category: str | None = None,
         status: str | None = _DEFAULT_STATUS,
-        limit: int = 50,
-        offset: int = 0,
+        limit: ListLimitInt = 50,
+        offset: OffsetInt = 0,
     ) -> dict[str, Any]:
         """Return a page of component summaries.
+
+        Pagination: the next call uses ``offset=<next_offset>`` from the
+        previous response's envelope. ``next_offset`` is ``null`` when
+        there are no more pages.
 
         Args:
             category: Optional ``component_category`` filter.
             status: Defaults to ``"approved"``.
-            limit: Page size (default 50).
-            offset: Page offset.
+            limit: Page size (1..200, default 50).
+            offset: Page offset (>=0, default 0).
 
         Returns:
-            ``{items: [...], total: N, limit, offset}``.
+            ``{items, total, next_offset, limit, offset}`` envelope.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         rows = await ComponentsRepo(pool).list(status=status, category=category)
-        total = len(rows)
-        slice_ = rows[offset : offset + limit]
-        return {
-            "items": [
-                {
-                    "slug": r.slug,
-                    "name": r.name,
-                    "category": r.category,
-                    "status": r.status,
-                    "when_used": r.when_used,
-                }
-                for r in slice_
-            ],
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-        }
+        return _paginate(
+            rows,
+            limit=limit,
+            offset=offset,
+            shape=lambda r: {
+                "slug": r.slug,
+                "name": r.name,
+                "category": r.category,
+                "status": r.status,
+                "when_used": r.when_used,
+            },
+        )
 
-    @mcp.tool(description="Fetch the section_full row (with nested components) by slug.")
-    async def get_section(slug: str) -> dict[str, Any] | None:
+    @mcp.tool(
+        description="Fetch the section_full row (with nested components) by slug.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("get_section")
+    async def get_section(slug: str) -> dict[str, Any]:
         """Return the section_full row with its nested components (slot + position).
 
         Args:
             slug: Section slug.
 
         Returns:
-            The ``section_full`` record, or ``None`` if no row matches.
+            The ``section_full`` record. ``client:not_found`` on miss.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         row = await SectionsRepo(pool).full(slug)
-        return _dump(row)
+        if row is None:
+            raise _not_found("section", slug)
+        return _dump(row)  # type: ignore[return-value]
 
-    @mcp.tool(description="Paginated list of sections.")
+    @mcp.tool(description="Paginated list of sections.", meta=_CAPS_META)
+    @_instrumented("list_sections")
     async def list_sections(
         status: str | None = _DEFAULT_STATUS,
-        limit: int = 50,
-        offset: int = 0,
+        limit: ListLimitInt = 50,
+        offset: OffsetInt = 0,
     ) -> dict[str, Any]:
-        """Return a page of section summaries."""
+        """Return a page of section summaries. See ``list_components`` for pagination."""
+        await _check_pool_breaker()
         pool = await get_pool()
         rows = await SectionsRepo(pool).list(status=status)
         return _paginate_blocks(rows, limit, offset)
 
-    @mcp.tool(description="Fetch the screen_full row by slug.")
-    async def get_screen(slug: str) -> dict[str, Any] | None:
-        """Return the screen_full row including its sections in order."""
+    @mcp.tool(description="Fetch the screen_full row by slug.", meta=_CAPS_META)
+    @_instrumented("get_screen")
+    async def get_screen(slug: str) -> dict[str, Any]:
+        """Return the screen_full row including its sections in order.
+
+        Raises ``client:not_found`` on miss.
+        """
+        await _check_pool_breaker()
         pool = await get_pool()
         row = await ScreensRepo(pool).full(slug)
-        return _dump(row)
+        if row is None:
+            raise _not_found("screen", slug)
+        return _dump(row)  # type: ignore[return-value]
 
-    @mcp.tool(description="Paginated list of screens.")
+    @mcp.tool(description="Paginated list of screens.", meta=_CAPS_META)
+    @_instrumented("list_screens")
     async def list_screens(
         status: str | None = _DEFAULT_STATUS,
-        limit: int = 50,
-        offset: int = 0,
+        limit: ListLimitInt = 50,
+        offset: OffsetInt = 0,
     ) -> dict[str, Any]:
-        """Return a page of screen summaries."""
+        """Return a page of screen summaries. See ``list_components`` for pagination."""
+        await _check_pool_breaker()
         pool = await get_pool()
         rows = await ScreensRepo(pool).list(status=status)
         return _paginate_blocks(rows, limit, offset)
 
-    @mcp.tool(description="Fetch the page_full row by slug.")
-    async def get_page(slug: str) -> dict[str, Any] | None:
-        """Return the page_full row including its screens (default first)."""
+    @mcp.tool(description="Fetch the page_full row by slug.", meta=_CAPS_META)
+    @_instrumented("get_page")
+    async def get_page(slug: str) -> dict[str, Any]:
+        """Return the page_full row including its screens (default first).
+
+        Raises ``client:not_found`` on miss.
+        """
+        await _check_pool_breaker()
         pool = await get_pool()
         row = await PagesRepo(pool).full(slug)
-        return _dump(row)
+        if row is None:
+            raise _not_found("page", slug)
+        return _dump(row)  # type: ignore[return-value]
 
-    @mcp.tool(description="Paginated list of pages.")
+    @mcp.tool(description="Paginated list of pages.", meta=_CAPS_META)
+    @_instrumented("list_pages")
     async def list_pages(
         status: str | None = _DEFAULT_STATUS,
-        limit: int = 50,
-        offset: int = 0,
+        limit: ListLimitInt = 50,
+        offset: OffsetInt = 0,
     ) -> dict[str, Any]:
-        """Return a page of page summaries."""
+        """Return a page of page summaries. See ``list_components`` for pagination."""
+        await _check_pool_breaker()
         pool = await get_pool()
         rows = await PagesRepo(pool).list(status=status)
         return _paginate_blocks(rows, limit, offset)
 
-    @mcp.tool(description="Fetch the flow_full row by slug.")
-    async def get_flow(slug: str) -> dict[str, Any] | None:
-        """Return the flow_full row including its pages in journey order."""
+    @mcp.tool(description="Fetch the flow_full row by slug.", meta=_CAPS_META)
+    @_instrumented("get_flow")
+    async def get_flow(slug: str) -> dict[str, Any]:
+        """Return the flow_full row including its pages in journey order.
+
+        Raises ``client:not_found`` on miss.
+        """
+        await _check_pool_breaker()
         pool = await get_pool()
         row = await FlowsRepo(pool).full(slug)
-        return _dump(row)
+        if row is None:
+            raise _not_found("flow", slug)
+        return _dump(row)  # type: ignore[return-value]
 
-    @mcp.tool(description="Paginated list of flows.")
+    @mcp.tool(description="Paginated list of flows.", meta=_CAPS_META)
+    @_instrumented("list_flows")
     async def list_flows(
         status: str | None = _DEFAULT_STATUS,
-        limit: int = 50,
-        offset: int = 0,
+        limit: ListLimitInt = 50,
+        offset: OffsetInt = 0,
     ) -> dict[str, Any]:
-        """Return a page of flow summaries."""
+        """Return a page of flow summaries. See ``list_components`` for pagination."""
+        await _check_pool_breaker()
         pool = await get_pool()
         rows = await FlowsRepo(pool).list(status=status)
         return _paginate_blocks(rows, limit, offset)
@@ -311,7 +675,11 @@ def _build_mcp() -> FastMCP:
     # Tokens
     # ------------------------------------------------------------------
 
-    @mcp.tool(description="List design tokens, optionally filtered by family.")
+    @mcp.tool(
+        description="List design tokens, optionally filtered by family.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("list_tokens")
     async def list_tokens(
         family: str | None = None,
         status: str | None = _DEFAULT_STATUS,
@@ -329,33 +697,42 @@ def _build_mcp() -> FastMCP:
         Returns:
             List of token records, or ``[]`` when no tokens are seeded.
         """
-        pool = await get_pool()
-        repo = TokensRepo(pool)
+        await _check_pool_breaker()
         if family is None:
             return []
-        rows = await repo.list_by_family(family)
+        pool = await get_pool()
+        rows = await TokensRepo(pool).list_by_family(family)
         if status:
             rows = [r for r in rows if r.status == status]
         return [_dump(r) for r in rows if _dump(r) is not None]
 
-    @mcp.tool(description="Fetch a single design token by family + name.")
+    @mcp.tool(
+        description="Fetch a single design token by family + name.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("get_token")
     async def get_token(family: str, name: str) -> dict[str, Any] | None:
-        """Return a single token row, or ``None``.
+        """Return a single token row, or ``None`` when no row matches.
 
-        Args:
-            family: ``token_family`` enum value.
-            name: Token name within the family (e.g. ``"primary-600"``).
+        Tokens are intentionally a soft miss: today the table is empty
+        and ``None`` is the expected steady-state response.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         row = await TokensRepo(pool).get(family, name)
         return _dump(row)
 
-    @mcp.tool(description="List token families present in the database.")
+    @mcp.tool(
+        description="List token families present in the database.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("list_token_families")
     async def list_token_families() -> list[str]:
         """Return the distinct token families that currently have rows.
 
         Today this returns ``[]`` because no tokens are seeded.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         return await TokensRepo(pool).list_families()
 
@@ -363,25 +740,30 @@ def _build_mcp() -> FastMCP:
     # Sequences
     # ------------------------------------------------------------------
 
-    @mcp.tool(description="List action sequences.")
+    @mcp.tool(description="List action sequences.", meta=_CAPS_META)
+    @_instrumented("list_sequences")
     async def list_sequences(status: str | None = _DEFAULT_STATUS) -> list[dict[str, Any]]:
         """Return action_sequences summaries."""
+        await _check_pool_breaker()
         pool = await get_pool()
         rows = await SequencesRepo(pool).list(status=status)
         return [_dump(r) for r in rows if _dump(r) is not None]
 
-    @mcp.tool(description="Fetch an action sequence and its step tree.")
-    async def get_sequence(slug: str) -> dict[str, Any] | None:
+    @mcp.tool(description="Fetch an action sequence and its step tree.", meta=_CAPS_META)
+    @_instrumented("get_sequence")
+    async def get_sequence(slug: str) -> dict[str, Any]:
         """Return the action sequence row plus its ordered ``sequence_steps``.
 
         Steps are returned as a flat list ordered by (parent_step_id,
         position). Walk the tree by grouping on ``parent_step_id``.
+        Raises ``client:not_found`` on miss.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         repo = SequencesRepo(pool)
         seq = await repo.get(slug)
         if seq is None:
-            return None
+            raise _not_found("sequence", slug)
         steps = await repo.steps(seq.id)
         data = seq.model_dump(mode="json")
         data["steps"] = [s.model_dump(mode="json") for s in steps]
@@ -394,7 +776,9 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         description="Resolve the live-rendition (is_live_rendition=TRUE) prototype "
         "for any block. Returns null if no canonical prototype exists.",
+        meta=_CAPS_META,
     )
+    @_instrumented("get_canonical_image")
     async def get_canonical_image(target_kind: str, slug: str) -> dict[str, Any] | None:
         """Resolve the canonical screenshot for any block kind.
 
@@ -411,7 +795,10 @@ def _build_mcp() -> FastMCP:
         Returns:
             ``{image_url, thumbnail_url, target_kind, target_id}``, or
             ``None`` when the block is unknown or no live rendition exists.
+            A null result here is a soft miss — agents commonly probe
+            slugs before composing UI, so this stays non-fatal.
         """
+        await _check_pool_breaker()
         pool = await get_pool()
         target_id = await _resolve_block_id(pool, target_kind, slug)
         if target_id is None:
@@ -427,27 +814,34 @@ def _build_mcp() -> FastMCP:
         }
 
     # ------------------------------------------------------------------
-    # Schema docs search (offline, no DB)
+    # Schema docs search (offline, no DB) — degrade-not-die when JSON missing
     # ------------------------------------------------------------------
 
-    @mcp.tool(description="Substring search across the committed schema-docs.json.")
-    async def search_schema_docs(query: str, limit: int = 20) -> list[dict[str, Any]]:
+    @mcp.tool(
+        description="Substring search across the committed schema-docs.json.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("search_schema_docs")
+    async def search_schema_docs(query: QueryStr, limit: LimitInt = 20) -> list[dict[str, Any]]:
         """Find schema fields whose name or description contains ``query``.
 
-        Searches the committed ``schema-docs.json`` artifact (re-export of
-        the design-system-schema repo's field documentation). Loads the
-        JSON once at module import; no DB roundtrip.
+        Searches the committed ``schema-docs.json`` artifact. Loads the
+        JSON once at module import; no DB roundtrip. If the JSON failed
+        to load at startup this tool returns ``[]`` (see startup log for
+        the underlying error).
 
         Args:
             query: Substring to match (case-insensitive) against the
-                field name or description.
-            limit: Maximum matches to return (default 20).
+                field name or description. 1..500 characters.
+            limit: Maximum matches to return (1..200, default 20).
 
         Returns:
             List of ``{table, field, description, type, required,
             constraints}`` records.
         """
         idx = _schema_docs_index()
+        if not idx.get("loaded"):
+            return []
         q = query.lower()
         matches: list[dict[str, Any]] = []
         for field in idx["fields"]:
@@ -459,14 +853,21 @@ def _build_mcp() -> FastMCP:
                     break
         return matches
 
-    @mcp.tool(description="Fetch the documentation for a single (table, field) pair.")
+    @mcp.tool(
+        description="Fetch the documentation for a single (table, field) pair.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("get_schema_field")
     async def get_schema_field(table: str, field: str) -> dict[str, Any] | None:
-        """Return the docs for one field, or ``None``."""
+        """Return the docs for one field, or ``None``.
+
+        Memoized via ``functools.lru_cache(maxsize=256)`` since the
+        underlying JSON is immutable per process.
+        """
         idx = _schema_docs_index()
-        for rec in idx["fields"]:
-            if rec.get("table") == table and rec.get("field") == field:
-                return rec
-        return None
+        if not idx.get("loaded"):
+            return None
+        return _cached_schema_field(table, field)
 
     # ------------------------------------------------------------------
     # Resources — committed long-form docs
@@ -479,7 +880,7 @@ def _build_mcp() -> FastMCP:
     )
     def schema_doc_resource() -> str:
         """Return the committed copy of ``design_system_schema_v2.md``."""
-        return _SCHEMA_V2_PATH.read_text(encoding="utf-8")
+        return _read_doc_safe(_SCHEMA_V2_PATH)
 
     @mcp.resource(
         "design-system://agent-guide",
@@ -488,7 +889,7 @@ def _build_mcp() -> FastMCP:
     )
     def agent_guide_resource() -> str:
         """Return the committed copy of ``AGENT_DB_GUIDE.md``."""
-        return _AGENT_GUIDE_PATH.read_text(encoding="utf-8")
+        return _read_doc_safe(_AGENT_GUIDE_PATH)
 
     @mcp.resource(
         "design-system://field-docs",
@@ -496,10 +897,40 @@ def _build_mcp() -> FastMCP:
         mime_type="application/json",
     )
     def field_docs_resource() -> str:
-        """Return the committed ``schema-docs.json`` as a string."""
-        return _SCHEMA_DOCS_JSON_PATH.read_text(encoding="utf-8")
+        """Return the committed ``schema-docs.json`` as a string.
+
+        Falls back to ``"{}"`` if the file failed to load at startup.
+        """
+        return _read_doc_safe(_SCHEMA_DOCS_JSON_PATH, fallback="{}")
 
     return mcp
+
+
+def _not_found(kind: str, slug: str) -> MCPToolError:
+    """Standard ``client:not_found`` error."""
+    return MCPToolError(
+        category="client",
+        code="not_found",
+        message=f"No {kind} found for slug={slug!r}.",
+    )
+
+
+def _read_doc_safe(path: Path, *, fallback: str = "") -> str:
+    """Read a committed doc file, degrading to ``fallback`` on error.
+
+    The docs ship inside the wheel, so an OSError here means the wheel
+    was packaged wrong — log it loudly so the deploy notice catches it.
+    """
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        logger.warning(
+            "design_system_mcp.resource.read_failed",
+            path=str(path),
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return fallback
 
 
 # ---------------------------------------------------------------------------
@@ -516,24 +947,53 @@ def _dump(obj: object) -> dict[str, Any] | None:
     raise TypeError(f"_dump: unsupported type {type(obj).__name__}")
 
 
-def _paginate_blocks(rows: list[Any], limit: int, offset: int) -> dict[str, Any]:
-    """Slice a list of block models into a page envelope."""
+def _paginate(
+    rows: list[Any],
+    *,
+    limit: int,
+    offset: int,
+    shape: Callable[[Any], dict[str, Any]],
+) -> dict[str, Any]:
+    """Slice ``rows`` into a typed page envelope.
+
+    Envelope shape (audit item #9):
+
+    ``{ items, total, next_offset, limit, offset }``
+
+    - ``items`` — page contents, shaped by the caller-supplied ``shape``.
+    - ``total`` — total row count when cheaply known; we hold the full
+      filtered list in memory at this scale so the count is free. If a
+      future tool routes through a SQL ``LIMIT/OFFSET`` query with no
+      cheap ``COUNT(*)``, this can be set to ``None``.
+    - ``next_offset`` — offset to use for the next call, or ``None``
+      when there are no more pages.
+    """
     total = len(rows)
     slice_ = rows[offset : offset + limit]
+    end = offset + len(slice_)
+    next_offset: int | None = end if end < total else None
     return {
-        "items": [
-            {
-                "slug": r.slug,
-                "name": r.name,
-                "status": r.status,
-                "when_used": r.when_used,
-            }
-            for r in slice_
-        ],
+        "items": [shape(r) for r in slice_],
         "total": total,
+        "next_offset": next_offset,
         "limit": limit,
         "offset": offset,
     }
+
+
+def _paginate_blocks(rows: list[Any], limit: int, offset: int) -> dict[str, Any]:
+    """Standard ``_paginate`` shape for block-level rows."""
+    return _paginate(
+        rows,
+        limit=limit,
+        offset=offset,
+        shape=lambda r: {
+            "slug": r.slug,
+            "name": r.name,
+            "status": r.status,
+            "when_used": r.when_used,
+        },
+    )
 
 
 _BLOCK_KIND_TO_TABLE: dict[str, str] = {
@@ -577,6 +1037,14 @@ class BearerAuthASGIMiddleware:
     ``hmac.compare_digest`` against ``settings.API_AUTH_TOKEN``. We do not
     fall through to per-user DB tokens here; an MCP server is invoked by
     machines, and the shared service token is the right granularity.
+
+    Side effects:
+
+    - On auth failure, emits a structured log line
+      ``method=auth, result=denied, reason=…, client_ip=…``.
+    - On auth success, stashes the request scope into a contextvar so
+      the ``@_instrumented`` decorator can pull a stable ``client_id``
+      from the bearer for the tool log.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -587,35 +1055,82 @@ class BearerAuthASGIMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if not _check_bearer_token(scope):
+        outcome = _classify_bearer(scope)
+        if outcome != "ok":
+            logger.warning(
+                "design_system_mcp.auth",
+                ts=_now_iso(),
+                method="auth",
+                result="denied",
+                reason=outcome,
+                client_ip=_client_ip(scope),
+                path=scope.get("path"),
+            )
             response = JSONResponse(
                 status_code=401,
-                content={"error": "unauthorized", "message": "Bearer token required."},
+                content={
+                    "error": {
+                        "category": "client",
+                        "code": "unauthorized",
+                        "message": "Bearer token required.",
+                    }
+                },
                 headers={"WWW-Authenticate": 'Bearer realm="neura-design-system"'},
             )
             await response(scope, receive, send)
             return
 
-        await self.app(scope, receive, send)
+        token_var = _request_scope_var.set(scope)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_scope_var.reset(token_var)
 
 
-def _check_bearer_token(scope: Scope) -> bool:
-    """Return True iff the request carries a valid bearer token."""
+_AuthOutcome = Literal["ok", "missing", "invalid", "malformed"]
+
+
+def _classify_bearer(scope: Scope) -> _AuthOutcome:
+    """Classify the request's auth state for logging.
+
+    Returns:
+        ``ok`` — header parsed and token matched.
+        ``missing`` — no Authorization header.
+        ``malformed`` — header present but not a parseable ``Bearer <x>``.
+        ``invalid`` — well-formed bearer but token didn't verify.
+    """
     # Lazy import — avoids a cycle with neura.main / neura.config at app build.
     from neura.server.api_auth import verify_api_token
 
     headers = dict(scope.get("headers") or [])
     auth_header = headers.get(b"authorization")
     if not auth_header:
-        return False
+        return "missing"
     try:
         text = auth_header.decode("latin-1")
     except UnicodeDecodeError:
-        return False
+        return "malformed"
     scheme, _, token = text.partition(" ")
-    if scheme.lower() != "bearer" or not token:
-        return False
-    return verify_api_token(token.strip())
+    if scheme.lower() != "bearer" or not token.strip():
+        return "malformed"
+    return "ok" if verify_api_token(token.strip()) else "invalid"
+
+
+def _check_bearer_token(scope: Scope) -> bool:
+    """Return True iff the request carries a valid bearer token.
+
+    Kept as a thin wrapper around :func:`_classify_bearer` for callers
+    that don't need the failure reason (e.g. the FastAPI health route).
+    """
+    return _classify_bearer(scope) == "ok"
+
+
+def _client_ip(scope: Scope) -> str | None:
+    """Best-effort client IP for audit logs."""
+    client = scope.get("client")
+    if isinstance(client, tuple) and client:
+        return str(client[0])
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -642,48 +1157,47 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
     mcp = _build_mcp()
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
 
-    # Register the health route BEFORE mounting the MCP sub-app so that
-    # ``/mcp/design-system/health`` is matched against the explicit GET
-    # handler rather than being swallowed by the mount's catch-all.
+    # Register the readiness routes BEFORE mounting the MCP sub-app so
+    # that the explicit paths win over the mount's catch-all.
     @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
     async def design_system_mcp_health(request: Request) -> Response:
-        """Bearer-auth-gated liveness probe for the MCP server.
+        """Bearer-auth-gated readiness probe for the MCP server.
 
-        Returns a tiny JSON document with the transport name and tool
-        count so external monitors can verify the server is registered
-        and reachable.
+        Returns a 200 with a status envelope:
+
+        ``{ status, checks: { db_pool, schema_docs }, tool_count, checked_at }``
+
+        - ``status: healthy`` — DB ping succeeded and schema docs loaded.
+        - ``status: degraded`` — server process is up but one or more
+          dependencies are unhealthy (DB unreachable, docs failed to
+          load).
+        - ``status: unhealthy`` — reserved for catastrophic state; we
+          never emit this from this endpoint because reaching the
+          handler at all proves the process is running.
+
+        The body always returns HTTP 200 so monitors can read the JSON
+        for granular state. Use ``/ready`` for an aggressive readiness
+        gate that returns HTTP 503 on any degraded check.
         """
         if not _check_bearer_token(request.scope):
-            return JSONResponse(
-                status_code=401,
-                content={"error": "unauthorized"},
-                headers={"WWW-Authenticate": 'Bearer realm="neura-design-system"'},
-            )
-        try:
-            # Touch the pool config (but don't open it) so a misconfigured
-            # deployment still returns ok=true at the transport layer; the
-            # individual tools will surface DESIGN_SYSTEM_DATABASE_URL
-            # errors on first call.
-            db_configured = True
-            try:
-                from neura.design_system.config import get_design_system_settings
+            return _unauthorized_response(request.scope)
+        snapshot = await _build_health_snapshot(tool_count)
+        return JSONResponse(snapshot)
 
-                db_configured = bool(get_design_system_settings().database_url)
-            except Exception:
-                db_configured = False
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "transport": "streamable_http",
-                    "tool_count": tool_count,
-                    "db_configured": db_configured,
-                }
-            )
-        except DesignSystemNotConfiguredError as exc:
-            return JSONResponse(
-                {"ok": False, "error": str(exc)},
-                status_code=200,
-            )
+    @app.get(f"{_MOUNT_PATH}/ready", include_in_schema=False)
+    async def design_system_mcp_ready(request: Request) -> Response:
+        """Strict readiness gate — HTTP 503 if any check fails.
+
+        Use this for orchestrator readiness probes (Kubernetes,
+        Railway's startup gate). ``/health`` stays at 200 with a
+        granular body so external monitors can render a status page;
+        ``/ready`` is the binary signal.
+        """
+        if not _check_bearer_token(request.scope):
+            return _unauthorized_response(request.scope)
+        snapshot = await _build_health_snapshot(tool_count)
+        status_code = 200 if snapshot["status"] == "healthy" else 503
+        return JSONResponse(snapshot, status_code=status_code)
 
     # Mount LAST so that the explicit ``/health`` route above is matched
     # before the catch-all sub-app handler. The sub-app is wrapped in
@@ -699,6 +1213,129 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
         tool_count=tool_count,
     )
     return mcp
+
+
+# ---------------------------------------------------------------------------
+# Health-snapshot helpers
+# ---------------------------------------------------------------------------
+
+
+_DB_PING_TIMEOUT_S = 2.0
+"""How long to wait for ``SELECT 1`` before declaring the DB unreachable."""
+
+
+def _unauthorized_response(scope: Scope | None = None) -> JSONResponse:
+    """Standard 401 payload for the health/ready endpoints.
+
+    Also emits the same ``design_system_mcp.auth`` structured log line
+    the ASGI middleware emits, so monitoring sees a consistent stream
+    of auth-denied events regardless of whether the path went through
+    the mount or hit an explicit FastAPI route handler.
+    """
+    if scope is not None:
+        reason = _classify_bearer(scope)
+        logger.warning(
+            "design_system_mcp.auth",
+            ts=_now_iso(),
+            method="auth",
+            result="denied",
+            reason=reason,
+            client_ip=_client_ip(scope),
+            path=scope.get("path"),
+        )
+    return JSONResponse(
+        status_code=401,
+        content={
+            "error": {
+                "category": "client",
+                "code": "unauthorized",
+                "message": "Bearer token required.",
+            }
+        },
+        headers={"WWW-Authenticate": 'Bearer realm="neura-design-system"'},
+    )
+
+
+async def _build_health_snapshot(tool_count: int) -> dict[str, Any]:
+    """Run the readiness checks and assemble the status envelope."""
+    db_check = await _check_db_pool()
+    docs_check = _check_schema_docs()
+    overall = "healthy"
+    if db_check["status"] != "healthy" or docs_check["status"] != "healthy":
+        overall = "degraded"
+    return {
+        "status": overall,
+        "checks": {
+            "db_pool": db_check,
+            "schema_docs": docs_check,
+        },
+        "transport": "streamable_http",
+        "tool_count": tool_count,
+        "checked_at": _now_iso(),
+    }
+
+
+async def _check_db_pool() -> dict[str, Any]:
+    """Run ``SELECT 1`` with a 2s timeout and report latency."""
+    try:
+        pool = await get_pool()
+    except DesignSystemNotConfiguredError as exc:
+        return {
+            "status": "degraded",
+            "pool_status": pool_status(),
+            "error": str(exc),
+        }
+    except Exception as exc:  # noqa: BLE001 — surfaced to caller
+        return {
+            "status": "degraded",
+            "pool_status": pool_status(),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    is_closing = getattr(pool, "is_closing", None)
+    if callable(is_closing) and is_closing():
+        return {
+            "status": "degraded",
+            "pool_status": pool_status(),
+            "error": "pool is closing",
+        }
+
+    t0 = time.perf_counter()
+    try:
+        await asyncio.wait_for(pool.fetchval("SELECT 1"), timeout=_DB_PING_TIMEOUT_S)
+    except TimeoutError:
+        return {
+            "status": "degraded",
+            "pool_status": pool_status(),
+            "error": f"SELECT 1 exceeded {_DB_PING_TIMEOUT_S}s",
+        }
+    except Exception as exc:  # noqa: BLE001 — surfaced to caller
+        return {
+            "status": "degraded",
+            "pool_status": pool_status(),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "status": "healthy",
+        "pool_status": pool_status(),
+        "latency_ms": latency_ms,
+    }
+
+
+def _check_schema_docs() -> dict[str, Any]:
+    """Confirm the schema-docs index loaded cleanly at startup."""
+    idx = _schema_docs_index()
+    if not idx.get("loaded"):
+        return {
+            "status": "degraded",
+            "field_count": 0,
+            "error": "schema_docs.json failed to load at startup",
+        }
+    return {
+        "status": "healthy",
+        "field_count": len(idx["fields"]),
+    }
 
 
 __all__ = [

@@ -110,6 +110,29 @@ def _patch_repo(monkeypatch: pytest.MonkeyPatch, name: str, instance: Any) -> An
     return instance
 
 
+def _assert_error(
+    result: Any,
+    *,
+    category: str,
+    code: str,
+    has_retry: bool | None = None,
+) -> dict[str, Any]:
+    """Assert ``result`` is the structured error envelope and return its body."""
+    assert isinstance(result, dict), f"expected dict, got {type(result).__name__}"
+    assert "error" in result, f"missing 'error' key in {result}"
+    err = result["error"]
+    assert err["category"] == category, f"category={err['category']}, want {category}"
+    assert err["code"] == code, f"code={err['code']}, want {code}"
+    assert isinstance(err["message"], str) and err["message"]
+    # All tool errors carry a correlation_id from the @_instrumented decorator.
+    assert "correlation_id" in err
+    if has_retry is True:
+        assert "retry_after_s" in err
+    elif has_retry is False:
+        assert "retry_after_s" not in err
+    return err
+
+
 # ---------------------------------------------------------------------------
 # Model factories (mirrors the patterns used in tests/design_system/test_router.py)
 # ---------------------------------------------------------------------------
@@ -276,7 +299,10 @@ class TestBearerAuth:
     def test_health_401_without_token(self, client: TestClient) -> None:
         resp = client.get("/mcp/design-system/health")
         assert resp.status_code == 401
-        assert resp.json()["error"] == "unauthorized"
+        # Structured error envelope (audit item #4)
+        body = resp.json()
+        assert body["error"]["category"] == "client"
+        assert body["error"]["code"] == "unauthorized"
 
     def test_health_401_with_wrong_token(self, client: TestClient) -> None:
         resp = client.get(
@@ -285,17 +311,37 @@ class TestBearerAuth:
         )
         assert resp.status_code == 401
 
-    def test_health_200_with_correct_token(self, client: TestClient) -> None:
+    def test_health_200_with_correct_token(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """With a healthy mocked pool, /health reports status=healthy."""
+        # Mock the DB ping so we don't dial a real Postgres.
+        fake_pool = AsyncMock()
+        fake_pool.fetchval = AsyncMock(return_value=1)
+        fake_pool.is_closing = lambda: False
+
+        async def _fake_get_pool() -> object:
+            return fake_pool
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+
         resp = client.get(
             "/mcp/design-system/health",
             headers={"Authorization": "Bearer test-token"},
         )
         assert resp.status_code == 200
         body = resp.json()
-        assert body["ok"] is True
+        assert body["status"] == "healthy"
         assert body["transport"] == "streamable_http"
-        assert body["tool_count"] >= 15  # 19 tools, leave room to grow
-        assert body["db_configured"] is True
+        assert body["tool_count"] >= 15
+        assert body["checks"]["db_pool"]["status"] == "healthy"
+        assert "latency_ms" in body["checks"]["db_pool"]
+        assert body["checks"]["schema_docs"]["status"] == "healthy"
+        assert body["checks"]["schema_docs"]["field_count"] > 0
+        # checked_at is ISO 8601 (ends in Z or +00:00)
+        assert body["checked_at"].endswith("Z") or "+" in body["checked_at"]
 
     def test_mcp_endpoint_401_without_token(self, client: TestClient) -> None:
         """Even a malformed POST to the MCP endpoint gets 401 first."""
@@ -393,7 +439,25 @@ class TestComponentTools:
         assert page["total"] == 5
         assert page["limit"] == 2
         assert page["offset"] == 1
+        # Audit item #9 — pagination envelope shape (next_offset present).
+        assert page["next_offset"] == 3
         assert [item["slug"] for item in page["items"]] == ["c-1", "c-2"]
+
+    async def test_list_components_last_page_next_offset_null(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+    ) -> None:
+        """On the final page, ``next_offset`` is None."""
+        rows = [_make_component(slug=f"c-{i}", name=f"Comp {i}") for i in range(5)]
+        repo = AsyncMock()
+        repo.list = AsyncMock(return_value=rows)
+        _patch_repo(monkeypatch, "ComponentsRepo", repo)
+
+        mcp = mcp_module._build_mcp()
+        page = await _tool_fn(mcp, "list_components")(limit=10, offset=0)
+        assert page["total"] == 5
+        assert page["next_offset"] is None
 
 
 class TestSectionScreenPageFlowTools:
@@ -424,17 +488,18 @@ class TestSectionScreenPageFlowTools:
         page = await _tool_fn(mcp, "list_sections")()
         assert page["items"][0]["slug"] == "topbar"
 
-    async def test_get_screen_returns_none_for_unknown(
+    async def test_get_screen_returns_not_found_for_unknown(
         self,
         monkeypatch: pytest.MonkeyPatch,
         patched_pool: object,
     ) -> None:
+        """Missing slug → structured ``client:not_found`` (audit item #4)."""
         repo = AsyncMock()
         repo.full = AsyncMock(return_value=None)
         _patch_repo(monkeypatch, "ScreensRepo", repo)
         mcp = mcp_module._build_mcp()
         result = await _tool_fn(mcp, "get_screen")("does-not-exist")
-        assert result is None
+        _assert_error(result, category="client", code="not_found")
 
     async def test_list_screens(
         self,
@@ -448,7 +513,7 @@ class TestSectionScreenPageFlowTools:
         page = await _tool_fn(mcp, "list_screens")()
         assert page["total"] == 1
 
-    async def test_get_page(
+    async def test_get_page_not_found(
         self,
         monkeypatch: pytest.MonkeyPatch,
         patched_pool: object,
@@ -457,7 +522,8 @@ class TestSectionScreenPageFlowTools:
         repo.full = AsyncMock(return_value=None)
         _patch_repo(monkeypatch, "PagesRepo", repo)
         mcp = mcp_module._build_mcp()
-        assert await _tool_fn(mcp, "get_page")("inbox") is None
+        result = await _tool_fn(mcp, "get_page")("inbox")
+        _assert_error(result, category="client", code="not_found")
 
     async def test_list_pages(
         self,
@@ -471,7 +537,7 @@ class TestSectionScreenPageFlowTools:
         page = await _tool_fn(mcp, "list_pages")()
         assert page["items"][0]["slug"] == "inbox"
 
-    async def test_get_flow(
+    async def test_get_flow_not_found(
         self,
         monkeypatch: pytest.MonkeyPatch,
         patched_pool: object,
@@ -480,7 +546,8 @@ class TestSectionScreenPageFlowTools:
         repo.full = AsyncMock(return_value=None)
         _patch_repo(monkeypatch, "FlowsRepo", repo)
         mcp = mcp_module._build_mcp()
-        assert await _tool_fn(mcp, "get_flow")("nope") is None
+        result = await _tool_fn(mcp, "get_flow")("nope")
+        _assert_error(result, category="client", code="not_found")
 
     async def test_list_flows(
         self,
@@ -562,7 +629,7 @@ class TestSequenceTools:
         assert len(result) == 1
         assert result[0]["slug"] == "submit-reply"
 
-    async def test_get_sequence_returns_none_when_missing(
+    async def test_get_sequence_not_found(
         self,
         monkeypatch: pytest.MonkeyPatch,
         patched_pool: object,
@@ -571,7 +638,8 @@ class TestSequenceTools:
         repo.get = AsyncMock(return_value=None)
         _patch_repo(monkeypatch, "SequencesRepo", repo)
         mcp = mcp_module._build_mcp()
-        assert await _tool_fn(mcp, "get_sequence")("missing") is None
+        result = await _tool_fn(mcp, "get_sequence")("missing")
+        _assert_error(result, category="client", code="not_found")
 
     async def test_get_sequence_includes_steps(
         self,
@@ -767,3 +835,392 @@ class TestRegistration:
     def test_mount_path_present_on_app(self, app_with_mcp: FastAPI) -> None:
         paths = {getattr(r, "path", "") for r in app_with_mcp.routes}
         assert any("/mcp/design-system" in p for p in paths)
+
+    def test_every_tool_advertises_read_capability(self) -> None:
+        """Audit item #2 — capability tag on every tool."""
+        from neura.design_system.mcp_server import CAP_READ_DESIGN_SYSTEM
+
+        app = FastAPI()
+        mcp = mcp_module.register_design_system_mcp(app)
+        for tool in mcp._tool_manager.list_tools():
+            caps = (tool.meta or {}).get("capabilities") or []
+            assert CAP_READ_DESIGN_SYSTEM in caps, (
+                f"tool {tool.name} missing {CAP_READ_DESIGN_SYSTEM} capability"
+            )
+
+
+# ===========================================================================
+# Audit-required additions (items #2 input caps, #3 fail-safe, #4 errors,
+# #5 perf, #6 observability, #7 health upgrade)
+# ===========================================================================
+
+
+class TestInputValidation:
+    """Pydantic-enforced hard caps on user input (audit item #2 / #5)."""
+
+    async def test_limit_above_cap_rejected(self) -> None:
+        """``limit=999`` must trip the Pydantic ``le=200`` validator."""
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        mcp = mcp_module._build_mcp()
+        tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "search_components")
+        with pytest.raises(ToolError, match="less_than_equal|less than or equal"):
+            await tool.run({"query": "x", "limit": 999})
+
+    async def test_negative_offset_rejected(self) -> None:
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        mcp = mcp_module._build_mcp()
+        tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "list_components")
+        with pytest.raises(ToolError):
+            await tool.run({"offset": -1})
+
+    async def test_empty_query_rejected(self) -> None:
+        """``query=""`` must trip the Pydantic ``min_length=1`` validator."""
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        mcp = mcp_module._build_mcp()
+        tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "search_components")
+        with pytest.raises(ToolError):
+            await tool.run({"query": ""})
+
+    async def test_oversized_query_rejected(self) -> None:
+        """501-char query exceeds the 500-char cap."""
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        mcp = mcp_module._build_mcp()
+        tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "search_components")
+        with pytest.raises(ToolError):
+            await tool.run({"query": "x" * 501})
+
+    def test_schema_describes_caps(self) -> None:
+        """The MCP tool schema must surface the caps so clients can validate locally."""
+        mcp = mcp_module._build_mcp()
+        tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "search_components")
+        props = tool.parameters["properties"]
+        assert props["query"]["maxLength"] == 500
+        assert props["query"]["minLength"] == 1
+        assert props["limit"]["maximum"] == 200
+        assert props["limit"]["minimum"] == 1
+
+
+class TestCircuitBreakerAndFailSafe:
+    """Pool-disconnected + missing schema docs (audit items #3 and #4)."""
+
+    async def test_pool_closing_yields_db_unavailable(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A closing pool short-circuits to ``external:db_unavailable``."""
+        closing_pool = AsyncMock()
+        closing_pool.is_closing = lambda: True
+
+        async def _fake_get_pool() -> object:
+            return closing_pool
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_components")()
+        err = _assert_error(result, category="external", code="db_unavailable")
+        assert err["retry_after_s"] >= 1
+
+    async def test_unconfigured_pool_yields_db_not_configured(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``DesignSystemNotConfiguredError`` → ``external:db_not_configured``."""
+        from neura.design_system.pool import DesignSystemNotConfiguredError
+
+        async def _fake_get_pool() -> object:
+            raise DesignSystemNotConfiguredError("DSN missing in env")
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_components")()
+        _assert_error(result, category="external", code="db_not_configured")
+
+    async def test_unexpected_exception_wraps_as_internal_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+    ) -> None:
+        """A raw asyncpg-style exception must NOT leak. Wrapped as ``server:internal_error``."""
+        repo = AsyncMock()
+        repo.list = AsyncMock(side_effect=RuntimeError("SELECT * FROM secret"))
+        _patch_repo(monkeypatch, "ComponentsRepo", repo)
+
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_components")()
+        err = _assert_error(result, category="server", code="internal_error")
+        # Raw exception text MUST NOT be in the user-facing message.
+        assert "SELECT" not in err["message"]
+        assert "secret" not in err["message"]
+        # Correlation ID is in both the message and the explicit field.
+        assert err["correlation_id"] in err["message"]
+
+    async def test_schema_docs_missing_degrades_search(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """If schema_docs.json failed to load, search returns [] instead of crashing."""
+        # Override the cached index with a "not loaded" shape.
+        mcp_module._schema_docs_index.cache_clear()
+        monkeypatch.setattr(
+            mcp_module,
+            "_schema_docs_index",
+            lambda: {"raw": None, "fields": [], "loaded": False},
+        )
+
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "search_schema_docs")(query="anything")
+        assert result == []
+
+    async def test_schema_docs_missing_returns_none_for_get_field(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        mcp_module._schema_docs_index.cache_clear()
+        monkeypatch.setattr(
+            mcp_module,
+            "_schema_docs_index",
+            lambda: {"raw": None, "fields": [], "loaded": False},
+        )
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "get_schema_field")("components", "when_used")
+        assert result is None
+
+    def test_schema_docs_loader_tolerates_missing_file(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        """A bad path must NOT crash module import. ``loaded=False`` is the signal."""
+        monkeypatch.setattr(mcp_module, "_SCHEMA_DOCS_JSON_PATH", tmp_path / "nonexistent.json")
+        mcp_module._schema_docs_index.cache_clear()
+        try:
+            idx = mcp_module._schema_docs_index()
+        finally:
+            mcp_module._schema_docs_index.cache_clear()
+        assert idx["loaded"] is False
+        assert idx["fields"] == []
+
+
+class TestHealthSnapshot:
+    """Upgraded /health and /ready behavior (audit item #7)."""
+
+    def test_health_degraded_when_db_ping_fails(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SELECT 1 raising → status=degraded but HTTP 200."""
+
+        async def _bad_fetchval(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("connection refused")
+
+        fake_pool = AsyncMock()
+        fake_pool.fetchval = _bad_fetchval
+        fake_pool.is_closing = lambda: False
+
+        async def _fake_get_pool() -> object:
+            return fake_pool
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+        resp = client.get(
+            "/mcp/design-system/health",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "degraded"
+        assert body["checks"]["db_pool"]["status"] == "degraded"
+        assert "RuntimeError" in body["checks"]["db_pool"]["error"]
+
+    def test_health_degraded_when_pool_unconfigured(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from neura.design_system.pool import DesignSystemNotConfiguredError
+
+        async def _fake_get_pool() -> object:
+            raise DesignSystemNotConfiguredError("DSN missing")
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+        resp = client.get(
+            "/mcp/design-system/health",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "degraded"
+        assert "DSN missing" in body["checks"]["db_pool"]["error"]
+
+    def test_ready_returns_503_when_degraded(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from neura.design_system.pool import DesignSystemNotConfiguredError
+
+        async def _fake_get_pool() -> object:
+            raise DesignSystemNotConfiguredError("DSN missing")
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+        resp = client.get(
+            "/mcp/design-system/ready",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 503
+        assert resp.json()["status"] == "degraded"
+
+    def test_ready_returns_200_when_healthy(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fake_pool = AsyncMock()
+        fake_pool.fetchval = AsyncMock(return_value=1)
+        fake_pool.is_closing = lambda: False
+
+        async def _fake_get_pool() -> object:
+            return fake_pool
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+        resp = client.get(
+            "/mcp/design-system/ready",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "healthy"
+
+    def test_ready_401_without_token(self, client: TestClient) -> None:
+        resp = client.get("/mcp/design-system/ready")
+        assert resp.status_code == 401
+
+
+class TestAuthLogging:
+    """Audit item #2 — auth failure produces a structured log line."""
+
+    def test_missing_token_is_logged(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Auth-denied requests must emit a structured warning that includes
+        ``method=auth``, ``result=denied``, the failure reason, and the
+        client IP. We swap the module logger for a recording stub so the
+        assertion isn't coupled to structlog's stdlib bridge.
+        """
+        records: list[tuple[str, dict[str, Any]]] = []
+
+        class _RecordingLogger:
+            def warning(self, event: str, **fields: Any) -> None:
+                records.append((event, fields))
+
+            def info(self, event: str, **fields: Any) -> None:  # pragma: no cover
+                pass
+
+            def exception(self, event: str, **fields: Any) -> None:  # pragma: no cover
+                pass
+
+        monkeypatch.setattr(mcp_module, "logger", _RecordingLogger())
+
+        resp = client.get("/mcp/design-system/health")
+        assert resp.status_code == 401
+
+        auth_events = [r for r in records if r[0] == "design_system_mcp.auth"]
+        assert auth_events, f"no auth log emitted, got events: {[r[0] for r in records]}"
+        _, fields = auth_events[0]
+        assert fields["method"] == "auth"
+        assert fields["result"] == "denied"
+        assert fields["reason"] == "missing"
+        # ts is ISO 8601
+        assert fields["ts"].endswith("Z")
+
+    def test_wrong_token_logged_as_invalid(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        records: list[tuple[str, dict[str, Any]]] = []
+
+        class _RecordingLogger:
+            def warning(self, event: str, **fields: Any) -> None:
+                records.append((event, fields))
+
+            def info(self, event: str, **fields: Any) -> None:  # pragma: no cover
+                pass
+
+            def exception(self, event: str, **fields: Any) -> None:  # pragma: no cover
+                pass
+
+        monkeypatch.setattr(mcp_module, "logger", _RecordingLogger())
+
+        resp = client.get(
+            "/mcp/design-system/health",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        assert resp.status_code == 401
+        auth_events = [r for r in records if r[0] == "design_system_mcp.auth"]
+        assert auth_events
+        assert auth_events[0][1]["reason"] == "invalid"
+
+
+class TestClassifyBearer:
+    """Direct unit tests for the bearer outcome classifier."""
+
+    def test_missing_header(self) -> None:
+        outcome = mcp_module._classify_bearer({"type": "http", "headers": []})
+        assert outcome == "missing"
+
+    def test_malformed(self) -> None:
+        scope = {"type": "http", "headers": [(b"authorization", b"NotBearer xyz")]}
+        assert mcp_module._classify_bearer(scope) == "malformed"
+
+    def test_invalid_token(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("API_AUTH_TOKEN", "right")
+        get_settings.cache_clear()
+        scope = {"type": "http", "headers": [(b"authorization", b"Bearer wrong")]}
+        assert mcp_module._classify_bearer(scope) == "invalid"
+
+    def test_ok(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("API_AUTH_TOKEN", "shared-secret")
+        get_settings.cache_clear()
+        scope = {"type": "http", "headers": [(b"authorization", b"Bearer shared-secret")]}
+        assert mcp_module._classify_bearer(scope) == "ok"
+
+
+class TestErrorEnvelopeShape:
+    """Audit item #4 — every error path returns the structured shape."""
+
+    def test_to_response_includes_correlation_id(self) -> None:
+        err = mcp_module.MCPToolError(
+            category="external",
+            code="db_unavailable",
+            message="x",
+            retry_after_s=5,
+        )
+        body = err.to_response(correlation_id="abc123")
+        assert body == {
+            "error": {
+                "category": "external",
+                "code": "db_unavailable",
+                "message": "x",
+                "retry_after_s": 5,
+                "correlation_id": "abc123",
+            }
+        }
+
+    def test_to_response_without_retry(self) -> None:
+        err = mcp_module.MCPToolError(category="client", code="not_found", message="missing")
+        body = err.to_response(correlation_id="abc")
+        assert "retry_after_s" not in body["error"]
