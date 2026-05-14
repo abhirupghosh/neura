@@ -125,6 +125,7 @@ Optional:
 - `SENTRY_AUTH_TOKEN` — Sentry MCP
 - `SLACK_APP_TOKEN` — enables Slack Socket Mode
 - `REDIS_URL` — task queue (default: `redis://localhost:6379`)
+- `DESIGN_SYSTEM_DATABASE_URL` — design-system Postgres (read-only `design_system_reader` role). Used by the backend `/design-system` API **and** at frontend build time by `frontend/scripts/sync-design-tokens.ts` to render `tokens.generated.css` / `tokens.generated.json`. Set this in the **root** `.env.local` (gitignored) — `frontend/.env.local` is tracked and must not hold credentials.
 
 ---
 
