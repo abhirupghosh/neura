@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { Suspense, useCallback, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -27,6 +27,14 @@ import type { BlockStatus } from "@/lib/design-system/types";
  * directly into a family. Defaults to color.
  */
 export default function TokensLensPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading tokens…</div>}>
+      <TokensLensInner />
+    </Suspense>
+  );
+}
+
+function TokensLensInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
 

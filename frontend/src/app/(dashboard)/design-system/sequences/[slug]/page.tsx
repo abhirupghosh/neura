@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, Info } from "lucide-react";
@@ -35,6 +35,14 @@ import { cn } from "@/lib/utils";
  * via `useSequence(slug)` handles everything else with no code changes.
  */
 export default function SequenceDetailPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading sequence…</div>}>
+      <SequenceDetailInner />
+    </Suspense>
+  );
+}
+
+function SequenceDetailInner() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug ?? "";
   const search = useSearchParams();
