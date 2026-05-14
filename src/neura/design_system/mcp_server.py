@@ -62,8 +62,10 @@ from neura.design_system.doc_registry import (
 )
 from neura.design_system.inputs import (
     ALL_CREATE_INPUTS,
+    ActionCreate,
     ComponentCreate,
     FlowCreate,
+    FlowFlowAdd,
     FlowPageAdd,
     PageCreate,
     ScreenCreate,
@@ -80,6 +82,7 @@ from neura.design_system.pool import (
     pool_status,
 )
 from neura.design_system.repositories import (
+    ActionsRepo,
     ComponentsRepo,
     FlowsRepo,
     PagesRepo,
@@ -90,7 +93,9 @@ from neura.design_system.repositories import (
     TokensRepo,
 )
 from neura.design_system.writers import (
+    ActionsWriter,
     ComponentsWriter,
+    FlowFlowWriter,
     FlowPageWriter,
     FlowsWriter,
     PagesWriter,
@@ -1600,6 +1605,35 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         description=(
+            "Nest a child flow under a parent flow at a given position. "
+            "Per-user token required. ``branch_label`` partitions parallel "
+            "branches under the same parent — positions are dense 1..N "
+            "within each (parent, branch_label) bucket. Requires v2.3 "
+            "schema (``flow_flows`` junction)."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("add_flow_flow")
+    async def add_flow_flow(payload: FlowFlowAdd) -> dict[str, Any]:
+        """Insert into ``flow_flows``.
+
+        Raises:
+            client/foreign_key_not_found: parent or child slug unknown.
+            client/position_taken: already a row at that (parent, branch, position).
+            client/position_not_dense: position would leave a gap.
+        """
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await FlowFlowWriter(conn).create(payload)
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
             "Append a step to an action sequence at a given position. "
             "Per-user token required. Positions are dense 1..N within a "
             "step group (siblings sharing parent_step_id)."
@@ -1615,6 +1649,115 @@ def _build_mcp() -> FastMCP:
         async with pool.acquire() as conn:
             try:
                 row = await SequenceStepWriter(conn).create(payload)
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Actions (read + write) — needed so sequence_steps can reference
+    # actions by id without an external bootstrap.
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "List actions, optionally scoped to one owner block. Pass "
+            "``owner_kind`` + ``owner_slug`` to scope; omit both for the "
+            "full table. Returns up to ``limit`` rows."
+        ),
+        meta=_CAPS_META,
+    )
+    @_instrumented("list_actions")
+    async def list_actions(
+        owner_kind: str | None = None,
+        owner_slug: str | None = None,
+        limit: ListLimitInt = 50,
+    ) -> list[dict[str, Any]]:
+        """List actions.
+
+        Args:
+            owner_kind: Optional block kind (``component`` / ``section`` /
+                ``screen`` / ``page`` / ``flow`` / ``sequence``).
+            owner_slug: When ``owner_kind`` is set, the owner's slug. Both
+                must be present or absent — passing one without the other
+                raises ``client:invalid_input``.
+            limit: 1..200, default 50.
+        """
+        await _check_pool_breaker()
+        pool = await get_pool()
+        if (owner_kind is None) != (owner_slug is None):
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=("owner_kind and owner_slug must be set together (or both omitted)."),
+            )
+        owner_id = None
+        if owner_kind is not None and owner_slug is not None:
+            owner_id = await _resolve_block_id(pool, owner_kind, owner_slug)
+            if owner_id is None:
+                raise _not_found(owner_kind, owner_slug)
+        rows = await ActionsRepo(pool).list(owner_kind=owner_kind, owner_id=owner_id)
+        return [_dump(r) for r in rows[:limit] if _dump(r) is not None]
+
+    @mcp.tool(
+        description="Fetch an action by its UUID.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("get_action")
+    async def get_action(action_id: str) -> dict[str, Any]:
+        """Return a single action row.
+
+        Args:
+            action_id: UUID of the action row (returned by ``create_action``
+                or ``list_actions``).
+
+        Raises:
+            client/not_found: no action with that id.
+            client/invalid_input: ``action_id`` is not a valid UUID.
+        """
+        await _check_pool_breaker()
+        pool = await get_pool()
+        try:
+            parsed = uuid.UUID(action_id)
+        except ValueError as exc:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=f"action_id is not a valid UUID: {action_id!r}",
+            ) from exc
+        action = await ActionsRepo(pool).get(parsed)
+        if action is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=f"No action found for id={action_id!r}.",
+            )
+        return _dump(action)  # type: ignore[return-value]
+
+    @mcp.tool(
+        description=(
+            "Create a structured action (click / submit / change / "
+            "navigate / shortcut). Per-user token required. Actions are "
+            "the named event vocabulary referenced by sequence_steps and "
+            "state_transitions. Uniqueness is on (owner_kind, owner_id, name)."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_action")
+    async def create_action(payload: ActionCreate) -> dict[str, Any]:
+        """Insert a new actions row.
+
+        Raises:
+            client/foreign_key_not_found: ``owner_slug`` /
+                ``destination_*_slug`` unknown.
+            client/action_already_exists: duplicate
+                ``(owner_kind, owner_id, name)``.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await ActionsWriter(conn).create(payload, created_by=ctx["email"])
             except WriterError as exc:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)

@@ -215,17 +215,21 @@ async def _insert_screen(
 async def _insert_flow(
     pool: asyncpg.Pool, slug: str = "onboarding", status: str = "approved"
 ) -> uuid.UUID:
-    """Insert a flow row using ONLY columns that exist on the real table."""
+    """Insert a flow row using ONLY columns that exist on the real table.
+
+    v2.3 (migration 003) dropped the ``surface`` column from ``flows``; the
+    INSERT no longer references it.
+    """
     row_id = uuid.uuid4()
     async with pool.acquire() as conn:
         await conn.execute(
             """
             INSERT INTO flows (
-                id, slug, name, description, user_persona, surface,
+                id, slug, name, description, user_persona,
                 success_criteria, design_principles, anti_patterns,
                 use_cases, actions_summary, status, version
             ) VALUES (
-                $1, $2, $3, 'desc', 'first-time user', 'extension',
+                $1, $2, $3, 'desc', 'first-time user',
                 'user installs', 'low friction', 'modal overload',
                 ARRAY['install', 'first-run']::text[], $4, $5::block_status, 1
             )
@@ -415,16 +419,23 @@ class TestRoundTripRowToModel:
         assert screen.page_id == page_id
 
     async def test_flow_round_trip(self, asyncpg_pool: asyncpg.Pool) -> None:
-        """Critical regression test — flows lacks the four prose fields."""
+        """Critical regression test — flows lacks the four prose fields.
+
+        v2.3 (migration 003) also dropped the ``surface`` column. The test
+        no longer asserts on ``flow.surface``; surface is a block-level
+        property now (page / screen / section / component), not a journey
+        property.
+        """
         await _insert_flow(asyncpg_pool, slug="welcome-flow")
         flow = await FlowsRepo(asyncpg_pool).get("welcome-flow")
         assert flow is not None
         assert flow.user_persona == "first-time user"
-        assert flow.surface == "extension"
         assert flow.use_cases == ["install", "first-run"]
         assert flow.actions_summary == {"primary": "install"}
         # ``description`` lives on _HierarchyBase, not on a prose field.
         assert flow.description == "desc"
+        # ``surface`` was removed in v2.3 — the model must not carry it.
+        assert not hasattr(flow, "surface"), "Flow must not expose `surface`"
 
     async def test_token_round_trip(self, asyncpg_pool: asyncpg.Pool) -> None:
         """Critical regression test — design_tokens has no status/version."""

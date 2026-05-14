@@ -238,12 +238,12 @@ Body shape:
     "schema_docs": { "status": "healthy", "field_count": 131 }
   },
   "transport": "streamable_http",
-  "tool_count": 32,
+  "tool_count": 36,
   "checked_at": "2026-05-14T04:30:00Z"
 }
 ```
 
-## Tools exposed (32 total — 19 read + 11 write + 2 introspection)
+## Tools exposed (36 total — 21 read + 13 write + 2 introspection)
 
 Read tools accept either the shared `API_AUTH_TOKEN` or a per-user
 bearer. Write tools require a per-user bearer (see "Creating blocks"
@@ -298,6 +298,13 @@ flag, so power users can still narrow to a single status (or use
 |------------------|-------------------------------------------------------------|
 | `list_sequences` | `action_sequences` rows.                                    |
 | `get_sequence`   | Sequence plus its ordered `sequence_steps` tree.            |
+
+### Actions
+
+| Tool           | Description                                                       |
+|----------------|-------------------------------------------------------------------|
+| `list_actions` | Actions filtered by ``(owner_kind, owner_slug)`` (or full table). |
+| `get_action`   | Single action row by UUID.                                        |
 
 ### Prototypes
 
@@ -441,10 +448,11 @@ client's env — every `.mcp.json` example above works unchanged.
 ## Creating blocks
 
 Six block-create tools (`create_component` / `create_section` /
-`create_screen` / `create_page` / `create_flow` / `create_sequence`)
-and one token-create tool (`create_token`) seed the design system.
-Four link-table tools (`add_section_component` / `add_screen_section` /
-`add_flow_page` / `add_sequence_step`) compose them into the hierarchy.
+`create_screen` / `create_page` / `create_flow` / `create_sequence`),
+one token-create tool (`create_token`), and one action-create tool
+(`create_action`) seed the design system. Five link-table tools
+(`add_section_component` / `add_screen_section` / `add_flow_page` /
+`add_flow_flow` / `add_sequence_step`) compose them into the hierarchy.
 
 **Auth requirement.** Writes require a **per-user bearer token**. The
 shared `API_AUTH_TOKEN` is read-only — calling a write tool with it
@@ -537,6 +545,15 @@ The response is a Pydantic-generated JSON Schema with `required` /
 { "name": "add_sequence_step", "arguments": { "payload": { "sequence_slug": "submit-reply",
   "position": 1, "action_id": "00000000-...", "on_kind": "component",
   "on_id": "00000000-..." } } }
+
+// add_flow_flow (nest a child flow under a parent; v2.3+)
+{ "name": "add_flow_flow", "arguments": { "payload": { "parent_slug": "first-login",
+  "child_slug": "create-workspace", "branch_label": "happy_path", "position": 1 } } }
+
+// create_action (polymorphic owner; uniqueness on owner_kind+owner_id+name)
+{ "name": "create_action", "arguments": { "payload": { "owner_kind": "component",
+  "owner_slug": "primary-button", "name": "submit_reply", "kind": "click",
+  "event_name": "reply.submitted" } } }
 ```
 
 ### Error codes specific to writes
@@ -547,6 +564,7 @@ The response is a Pydantic-generated JSON Schema with `required` /
 | `slug_already_exists`       | client   | Slug collides with an existing row.                    |
 | `foreign_key_not_found`     | client   | An FK slug (`page_slug`, etc.) doesn't resolve.        |
 | `token_already_exists`      | client   | `(family, name)` collides.                             |
+| `action_already_exists`     | client   | `(owner_kind, owner_id, name)` collides on actions.    |
 | `invalid_endpoint`          | client   | Sequence start/end kind+slug must be set together.     |
 | `position_taken`            | client   | Link-table position already occupied; use suggested.   |
 | `position_not_dense`        | client   | Position would leave a gap; use suggested.             |

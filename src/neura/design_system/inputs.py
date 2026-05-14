@@ -31,13 +31,14 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from neura.design_system.models import (
+    ActionKind,
+    BlockKind,
     ComponentCategory,
     SequenceSignal,
     ShellArea,
-    Surface,
     TokenFamily,
 )
 
@@ -206,14 +207,19 @@ class FlowCreate(_SlugMixin):
     """Args for the ``create_flow`` MCP tool.
 
     Flows lack the four prose fields in the live schema; they instead
-    carry user_persona / surface / success_criteria / etc. See
+    carry user_persona / success_criteria / etc. See
     :class:`neura.design_system.models.Flow` for the rationale.
+
+    Post-v2.3: the ``surface`` column has been dropped from ``flows``;
+    flow scoping now lives on the parent flow via ``flow_flows``. The
+    ``user_persona`` column is NOT-NULL in the live DB, so it's required
+    on this input too — the writer would otherwise raise a 23502 that
+    no agent can self-correct without re-reading the schema.
     """
 
     name: str = Field(..., min_length=1, max_length=200)
     description: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
-    user_persona: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
-    surface: Surface | None = None
+    user_persona: str = Field(..., min_length=1, max_length=PROSE_MAX_LEN)
     success_criteria: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
     design_principles: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
     anti_patterns: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
@@ -261,6 +267,62 @@ class TokenCreate(_InputBase):
     alias_of: UUID | None = None
 
 
+class ActionCreate(_InputBase):
+    """Args for the ``create_action`` MCP tool.
+
+    Actions are the structured event vocabulary referenced by
+    ``sequence_steps.action_id`` and ``state_transitions.action_id`` (per
+    schema_v2 §11). They attach polymorphically to any block via
+    ``(owner_kind, owner_slug)`` — the writer resolves the slug to the
+    block's UUID for ``owner_id``.
+
+    Actions are NOT slug-keyed (the live table has no ``slug`` column).
+    The closest thing to a natural key is ``(owner_kind, owner_id, name)``,
+    so the writer enforces uniqueness on that composite to keep
+    ``find_action(owner, name)`` stable for seed-and-resolve flows.
+    """
+
+    owner_kind: BlockKind = Field(
+        ...,
+        description="One of: flow / page / screen / section / component / sequence.",
+    )
+    owner_slug: str = Field(
+        ...,
+        max_length=SLUG_MAX_LEN,
+        pattern=SLUG_PATTERN,
+        description="Slug of the block this action attaches to.",
+    )
+    name: str = Field(
+        ...,
+        min_length=1,
+        max_length=200,
+        description="Short identifier, e.g. 'submit_reply' or 'open_drawer'.",
+    )
+    kind: ActionKind = Field(
+        ...,
+        description="One of: click / submit / change / navigate / shortcut.",
+    )
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    event_name: str | None = Field(
+        default=None,
+        max_length=200,
+        description="The structured event emitted, e.g. 'ticket.submitted'.",
+    )
+    destination_screen_slug: str | None = Field(
+        default=None,
+        max_length=SLUG_MAX_LEN,
+        pattern=SLUG_PATTERN,
+        description="Slug of the screen this action navigates to (if any).",
+    )
+    destination_page_slug: str | None = Field(
+        default=None,
+        max_length=SLUG_MAX_LEN,
+        pattern=SLUG_PATTERN,
+        description="Slug of the page this action navigates to (if any).",
+    )
+    payload_schema: dict[str, Any] | None = None
+
+
 # ---------------------------------------------------------------------------
 # Link table creates
 # ---------------------------------------------------------------------------
@@ -298,13 +360,47 @@ class FlowPageAdd(_InputBase):
     ``transitions`` JSONB column. We expose the conceptual fields on the
     input model for clarity, and the writer composes them into the JSONB
     blob.
+
+    ``is_entry`` / ``is_exit`` are exposed so designer agents can mark a
+    page as a flow's entry or exit point at link time; the live schema
+    already carries the columns.
     """
 
     flow_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
     page_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
     position: int = Field(..., ge=1)
+    is_entry: bool = False
+    is_exit: bool = False
     transition_kind: str | None = Field(default=None, max_length=200)
     transition_params: dict[str, Any] | None = None
+
+
+class FlowFlowAdd(_InputBase):
+    """Args for the ``add_flow_flow`` MCP tool.
+
+    Wires a child flow under a parent flow in the ``flow_flows`` junction
+    (introduced by migration 003). ``branch_label`` distinguishes parallel
+    branches under the same parent (e.g. the "happy path" branch vs the
+    "escalation" branch), so the unique key is
+    ``(parent_id, branch_label, position)`` rather than the usual
+    ``(parent_id, position)``. The writer enforces dense 1..N positions
+    within a ``(parent, branch_label)`` bucket — gaps still raise
+    ``position_not_dense``.
+    """
+
+    parent_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    child_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    branch_label: str | None = Field(default=None, max_length=200)
+    position: int = Field(..., ge=1)
+
+    @model_validator(mode="after")
+    def _reject_self_parent(self) -> FlowFlowAdd:
+        """A flow cannot be its own child — that would be a 1-cycle in the
+        flow-nesting graph and create an infinite ``flow_full`` expansion.
+        """
+        if self.parent_slug == self.child_slug:
+            raise ValueError("parent_slug and child_slug must differ; a flow cannot nest itself.")
+        return self
 
 
 class SequenceStepAdd(_InputBase):
@@ -351,14 +447,16 @@ BLOCK_CREATE_INPUTS: dict[str, type[BaseModel]] = {
     "flow": FlowCreate,
     "sequence": SequenceCreate,
     "token": TokenCreate,
+    "action": ActionCreate,
 }
 
 # Link-table create inputs. Keyed by the junction's conceptual name so
-# the schema-introspection tool can advertise all 11 inputs in one go.
+# the schema-introspection tool can advertise all 12 inputs in one go.
 LINK_CREATE_INPUTS: dict[str, type[BaseModel]] = {
     "section_component": SectionComponentAdd,
     "screen_section": ScreenSectionAdd,
     "flow_page": FlowPageAdd,
+    "flow_flow": FlowFlowAdd,
     "sequence_step": SequenceStepAdd,
 }
 
@@ -372,9 +470,11 @@ ALL_CREATE_INPUTS: dict[str, type[BaseModel]] = {
 
 __all__ = [
     "ALL_CREATE_INPUTS",
+    "ActionCreate",
     "BLOCK_CREATE_INPUTS",
     "ComponentCreate",
     "FlowCreate",
+    "FlowFlowAdd",
     "FlowPageAdd",
     "LINK_CREATE_INPUTS",
     "PROSE_MAX_LEN",

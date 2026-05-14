@@ -51,8 +51,10 @@ from uuid import UUID
 import asyncpg
 
 from neura.design_system.inputs import (
+    ActionCreate,
     ComponentCreate,
     FlowCreate,
+    FlowFlowAdd,
     FlowPageAdd,
     PageCreate,
     ScreenCreate,
@@ -117,6 +119,19 @@ def _token_already_exists(family: str, name: str) -> WriterError:
     )
 
 
+def _action_already_exists(owner_kind: str, owner_slug: str, name: str) -> WriterError:
+    """Actions use (owner_kind, owner_id, name) as the natural key.
+
+    Surfaced as a distinct code so the seed tooling can branch on a stable
+    duplicate signal without re-parsing PG error text.
+    """
+    return WriterError(
+        category="client",
+        code="action_already_exists",
+        message=(f"An action named {name!r} already exists on {owner_kind}={owner_slug!r}."),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -131,7 +146,8 @@ _BLOCK_TABLE_BY_KIND: dict[str, str] = {
     "sequence": "action_sequences",
 }
 """Map kind → table for slug→UUID resolution. Tokens are NOT here
-because they're keyed by (family, name), not slug."""
+because they're keyed by (family, name), not slug — and neither are
+actions (no slug column; uniqueness is ``(owner_kind, owner_id, name)``)."""
 
 
 async def _resolve_slug_to_id(conn: asyncpg.Connection, kind: str, slug: str) -> UUID | None:
@@ -459,20 +475,25 @@ class FlowsWriter:
         self._conn = conn
 
     async def create(self, payload: FlowCreate, *, created_by: str) -> dict[str, Any]:
+        # Post-v2.3 the ``surface`` column is gone — flow scoping lives on
+        # the parent flow via ``flow_flows``. The INSERT below intentionally
+        # omits ``surface`` from both the column list and the RETURNING
+        # clause; if the deployment hasn't run migration 003 yet, the
+        # writer will fail with ``write_failed`` until it does.
         try:
             async with self._conn.transaction():
                 row = await self._conn.fetchrow(
                     """
                     INSERT INTO flows (
-                        slug, name, description, user_persona, surface,
+                        slug, name, description, user_persona,
                         success_criteria, design_principles, anti_patterns,
                         use_cases, actions_summary, status, version, created_by
                     ) VALUES (
-                        $1, $2, $3, $4, $5::surface,
-                        $6, $7, $8,
-                        $9::text[], $10::jsonb, 'draft'::block_status, 1, $11
+                        $1, $2, $3, $4,
+                        $5, $6, $7,
+                        $8::text[], $9::jsonb, 'draft'::block_status, 1, $10
                     )
-                    RETURNING id, slug, name, description, user_persona, surface,
+                    RETURNING id, slug, name, description, user_persona,
                               success_criteria, design_principles, anti_patterns,
                               use_cases, actions_summary, status, version,
                               created_by, created_at, updated_at,
@@ -482,7 +503,6 @@ class FlowsWriter:
                     payload.name,
                     payload.description,
                     payload.user_persona,
-                    payload.surface,
                     payload.success_criteria,
                     payload.design_principles,
                     payload.anti_patterns,
@@ -632,6 +652,102 @@ class TokensWriter:
                 category="server",
                 code="write_failed",
                 message=f"Unexpected DB error inserting token: {exc}",
+            ) from exc
+        return dict(row)
+
+
+class ActionsWriter:
+    """Insert into ``actions`` (polymorphic — owner_kind + owner_id).
+
+    Actions are the structured event vocabulary referenced by
+    ``sequence_steps.action_id`` and ``state_transitions.action_id``. They
+    have no ``slug`` column; the natural key is
+    ``(owner_kind, owner_id, name)`` so the writer resolves
+    ``owner_slug`` → ``owner_id`` and then surfaces a duplicate as
+    :func:`_action_already_exists`.
+
+    ``destination_screen_slug`` / ``destination_page_slug`` resolve to
+    their respective UUIDs when supplied. Either or both may be NULL —
+    not every action is a navigation action.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def create(self, payload: ActionCreate, *, created_by: str) -> dict[str, Any]:
+        owner_id = await _resolve_slug_to_id(self._conn, payload.owner_kind, payload.owner_slug)
+        if owner_id is None:
+            raise _fk_not_found(payload.owner_kind, payload.owner_slug)
+        destination_screen: UUID | None = None
+        if payload.destination_screen_slug is not None:
+            destination_screen = await _resolve_slug_to_id(
+                self._conn, "screen", payload.destination_screen_slug
+            )
+            if destination_screen is None:
+                raise _fk_not_found("screen", payload.destination_screen_slug)
+        destination_page: UUID | None = None
+        if payload.destination_page_slug is not None:
+            destination_page = await _resolve_slug_to_id(
+                self._conn, "page", payload.destination_page_slug
+            )
+            if destination_page is None:
+                raise _fk_not_found("page", payload.destination_page_slug)
+        # Pre-check duplicate (owner_kind, owner_id, name). Defence in
+        # depth — if the live DB has the unique index we'll catch the
+        # race below via UniqueViolationError, but the precheck keeps
+        # the error code stable when there's no concurrent writer.
+        existing = await self._conn.fetchrow(
+            "SELECT 1 FROM actions WHERE owner_kind = $1::block_kind "
+            "AND owner_id = $2 AND name = $3 LIMIT 1",
+            payload.owner_kind,
+            owner_id,
+            payload.name,
+        )
+        if existing is not None:
+            raise _action_already_exists(payload.owner_kind, payload.owner_slug, payload.name)
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO actions (
+                        owner_kind, owner_id, name, kind, description,
+                        event_name, destination_screen, destination_page,
+                        payload_schema
+                    ) VALUES (
+                        $1::block_kind, $2, $3, $4::action_kind, $5,
+                        $6, $7, $8,
+                        $9::jsonb
+                    )
+                    RETURNING id, owner_kind, owner_id, name, kind, description,
+                              event_name, destination_screen, destination_page,
+                              payload_schema, created_at
+                    """,
+                    payload.owner_kind,
+                    owner_id,
+                    payload.name,
+                    payload.kind,
+                    payload.description,
+                    payload.event_name,
+                    destination_screen,
+                    destination_page,
+                    json.dumps(payload.payload_schema) if payload.payload_schema else None,
+                )
+                # We DO NOT write a revision row for actions: the
+                # ``revisions.target_kind`` enum (``block_kind``) does not
+                # carry ``'action'`` as a value, and forcing it would
+                # require a schema migration that the database agent
+                # hasn't drafted yet. If the audit trail grows to include
+                # actions, plumb it through here in the same shape as
+                # the other writers.
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise _action_already_exists(
+                payload.owner_kind, payload.owner_slug, payload.name
+            ) from exc
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"Unexpected DB error inserting action: {exc}",
             ) from exc
         return dict(row)
 
@@ -829,14 +945,18 @@ class FlowPageWriter:
             async with self._conn.transaction():
                 row = await self._conn.fetchrow(
                     """
-                    INSERT INTO flow_pages (flow_id, page_id, position, transitions)
-                    VALUES ($1, $2, $3, $4::jsonb)
+                    INSERT INTO flow_pages (
+                        flow_id, page_id, position, is_entry, is_exit, transitions
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6::jsonb)
                     RETURNING id, flow_id, page_id, position, is_entry, is_exit,
                               transitions
                     """,
                     flow_id,
                     page_id,
                     payload.position,
+                    payload.is_entry,
+                    payload.is_exit,
                     json.dumps(transitions) if transitions is not None else None,
                 )
         except asyncpg.exceptions.UniqueViolationError as exc:
@@ -846,6 +966,123 @@ class FlowPageWriter:
                 message=f"Position {payload.position} was taken by a concurrent write.",
             ) from exc
         return dict(row)
+
+
+class FlowFlowWriter:
+    """Insert into ``flow_flows`` (parent → child flow composition).
+
+    Introduced with migration 003 (v2.3): a flow can carry zero or more
+    child flows beneath it, optionally labelled (``branch_label``) to
+    distinguish parallel branches under the same parent. The unique key
+    is ``(parent_id, branch_label, position)`` rather than
+    ``(parent_id, position)`` so two branches can share position numbers.
+
+    Density is enforced per ``(parent_id, branch_label)`` bucket, mirroring
+    the ``sequence_steps`` tree-density approach (since ``branch_label``
+    behaves like ``parent_step_id`` does there — it partitions the
+    sibling set).
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def create(self, payload: FlowFlowAdd) -> dict[str, Any]:
+        parent_id = await _resolve_slug_to_id(self._conn, "flow", payload.parent_slug)
+        if parent_id is None:
+            raise _fk_not_found("flow", payload.parent_slug)
+        child_id = await _resolve_slug_to_id(self._conn, "flow", payload.child_slug)
+        if child_id is None:
+            raise _fk_not_found("flow", payload.child_slug)
+        await self._check_branch_density(
+            parent_id=parent_id,
+            branch_label=payload.branch_label,
+            position=payload.position,
+        )
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO flow_flows (
+                        parent_id, child_id, branch_label, position
+                    )
+                    VALUES ($1, $2, $3, $4)
+                    RETURNING id, parent_id, child_id, branch_label, position
+                    """,
+                    parent_id,
+                    child_id,
+                    payload.branch_label,
+                    payload.position,
+                )
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message=(
+                    f"Position {payload.position} is taken in this branch "
+                    f"(branch_label={payload.branch_label!r})."
+                ),
+            ) from exc
+        return dict(row)
+
+    async def _check_branch_density(
+        self,
+        *,
+        parent_id: UUID,
+        branch_label: str | None,
+        position: int,
+    ) -> None:
+        """Density check that respects the (parent, branch_label) bucketing.
+
+        Two SQL forms because Postgres can't ``WHERE branch_label = $N``
+        when $N is NULL — that silently matches nothing. Mirrors the
+        approach used by :class:`SequenceStepWriter` for ``parent_step_id``.
+        """
+        if position < 1:
+            raise WriterError(
+                category="client",
+                code="position_below_one",
+                message=f"position must be >= 1, got {position}.",
+            )
+        if branch_label is None:
+            row = await self._conn.fetchrow(
+                "SELECT COALESCE(MAX(position), 0) AS max_pos, "
+                "COUNT(*) FILTER (WHERE position = $2) AS taken "
+                "FROM flow_flows "
+                "WHERE parent_id = $1 AND branch_label IS NULL",
+                parent_id,
+                position,
+            )
+        else:
+            row = await self._conn.fetchrow(
+                "SELECT COALESCE(MAX(position), 0) AS max_pos, "
+                "COUNT(*) FILTER (WHERE position = $3) AS taken "
+                "FROM flow_flows "
+                "WHERE parent_id = $1 AND branch_label = $2",
+                parent_id,
+                branch_label,
+                position,
+            )
+        if row["taken"] and int(row["taken"]) > 0:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message=(
+                    f"Position {position} is already taken in this branch "
+                    f"(branch_label={branch_label!r}); pass "
+                    f"position={int(row['max_pos']) + 1} to insert at the end."
+                ),
+            )
+        max_pos = int(row["max_pos"])
+        if position > max_pos + 1:
+            raise WriterError(
+                category="client",
+                code="position_not_dense",
+                message=(
+                    f"Position {position} would leave a gap in branch "
+                    f"branch_label={branch_label!r} (current max is "
+                    f"{max_pos}); pass position={max_pos + 1} to insert at the end."
+                ),
+            )
 
 
 class SequenceStepWriter:
@@ -975,7 +1212,9 @@ class SequenceStepWriter:
 
 
 __all__ = [
+    "ActionsWriter",
     "ComponentsWriter",
+    "FlowFlowWriter",
     "FlowPageWriter",
     "FlowsWriter",
     "PagesWriter",
