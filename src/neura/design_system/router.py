@@ -14,7 +14,7 @@ from uuid import UUID
 
 import asyncpg
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from neura.design_system.config import get_design_system_settings
 from neura.design_system.models import (
@@ -51,10 +51,15 @@ from neura.design_system.repositories import (
     SequencesRepo,
     TokensRepo,
 )
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 logger = structlog.get_logger(__name__)
 
-router = APIRouter(prefix="/api/design-system", tags=["design-system"])
+router = APIRouter(
+    prefix="/api/design-system",
+    tags=["design-system"],
+    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
 
 
 # ---------------------------------------------------------------------------

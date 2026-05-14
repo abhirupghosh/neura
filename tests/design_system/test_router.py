@@ -60,7 +60,11 @@ def client(monkeypatch: pytest.MonkeyPatch, fake_pool: object) -> TestClient:
 
     By default the pool helper returns ``fake_pool`` so data endpoints
     work and repos can be swapped by other fixtures / monkeypatch calls.
+    The router carries ``api_auth_dependency`` + ``rate_limit_dependency``
+    at the router level; we override both to no-ops here so tests don't
+    have to thread a bearer token through every request.
     """
+    from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
     async def _fake_pool_or_503() -> object:
         return fake_pool
@@ -68,6 +72,8 @@ def client(monkeypatch: pytest.MonkeyPatch, fake_pool: object) -> TestClient:
     monkeypatch.setattr(ds_router, "_pool_or_503", _fake_pool_or_503)
 
     app = FastAPI()
+    app.dependency_overrides[api_auth_dependency] = lambda: "test-token"
+    app.dependency_overrides[rate_limit_dependency] = lambda: None
     app.include_router(ds_router.router)
     return TestClient(app)
 
@@ -373,7 +379,11 @@ class TestUnconfiguredPoolReturns503:
     @pytest.fixture()
     def unconfigured_client(self) -> TestClient:
         """Build a client WITHOUT the ``_pool_or_503`` shim so the real one runs."""
+        from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+
         app = FastAPI()
+        app.dependency_overrides[api_auth_dependency] = lambda: "test-token"
+        app.dependency_overrides[rate_limit_dependency] = lambda: None
         app.include_router(ds_router.router)
         return TestClient(app)
 
