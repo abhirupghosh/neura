@@ -5,6 +5,76 @@ design-system database to remote AI agents. The server is read-only,
 bearer-auth-gated, and rides on the **Streamable HTTP** transport — the
 current MCP spec (SSE is legacy and is not used here).
 
+## Quick start (60 seconds)
+
+You need two values:
+
+1. **MCP URL** — `https://neura-api.up.railway.app/mcp/design-system`
+2. **Bearer token** — see [API keys](#api-keys) below to obtain one.
+
+### Claude Code
+
+Add the server to your project's `.mcp.json` (or the user-scope
+`~/.claude/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "neura-design-system": {
+      "type": "http",
+      "url": "https://neura-api.up.railway.app/mcp/design-system",
+      "headers": { "Authorization": "Bearer ${NEURA_API_TOKEN}" }
+    }
+  }
+}
+```
+
+Then export the token before launching:
+
+```bash
+export NEURA_API_TOKEN=<paste-token-here>
+claude
+```
+
+### Codex CLI
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.neura-design-system]
+type = "http"
+url = "https://neura-api.up.railway.app/mcp/design-system"
+headers = { Authorization = "Bearer ${NEURA_API_TOKEN}" }
+```
+
+### Cursor / generic MCP client
+
+Same `.mcp.json` shape as Claude Code above — most clients accept the
+canonical Streamable-HTTP config.
+
+### Verify it works
+
+In a fresh agent session, ask:
+
+> *"List the first 5 design-system components."*
+
+The agent should call `list_components` and return real rows. If you
+see:
+
+- `401 unauthorized` → token is wrong or env var unset.
+- structured error `external/db_unavailable` → Neura backend is
+  rebooting; retry in ~30 s.
+- no tools visible → check the client logs; the most common cause is
+  the bearer header not being forwarded.
+
+You can also probe the health endpoint directly:
+
+```bash
+curl -H "Authorization: Bearer $NEURA_API_TOKEN" \
+  https://neura-api.up.railway.app/mcp/design-system/health
+```
+
+A healthy response is HTTP 200 with `"status": "healthy"`.
+
 ## Endpoint
 
 | Field           | Value                                                          |
@@ -240,11 +310,64 @@ is no developer-machine file read at request time.
    → { image_url: "https://pub-…/prototypes/component/button.png", … }
 ```
 
+## API keys
+
+Today the MCP server authenticates against a **single shared service
+token** — the same `API_AUTH_TOKEN` env var that gates
+`/api/design-system/*` on the Neura deployment. There is no
+self-service portal yet.
+
+### How to get a token
+
+Pick the path that matches your situation:
+
+- **Internal service on the Neura Railway project** — read the token
+  directly from your service's env. If your service is linked to the
+  same project as `neura-api`, Railway exposes shared service variables
+  to you.
+- **Developer machine (1Password user)** — the current value lives in
+  *1Password → Neura → `API_AUTH_TOKEN`*. Paste it into your
+  shell as `NEURA_API_TOKEN` and you're done.
+- **New external consumer** — request a rotation (see below) so the
+  outgoing value can be retired cleanly.
+
+### Rotating the shared token
+
+```bash
+# 1. Generate a strong token (URL-safe, 64 chars)
+openssl rand -base64 48 | tr -d '=+/' | cut -c1-64
+
+# 2. Push it to Railway production
+railway link neura
+railway environment production
+railway service neura-api
+railway variables --set "API_AUTH_TOKEN=<new-value>"
+railway redeploy -y --service neura-api
+
+# 3. Update 1Password and every consumer's env / .mcp.json
+```
+
+After step 2, every existing client gets `401 unauthorized` until they
+pick up the new value. Coordinate the cutover.
+
+### Future: per-agent keys
+
+The Neura `users` table already carries a unique `api_token` per row,
+and `api_auth_dependency` in `neura.server.api_auth` falls back to a
+DB lookup when the shared token doesn't match — so REST clients can
+already authenticate with a per-user token.
+
+The MCP server's ASGI auth middleware does not yet consult that DB
+fallback; today it only accepts the shared token. Adding per-user
+support is a small change (call `verify_api_token`, then fall back
+to `UserRepository.get_by_api_token`, classify the bearer either way).
+If you need per-agent rotation without coordinating across every
+consumer, request the wiring as a follow-up.
+
 ## Why bearer-auth and not OAuth?
 
 This server is intended for machine-to-machine use by trusted internal
 agents (Claude Code, Codex, pepper, design-system-schema). A single
 shared service token gives the right granularity. If per-user identity
-becomes necessary later, the auth middleware can be extended to fall
-through to per-user API tokens — the same way `api_auth_dependency`
-in `neura.server.api_auth` does.
+becomes necessary, see [Future: per-agent keys](#future-per-agent-keys)
+above.
