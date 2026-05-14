@@ -30,8 +30,10 @@ script after the fix returns 7 PASSes.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
+import secrets
 import sys
 import time
 import traceback
@@ -40,6 +42,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from neura.design_system.inputs import (
+    ComponentCreate,
+    PageCreate,
+    SectionComponentAdd,
+    SectionCreate,
+    TokenCreate,
+)
 from neura.design_system.pool import (
     DesignSystemNotConfiguredError,
     close_pool,
@@ -55,6 +64,13 @@ from neura.design_system.repositories import (
     SectionsRepo,
     SequencesRepo,
     TokensRepo,
+)
+from neura.design_system.writers import (
+    ComponentsWriter,
+    PagesWriter,
+    SectionComponentWriter,
+    SectionsWriter,
+    TokensWriter,
 )
 
 
@@ -99,9 +115,33 @@ def _summarize(value: Any) -> str:
     return type(value).__name__
 
 
-async def _smoke() -> int:
-    """Run every probe against the live DB. Returns process exit code."""
+async def _smoke(*, include_writes: bool = False) -> int:
+    """Run every probe against the live DB. Returns process exit code.
+
+    Args:
+        include_writes: When ``True``, additionally exercise the writer
+            classes against the connection. Write probes:
+
+            - INSERT a component, section, page, and a section_component
+              link row, each scoped with a random ``__smoke_<hex>``
+              slug so concurrent runs don't collide.
+            - INSERT a token in a generated family-name pair.
+
+            Writes are gated behind a flag — the default smoke run is
+            read-only and safe to point at production. To exercise
+            writes, point at a throwaway database via
+            ``DESIGN_SYSTEM_TEST_DATABASE_URL`` (overrides
+            ``DESIGN_SYSTEM_DATABASE_URL`` for the duration of the
+            run) and pass ``--include-writes``.
+    """
+    if include_writes and (test_url := os.getenv("DESIGN_SYSTEM_TEST_DATABASE_URL")):
+        # Route writes at the test DB by overriding the URL the pool
+        # helper reads. We re-export it back to the parent env after,
+        # which is fine because this is a one-shot script.
+        os.environ["DESIGN_SYSTEM_DATABASE_URL"] = test_url
+
     print(f"DESIGN_SYSTEM_DATABASE_URL set: {bool(os.getenv('DESIGN_SYSTEM_DATABASE_URL'))}")
+    print(f"include_writes: {include_writes}")
 
     try:
         pool = await get_pool()
@@ -171,6 +211,77 @@ async def _smoke() -> int:
         ("HealthRepo.row_counts()", lambda: HealthRepo(pool).row_counts()),
     ]
 
+    if include_writes:
+        # Each write probe acquires its own connection so the transaction
+        # boundary is per-probe. We tag every fixture row with a random
+        # 6-hex suffix so the script is safe to run repeatedly against
+        # the same test DB.
+        tag = secrets.token_hex(3)
+
+        async def _create_component() -> Any:
+            payload = ComponentCreate(
+                slug=f"__smoke_comp_{tag}",
+                name="Smoke Component",
+                when_used="Smoke test prose, long enough.",
+                how_behaves="Smoke test prose, long enough.",
+                interactions="Smoke test prose, long enough.",
+                information="Smoke test prose, long enough.",
+            )
+            async with pool.acquire() as conn:
+                return await ComponentsWriter(conn).create(payload, created_by="smoke@abhirupghosh.com")
+
+        async def _create_section() -> Any:
+            payload = SectionCreate(
+                slug=f"__smoke_sec_{tag}",
+                name="Smoke Section",
+                when_used="Smoke test prose, long enough.",
+                how_behaves="Smoke test prose, long enough.",
+                interactions="Smoke test prose, long enough.",
+                information="Smoke test prose, long enough.",
+            )
+            async with pool.acquire() as conn:
+                return await SectionsWriter(conn).create(payload, created_by="smoke@abhirupghosh.com")
+
+        async def _create_page() -> Any:
+            payload = PageCreate(
+                slug=f"__smoke_pg_{tag}",
+                name="Smoke Page",
+                when_used="Smoke test prose, long enough.",
+                how_behaves="Smoke test prose, long enough.",
+                interactions="Smoke test prose, long enough.",
+                information="Smoke test prose, long enough.",
+            )
+            async with pool.acquire() as conn:
+                return await PagesWriter(conn).create(payload, created_by="smoke@abhirupghosh.com")
+
+        async def _create_token() -> Any:
+            payload = TokenCreate(
+                family="color",
+                name=f"__smoke/{tag}",
+                value={"hex": "#abcdef"},
+            )
+            async with pool.acquire() as conn:
+                return await TokensWriter(conn).create(payload, created_by="smoke@abhirupghosh.com")
+
+        async def _add_section_component() -> Any:
+            payload = SectionComponentAdd(
+                section_slug=f"__smoke_sec_{tag}",
+                component_slug=f"__smoke_comp_{tag}",
+                position=1,
+            )
+            async with pool.acquire() as conn:
+                return await SectionComponentWriter(conn).create(payload)
+
+        probes.extend(
+            [
+                ("ComponentsWriter.create()", _create_component),
+                ("SectionsWriter.create()", _create_section),
+                ("PagesWriter.create()", _create_page),
+                ("TokensWriter.create()", _create_token),
+                ("SectionComponentWriter.create()", _add_section_component),
+            ]
+        )
+
     results: list[ProbeResult] = []
     for name, fn in probes:
         results.append(await _run(name, fn))
@@ -195,7 +306,21 @@ async def _smoke() -> int:
 
 
 def main() -> int:
-    return asyncio.run(_smoke())
+    parser = argparse.ArgumentParser(
+        description="Smoke-test the design-system MCP tools against a live DB.",
+    )
+    parser.add_argument(
+        "--include-writes",
+        action="store_true",
+        help=(
+            "Additionally exercise the create_* / add_* tools. "
+            "Routes through DESIGN_SYSTEM_TEST_DATABASE_URL when set, "
+            "otherwise uses DESIGN_SYSTEM_DATABASE_URL — do NOT enable "
+            "this against production."
+        ),
+    )
+    args = parser.parse_args()
+    return asyncio.run(_smoke(include_writes=args.include_writes))
 
 
 if __name__ == "__main__":

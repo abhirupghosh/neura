@@ -236,13 +236,9 @@ class SequenceCreate(_SlugMixin):
     when_used: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
     feature_area: str | None = Field(default=None, max_length=200)
     starts_on_kind: str | None = None
-    starts_on_slug: str | None = Field(
-        default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
-    )
+    starts_on_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
     ends_on_kind: str | None = None
-    ends_on_slug: str | None = Field(
-        default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
-    )
+    ends_on_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
     preconditions: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
     expected_outcome: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
     emits_signals: list[SequenceSignal] = Field(default_factory=list, max_length=10)

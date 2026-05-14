@@ -60,59 +60,42 @@ DOC_REGISTRY: tuple[DocEntry, ...] = (
     DocEntry(
         slug="schema_overview",
         title="Schema v2 reference",
-        summary=(
-            "Full column-level schema for every table in the design-system "
-            "Postgres."
-        ),
+        summary=("Full column-level schema for every table in the design-system Postgres."),
         source_path=DOCS_DIR / "schema_v2.md",
         content_type="text/markdown",
     ),
     DocEntry(
         slug="agent_db_guide",
         title="Agent navigation guide",
-        summary=(
-            "Query patterns, materialized views, status workflow, "
-            "satellite-table shape."
-        ),
+        summary=("Query patterns, materialized views, status workflow, satellite-table shape."),
         source_path=DOCS_DIR / "agent_guide.md",
         content_type="text/markdown",
     ),
     DocEntry(
         slug="field_docs",
         title="Per-field docs (JSON)",
-        summary=(
-            "Generated per-table per-field descriptions used by the Docs "
-            "lens."
-        ),
+        summary=("Generated per-table per-field descriptions used by the Docs lens."),
         source_path=DOCS_DIR / "schema_docs.json",
         content_type="application/json",
     ),
     DocEntry(
         slug="mcp_client_setup",
         title="MCP client setup",
-        summary=(
-            "How to wire Neura's MCP server into Claude Code / Codex / "
-            "Cursor."
-        ),
+        summary=("How to wire Neura's MCP server into Claude Code / Codex / Cursor."),
         source_path=DOCS_DIR / "MCP_CLIENT_SETUP.md",
         content_type="text/markdown",
     ),
     DocEntry(
         slug="sequence_proposal",
         title="Action sequences proposal",
-        summary=(
-            "What sequences are, why we added the schema, what's in scope."
-        ),
+        summary=("What sequences are, why we added the schema, what's in scope."),
         source_path=DOCS_DIR / "action_sequences_explainer.md",
         content_type="text/markdown",
     ),
     DocEntry(
         slug="seed_first_sequence",
         title="Seed the first sequence",
-        summary=(
-            "Verbatim handoff brief for an LLM to draft the first canonical "
-            "sequence row."
-        ),
+        summary=("Verbatim handoff brief for an LLM to draft the first canonical sequence row."),
         source_path=DOCS_DIR / "seed_first_sequence.md",
         content_type="text/markdown",
     ),

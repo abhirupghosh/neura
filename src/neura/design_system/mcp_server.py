@@ -420,10 +420,7 @@ def _authorize_write_or_raise() -> dict[str, Any]:
         raise MCPToolError(
             category="client",
             code="write_requires_user_token",
-            message=(
-                "Authenticated per-user token is missing an email — "
-                "cannot stamp created_by."
-            ),
+            message=("Authenticated per-user token is missing an email — cannot stamp created_by."),
         )
     return ctx
 
@@ -1371,9 +1368,7 @@ def _build_mcp() -> FastMCP:
         pool = await get_pool()
         async with pool.acquire() as conn:
             try:
-                row = await ComponentsWriter(conn).create(
-                    payload, created_by=ctx["email"]
-                )
+                row = await ComponentsWriter(conn).create(payload, created_by=ctx["email"])
             except WriterError as exc:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)

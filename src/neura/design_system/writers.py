@@ -134,9 +134,7 @@ _BLOCK_TABLE_BY_KIND: dict[str, str] = {
 because they're keyed by (family, name), not slug."""
 
 
-async def _resolve_slug_to_id(
-    conn: asyncpg.Connection, kind: str, slug: str
-) -> UUID | None:
+async def _resolve_slug_to_id(conn: asyncpg.Connection, kind: str, slug: str) -> UUID | None:
     """Look up a block's UUID by its slug.
 
     Returns ``None`` when the slug is unknown — callers translate that
@@ -714,9 +712,7 @@ class SectionComponentWriter:
         section_id = await _resolve_slug_to_id(self._conn, "section", payload.section_slug)
         if section_id is None:
             raise _fk_not_found("section", payload.section_slug)
-        component_id = await _resolve_slug_to_id(
-            self._conn, "component", payload.component_slug
-        )
+        component_id = await _resolve_slug_to_id(self._conn, "component", payload.component_slug)
         if component_id is None:
             raise _fk_not_found("component", payload.component_slug)
         await _check_position_density(
@@ -873,9 +869,7 @@ class SequenceStepWriter:
         self._conn = conn
 
     async def create(self, payload: SequenceStepAdd) -> dict[str, Any]:
-        sequence_id = await _resolve_slug_to_id(
-            self._conn, "sequence", payload.sequence_slug
-        )
+        sequence_id = await _resolve_slug_to_id(self._conn, "sequence", payload.sequence_slug)
         if sequence_id is None:
             raise _fk_not_found("sequence", payload.sequence_slug)
         await self._check_step_density(
