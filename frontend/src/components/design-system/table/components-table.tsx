@@ -22,6 +22,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import type { BlockStatus, DSComponent } from "@/lib/design-system/types";
 
 import { TableColumnHeader } from "./column-header";
 import {
@@ -37,7 +38,6 @@ import {
   STATUS_BADGE_CLASS,
   relativeTime,
 } from "./utils";
-import type { ComponentRow, ComponentStatus } from "./types";
 
 const COLUMN_LABELS: Record<string, string> = {
   slug: "Slug",
@@ -52,25 +52,33 @@ const COLUMN_LABELS: Record<string, string> = {
   actions: "Actions",
 };
 
-const CATEGORY_OPTIONS = Object.keys(CATEGORY_CHIP_CLASS).map((c) => ({
-  value: c,
-  label: c,
-}));
-
-const STATUS_OPTIONS: { value: ComponentStatus; label: string }[] = [
+const STATUS_OPTIONS: { value: BlockStatus; label: string }[] = [
   { value: "draft", label: "Draft" },
-  { value: "in_review", label: "In review" },
+  { value: "proposed", label: "Proposed" },
   { value: "approved", label: "Approved" },
+  { value: "rejected", label: "Rejected" },
   { value: "deprecated", label: "Deprecated" },
 ];
 
-export function ComponentsTable({ data }: { data: ComponentRow[] }) {
+export function ComponentsTable({ data }: { data: DSComponent[] }) {
   const router = useRouter();
   const toast = useToast();
   const [globalFilter, setGlobalFilter] = React.useState("");
   const [density, setDensity] = React.useState<Density>("compact");
 
-  const columns = React.useMemo<ColumnDef<ComponentRow>[]>(
+  // Derive the Category filter options from the live data so the dropdown
+  // tracks whatever values the backend actually emits (not a hardcoded list).
+  const categoryOptions = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const c of data) {
+      if (c.category) set.add(c.category);
+    }
+    return Array.from(set)
+      .sort()
+      .map((value) => ({ value, label: value.replace(/_/g, " ") }));
+  }, [data]);
+
+  const columns = React.useMemo<ColumnDef<DSComponent>[]>(
     () => [
       {
         id: "slug",
@@ -113,7 +121,7 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
       },
       {
         id: "category",
-        accessorKey: "category",
+        accessorFn: (r) => r.category ?? "",
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -124,6 +132,11 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
         ),
         cell: ({ row }) => {
           const c = row.original.category;
+          if (!c) {
+            return (
+              <span className="text-xs text-muted-foreground/60">—</span>
+            );
+          }
           return (
             <span
               className={cn(
@@ -132,12 +145,12 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
               )}
               data-testid={`cell-category-${row.original.slug}`}
             >
-              {c}
+              {c.replace(/_/g, " ")}
             </span>
           );
         },
         filterFn: (row, _col, value: string[]) =>
-          !value?.length || value.includes(row.original.category),
+          !value?.length || (row.original.category != null && value.includes(row.original.category)),
       },
       {
         id: "status",
@@ -158,7 +171,7 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
               className={cn(STATUS_BADGE_CLASS[s])}
               data-testid={`cell-status-${row.original.slug}`}
             >
-              {s.replace("_", " ")}
+              {s}
             </Badge>
           );
         },
@@ -181,14 +194,7 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
             {row.original.version}
           </span>
         ),
-        sortingFn: (a, b) => {
-          const pa = a.original.version.split(".").map(Number);
-          const pb = b.original.version.split(".").map(Number);
-          for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-            if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
-          }
-          return 0;
-        },
+        sortingFn: (a, b) => a.original.version - b.original.version,
       },
       {
         id: "tags",
@@ -223,7 +229,7 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
       },
       {
         id: "canonical_thumbnail",
-        accessorFn: (r) => r.canonical_thumbnail_url ?? "",
+        accessorFn: (r) => r.canonical_prototype_id ?? "",
         enableSorting: false,
         enableColumnFilter: false,
         header: ({ column }) => (
@@ -236,25 +242,29 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
           />
         ),
         cell: ({ row }) => {
-          const url = row.original.canonical_thumbnail_url;
-          if (!url) {
+          // The bare component endpoint doesn't include a denormalised
+          // thumbnail URL; render a placeholder when a prototype is linked,
+          // and an em-dash when not. The `ComponentFull` view (Inspector
+          // lens) is responsible for the real image.
+          const hasProto = !!row.original.canonical_prototype_id;
+          if (!hasProto) {
             return (
               <span className="text-xs text-muted-foreground/60">—</span>
             );
           }
           return (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={url}
-              alt={`Preview of ${row.original.name}`}
-              className="h-7 w-12 rounded-sm border bg-muted object-cover"
-            />
+            <span
+              className="inline-flex h-7 w-12 items-center justify-center rounded-sm border bg-muted/60 text-[10px] text-muted-foreground"
+              aria-label={`Prototype linked for ${row.original.name}`}
+            >
+              proto
+            </span>
           );
         },
       },
       {
         id: "updated_at",
-        accessorKey: "updated_at",
+        accessorFn: (r) => r.updated_at ?? "",
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -266,18 +276,18 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
         cell: ({ row }) => (
           <span
             className="text-xs text-muted-foreground"
-            title={row.original.updated_at}
+            title={row.original.updated_at ?? ""}
           >
             {relativeTime(row.original.updated_at)}
           </span>
         ),
         sortingFn: (a, b) =>
-          new Date(a.original.updated_at).getTime() -
-          new Date(b.original.updated_at).getTime(),
+          new Date(a.original.updated_at ?? 0).getTime() -
+          new Date(b.original.updated_at ?? 0).getTime(),
       },
       {
         id: "created_by",
-        accessorKey: "created_by",
+        accessorFn: (r) => r.created_by ?? "",
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -288,7 +298,7 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
         ),
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
-            {row.original.created_by}
+            {row.original.created_by ?? "—"}
           </span>
         ),
         filterFn: "includesString",
@@ -323,10 +333,10 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
       return [
         r.slug,
         r.name,
-        r.category,
+        r.category ?? "",
         r.status,
-        r.version,
-        r.created_by,
+        String(r.version),
+        r.created_by ?? "",
         ...r.tags,
       ]
         .join(" ")
@@ -365,7 +375,7 @@ export function ComponentsTable({ data }: { data: ComponentRow[] }) {
         />
         <MultiSelectColumnFilter
           column={table.getColumn("category")!}
-          options={CATEGORY_OPTIONS}
+          options={categoryOptions}
           label="Category"
         />
         <MultiSelectColumnFilter

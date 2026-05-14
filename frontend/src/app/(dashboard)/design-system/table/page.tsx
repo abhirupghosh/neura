@@ -10,20 +10,22 @@ import { EmptyEntityTable } from "@/components/design-system/table/empty-entity-
 import { EntityTabs } from "@/components/design-system/table/entity-tabs";
 import { TokensFamilyBar } from "@/components/design-system/table/tokens-family-bar";
 import { ToastProvider } from "@/components/design-system/table/toast";
+import type { EntityKind } from "@/components/design-system/table/types";
 import {
   useComponents,
-  useSections,
   useFlows,
   usePages,
   useScreens,
+  useSections,
   useSequences,
-} from "@/components/design-system/table/hooks";
-import type {
-  EntityKind,
-  TokenFamily,
-} from "@/components/design-system/table/types";
+  useTokensByFamily,
+} from "@/lib/design-system/hooks";
+import type { TokenFamily } from "@/lib/design-system/types";
 
 export default function DesignSystemTablePage() {
+  // Foundation SWR hooks. Each returns `{ data, isLoading, error }` where
+  // `data` is `undefined` while loading; we coerce to an empty list and
+  // derive counts/lengths from that.
   const components = useComponents();
   const sections = useSections();
   const screens = useScreens();
@@ -33,15 +35,24 @@ export default function DesignSystemTablePage() {
 
   const [active, setActive] = React.useState<EntityKind>("components");
   const [tokenFamily, setTokenFamily] = React.useState<TokenFamily>("color");
+  const tokensInFamily = useTokensByFamily(tokenFamily);
+
+  const componentsData = components.data ?? [];
+  const sectionsData = sections.data ?? [];
+  const screensData = screens.data ?? [];
+  const pagesData = pages.data ?? [];
+  const flowsData = flows.data ?? [];
+  const sequencesData = sequences.data ?? [];
+  const tokensData = tokensInFamily.data ?? [];
 
   const counts: Record<EntityKind, number> = {
-    components: components.total,
-    sections: sections.total,
-    screens: screens.total,
-    pages: pages.total,
-    flows: flows.total,
-    tokens: 0,
-    sequences: sequences.total,
+    components: componentsData.length,
+    sections: sectionsData.length,
+    screens: screensData.length,
+    pages: pagesData.length,
+    flows: flowsData.length,
+    tokens: tokensData.length,
+    sequences: sequencesData.length,
   };
 
   return (
@@ -73,11 +84,11 @@ export default function DesignSystemTablePage() {
             className="flex min-h-0 flex-1 flex-col gap-3"
           >
             {active === "components" ? (
-              <ComponentsTable data={components.data} />
+              <ComponentsTable data={componentsData} />
             ) : null}
 
             {active === "sections" ? (
-              <SectionsTable data={sections.data} />
+              <SectionsTable data={sectionsData} />
             ) : null}
 
             {active === "screens" ? (
@@ -97,7 +108,7 @@ export default function DesignSystemTablePage() {
                 <TokensFamilyBar
                   active={tokenFamily}
                   onChange={setTokenFamily}
-                  counts={{}}
+                  counts={{ [tokenFamily]: tokensData.length }}
                 />
                 <EmptyEntityTable
                   entity="tokens"

@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/tooltip";
 import { HelpCircle } from "lucide-react";
 
-import { fieldDoc } from "./schema-docs";
+import { fieldDoc } from "./utils";
 import type { EntityKind } from "./types";
 
 const COLUMNS_BY_ENTITY: Record<EntityKind, string[]> = {

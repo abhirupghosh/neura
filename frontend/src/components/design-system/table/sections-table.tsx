@@ -22,6 +22,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import type { BlockStatus, Section } from "@/lib/design-system/types";
 
 import { TableColumnHeader } from "./column-header";
 import {
@@ -33,20 +34,20 @@ import { RowActions } from "./row-actions";
 import { TableToolbar, type Density } from "./toolbar";
 import { useToast } from "./toast";
 import { STATUS_BADGE_CLASS, relativeTime } from "./utils";
-import type { ComponentStatus, SectionRow } from "./types";
 
 const SHELL_OPTIONS = [
+  { value: "main", label: "main" },
+  { value: "sidebar_left", label: "sidebar_left" },
+  { value: "sidebar_right", label: "sidebar_right" },
   { value: "header", label: "header" },
-  { value: "sidebar", label: "sidebar" },
-  { value: "content", label: "content" },
-  { value: "footer", label: "footer" },
   { value: "modal", label: "modal" },
 ];
 
-const STATUS_OPTIONS: { value: ComponentStatus; label: string }[] = [
+const STATUS_OPTIONS: { value: BlockStatus; label: string }[] = [
   { value: "draft", label: "Draft" },
-  { value: "in_review", label: "In review" },
+  { value: "proposed", label: "Proposed" },
   { value: "approved", label: "Approved" },
+  { value: "rejected", label: "Rejected" },
   { value: "deprecated", label: "Deprecated" },
 ];
 
@@ -61,13 +62,13 @@ const COLUMN_LABELS: Record<string, string> = {
   created_by: "Created by",
 };
 
-export function SectionsTable({ data }: { data: SectionRow[] }) {
+export function SectionsTable({ data }: { data: Section[] }) {
   const router = useRouter();
   const toast = useToast();
   const [globalFilter, setGlobalFilter] = React.useState("");
   const [density, setDensity] = React.useState<Density>("compact");
 
-  const columns = React.useMemo<ColumnDef<SectionRow>[]>(
+  const columns = React.useMemo<ColumnDef<Section>[]>(
     () => [
       {
         id: "slug",
@@ -93,7 +94,7 @@ export function SectionsTable({ data }: { data: SectionRow[] }) {
       },
       {
         id: "shell_area",
-        accessorKey: "shell_area",
+        accessorFn: (r) => r.shell_area ?? "",
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -102,17 +103,21 @@ export function SectionsTable({ data }: { data: SectionRow[] }) {
             label="Shell area"
           />
         ),
-        cell: ({ row }) => (
-          <span className="inline-flex items-center rounded-md bg-slate-500/10 px-2 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-            {row.original.shell_area}
-          </span>
-        ),
+        cell: ({ row }) =>
+          row.original.shell_area ? (
+            <span className="inline-flex items-center rounded-md bg-slate-500/10 px-2 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+              {row.original.shell_area}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground/60">—</span>
+          ),
         filterFn: (row, _col, value: string[]) =>
-          !value?.length || value.includes(row.original.shell_area),
+          !value?.length ||
+          (row.original.shell_area != null && value.includes(row.original.shell_area)),
       },
       {
         id: "parent_section_id",
-        accessorKey: "parent_section_id",
+        accessorFn: (r) => r.parent_section_id ?? "",
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -140,7 +145,7 @@ export function SectionsTable({ data }: { data: SectionRow[] }) {
           const s = row.original.status;
           return (
             <Badge variant="outline" className={cn(STATUS_BADGE_CLASS[s])}>
-              {s.replace("_", " ")}
+              {s}
             </Badge>
           );
         },
@@ -163,10 +168,11 @@ export function SectionsTable({ data }: { data: SectionRow[] }) {
             {row.original.version}
           </span>
         ),
+        sortingFn: (a, b) => a.original.version - b.original.version,
       },
       {
         id: "updated_at",
-        accessorKey: "updated_at",
+        accessorFn: (r) => r.updated_at ?? "",
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -181,12 +187,12 @@ export function SectionsTable({ data }: { data: SectionRow[] }) {
           </span>
         ),
         sortingFn: (a, b) =>
-          new Date(a.original.updated_at).getTime() -
-          new Date(b.original.updated_at).getTime(),
+          new Date(a.original.updated_at ?? 0).getTime() -
+          new Date(b.original.updated_at ?? 0).getTime(),
       },
       {
         id: "created_by",
-        accessorKey: "created_by",
+        accessorFn: (r) => r.created_by ?? "",
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -197,7 +203,7 @@ export function SectionsTable({ data }: { data: SectionRow[] }) {
         ),
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
-            {row.original.created_by}
+            {row.original.created_by ?? "—"}
           </span>
         ),
         filterFn: "includesString",
@@ -229,10 +235,10 @@ export function SectionsTable({ data }: { data: SectionRow[] }) {
       return [
         r.slug,
         r.name,
-        r.shell_area,
+        r.shell_area ?? "",
         r.status,
-        r.version,
-        r.created_by,
+        String(r.version),
+        r.created_by ?? "",
         r.parent_section_id ?? "",
       ]
         .join(" ")

@@ -4,7 +4,9 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-import { TOKEN_FAMILIES, type TokenFamily } from "./types";
+import type { TokenFamily } from "@/lib/design-system/types";
+
+import { TOKEN_FAMILIES } from "./types";
 
 interface Props {
   active: TokenFamily;
