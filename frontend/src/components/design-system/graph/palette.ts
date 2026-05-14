@@ -31,16 +31,18 @@ export const KIND_LABEL_DETAILED: Record<EntityKind, string> = {
 };
 
 export const STATUS_COLOR: Record<DesignStatus, string> = {
-  ready: "#22c55e",
-  "in-review": "#eab308",
   draft: "#94a3b8",
+  proposed: "#eab308",
+  approved: "#22c55e",
+  rejected: "#f87171",
   deprecated: "#ef4444",
 };
 
 export const STATUS_LABEL: Record<DesignStatus, string> = {
-  ready: "Ready",
-  "in-review": "In review",
   draft: "Draft",
+  proposed: "Proposed",
+  approved: "Approved",
+  rejected: "Rejected",
   deprecated: "Deprecated",
 };
 

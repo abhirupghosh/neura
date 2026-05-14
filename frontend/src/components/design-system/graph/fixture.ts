@@ -106,7 +106,7 @@ const SECTION_SLUGS = [
   "detail-panel",
 ];
 
-const STATUSES: DesignStatus[] = ["ready", "ready", "ready", "in-review", "draft"];
+const STATUSES: DesignStatus[] = ["approved", "approved", "approved", "proposed", "draft"];
 
 function pickStatus(seed: number): DesignStatus {
   return STATUSES[seed % STATUSES.length];

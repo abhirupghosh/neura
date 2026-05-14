@@ -1,15 +1,17 @@
 /**
  * Local-to-Lens-5 type contract for graph data.
  *
- * Mirrors the shape that the foundation `src/lib/design-system/*` agents are
- * delivering. We keep an isolated copy here so the graph lens does not
- * directly import from that out-of-scope folder. Once the shared lib lands,
- * its types are expected to be a structural superset of these.
+ * `DesignStatus` re-exports the foundation `BlockStatus` so the graph's
+ * status filter compares against the same literal set the backend emits.
+ * Earlier iterations had a divergent local enum that silently dropped
+ * every node whose live `status` didn't happen to match the local guess.
  */
+
+import type { BlockStatus } from "@/lib/design-system/types";
 
 export type EntityKind = "component" | "section" | "screen" | "page" | "flow";
 
-export type DesignStatus = "draft" | "in-review" | "ready" | "deprecated";
+export type DesignStatus = BlockStatus;
 
 export interface Component {
   slug: string;
@@ -104,8 +106,9 @@ export const KIND_LABEL: Record<EntityKind, string> = {
 };
 
 export const STATUS_VALUES: DesignStatus[] = [
-  "ready",
-  "in-review",
   "draft",
+  "proposed",
+  "approved",
+  "rejected",
   "deprecated",
 ];

@@ -439,7 +439,7 @@ class TestPagesRepo:
     async def test_list_with_combined_filters(self, conn: AsyncMock) -> None:
         repo = PagesRepo(conn)
         await repo.list(status="approved", surface="workshop", search="inbox")
-        sql, *params = conn.fetch.call_args.args
+        _, *params = conn.fetch.call_args.args
         assert params == ["approved", "workshop", "%inbox%"]
 
     async def test_get_returns_page(self, conn: AsyncMock) -> None:

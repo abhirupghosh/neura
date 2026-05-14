@@ -163,13 +163,11 @@ function normalizeTableName(title: string): string | null {
   return null;
 }
 
-function locateSource(): string {
+function locateSource(): string | null {
   for (const candidate of SOURCE_CANDIDATES) {
     if (existsSync(candidate)) return candidate;
   }
-  throw new Error(
-    `Could not find design_system_schema_v2.md. Tried: ${SOURCE_CANDIDATES.join(", ")}`,
-  );
+  return null;
 }
 
 function parse(md: string): Record<string, SchemaTable> {
@@ -216,6 +214,26 @@ function extractSchemaVersion(md: string): string {
 
 function main(): void {
   const source = locateSource();
+  if (!source) {
+    // CI builds, Railway deploys, and dev machines without the sibling
+    // design-system-schema repo do not have the markdown source. The
+    // committed schema-docs.json is the fallback — if it exists, exit 0
+    // so `next dev`/`next build` can proceed against the last known good
+    // artifact. Only fail hard when both are missing (genuine bootstrap).
+    if (existsSync(OUTPUT)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[parse-schema-docs] source markdown not found; using committed ${OUTPUT}. ` +
+          `Tried: ${SOURCE_CANDIDATES.join(", ")}. ` +
+          `Clone abhirupghosh/design-system-schema as a sibling directory to regenerate.`,
+      );
+      return;
+    }
+    throw new Error(
+      `Could not find design_system_schema_v2.md and no fallback ${OUTPUT} exists. ` +
+        `Tried: ${SOURCE_CANDIDATES.join(", ")}`,
+    );
+  }
   const md = readFileSync(source, "utf-8");
   const tables = parse(md);
   const out = {
