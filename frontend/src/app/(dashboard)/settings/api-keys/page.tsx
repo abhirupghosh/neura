@@ -31,7 +31,7 @@ import {
 // Production MCP endpoints. Kept as module-level constants so the snippet
 // strings stay diff-friendly and the public guide URL is a single source of
 // truth that we can swap if Railway aliases change.
-const MCP_SERVER_URL = "https://api.neura.abhirupghosh.com/mcp/design-system";
+const MCP_SERVER_URL = "https://api.neura.abhirupghosh.com/mcp/design-system/";
 const MCP_SETUP_GUIDE_URL =
   "https://api.neura.abhirupghosh.com/mcp/design-system/setup";
 

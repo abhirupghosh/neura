@@ -1418,6 +1418,24 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
     guarded = BearerAuthASGIMiddleware(mcp_app)
     app.mount(_MOUNT_PATH, guarded)
 
+    # Forward the mounted MCP app's lifespan. FastAPI's ``app.mount(...)``
+    # does NOT automatically run a sub-app's lifespan, but FastMCP's
+    # Streamable HTTP transport needs ``session_manager.run()`` to be
+    # active before any JSON-RPC request can be served — otherwise every
+    # POST returns 500 with ``RuntimeError: Task group is not initialized``.
+    # We enter the session-manager context on startup and exit on shutdown.
+    @app.on_event("startup")
+    async def _start_mcp_session_manager() -> None:
+        ctx = mcp.session_manager.run()
+        await ctx.__aenter__()
+        app.state._design_system_mcp_session_ctx = ctx
+
+    @app.on_event("shutdown")
+    async def _stop_mcp_session_manager() -> None:
+        ctx = getattr(app.state, "_design_system_mcp_session_ctx", None)
+        if ctx is not None:
+            await ctx.__aexit__(None, None, None)
+
     logger.info(
         "design_system_mcp.registered",
         mount_path=_MOUNT_PATH,

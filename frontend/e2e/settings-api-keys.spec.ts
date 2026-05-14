@@ -165,7 +165,7 @@ test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
   // Hint only appears in the empty state, so it must be hidden now.
   await expect(page.getByTestId("mcp-setup-hint")).toBeHidden();
   await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
-    "https://api.neura.abhirupghosh.com/mcp/design-system"
+    "https://api.neura.abhirupghosh.com/mcp/design-system/"
   );
   await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
     "${NEURA_API_TOKEN}"
