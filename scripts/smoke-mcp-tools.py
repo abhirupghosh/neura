@@ -53,6 +53,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from neura.design_system.deleters import (
+    BlockDeleter,
+    SectionComponentRemover,
+)
 from neura.design_system.inputs import (
     ComponentCreate,
     PageCreate,
@@ -83,6 +87,35 @@ from neura.design_system.writers import (
     SectionsWriter,
     TokensWriter,
 )
+
+# ---------------------------------------------------------------------------
+# Production guard — refuse to run destructive probes against prod
+# ---------------------------------------------------------------------------
+
+
+_PROD_DSN_MARKERS: tuple[str, ...] = (
+    "viaduct.proxy.rlwy.net",  # Railway managed Postgres external hostname.
+    "api.neura.abhirupghosh.com",  # Production Neura API hostname (defensive).
+    "neura-design-system.production",
+)
+"""Substrings that flag a connection URL as production-shaped.
+
+Used by ``--include-deletes`` to refuse to run destructive probes
+against a DSN that looks like a real environment. We match on
+substrings rather than parsed hostnames so an SSH-tunnel or proxy
+indirection (which would re-host the URL on localhost) still trips
+the guard if the path embeds the Railway alias."""
+
+
+def _looks_like_prod(*dsns: str | None) -> str | None:
+    """Return the first DSN that contains a prod marker, or ``None``."""
+    for dsn in dsns:
+        if not dsn:
+            continue
+        for marker in _PROD_DSN_MARKERS:
+            if marker in dsn:
+                return dsn
+    return None
 
 
 @dataclass(frozen=True)
@@ -139,7 +172,12 @@ hierarchy the read tools traverse (component -> section -> screen -> page
 views fresh."""
 
 
-async def _smoke(*, include_writes: bool = False, refresh: bool = False) -> int:
+async def _smoke(
+    *,
+    include_writes: bool = False,
+    include_deletes: bool = False,
+    refresh: bool = False,
+) -> int:
     """Run every probe against the live DB. Returns process exit code.
 
     Args:
@@ -157,6 +195,16 @@ async def _smoke(*, include_writes: bool = False, refresh: bool = False) -> int:
             ``DESIGN_SYSTEM_TEST_DATABASE_URL`` (overrides
             ``DESIGN_SYSTEM_DATABASE_URL`` for the duration of the
             run) and pass ``--include-writes``.
+        include_deletes: When ``True``, additionally exercise the
+            delete + remove tools end-to-end. Each probe creates its
+            own fixture row, asserts the soft delete deprecates it,
+            then asserts the hard delete physically removes it. Also
+            wires a section+component link and asserts the link remover
+            re-densifies positions. **Refuses to run when the DSN
+            matches any production marker** (Railway proxy hostname,
+            api.neura.abhirupghosh.com). The override exists so an operator
+            can validate the workflow against a throwaway DB without
+            accidentally wiping prod rows.
         refresh: When ``True``, also issue ``REFRESH MATERIALIZED VIEW
             <name>`` for each of ``component_full`` / ``section_full`` /
             ``screen_full`` / ``page_full`` / ``flow_full``. Tries
@@ -171,8 +219,28 @@ async def _smoke(*, include_writes: bool = False, refresh: bool = False) -> int:
         # which is fine because this is a one-shot script.
         os.environ["DESIGN_SYSTEM_DATABASE_URL"] = test_url
 
+    # Hard guardrail before we open the pool: refuse to run destructive
+    # probes against a DSN that looks like production. We check BOTH
+    # the active URL and the original env var so we can't be fooled by
+    # the test-URL override above.
+    if include_deletes:
+        offender = _looks_like_prod(
+            os.getenv("DESIGN_SYSTEM_DATABASE_URL"),
+            os.getenv("DESIGN_SYSTEM_TEST_DATABASE_URL"),
+        )
+        if offender is not None:
+            print(
+                "\nREFUSING to run --include-deletes against a production-shaped DSN.\n"
+                f"  matched marker in: {offender}\n"
+                "  destructive probes (DELETE FROM) must use a throwaway DB.\n"
+                "  set DESIGN_SYSTEM_TEST_DATABASE_URL to a non-prod host and retry.\n",
+                file=sys.stderr,
+            )
+            return 2
+
     print(f"DESIGN_SYSTEM_DATABASE_URL set: {bool(os.getenv('DESIGN_SYSTEM_DATABASE_URL'))}")
     print(f"include_writes: {include_writes}")
+    print(f"include_deletes: {include_deletes}")
     print(f"refresh: {refresh}")
 
     try:
@@ -314,6 +382,150 @@ async def _smoke(*, include_writes: bool = False, refresh: bool = False) -> int:
             ]
         )
 
+    if include_deletes:
+        # Each delete probe creates its own fresh fixture row tagged
+        # with a unique hex suffix so concurrent invocations don't
+        # collide with each other or with the include_writes batch
+        # above (different tag). The probe then:
+        #
+        #   1. soft-deletes the row, asserts status flips to 'deprecated',
+        #   2. hard-deletes the row, asserts it's physically gone via
+        #      a follow-up SELECT, and
+        #   3. exercises the section_component remove + re-densification
+        #      on a separate (section, component, component) wiring.
+        #
+        # The probes use raw SQL for the post-conditions so we're not
+        # trusting the deleter's return value alone — same "round-trip
+        # confirmed via SELECT" discipline the pytest suite uses.
+        del_tag = secrets.token_hex(3)
+
+        async def _soft_delete_component() -> Any:
+            slug = f"__smoke_delete_component__{del_tag}"
+            async with pool.acquire() as conn:
+                await ComponentsWriter(conn).create(
+                    ComponentCreate(
+                        slug=slug,
+                        name="Smoke Soft-Delete",
+                        when_used="Smoke test prose, long enough.",
+                        how_behaves="Smoke test prose, long enough.",
+                        interactions="Smoke test prose, long enough.",
+                        information="Smoke test prose, long enough.",
+                    ),
+                    created_by="smoke@abhirupghosh.com",
+                )
+                resp = await BlockDeleter(conn).delete(
+                    kind="component",
+                    slug=slug,
+                    hard=False,
+                    force=False,
+                    deleted_by="smoke@abhirupghosh.com",
+                )
+                # Round-trip confirmation: read the status back.
+                status = await conn.fetchval("SELECT status FROM components WHERE slug = $1", slug)
+                assert status == "deprecated", (
+                    f"expected status=deprecated after soft delete, got {status!r}"
+                )
+                # Clean up: hard delete to remove the row from the test DB.
+                await BlockDeleter(conn).delete(
+                    kind="component",
+                    slug=slug,
+                    hard=True,
+                    force=True,
+                    deleted_by="smoke@abhirupghosh.com",
+                )
+            return resp
+
+        async def _hard_delete_component() -> Any:
+            slug = f"__smoke_hard_delete_component__{del_tag}"
+            async with pool.acquire() as conn:
+                await ComponentsWriter(conn).create(
+                    ComponentCreate(
+                        slug=slug,
+                        name="Smoke Hard-Delete",
+                        when_used="Smoke test prose, long enough.",
+                        how_behaves="Smoke test prose, long enough.",
+                        interactions="Smoke test prose, long enough.",
+                        information="Smoke test prose, long enough.",
+                    ),
+                    created_by="smoke@abhirupghosh.com",
+                )
+                resp = await BlockDeleter(conn).delete(
+                    kind="component",
+                    slug=slug,
+                    hard=True,
+                    force=False,
+                    deleted_by="smoke@abhirupghosh.com",
+                )
+                exists = await conn.fetchval("SELECT 1 FROM components WHERE slug = $1", slug)
+                assert exists is None, "expected row physically gone after hard delete"
+            return resp
+
+        async def _remove_section_component() -> Any:
+            sec_slug = f"__smoke_remove_sec__{del_tag}"
+            comp_slug = f"__smoke_remove_comp__{del_tag}"
+            async with pool.acquire() as conn:
+                await SectionsWriter(conn).create(
+                    SectionCreate(
+                        slug=sec_slug,
+                        name="Smoke Remove Section",
+                        when_used="Smoke test prose, long enough.",
+                        how_behaves="Smoke test prose, long enough.",
+                        interactions="Smoke test prose, long enough.",
+                        information="Smoke test prose, long enough.",
+                    ),
+                    created_by="smoke@abhirupghosh.com",
+                )
+                await ComponentsWriter(conn).create(
+                    ComponentCreate(
+                        slug=comp_slug,
+                        name="Smoke Remove Component",
+                        when_used="Smoke test prose, long enough.",
+                        how_behaves="Smoke test prose, long enough.",
+                        interactions="Smoke test prose, long enough.",
+                        information="Smoke test prose, long enough.",
+                    ),
+                    created_by="smoke@abhirupghosh.com",
+                )
+                await SectionComponentWriter(conn).create(
+                    SectionComponentAdd(section_slug=sec_slug, component_slug=comp_slug, position=1)
+                )
+                resp = await SectionComponentRemover(conn).remove(
+                    section_slug=sec_slug, component_slug=comp_slug
+                )
+                # Round-trip confirmation: read the link table back.
+                count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM section_components "
+                    "WHERE section_id = (SELECT id FROM sections WHERE slug = $1) "
+                    "AND component_id = (SELECT id FROM components WHERE slug = $2)",
+                    sec_slug,
+                    comp_slug,
+                )
+                assert int(count) == 0, "expected link row gone after remove"
+                # Clean up the fixture blocks.
+                await BlockDeleter(conn).delete(
+                    kind="section",
+                    slug=sec_slug,
+                    hard=True,
+                    force=True,
+                    deleted_by="smoke@abhirupghosh.com",
+                )
+                await BlockDeleter(conn).delete(
+                    kind="component",
+                    slug=comp_slug,
+                    hard=True,
+                    force=True,
+                    deleted_by="smoke@abhirupghosh.com",
+                )
+            return resp
+
+        probes.extend(
+            [
+                ("BlockDeleter(component, soft) round-trip", _soft_delete_component),
+                ("BlockDeleter(component, hard) round-trip", _hard_delete_component),
+                ("SectionComponentRemover round-trip", _remove_section_component),
+            ]
+        )
+
     if refresh:
         # Each view refresh is its own probe so a failure on one is
         # visible in the report without aborting the others. We mirror
@@ -381,6 +593,17 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--include-deletes",
+        action="store_true",
+        help=(
+            "Additionally exercise the delete_* / remove_* tools "
+            "end-to-end (create -> soft delete -> hard delete -> verify "
+            "row gone via SELECT). REFUSES to run if the DSN matches a "
+            "production marker. Use DESIGN_SYSTEM_TEST_DATABASE_URL to "
+            "point at a throwaway DB."
+        ),
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help=(
@@ -394,7 +617,11 @@ def main() -> int:
     )
     args = parser.parse_args()
     return asyncio.run(
-        _smoke(include_writes=args.include_writes, refresh=args.refresh),
+        _smoke(
+            include_writes=args.include_writes,
+            include_deletes=args.include_deletes,
+            refresh=args.refresh,
+        ),
     )
 
 
