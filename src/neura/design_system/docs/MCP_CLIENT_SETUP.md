@@ -16,7 +16,7 @@ current MCP spec (SSE is legacy and is not used here).
 
 You need two values:
 
-1. **MCP URL** — `https://neura-api.up.railway.app/mcp/design-system`
+1. **MCP URL** — `https://api.neura.abhirupghosh.com/mcp/design-system`
 2. **Bearer token** — see [API keys](#api-keys) below to obtain one.
 
 ### Claude Code
@@ -29,7 +29,7 @@ Add the server to your project's `.mcp.json` (or the user-scope
   "mcpServers": {
     "neura-design-system": {
       "type": "http",
-      "url": "https://neura-api.up.railway.app/mcp/design-system",
+      "url": "https://api.neura.abhirupghosh.com/mcp/design-system",
       "headers": { "Authorization": "Bearer ${NEURA_API_TOKEN}" }
     }
   }
@@ -49,7 +49,7 @@ claude
 # ~/.codex/config.toml
 [mcp_servers.neura-design-system]
 type = "http"
-url = "https://neura-api.up.railway.app/mcp/design-system"
+url = "https://api.neura.abhirupghosh.com/mcp/design-system"
 headers = { Authorization = "Bearer ${NEURA_API_TOKEN}" }
 ```
 
@@ -77,7 +77,7 @@ You can also probe the health endpoint directly:
 
 ```bash
 curl -H "Authorization: Bearer $NEURA_API_TOKEN" \
-  https://neura-api.up.railway.app/mcp/design-system/health
+  https://api.neura.abhirupghosh.com/mcp/design-system/health
 ```
 
 A healthy response is HTTP 200 with `"status": "healthy"`.
@@ -86,7 +86,7 @@ A healthy response is HTTP 200 with `"status": "healthy"`.
 
 | Field           | Value                                                          |
 |-----------------|----------------------------------------------------------------|
-| URL             | `https://neura-api.up.railway.app/mcp/design-system`           |
+| URL             | `https://api.neura.abhirupghosh.com/mcp/design-system`           |
 | Transport       | `streamable_http`                                              |
 | Auth            | `Authorization: Bearer ${NEURA_API_TOKEN}`                     |
 | Health (status) | `GET /mcp/design-system/health` — always 200, body shows state |
@@ -132,7 +132,7 @@ Add an entry to your client's `.mcp.json` (or equivalent):
   "mcpServers": {
     "neura-design-system": {
       "type": "http",
-      "url": "https://neura-api.up.railway.app/mcp/design-system",
+      "url": "https://api.neura.abhirupghosh.com/mcp/design-system",
       "headers": {
         "Authorization": "Bearer ${NEURA_API_TOKEN}"
       }
