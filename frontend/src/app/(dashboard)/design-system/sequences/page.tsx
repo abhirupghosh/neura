@@ -1,16 +1,134 @@
-import { LensComingSoon } from "@/components/design-system/lens-coming-soon";
+"use client";
 
-export default function SequencesLensPage() {
+import Link from "next/link";
+import { GitBranch } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { EmptyStateHero } from "@/components/design-system/sequences/empty-state-hero";
+import { SchemaPreviewCard } from "@/components/design-system/sequences/schema-preview-card";
+import { SequenceCard } from "@/components/design-system/sequences/sequence-card";
+import { useSequences } from "@/lib/design-system/hooks";
+
+/**
+ * Lens 4 — Sequences index.
+ *
+ * Today (the `action_sequences` table is empty): renders a rich hero that
+ * teaches what a sequence is and invites the user to seed the first one.
+ * The schema-preview card sits below the hero so the designer can see the
+ * exact shape of the rows they (or an LLM they hand the brief to) will be
+ * filling.
+ *
+ * Tomorrow (post-seed): renders a gallery of `SequenceCard` tiles indexed
+ * by slug. The empty-state hero collapses to a slim header and the gallery
+ * becomes the primary surface.
+ */
+export default function SequencesIndexPage() {
+  const { data: sequences, error, isLoading } = useSequences();
+  const hasSequences = !!sequences && sequences.length > 0;
+
   return (
-    <LensComingSoon
-      lens="Sequences"
-      description="Visualize action sequences as branching trees of steps — primary paths, edits, regenerate loops, confidence gates, and Signal 1/2/3 emissions — so designers can review canonical user journeys."
-      capabilities={[
-        "Render sequence_steps as a node-edge tree with branch_label fan-outs.",
-        "Highlight steps that emit Signal 2 (edit) or other learning signals.",
-        "Inline preview of the block each step happens on (on_kind / on_id resolution).",
-        "Read-only today; action_sequences is mostly empty until the seed handoff ships.",
-      ]}
-    />
+    <div className="flex flex-col gap-10">
+      {hasSequences ? (
+        <SequencesGallery sequences={sequences} />
+      ) : (
+        <>
+          <EmptyStateHero />
+          <SchemaPreviewCard />
+          <FootnoteBlock isLoading={isLoading} error={error as Error | undefined} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function SequencesGallery({
+  sequences,
+}: {
+  sequences: NonNullable<ReturnType<typeof useSequences>["data"]>;
+}) {
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">Sequences</h1>
+          <Badge variant="outline" className="text-[10px] uppercase tracking-wider">
+            {sequences.length} canonical
+          </Badge>
+        </div>
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          Canonical user journeys captured against{" "}
+          <code className="font-mono">action_sequences</code> and{" "}
+          <code className="font-mono">sequence_steps</code>. Pick a card to
+          open the journey tree.
+        </p>
+      </div>
+
+      <ul
+        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+        data-testid="sequences-gallery"
+      >
+        {sequences.map((seq) => (
+          <li key={seq.id}>
+            <SequenceCard sequence={seq} />
+          </li>
+        ))}
+      </ul>
+
+      <p className="text-xs text-muted-foreground">
+        Want to add another? Use the{" "}
+        <Link
+          href="/design-system/sequences"
+          className="font-medium text-primary hover:underline"
+        >
+          seed-handoff brief
+        </Link>{" "}
+        — open the empty-state view by clearing rows in the database, or hand
+        the brief to your favourite LLM and persist the result through your
+        seeding workflow.
+      </p>
+    </>
+  );
+}
+
+function FootnoteBlock({
+  isLoading,
+  error,
+}: {
+  isLoading: boolean;
+  error: Error | undefined;
+}) {
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <div className="flex items-center gap-2">
+        <GitBranch className="h-3 w-3" />
+        <span className="font-medium uppercase tracking-wider">
+          Foundation status
+        </span>
+      </div>
+      <p>
+        Reading from{" "}
+        <code className="font-mono">/api/design-system/sequences</code>. The
+        endpoint responds — the rows just don&apos;t exist yet.
+      </p>
+      {isLoading ? <p>Fetching latest list…</p> : null}
+      {error ? (
+        <p className="text-rose-600">
+          Index probe failed: {error.message}. The empty-state above still
+          renders so the lens stays usable.
+        </p>
+      ) : null}
+      <p>
+        See also{" "}
+        <Link
+          href="/design-system/sequences/demo?demo=1"
+          className="font-medium text-primary hover:underline"
+          data-testid="sequences-demo-link"
+        >
+          /design-system/sequences/demo?demo=1
+        </Link>{" "}
+        — preview the detail page against a built-in fixture (no DB rows
+        required).
+      </p>
+    </div>
   );
 }
