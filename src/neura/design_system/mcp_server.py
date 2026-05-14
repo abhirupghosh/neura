@@ -60,7 +60,20 @@ from neura.design_system.doc_registry import (
     DOC_REGISTRY,
     DocEntry,
 )
-from neura.design_system.inputs import ALL_CREATE_INPUTS
+from neura.design_system.inputs import (
+    ALL_CREATE_INPUTS,
+    ComponentCreate,
+    FlowCreate,
+    FlowPageAdd,
+    PageCreate,
+    ScreenCreate,
+    ScreenSectionAdd,
+    SectionComponentAdd,
+    SectionCreate,
+    SequenceCreate,
+    SequenceStepAdd,
+    TokenCreate,
+)
 from neura.design_system.pool import (
     DesignSystemNotConfiguredError,
     get_pool,
@@ -76,6 +89,20 @@ from neura.design_system.repositories import (
     SequencesRepo,
     TokensRepo,
 )
+from neura.design_system.writers import (
+    ComponentsWriter,
+    FlowPageWriter,
+    FlowsWriter,
+    PagesWriter,
+    ScreenSectionWriter,
+    ScreensWriter,
+    SectionComponentWriter,
+    SectionsWriter,
+    SequenceStepWriter,
+    SequencesWriter,
+    TokensWriter,
+    WriterError,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -84,10 +111,21 @@ logger = structlog.get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 CAP_READ_DESIGN_SYSTEM = "read:design_system"
-"""Default capability for every tool registered here today. The shared
-``API_AUTH_TOKEN`` grants this capability. A future per-token authz layer
-can attach more granular capabilities (``read:components``,
-``write:tokens``, etc.) without changing the tool surface."""
+"""Capability tag attached to every read-only tool.
+
+The shared ``API_AUTH_TOKEN`` and per-user tokens both grant this
+capability. A future per-token authz layer can attach more granular
+capabilities (``read:components``, ``read:tokens``, …) without changing
+the tool surface — today every read carries this single tag."""
+
+CAP_WRITE_DESIGN_SYSTEM = "write:design_system"
+"""Capability tag attached to every create_* / add_* tool.
+
+Per the runtime gate (:func:`_authorize_write_or_raise`), this capability
+is granted ONLY to per-user tokens. The shared ``API_AUTH_TOKEN`` cannot
+exercise these tools even though the bearer-auth middleware accepts it
+for reads. The tag is purely advertising at the tool-meta layer; the
+enforcement is the runtime auth check."""
 
 # ---------------------------------------------------------------------------
 # Input limits (audit item #2 / #5 — hard caps on every tool)
@@ -390,6 +428,25 @@ def _authorize_write_or_raise() -> dict[str, Any]:
     return ctx
 
 
+def _writer_error_to_tool_error(exc: WriterError) -> MCPToolError:
+    """Lift a :class:`WriterError` into the public :class:`MCPToolError`.
+
+    The two share the same ``(category, code, message)`` triple shape,
+    so this is essentially a typed re-wrap. We keep the two error types
+    distinct because writers shouldn't have to import from the MCP
+    server module (avoids a cycle), and the tool layer is the only
+    place that needs to construct an ``MCPToolError`` for write paths.
+
+    The category passthrough preserves "client" vs "server" semantics
+    so the tool's instrumented logger can attribute the failure
+    correctly.
+    """
+    # mypy can't narrow ``str`` → ``ErrorCategory`` here; the caller
+    # below knows writers only ever emit "client" or "server".
+    category: ErrorCategory = exc.category if exc.category in ("client", "server") else "server"  # type: ignore[assignment]
+    return MCPToolError(category=category, code=exc.code, message=exc.message)
+
+
 def _client_id_from_scope(scope: Scope | None) -> str:
     """Stable, log-safe identifier for the calling client.
 
@@ -572,10 +629,15 @@ def _resolve_status_filter(
 
 
 _CAPS_META = {"capabilities": [CAP_READ_DESIGN_SYSTEM]}
-"""Default tool metadata. Every tool today is read-only over the
-design_system DB; the structure leaves room for richer capability
-strings later (``write:tokens``, ``admin:invalidate_cache``, etc.)
-without changing tool signatures."""
+"""Default tool metadata for every read tool."""
+
+_CAPS_WRITE_META = {"capabilities": [CAP_WRITE_DESIGN_SYSTEM]}
+"""Tool metadata for every write tool (create_* / add_*).
+
+Carries only the write capability; reads through the same connection
+authority happen via separate tools. Splitting the meta lets clients
+filter the tool list by capability (``tool.meta["capabilities"]``) and
+hide writes from agents that only hold a shared token."""
 
 
 def _build_mcp() -> FastMCP:
@@ -1261,7 +1323,332 @@ def _build_mcp() -> FastMCP:
             )
         return {"kind": kind, "schema": model.model_json_schema()}
 
+    # ------------------------------------------------------------------
+    # Write tools — blocks
+    # ------------------------------------------------------------------
+    #
+    # Every write tool follows the same arc:
+    #
+    #   1. _authorize_write_or_raise() — reject shared tokens.
+    #   2. await _check_pool_breaker() — guard against a closed pool.
+    #   3. acquire a connection from the pool.
+    #   4. hand it to the writer; writer runs the INSERT + revisions
+    #      inside one transaction.
+    #   5. translate any WriterError into an MCPToolError; return the
+    #      created row's dict.
+    #
+    # ``status`` is forced to draft inside the writer; the input model
+    # has no ``status`` field, so a caller cannot supply one. Approvals
+    # are a human UI action and never go through MCP.
+
+    @mcp.tool(
+        description=(
+            "Create a draft component. Per-user token required; status is "
+            "always 'draft'. Materialized views may lag a few minutes; "
+            "use get_component(slug) for an immediate read-back."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_component")
+    async def create_component(payload: ComponentCreate) -> dict[str, Any]:
+        """Insert a new component row.
+
+        Args:
+            payload: Required ``slug``, ``name``, four prose fields;
+                optional category / tags / storybook / paths / props.
+
+        Returns:
+            The created row in the shape of ``get_component`` (minus the
+            ``component_full`` satellites, which require a separate
+            ``REFRESH MATERIALIZED VIEW`` pass).
+
+        Raises:
+            client/write_requires_user_token: shared-token caller.
+            client/slug_already_exists: duplicate slug.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await ComponentsWriter(conn).create(
+                    payload, created_by=ctx["email"]
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Create a draft section. Per-user token required. "
+            "``parent_section_slug`` resolves to a section UUID; pass NULL for top-level."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_section")
+    async def create_section(payload: SectionCreate) -> dict[str, Any]:
+        """Insert a new section row.
+
+        Raises:
+            client/foreign_key_not_found: ``parent_section_slug`` unknown.
+            client/slug_already_exists: duplicate slug.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SectionsWriter(conn).create(payload, created_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Create a draft screen. Per-user token required. "
+            "``page_slug`` resolves to a page UUID; pass NULL for an orphan screen."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_screen")
+    async def create_screen(payload: ScreenCreate) -> dict[str, Any]:
+        """Insert a new screen row.
+
+        Raises:
+            client/foreign_key_not_found: ``page_slug`` unknown.
+            client/slug_already_exists: duplicate slug.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await ScreensWriter(conn).create(payload, created_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description="Create a draft page. Per-user token required.",
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_page")
+    async def create_page(payload: PageCreate) -> dict[str, Any]:
+        """Insert a new page row.
+
+        Raises:
+            client/slug_already_exists: duplicate slug.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await PagesWriter(conn).create(payload, created_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Create a draft flow. Per-user token required. Flows lack "
+            "the four prose fields; supply persona / surface / criteria instead."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_flow")
+    async def create_flow(payload: FlowCreate) -> dict[str, Any]:
+        """Insert a new flow row.
+
+        Raises:
+            client/slug_already_exists: duplicate slug.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await FlowsWriter(conn).create(payload, created_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Create a draft action sequence. Per-user token required. "
+            "(kind, slug) endpoint pairs resolve to UUIDs; both halves "
+            "must be set together or both omitted."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_sequence")
+    async def create_sequence(payload: SequenceCreate) -> dict[str, Any]:
+        """Insert a new action_sequences row.
+
+        Raises:
+            client/foreign_key_not_found: ``starts_on_slug`` / ``ends_on_slug`` unknown.
+            client/invalid_endpoint: one half of a (kind, slug) pair is missing.
+            client/slug_already_exists: duplicate slug.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SequencesWriter(conn).create(payload, created_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Create a design token. Per-user token required. Tokens are "
+            "an append-only registry — they have NO status/version (unlike blocks). "
+            "Uniqueness is on (family, name)."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("create_token")
+    async def create_token(payload: TokenCreate) -> dict[str, Any]:
+        """Insert a new design_tokens row.
+
+        Raises:
+            client/token_already_exists: duplicate (family, name).
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await TokensWriter(conn).create(payload, created_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Write tools — link tables
+    # ------------------------------------------------------------------
+    #
+    # Link-table writers enforce dense, 1..N positions per parent. A gap
+    # surfaces as ``position_not_dense`` with a suggested ``position=N+1``
+    # so the agent can self-correct without a fresh density probe.
+
+    @mcp.tool(
+        description=(
+            "Wire a component into a section at a given position. Per-user "
+            "token required. Positions are dense 1..N within the parent."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("add_section_component")
+    async def add_section_component(payload: SectionComponentAdd) -> dict[str, Any]:
+        """Insert into ``section_components``.
+
+        Raises:
+            client/foreign_key_not_found: section or component slug unknown.
+            client/position_taken: another row already at that position.
+            client/position_not_dense: position would leave a gap.
+        """
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SectionComponentWriter(conn).create(payload)
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Wire a section into a screen at a given position. Per-user "
+            "token required. Positions are dense 1..N within the parent."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("add_screen_section")
+    async def add_screen_section(payload: ScreenSectionAdd) -> dict[str, Any]:
+        """Insert into ``screen_sections``."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await ScreenSectionWriter(conn).create(payload)
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Wire a page into a flow at a given position. Per-user token "
+            "required. Positions are dense 1..N within the flow."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("add_flow_page")
+    async def add_flow_page(payload: FlowPageAdd) -> dict[str, Any]:
+        """Insert into ``flow_pages``.
+
+        ``transition_kind`` + ``transition_params`` fold into a single
+        ``transitions`` JSONB blob on the row.
+        """
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await FlowPageWriter(conn).create(payload)
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Append a step to an action sequence at a given position. "
+            "Per-user token required. Positions are dense 1..N within a "
+            "step group (siblings sharing parent_step_id)."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("add_sequence_step")
+    async def add_sequence_step(payload: SequenceStepAdd) -> dict[str, Any]:
+        """Insert into ``sequence_steps``."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SequenceStepWriter(conn).create(payload)
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
     return mcp
+
+
+def _stringify_uuids(row: dict[str, Any]) -> dict[str, Any]:
+    """Coerce UUID + datetime values into JSON-safe strings.
+
+    asyncpg returns ``uuid.UUID`` and ``datetime.datetime`` objects on a
+    row dict, neither of which the FastMCP JSON serializer can handle by
+    default. We do this stringification in-line on the way out rather
+    than wiring a global JSON encoder so the conversion is explicit at
+    the boundary (the writer returns native types; only the MCP layer
+    cares about JSON safety).
+
+    Mirrors the read-path convention where Pydantic models go through
+    ``model_dump(mode="json")``.
+    """
+    out: dict[str, Any] = {}
+    for k, v in row.items():
+        if isinstance(v, uuid.UUID):
+            out[k] = str(v)
+        elif hasattr(v, "isoformat"):
+            out[k] = v.isoformat()
+        else:
+            out[k] = v
+    return out
 
 
 def _not_found(kind: str, slug: str) -> MCPToolError:

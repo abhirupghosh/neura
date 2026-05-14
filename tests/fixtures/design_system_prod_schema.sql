@@ -257,3 +257,60 @@ CREATE TABLE prototypes (
     created_by text,
     created_at timestamptz DEFAULT now()
 );
+
+-- ---------------------------------------------------------------------
+-- Junction tables (composition + ordering)
+-- ---------------------------------------------------------------------
+
+CREATE TABLE section_components (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    section_id uuid NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+    component_id uuid NOT NULL REFERENCES components(id) ON DELETE RESTRICT,
+    position int NOT NULL,
+    slot_name text,
+    props_override jsonb,
+    agent_notes text,
+    UNIQUE (section_id, position)
+);
+
+CREATE TABLE screen_sections (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    screen_id uuid NOT NULL REFERENCES screens(id) ON DELETE CASCADE,
+    section_id uuid NOT NULL REFERENCES sections(id) ON DELETE RESTRICT,
+    position int NOT NULL,
+    shell_area shell_area,
+    slot_name text,
+    config_override jsonb,
+    props_override jsonb,
+    UNIQUE (screen_id, position)
+);
+
+CREATE TABLE flow_pages (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    flow_id uuid NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    page_id uuid NOT NULL REFERENCES pages(id) ON DELETE RESTRICT,
+    position int NOT NULL,
+    is_entry boolean NOT NULL DEFAULT false,
+    is_exit boolean NOT NULL DEFAULT false,
+    transitions jsonb,
+    UNIQUE (flow_id, position)
+);
+
+-- ---------------------------------------------------------------------
+-- Revisions (audit trail; every MCP create writes one in-tx)
+-- ---------------------------------------------------------------------
+
+CREATE TABLE revisions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    target_kind block_kind NOT NULL,
+    target_id uuid NOT NULL,
+    payload jsonb NOT NULL,
+    parent_id uuid REFERENCES revisions(id),
+    status block_status NOT NULL DEFAULT 'proposed',
+    proposed_by text NOT NULL,
+    decided_by text,
+    decided_at timestamptz,
+    rationale text,
+    creation_strategy text,
+    created_at timestamptz DEFAULT now()
+);
