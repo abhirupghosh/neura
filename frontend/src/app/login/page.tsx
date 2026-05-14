@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
 
@@ -283,7 +283,7 @@ function BootLog({ focused }: { focused: boolean }) {
     };
   }, [lines.length, pushLine]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
@@ -341,18 +341,11 @@ function BootLog({ focused }: { focused: boolean }) {
         <span>region: us-east-1 · pod: neura-auth-6f9bd</span>
         <span>{lines.length.toString().padStart(4, "0")} lines</span>
       </div>
-
-      <style jsx global>{`
-        @keyframes blink {
-          0%, 49% { opacity: 1; }
-          50%, 100% { opacity: 0; }
-        }
-      `}</style>
     </div>
   );
 }
 
-function LogRow({ line, padSvc }: { line: LogLine; padSvc: number }) {
+const LogRow = memo(function LogRow({ line, padSvc }: { line: LogLine; padSvc: number }) {
   const pulse = line.status === "wait" ? "animate-pulse" : "";
   return (
     <div className="flex items-baseline gap-3 whitespace-pre text-zinc-300">
@@ -362,7 +355,7 @@ function LogRow({ line, padSvc }: { line: LogLine; padSvc: number }) {
       <span className="text-zinc-300">{line.msg}</span>
     </div>
   );
-}
+});
 
 function TerminalInput({
   type,
