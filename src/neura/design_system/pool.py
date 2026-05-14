@@ -49,6 +49,13 @@ async def get_pool() -> asyncpg.Pool:
         if _pool is not None:
             return _pool
         logger.info("design_system.pool.connecting")
+        # ``command_timeout=30`` is intentional: no single read query in
+        # this module should ever exceed 30s. The MCP server (which
+        # consumes this pool) caps user input to bounded ``LIMIT`` values
+        # so timeouts here mean the DB is misbehaving, not that the
+        # caller asked for too much. The MCP ``/health`` endpoint uses a
+        # tighter 2s timeout on its ``SELECT 1`` ping so that probe never
+        # blocks behind a slow query.
         _pool = await asyncpg.create_pool(
             dsn=dsn,
             min_size=2,
