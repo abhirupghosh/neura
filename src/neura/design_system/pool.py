@@ -1,0 +1,80 @@
+"""asyncpg pool lifecycle for the design-system Postgres.
+
+The pool is intentionally module-scoped (not stuffed into Neura's
+``AppContext``) so the design-system module remains self-contained and
+testable in isolation. ``get_pool`` is async and idempotent; ``close_pool``
+is awaitable and safe to call when no pool exists.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import asyncpg
+import structlog
+
+from neura.design_system.config import get_design_system_settings
+
+logger = structlog.get_logger(__name__)
+
+_pool: asyncpg.Pool | None = None
+_pool_lock = asyncio.Lock()
+
+
+class DesignSystemNotConfiguredError(RuntimeError):
+    """Raised when callers ask for the pool but no DSN is configured."""
+
+
+async def get_pool() -> asyncpg.Pool:
+    """Return (and lazily create) the module-scoped asyncpg pool.
+
+    Raises :class:`DesignSystemNotConfiguredError` when
+    ``DESIGN_SYSTEM_DATABASE_URL`` is unset.
+    """
+    global _pool
+    if _pool is not None:
+        return _pool
+
+    settings = get_design_system_settings()
+    dsn = settings.database_url
+    if not dsn:
+        raise DesignSystemNotConfiguredError(
+            "DESIGN_SYSTEM_DATABASE_URL is not configured. "
+            "Set it to the asyncpg DSN of the design-system Postgres "
+            "(role: design_system_reader)."
+        )
+
+    async with _pool_lock:
+        # Re-check under the lock to avoid a race between concurrent callers.
+        if _pool is not None:
+            return _pool
+        logger.info("design_system.pool.connecting")
+        _pool = await asyncpg.create_pool(
+            dsn=dsn,
+            min_size=2,
+            max_size=10,
+            command_timeout=30,
+        )
+        logger.info("design_system.pool.connected", min_size=2, max_size=10)
+        return _pool
+
+
+async def close_pool() -> None:
+    """Tear the pool down. Safe to call when no pool exists."""
+    global _pool
+    if _pool is None:
+        return
+    logger.info("design_system.pool.closing")
+    try:
+        await _pool.close()
+    finally:
+        _pool = None
+
+
+def pool_status() -> str:
+    """Return a coarse, JSON-safe pool status string for health reporting."""
+    if _pool is None:
+        return "disconnected"
+    if _pool._closed:  # type: ignore[attr-defined]
+        return "closed"
+    return "connected"

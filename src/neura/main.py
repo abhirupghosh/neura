@@ -8,6 +8,8 @@ import dotenv
 import structlog
 from fastapi import FastAPI
 
+from neura.design_system import router as design_system_router
+from neura.design_system.pool import close_pool as close_design_system_pool
 from neura.server.api import api_router
 from neura.server.api_artifacts import artifact_router
 from neura.server.api_browser_tests import browser_test_router
@@ -82,6 +84,7 @@ def create_app() -> FastAPI:
     application.include_router(github_app_public_router)
     application.include_router(project_router)
     application.include_router(project_members_router)
+    application.include_router(design_system_router)
 
     # Bootstrap all services
     ctx = create_app_context(settings)
@@ -215,6 +218,10 @@ def create_app() -> FastAPI:
     async def _disconnect_db_pool() -> None:
         if ctx.db_pool:
             await ctx.db_pool.disconnect()
+
+    @application.on_event("shutdown")
+    async def _close_design_system_pool() -> None:
+        await close_design_system_pool()
 
     @application.on_event("shutdown")
     async def _shutdown_openrouter_proxy() -> None:
