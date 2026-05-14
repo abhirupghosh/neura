@@ -165,7 +165,7 @@ test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
   // Hint only appears in the empty state, so it must be hidden now.
   await expect(page.getByTestId("mcp-setup-hint")).toBeHidden();
   await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
-    "https://neura-api.up.railway.app/mcp/design-system"
+    "https://api.neura.abhirupghosh.com/mcp/design-system"
   );
   await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
     "${NEURA_API_TOKEN}"
@@ -174,7 +174,7 @@ test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
   await expect(guideLink).toBeVisible();
   await expect(guideLink).toHaveAttribute(
     "href",
-    "https://neura-api.up.railway.app/mcp/design-system/setup"
+    "https://api.neura.abhirupghosh.com/mcp/design-system/setup"
   );
   await expect(guideLink).toHaveAttribute("target", "_blank");
   await expect(guideLink).toHaveAttribute("rel", "noopener noreferrer");
