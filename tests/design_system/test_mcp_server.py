@@ -1584,9 +1584,7 @@ class TestPerUserAuthViaHTTP:
         # Routed through monkeypatch so the original class is restored after
         # the test — otherwise the global mutation leaks across files (e.g.
         # tests/server/test_api_me.py picks up the fake and explodes).
-        monkeypatch.setattr(
-            "neura.db.repositories.user_repo.UserRepository", _FakeRepo
-        )
+        monkeypatch.setattr("neura.db.repositories.user_repo.UserRepository", _FakeRepo)
 
     def test_per_user_token_accepted_at_health(
         self,
