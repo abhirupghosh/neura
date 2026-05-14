@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { OAuthSetupWizard } from "@/components/linear/oauth-setup-wizard";
 import { ConnectButton } from "@/components/linear/connect-button";
@@ -273,6 +274,23 @@ export default function SettingsPage() {
             </p>
             <GitHubAppSetupWizard />
           </div>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold">API Access</h2>
+        <div className="rounded-lg border p-6 space-y-3">
+          <h3 className="text-sm font-medium">Personal API token</h3>
+          <p className="text-sm text-muted-foreground">
+            Mint, rotate, or revoke the token used by the Neura REST API and the
+            design-system MCP server.
+          </p>
+          <Link
+            href="/settings/api-keys"
+            className="inline-flex items-center text-sm underline underline-offset-2"
+          >
+            Manage API keys →
+          </Link>
         </div>
       </section>
 
