@@ -136,7 +136,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#08090b] text-zinc-200 font-mono antialiased flex">
+    <div className="h-screen w-full overflow-hidden bg-[#08090b] text-zinc-200 font-mono antialiased flex">
       <BootLog focused={loading} />
       <aside className="relative flex w-full max-w-[440px] shrink-0 flex-col border-l border-white/10">
         <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/40 to-transparent" />
@@ -328,9 +328,11 @@ function BootLog({ focused }: { focused: boolean }) {
           {lines.map((line) => (
             <LogRow key={line.id} line={line} padSvc={longestSvc} />
           ))}
-          <div className="mt-1 inline-flex items-center text-zinc-500">
-            <span className="text-zinc-600">{lines.length ? lines[lines.length - 1].ts : fmtTs(BOOT_BASE_EPOCH)}</span>
-            <span className="ml-3 inline-block h-[14px] w-[7px] -translate-y-[1px] animate-[blink_1s_steps(2,end)_infinite] bg-emerald-400/80" />
+          <div className="flex items-baseline gap-3 whitespace-pre text-zinc-500">
+            <span className="text-zinc-600">
+              {lines.length ? lines[lines.length - 1].ts : fmtTs(BOOT_BASE_EPOCH)}
+            </span>
+            <span className="inline-block h-[0.95em] w-[0.55em] translate-y-[0.15em] animate-[blink_1s_steps(2,end)_infinite] bg-emerald-400/80" />
           </div>
         </div>
       </div>
