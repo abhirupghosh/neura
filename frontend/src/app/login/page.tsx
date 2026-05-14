@@ -310,7 +310,7 @@ function BootLog({ focused }: { focused: boolean }) {
     const tick = () => {
       if (cancelled) return;
       const pick = HEARTBEATS[Math.floor(Math.random() * HEARTBEATS.length)];
-      pushLine(pick, 800 + Math.floor(Math.random() * 1800));
+      pushLine(pick, { atTime: Date.now() });
       const next = 1400 + Math.floor(Math.random() * 2200);
       timeoutId = setTimeout(tick, next);
     };
