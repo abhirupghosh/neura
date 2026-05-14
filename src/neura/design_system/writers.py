@@ -1180,8 +1180,7 @@ class SequenceStepWriter:
                     category="client",
                     code="position_taken",
                     message=(
-                        "A step already exists at that (sequence, parent, "
-                        "position) coordinate."
+                        "A step already exists at that (sequence, parent, position) coordinate."
                     ),
                 ) from None
             raise

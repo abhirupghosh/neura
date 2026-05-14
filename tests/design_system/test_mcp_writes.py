@@ -997,8 +997,7 @@ class _RecordingConn:
                 import asyncpg
 
                 raise asyncpg.exceptions.FeatureNotSupportedError(
-                    "cannot refresh materialized view "
-                    f'"{v}" concurrently — needs a unique index'
+                    f'cannot refresh materialized view "{v}" concurrently — needs a unique index'
                 )
 
 

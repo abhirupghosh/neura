@@ -1169,8 +1169,7 @@ class TestSequenceStepsPartialUniqueIndexes:
         """Both partials must be declared in the parity fixture."""
         async with asyncpg_pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT indexname FROM pg_indexes "
-                "WHERE tablename = 'sequence_steps'"
+                "SELECT indexname FROM pg_indexes WHERE tablename = 'sequence_steps'"
             )
         names = {r["indexname"] for r in rows}
         assert "sequence_steps_uniq_root" in names, names
@@ -1270,9 +1269,7 @@ class TestSequenceStepsPartialUniqueIndexes:
         the race-loser scenario.
         """
         async with asyncpg_pool.acquire() as conn:
-            await SequencesWriter(conn).create(
-                _sequence_payload(slug="race-seq"), created_by="a@b"
-            )
+            await SequencesWriter(conn).create(_sequence_payload(slug="race-seq"), created_by="a@b")
             seq_id = await conn.fetchval(
                 "SELECT id FROM action_sequences WHERE slug = $1", "race-seq"
             )

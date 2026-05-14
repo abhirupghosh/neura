@@ -26,6 +26,17 @@ Empty result sets are PASSes — the assertion is "the SELECT runs without
 bugs that prompted this script (list_flows / list_pages / list_screens /
 get_token) all surfaced as ``UndefinedColumnError`` 500s; rerunning this
 script after the fix returns 7 PASSes.
+
+Optional flags:
+
+- ``--include-writes`` exercises the create/add writers (gated by a
+  separate ``DESIGN_SYSTEM_TEST_DATABASE_URL`` to keep it out of prod).
+- ``--refresh`` issues ``REFRESH MATERIALIZED VIEW component_full``
+  (and the four siblings) against the pool. Useful when you've just
+  seeded a batch of rows in production and want them to surface in the
+  ``list_*`` / ``search_*`` tools immediately, without waiting for the
+  next cron tick. Safe against prod — refreshes are idempotent and use
+  ``CONCURRENTLY`` when the view's unique index allows.
 """
 
 from __future__ import annotations
@@ -115,7 +126,20 @@ def _summarize(value: Any) -> str:
     return type(value).__name__
 
 
-async def _smoke(*, include_writes: bool = False) -> int:
+_REFRESH_VIEWS: list[str] = [
+    "component_full",
+    "section_full",
+    "screen_full",
+    "page_full",
+    "flow_full",
+]
+"""Materialized views ``--refresh`` walks through. Order mirrors the
+hierarchy the read tools traverse (component -> section -> screen -> page
+-> flow), so a partial failure half-way through still leaves the cheaper
+views fresh."""
+
+
+async def _smoke(*, include_writes: bool = False, refresh: bool = False) -> int:
     """Run every probe against the live DB. Returns process exit code.
 
     Args:
@@ -133,6 +157,13 @@ async def _smoke(*, include_writes: bool = False) -> int:
             ``DESIGN_SYSTEM_TEST_DATABASE_URL`` (overrides
             ``DESIGN_SYSTEM_DATABASE_URL`` for the duration of the
             run) and pass ``--include-writes``.
+        refresh: When ``True``, also issue ``REFRESH MATERIALIZED VIEW
+            <name>`` for each of ``component_full`` / ``section_full`` /
+            ``screen_full`` / ``page_full`` / ``flow_full``. Tries
+            ``CONCURRENTLY`` first and falls back to the blocking form
+            if Postgres reports the view has no unique index. Safe to
+            run against production — the refresh is idempotent and
+            ``CONCURRENTLY`` does not lock readers.
     """
     if include_writes and (test_url := os.getenv("DESIGN_SYSTEM_TEST_DATABASE_URL")):
         # Route writes at the test DB by overriding the URL the pool
@@ -142,6 +173,7 @@ async def _smoke(*, include_writes: bool = False) -> int:
 
     print(f"DESIGN_SYSTEM_DATABASE_URL set: {bool(os.getenv('DESIGN_SYSTEM_DATABASE_URL'))}")
     print(f"include_writes: {include_writes}")
+    print(f"refresh: {refresh}")
 
     try:
         pool = await get_pool()
@@ -282,6 +314,35 @@ async def _smoke(*, include_writes: bool = False) -> int:
             ]
         )
 
+    if refresh:
+        # Each view refresh is its own probe so a failure on one is
+        # visible in the report without aborting the others. We mirror
+        # the same CONCURRENTLY-then-fallback strategy the
+        # ``refresh_views`` MCP tool uses.
+        def _make_refresh(view: str) -> Callable[[], Awaitable[Any]]:
+            async def _refresh() -> str:
+                import asyncpg
+
+                # New connection per view so a failure mid-stream doesn't
+                # poison the next probe's transaction state.
+                async with pool.acquire() as conn:
+                    try:
+                        await conn.execute(f'REFRESH MATERIALIZED VIEW CONCURRENTLY "{view}"')
+                        return "concurrent"
+                    except asyncpg.exceptions.FeatureNotSupportedError as exc:
+                        # The view lacks a unique index — fall back to
+                        # the blocking refresh.
+                        if "CONCURRENTLY" not in str(exc).upper():
+                            raise
+                async with pool.acquire() as conn2:
+                    await conn2.execute(f'REFRESH MATERIALIZED VIEW "{view}"')
+                return "non_concurrent"
+
+            return _refresh
+
+        for v in _REFRESH_VIEWS:
+            probes.append((f"REFRESH MATERIALIZED VIEW {v}", _make_refresh(v)))
+
     results: list[ProbeResult] = []
     for name, fn in probes:
         results.append(await _run(name, fn))
@@ -319,8 +380,22 @@ def main() -> int:
             "this against production."
         ),
     )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help=(
+            "Additionally REFRESH MATERIALIZED VIEW for component_full, "
+            "section_full, screen_full, page_full, and flow_full so "
+            "recently-created rows surface in list_* / search_* tools "
+            "immediately. CONCURRENTLY when supported (no read lock); "
+            "falls back to a brief blocking REFRESH otherwise. Safe "
+            "against production."
+        ),
+    )
     args = parser.parse_args()
-    return asyncio.run(_smoke(include_writes=args.include_writes))
+    return asyncio.run(
+        _smoke(include_writes=args.include_writes, refresh=args.refresh),
+    )
 
 
 if __name__ == "__main__":

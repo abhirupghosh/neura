@@ -219,6 +219,94 @@ Pydantic enforces these caps before any tool body runs:
 A request exceeding any cap is rejected at the MCP transport layer
 before the tool runs (no DB roundtrip).
 
+### Refreshing materialized views
+
+`list_<kind>` and `search_*` read from `*_full` materialized views, not
+the base tables. The base tables (`components`, `sections`, etc.) see a
+new row the moment `create_<kind>` returns success — so `get_<kind>(slug)`
+is strongly consistent — but the `_full` views lag until the next
+refresh.
+
+To make a fresh write visible to the view-backed tools without waiting
+for a cron tick, call `refresh_views`. Per-user token required (same
+gate as the write tools), accessible to every authenticated Neura
+user, no admin role needed.
+
+```json
+// Refresh all five
+{ "name": "refresh_views", "arguments": {} }
+
+// Refresh just the component view
+{ "name": "refresh_views", "arguments": { "kinds": ["component"] } }
+```
+
+Response shape:
+
+```json
+{
+  "refreshed": [
+    {
+      "kind": "component",
+      "view": "component_full",
+      "mode": "concurrent",
+      "status": "ok",
+      "duration_ms": 142
+    },
+    {
+      "kind": "section",
+      "view": "section_full",
+      "mode": "non_concurrent",
+      "status": "ok",
+      "duration_ms": 73
+    },
+    {
+      "kind": "screen",
+      "view": "screen_full",
+      "mode": "concurrent",
+      "status": "error",
+      "duration_ms": 12,
+      "error": { "type": "PostgresError", "message": "..." }
+    }
+  ],
+  "total_ms": 227,
+  "refreshed_at": "2026-05-14T17:30:00Z"
+}
+```
+
+- `mode: "concurrent"` — the view had a unique index, so the refresh
+  used `REFRESH MATERIALIZED VIEW CONCURRENTLY` and readers were never
+  blocked.
+- `mode: "non_concurrent"` — the view lacked a covering unique index;
+  the refresh fell back to the blocking form, which holds an
+  `AccessExclusiveLock` for the refresh duration (typically tens of
+  ms). Readers querying the same view during that window will wait.
+- `status: "error"` — that specific view failed. The others were still
+  attempted; per-view errors are non-fatal. `total_ms` is always
+  populated.
+
+The tool refuses calls that ask for more than five distinct kinds
+(defensive against duplicate values or accidental list-of-lists), and
+rejects shared-token callers with
+`{"error": {"category": "client", "code": "write_requires_user_token", ...}}`.
+
+Curl example (uses the same bearer-auth flow as any other tool):
+
+```bash
+curl -sS -X POST https://api.neura.abhirupghosh.com/mcp/design-system \
+  -H "Authorization: Bearer $NEURA_USER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "refresh_views",
+      "arguments": { "kinds": ["component", "section"] }
+    }
+  }'
+```
+
 ### Readiness vs liveness
 
 - `GET /health` always returns HTTP 200. The body's `status` field is
@@ -238,12 +326,12 @@ Body shape:
     "schema_docs": { "status": "healthy", "field_count": 131 }
   },
   "transport": "streamable_http",
-  "tool_count": 36,
+  "tool_count": 48,
   "checked_at": "2026-05-14T04:30:00Z"
 }
 ```
 
-## Tools exposed (36 total — 21 read + 13 write + 2 introspection)
+## Tools exposed (48 total — 21 read + 13 write + 7 delete + 4 remove + 2 introspection + 1 refresh)
 
 Read tools accept either the shared `API_AUTH_TOKEN` or a per-user
 bearer. Write tools require a per-user bearer (see "Creating blocks"
@@ -318,6 +406,12 @@ flag, so power users can still narrow to a single status (or use
 |----------------------|------------------------------------------------------------|
 | `search_schema_docs` | Substring search across committed `schema-docs.json`.      |
 | `get_schema_field`   | Docs for a single `(table, field)` pair.                   |
+
+### Operations
+
+| Tool             | Description                                                                  |
+|------------------|------------------------------------------------------------------------------|
+| `refresh_views`  | Refresh the five `*_full` materialized views (subset via `kinds`). Per-user. |
 
 ## Resources (3)
 
