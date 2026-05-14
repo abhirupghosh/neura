@@ -36,6 +36,11 @@ class DesignSystemSettings(BaseSettings):
 
     DESIGN_SYSTEM_DATABASE_URL: str = ""
     DESIGN_SYSTEM_STORYBOOK_URL: str = ""
+    DESIGN_SYSTEM_MCP_ALLOWED_HOSTS: str = (
+        "api.neura.abhirupghosh.com,"
+        "neura-api.up.railway.app,"
+        "127.0.0.1:*,localhost:*,[::1]:*"
+    )
 
     @property
     def database_url(self) -> str | None:
@@ -46,6 +51,12 @@ class DesignSystemSettings(BaseSettings):
     def storybook_url(self) -> str | None:
         """Return the configured Storybook URL or ``None`` if unset."""
         return self.DESIGN_SYSTEM_STORYBOOK_URL or None
+
+    @property
+    def mcp_allowed_hosts(self) -> list[str]:
+        """Hosts the FastMCP DNS-rebinding guard accepts (in addition to
+        loopback addresses, which the SDK allows by default)."""
+        return [h.strip() for h in self.DESIGN_SYSTEM_MCP_ALLOWED_HOSTS.split(",") if h.strip()]
 
 
 @lru_cache

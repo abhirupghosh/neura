@@ -481,6 +481,23 @@ def _build_mcp() -> FastMCP:
     Factored out so tests can build a fresh server without import-time
     side effects.
     """
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from neura.design_system.config import get_design_system_settings
+
+    # FastMCP defaults to DNS-rebinding protection that only accepts
+    # 127.0.0.1 / localhost / [::1] as Host. In production the request
+    # arrives with Host: api.neura.abhirupghosh.com (or the Railway-generated
+    # alias), so we widen the allow-list via env-driven settings.
+    allowed_hosts = list(get_design_system_settings().mcp_allowed_hosts)
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+        # Don't restrict Origin — MCP clients are CLIs without an
+        # Origin header; relying on bearer auth instead.
+        allowed_origins=[],
+    )
+
     mcp = FastMCP(
         name="neura-design-system",
         instructions=(
@@ -495,6 +512,7 @@ def _build_mcp() -> FastMCP:
         streamable_http_path="/",
         stateless_http=True,
         json_response=True,
+        transport_security=transport_security,
     )
 
     # ------------------------------------------------------------------
