@@ -413,6 +413,114 @@ flag, so power users can still narrow to a single status (or use
 |------------------|------------------------------------------------------------------------------|
 | `refresh_views`  | Refresh the five `*_full` materialized views (subset via `kinds`). Per-user. |
 
+### Deleting blocks and links
+
+11 destructive tools, all gated by **per-user token** (the shared
+service token is rejected with `client/write_requires_user_token`,
+same as creates).
+
+#### Block deletes (7)
+
+| Tool                | Mode               | Notes                                              |
+|---------------------|--------------------|----------------------------------------------------|
+| `delete_component`  | soft / hard        | Inbound FK from `section_components.component_id`. |
+| `delete_section`    | soft / hard        | Inbound FK from `screen_sections.section_id`.      |
+| `delete_screen`     | soft / hard        | No hard inbound FKs in current schema.             |
+| `delete_page`       | soft / hard        | Inbound FK from `flow_pages.page_id`.              |
+| `delete_flow`       | soft / hard        |                                                    |
+| `delete_sequence`   | soft / hard        | Inbound FK from `sequence_steps.sequence_id`.      |
+| `delete_token`      | soft collapses     | `design_tokens` has no `status` column.            |
+
+**Soft vs hard.**
+
+- **Soft delete (default, `hard=false`)** sets `status='deprecated'`.
+  The row stays addressable and reversible via a future
+  `update_block_status` tool. Read tools that gate on
+  `status='approved'` (or the wider `include_drafts` set) stop
+  returning the row.
+- **Hard delete (`hard=true`)** issues `DELETE FROM` and is the only
+  path that physically removes the row. When an inbound `ON DELETE
+  RESTRICT` FK still points at the target, the response is:
+
+  ```json
+  {
+    "error": {
+      "category": "client",
+      "code": "foreign_key_referenced",
+      "message": "Cannot hard-delete component: …",
+      "references": [
+        { "table": "section_components", "column": "component_id", "count": 1 }
+      ]
+    }
+  }
+  ```
+
+  Run the matching `remove_*` tool(s) listed in `references` first,
+  then retry.
+
+**Approval gate.** Approved rows (`status='approved'`) are protected
+behind `force=true`. Without `force=true` you get:
+
+```json
+{ "error": { "category": "client", "code": "approved_row_requires_force", "message": "…" } }
+```
+
+This mirrors the create-side rule that MCP writes always force
+`status='draft'` — humans approve, MCP never un-approves a row by
+accident.
+
+**Tokens (`delete_token`)** are different: the `design_tokens` table
+has no `status` column, so soft and hard collapse into the same
+`DELETE`. The response carries `soft_collapsed_to_hard=true` when the
+caller passes `hard=false` so the override is visible. The `force`
+argument is accepted for API symmetry but ignored — there's no
+approval gate to override.
+
+**Idempotency.** All deletes are no-op safe:
+
+- Deleting a missing slug returns `{ deleted: false, was_present: false }`.
+  Not an error.
+- Soft-deleting an already-deprecated row returns
+  `{ deleted: true, was_present: true, was_already_deprecated: true }`
+  and does not write a fresh revision.
+
+**Audit trail.** Every successful delete writes a `revisions` row in
+the same transaction with `creation_strategy='deleted'` and a payload
+of `{action, mode, force, prior_status}` so the journal records every
+state change.
+
+#### Link removes (4)
+
+| Tool                       | Removes from        | Position re-densified within         |
+|----------------------------|---------------------|--------------------------------------|
+| `remove_section_component` | `section_components`| parent `section_id`                  |
+| `remove_screen_section`    | `screen_sections`   | parent `screen_id`                   |
+| `remove_flow_page`         | `flow_pages`        | parent `flow_id`                     |
+| `remove_sequence_step`     | `sequence_steps`    | (sequence, parent_step_id) sibling   |
+
+Hard delete by default — link tables don't carry a status workflow.
+
+**Re-densification.** Per the AGENT_DB_GUIDE invariant, positions are
+dense `1..N` within a parent. After removing a middle row, the remover
+issues a single `UPDATE … SET position = position - 1` in the same
+transaction so the remaining siblings stay 1..N-1. Future writers
+that check density will not fail.
+
+```text
+Before:  [1: A, 2: B, 3: C]
+remove_section_component(section, B)
+After:   [1: A, 2: C]
+```
+
+**Step removes.** `remove_sequence_step` takes the step's row UUID
+(steps don't carry unique slugs within a sequence — fetch the id via
+`get_sequence` and pass it). Re-densification respects the tree shape:
+positions are dense within a `(sequence_id, parent_step_id)` sibling
+group, not across the whole sequence.
+
+**Idempotency.** Removing a non-existent link returns
+`{ removed: false, was_present: false }`. Not an error.
+
 ## Resources (3)
 
 | URI                          | MIME              | Content                                |
