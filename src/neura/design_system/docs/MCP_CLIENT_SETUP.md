@@ -249,6 +249,23 @@ All read-only. Default `status` filter is `approved` (per
 `AGENT_DB_GUIDE.md`'s "the status gate is sacred" rule). Pass
 `status=null` or `status="draft"` to override.
 
+**Production state (May 2026):** today every block carries
+`status='draft'` because the human-approval workflow has not yet been
+run on the AI-seeded library. The default `approved`-only filter
+therefore returns 0 rows for `list_*` / `search_*` calls on most
+families. To see the draft library, pass `include_drafts=true` on any
+`list_*` or `search_*` tool:
+
+```json
+{ "name": "list_components", "arguments": { "include_drafts": true } }
+```
+
+`include_drafts=true` widens the gate to `status IN ('approved', 'draft')`
+— deliberately NOT `proposed`, `rejected`, or `deprecated`, which carry
+distinct workflow meaning. An explicit `status=...` always wins over the
+flag, so power users can still narrow to a single status (or use
+`status=null` to bypass the gate entirely).
+
 ### Blocks — component → section → screen → page → flow
 
 | Tool                | Description                                                       |

@@ -151,14 +151,17 @@ class TestFlatBlockModels:
         assert section.layout_config == {"sticky": True}
 
     def test_screen_validates_row(self) -> None:
-        """``Screen`` accepts the surface + position narrative."""
+        """``Screen`` accepts the position + page_id row shape.
+
+        The production column is ``position_in_screen``. The model exposes
+        a ``screen_position`` alias so older payloads still validate.
+        """
         row = {
             "id": str(uuid4()),
             "slug": "inbox",
             "name": "Inbox",
             **_block_prose(),
-            "screen_position": "primary",
-            "surface": "workshop",
+            "position_in_screen": "primary",
             "page_id": None,
             "is_default_screen": True,
             "description": "The main inbox view.",
@@ -168,8 +171,23 @@ class TestFlatBlockModels:
             "version": 2,
         }
         screen = Screen.model_validate(row)
-        assert screen.surface == "workshop"
+        assert screen.position_in_screen == "primary"
         assert screen.is_default_screen is True
+
+    def test_screen_validates_legacy_screen_position_alias(self) -> None:
+        """``screen_position`` (legacy) is accepted via Pydantic alias."""
+        row = {
+            "id": str(uuid4()),
+            "slug": "inbox",
+            "name": "Inbox",
+            **_block_prose(),
+            "screen_position": "primary",
+            "is_default_screen": False,
+            "status": "approved",
+            "version": 1,
+        }
+        screen = Screen.model_validate(row)
+        assert screen.position_in_screen == "primary"
 
     def test_page_validates_row(self) -> None:
         """``Page`` accepts a route-bound row."""
@@ -190,18 +208,21 @@ class TestFlatBlockModels:
         assert page.route_path == "/inbox"
 
     def test_flow_validates_row(self) -> None:
-        """``Flow`` accepts a journey row with use cases."""
+        """``Flow`` accepts a journey row with use cases — no prose fields.
+
+        Production ``flows`` lacks ``when_used``/``how_behaves``/
+        ``interactions``/``information``/``feature_area``; the model
+        intentionally narrows to match.
+        """
         row = {
             "id": str(uuid4()),
             "slug": "onboarding",
             "name": "Onboarding",
-            **_block_prose(),
             "user_persona": "First-time user",
             "surface": "extension",
             "success_criteria": "User installs and signs in.",
             "design_principles": "Minimum friction.",
             "anti_patterns": "Modal overload.",
-            "feature_area": "onboarding",
             "actions_summary": {"primary": "Install"},
             "use_cases": ["install", "first-run"],
             "description": "Welcome journey.",
@@ -624,9 +645,9 @@ class TestScreenFullUnpack:
     def test_unpacks_screen_nested_dict(self) -> None:
         nested_screen = {
             **_block_prose(),
-            "screen_position": "primary",
-            "surface": "workshop",
+            "position_in_screen": "primary",
             "page_id": None,
+            "is_default_screen": True,
             "canonical_prototype_id": None,
         }
         sections = [{"id": str(uuid4()), "slug": "main", "position": 0}]
@@ -645,8 +666,8 @@ class TestScreenFullUnpack:
             "revisions": None,
         }
         full = ScreenFull.model_validate(row)
-        assert full.surface == "workshop"
-        assert full.screen_position == "primary"
+        assert full.position_in_screen == "primary"
+        assert full.is_default_screen is True
         assert len(full.sections) == 1
 
 
@@ -685,14 +706,15 @@ class TestFlowFullUnpack:
     """FlowFull unpacks ``flow`` + decodes ``pages``."""
 
     def test_unpacks_flow_nested_dict(self) -> None:
+        """``flow_full`` has NO prose fields and NO ``feature_area``."""
         nested_flow = {
-            **_block_prose(),
             "user_persona": "First-time user",
             "surface": "extension",
             "success_criteria": "user installs",
             "design_principles": "low friction",
             "anti_patterns": "modal overload",
-            "feature_area": "onboarding",
+            "use_cases": ["install", "first-run"],
+            "actions_summary": {"primary": "Install"},
             "canonical_prototype_id": None,
         }
         pages = [{"id": str(uuid4()), "slug": "welcome", "position": 0}]
@@ -712,7 +734,8 @@ class TestFlowFullUnpack:
         }
         full = FlowFull.model_validate(row)
         assert full.user_persona == "First-time user"
-        assert full.feature_area == "onboarding"
+        assert full.use_cases == ["install", "first-run"]
+        assert full.actions_summary == {"primary": "Install"}
         assert len(full.pages) == 1
 
 

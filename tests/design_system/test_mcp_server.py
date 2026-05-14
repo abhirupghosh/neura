@@ -592,16 +592,24 @@ class TestTokenTools:
         result = await _tool_fn(mcp, "list_tokens")(family="color")
         assert result == []
 
-    async def test_get_token_returns_none(
+    async def test_get_token_missing_returns_not_found_envelope(
         self,
         monkeypatch: pytest.MonkeyPatch,
         patched_pool: object,
     ) -> None:
+        """``get_token`` on a missing row returns the standard error envelope.
+
+        Previously the tool returned a bare ``None``, which the FastMCP
+        serializer wrapped as ``{"result": null}`` while every other
+        ``get_*`` tool surfaced a flat ``{"error": ...}`` envelope. Clients
+        had to special-case ``get_token`` — see SAI bug fix. Now uniform.
+        """
         repo = AsyncMock()
         repo.get = AsyncMock(return_value=None)
         _patch_repo(monkeypatch, "TokensRepo", repo)
         mcp = mcp_module._build_mcp()
-        assert await _tool_fn(mcp, "get_token")("color", "primary-600") is None
+        result = await _tool_fn(mcp, "get_token")("color", "primary-600")
+        _assert_error(result, category="client", code="not_found")
 
     async def test_list_token_families(
         self,
@@ -670,6 +678,130 @@ class TestSequenceTools:
         assert result["slug"] == "submit-reply"
         assert len(result["steps"]) == 1
         assert result["steps"][0]["position"] == 1
+
+
+class TestIncludeDraftsFlag:
+    """Tests for the ``include_drafts`` opt-in on list/search tools.
+
+    Production today carries ``status='draft'`` on every block. The MCP
+    surface defaults to ``status='approved'`` per the AGENT_DB_GUIDE
+    safety rule, so agents that want to see draft rows must opt in. These
+    tests pin the wire contract and the repo plumbing:
+
+    1. ``include_drafts`` appears on every tool's input schema (so MCP
+       clients can discover it).
+    2. ``include_drafts=True`` widens the status filter to
+       ``['approved', 'draft']`` at the repo call site — NOT to all
+       statuses, and NOT overriding an explicit ``status=...``.
+    """
+
+    LIST_TOOLS_WITH_REPO: list[tuple[str, str]] = [
+        ("list_components", "ComponentsRepo"),
+        ("list_sections", "SectionsRepo"),
+        ("list_screens", "ScreensRepo"),
+        ("list_pages", "PagesRepo"),
+        ("list_flows", "FlowsRepo"),
+        ("list_sequences", "SequencesRepo"),
+    ]
+
+    @pytest.mark.parametrize(
+        "tool_name",
+        [
+            "search_components",
+            "list_components",
+            "list_sections",
+            "list_screens",
+            "list_pages",
+            "list_flows",
+            "list_sequences",
+        ],
+    )
+    def test_tool_schema_exposes_include_drafts(self, tool_name: str) -> None:
+        """The MCP tool definition advertises the ``include_drafts`` param."""
+        mcp = mcp_module._build_mcp()
+        tools = mcp._tool_manager.list_tools()  # type: ignore[attr-defined]
+        tool = next((t for t in tools if t.name == tool_name), None)
+        assert tool is not None, f"{tool_name} not registered"
+        schema_props = tool.parameters.get("properties", {})  # type: ignore[attr-defined]
+        assert "include_drafts" in schema_props, (
+            f"{tool_name} must expose ``include_drafts`` in its input schema"
+        )
+        # Schema must reflect the safe default.
+        assert schema_props["include_drafts"].get("default") is False
+
+    @pytest.mark.parametrize(("tool_name", "repo_attr"), LIST_TOOLS_WITH_REPO)
+    async def test_include_drafts_true_widens_repo_status_filter(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+        tool_name: str,
+        repo_attr: str,
+    ) -> None:
+        """``include_drafts=True`` plumbs ``status=['approved', 'draft']`` to the repo."""
+        repo = AsyncMock()
+        repo.list = AsyncMock(return_value=[])
+        _patch_repo(monkeypatch, repo_attr, repo)
+        mcp = mcp_module._build_mcp()
+        await _tool_fn(mcp, tool_name)(include_drafts=True)
+        repo.list.assert_awaited_once()
+        assert repo.list.call_args.kwargs["status"] == ["approved", "draft"]
+
+    @pytest.mark.parametrize(("tool_name", "repo_attr"), LIST_TOOLS_WITH_REPO)
+    async def test_include_drafts_false_keeps_approved_default(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+        tool_name: str,
+        repo_attr: str,
+    ) -> None:
+        """``include_drafts=False`` (the default) preserves ``status='approved'``."""
+        repo = AsyncMock()
+        repo.list = AsyncMock(return_value=[])
+        _patch_repo(monkeypatch, repo_attr, repo)
+        mcp = mcp_module._build_mcp()
+        await _tool_fn(mcp, tool_name)()
+        repo.list.assert_awaited_once()
+        assert repo.list.call_args.kwargs["status"] == "approved"
+
+    async def test_explicit_status_wins_over_include_drafts(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+    ) -> None:
+        """An explicit ``status=...`` always wins over ``include_drafts=True``."""
+        repo = AsyncMock()
+        repo.list = AsyncMock(return_value=[])
+        _patch_repo(monkeypatch, "ComponentsRepo", repo)
+        mcp = mcp_module._build_mcp()
+        # Explicit "rejected" plus the flag — the flag must NOT widen.
+        await _tool_fn(mcp, "list_components")(status="rejected", include_drafts=True)
+        assert repo.list.call_args.kwargs["status"] == "rejected"
+
+    async def test_explicit_status_none_wins_over_include_drafts(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+    ) -> None:
+        """``status=None`` is the escape hatch; the flag must not re-narrow it."""
+        repo = AsyncMock()
+        repo.list = AsyncMock(return_value=[])
+        _patch_repo(monkeypatch, "ComponentsRepo", repo)
+        mcp = mcp_module._build_mcp()
+        await _tool_fn(mcp, "list_components")(status=None, include_drafts=True)
+        assert repo.list.call_args.kwargs["status"] is None
+
+    async def test_search_components_include_drafts_plumbs_through(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+    ) -> None:
+        """``search_components`` honours ``include_drafts`` the same way."""
+        repo = AsyncMock()
+        repo.list = AsyncMock(return_value=[])
+        _patch_repo(monkeypatch, "ComponentsRepo", repo)
+        mcp = mcp_module._build_mcp()
+        await _tool_fn(mcp, "search_components")(query="card", include_drafts=True)
+        assert repo.list.call_args.kwargs["status"] == ["approved", "draft"]
 
 
 class TestCanonicalImage:
