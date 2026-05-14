@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-import { fieldDoc } from "./schema-docs";
+import { fieldDoc } from "./utils";
 
 interface Props<TData> {
   column: Column<TData, unknown>;
