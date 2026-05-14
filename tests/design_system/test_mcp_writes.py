@@ -933,6 +933,17 @@ class TestRegistration:
             "add_flow_page",
             "add_flow_flow",
             "add_sequence_step",
+            "delete_component",
+            "delete_section",
+            "delete_screen",
+            "delete_page",
+            "delete_flow",
+            "delete_sequence",
+            "delete_token",
+            "remove_section_component",
+            "remove_screen_section",
+            "remove_flow_page",
+            "remove_sequence_step",
         }
         for tool in tools:
             if tool.name in write_names:

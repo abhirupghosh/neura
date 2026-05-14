@@ -56,6 +56,14 @@ from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from neura.design_system.deleters import (
+    BlockDeleter,
+    FlowPageRemover,
+    ScreenSectionRemover,
+    SectionComponentRemover,
+    SequenceStepRemover,
+    TokenDeleter,
+)
 from neura.design_system.doc_registry import (
     DOC_BY_SLUG,
     DOC_REGISTRY,
@@ -321,11 +329,17 @@ class MCPToolError(Exception):
         code: str,
         message: str,
         retry_after_s: int | None = None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         self.category: ErrorCategory = category
         self.code = code
         self.message = message
         self.retry_after_s = retry_after_s
+        # ``details`` carries code-specific structured data (e.g. the
+        # inbound-FK ``references`` list on ``foreign_key_referenced``).
+        # Kept as a free-form dict so we can add per-code shapes without
+        # widening the exception signature each time.
+        self.details = details
         super().__init__(f"[{category}:{code}] {message}")
 
     def to_response(self, correlation_id: str | None = None) -> dict[str, Any]:
@@ -341,6 +355,12 @@ class MCPToolError(Exception):
             payload["error"]["retry_after_s"] = self.retry_after_s
         if correlation_id is not None:
             payload["error"]["correlation_id"] = correlation_id
+        if self.details is not None:
+            # Splat the details dict onto the error envelope so callers
+            # can read ``error.references`` directly rather than dig
+            # through a nested ``details`` field.
+            for k, v in self.details.items():
+                payload["error"][k] = v
         return payload
 
 
@@ -457,7 +477,14 @@ def _writer_error_to_tool_error(exc: WriterError) -> MCPToolError:
     # mypy can't narrow ``str`` → ``ErrorCategory`` here; the caller
     # below knows writers only ever emit "client" or "server".
     category: ErrorCategory = exc.category if exc.category in ("client", "server") else "server"  # type: ignore[assignment]
-    return MCPToolError(category=category, code=exc.code, message=exc.message)
+    # Deleters stamp a ``references`` attribute on the WriterError when
+    # a hard delete hits an inbound FK; surface it onto the public
+    # response so the caller knows which remove_* tool to run.
+    details: dict[str, Any] | None = None
+    refs = getattr(exc, "references", None)
+    if refs is not None:
+        details = {"references": refs}
+    return MCPToolError(category=category, code=exc.code, message=exc.message, details=details)
 
 
 def _client_id_from_scope(scope: Scope | None) -> str:
@@ -1801,6 +1828,376 @@ def _build_mcp() -> FastMCP:
         async with pool.acquire() as conn:
             try:
                 row = await ActionsWriter(conn).create(payload, created_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Delete tools — block deletes (soft/hard) + link-table removes
+    # ------------------------------------------------------------------
+    #
+    # Every delete tool follows the same arc:
+    #
+    #   1. _authorize_write_or_raise() — reject shared tokens.
+    #   2. await _check_pool_breaker() — guard against a closed pool.
+    #   3. acquire a connection and hand it to the deleter.
+    #   4. translate any WriterError into an MCPToolError.
+    #
+    # Deletes default to SOFT mode (status='deprecated'); hard mode
+    # requires hard=True and surfaces inbound FK conflicts as
+    # ``client/foreign_key_referenced`` so the caller can run the
+    # matching remove_* tool first.
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a component by slug. "
+            "Per-user token required. Soft delete sets status='deprecated'; "
+            "hard delete issues DELETE FROM and surfaces FK violations as "
+            "structured errors. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_component")
+    async def delete_component(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a component row.
+
+        Args:
+            slug: Component slug.
+            hard: Hard delete via DELETE FROM. Default ``False`` →
+                ``UPDATE SET status='deprecated'``.
+            force: Required when the target's status is ``approved``;
+                bypasses the un-approval gate.
+
+        Returns:
+            ``{deleted, was_present, was_already_deprecated?, kind, slug,
+              mode?, references?}`` envelope.
+
+        Raises:
+            client/write_requires_user_token: shared-token caller.
+            client/approved_row_requires_force: approved row without force.
+            client/foreign_key_referenced: hard delete blocked by inbound FK.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="component",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a section by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_section")
+    async def delete_section(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a section row. See :func:`delete_component`."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="section",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a screen by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_screen")
+    async def delete_screen(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a screen row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="screen",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a page by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_page")
+    async def delete_page(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a page row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="page",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a flow by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_flow")
+    async def delete_flow(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a flow row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="flow",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete an action sequence by slug. "
+            "Per-user token required. Approved rows require force=True. "
+            "Hard delete is blocked by any sequence_steps rows; remove the "
+            "steps first via remove_sequence_step."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_sequence")
+    async def delete_sequence(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete an action_sequences row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="sequence",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Delete a design token by (family, name). Per-user token required. "
+            "Tokens have no status column, so soft and hard delete collapse "
+            "into the same DELETE; the ``force`` parameter is accepted for "
+            "API symmetry but ignored. When hard=False, the response carries "
+            "soft_collapsed_to_hard=True so callers see the override."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_token")
+    async def delete_token(
+        family: str,
+        name: str,
+        hard: bool = False,
+        force: bool = False,  # noqa: ARG001 — accepted for API symmetry with delete_*
+    ) -> dict[str, Any]:
+        """Delete a design_tokens row.
+
+        Args:
+            family: Token family (color / typography / ...).
+            name: Token name within the family.
+            hard: Accepted but a no-op — tokens always delete physically.
+            force: Accepted for API symmetry; tokens have no status workflow
+                so there is no approval gate to override.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await TokenDeleter(conn).delete(
+                    family=family,
+                    name=name,
+                    hard=hard,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Link-table remove tools — re-densify positions in same transaction
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Remove the link between a section and a component. Per-user "
+            "token required. Re-densifies sibling positions in the same "
+            "transaction so the 1..N invariant survives. Idempotent: "
+            "missing link returns removed=false, was_present=false."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_section_component")
+    async def remove_section_component(
+        section_slug: str,
+        component_slug: str,
+    ) -> dict[str, Any]:
+        """Remove a section_components row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SectionComponentRemover(conn).remove(
+                    section_slug=section_slug,
+                    component_slug=component_slug,
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Remove the link between a screen and a section. Per-user "
+            "token required. Re-densifies sibling positions."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_screen_section")
+    async def remove_screen_section(
+        screen_slug: str,
+        section_slug: str,
+    ) -> dict[str, Any]:
+        """Remove a screen_sections row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await ScreenSectionRemover(conn).remove(
+                    screen_slug=screen_slug,
+                    section_slug=section_slug,
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Remove the link between a flow and a page. Per-user "
+            "token required. Re-densifies sibling positions."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_flow_page")
+    async def remove_flow_page(
+        flow_slug: str,
+        page_slug: str,
+    ) -> dict[str, Any]:
+        """Remove a flow_pages row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await FlowPageRemover(conn).remove(
+                    flow_slug=flow_slug,
+                    page_slug=page_slug,
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Remove a sequence step by its row UUID (steps don't carry "
+            "unique slugs within a sequence — fetch the id via "
+            "get_sequence). Per-user token required. Re-densifies sibling "
+            "positions within the (sequence, parent_step_id) group."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_sequence_step")
+    async def remove_sequence_step(
+        sequence_slug: str,
+        step_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        """Remove a sequence_steps row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SequenceStepRemover(conn).remove(
+                    sequence_slug=sequence_slug,
+                    step_id=step_id,
+                )
             except WriterError as exc:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)
