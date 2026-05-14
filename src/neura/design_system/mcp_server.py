@@ -48,6 +48,7 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import asyncpg
 import structlog
 from fastapi import FastAPI, Request
 from mcp.server.fastmcp import FastMCP
@@ -131,6 +132,16 @@ is granted ONLY to per-user tokens. The shared ``API_AUTH_TOKEN`` cannot
 exercise these tools even though the bearer-auth middleware accepts it
 for reads. The tag is purely advertising at the tool-meta layer; the
 enforcement is the runtime auth check."""
+
+CAP_REFRESH_DESIGN_SYSTEM = "refresh:design_system"
+"""Capability tag attached to the ``refresh_views`` operations tool.
+
+Refresh is a write-adjacent action (mutates the materialized view
+snapshot, not the base tables) and is gated through the same per-user
+token check as create/add writes. It is split into its own capability
+so clients can advertise "I can refresh" separately from "I can write" —
+useful when a future role wants to refresh on a cron without holding
+broader write authority."""
 
 # ---------------------------------------------------------------------------
 # Input limits (audit item #2 / #5 — hard caps on every tool)
@@ -640,6 +651,38 @@ Carries only the write capability; reads through the same connection
 authority happen via separate tools. Splitting the meta lets clients
 filter the tool list by capability (``tool.meta["capabilities"]``) and
 hide writes from agents that only hold a shared token."""
+
+_CAPS_REFRESH_META = {"capabilities": [CAP_REFRESH_DESIGN_SYSTEM]}
+"""Tool metadata for the ``refresh_views`` tool.
+
+Distinct from ``_CAPS_WRITE_META`` so a client UI can hide refresh
+from "writer" agents and show it only to "operator" agents — even
+though today the runtime gate is identical to the write gate."""
+
+# ---------------------------------------------------------------------------
+# Materialized-view registry for refresh_views
+# ---------------------------------------------------------------------------
+
+ViewKind = Literal["component", "section", "screen", "page", "flow"]
+"""The five materialized views ``refresh_views`` knows about. Mirrors the
+``*_full`` views queried by ``list_<kind>`` / ``search_*`` read tools."""
+
+_REFRESHABLE_VIEWS: dict[str, str] = {
+    "component": "component_full",
+    "section": "section_full",
+    "screen": "screen_full",
+    "page": "page_full",
+    "flow": "flow_full",
+}
+"""Mapping from public ``kind`` to the SQL view name. Public kind names
+match the singular block kinds (the same shape ``list_block_schemas``
+returns) rather than the ``_full`` suffix so callers don't need to know
+the schema-side naming."""
+
+_MAX_REFRESH_KINDS = 5
+"""Defensive cap on how many distinct kinds a single ``refresh_views``
+call may request. We only have 5 views today, so anything beyond is a
+caller bug (duplicate values, accidental list-of-lists, etc.)."""
 
 
 def _build_mcp() -> FastMCP:
@@ -1762,7 +1805,197 @@ def _build_mcp() -> FastMCP:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)
 
+    # ------------------------------------------------------------------
+    # Refresh tool — operational
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Refresh the materialized views that back the read/list/get "
+            "tools so recent creates surface immediately. Per-user token "
+            "required. Without arguments, refreshes all five "
+            "(component_full, section_full, screen_full, page_full, "
+            "flow_full). Pass ``kinds`` to refresh a subset."
+        ),
+        meta=_CAPS_REFRESH_META,
+    )
+    @_instrumented("refresh_views")
+    async def refresh_views(
+        kinds: list[ViewKind] | None = None,
+    ) -> dict[str, Any]:
+        """Refresh one or more design-system materialized views.
+
+        Each view is refreshed in its own short-lived connection acquired
+        from the pool. The tool tries ``REFRESH MATERIALIZED VIEW
+        CONCURRENTLY`` first (no read-side lock — readers see the old
+        snapshot until commit). When Postgres rejects the concurrent
+        path because the view has no unique index covering all its
+        rows, we fall back to the plain ``REFRESH MATERIALIZED VIEW``
+        which takes a brief AccessExclusiveLock — the response records
+        ``mode="non_concurrent"`` in that case so callers can correlate
+        a momentary read stall.
+
+        Per-view errors are non-fatal: a refresh that raises any other
+        ``asyncpg`` error is recorded with ``status="error"`` and the
+        next view is attempted, so a single broken view never blocks
+        the others.
+
+        Args:
+            kinds: Optional subset of view kinds to refresh. ``None``
+                refreshes all five. Duplicates are de-duplicated. More
+                than ``_MAX_REFRESH_KINDS`` distinct kinds is rejected
+                with ``client:invalid_input``.
+
+        Returns:
+            ``{refreshed: [{view, mode, status, duration_ms, error?}, ...],
+              total_ms, refreshed_at}``.
+
+            ``mode`` is ``"concurrent"`` or ``"non_concurrent"``.
+            ``status`` is ``"ok"`` or ``"error"``. ``error`` is present
+            only when ``status="error"`` and carries the asyncpg error
+            class name plus message.
+
+        Raises:
+            MCPToolError: ``client:write_requires_user_token`` for
+                shared-token callers; ``client:invalid_input`` for a
+                malformed kinds list; ``external:db_unavailable`` for
+                a closed pool.
+        """
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+
+        # Resolve the requested kinds → view-name list.
+        if kinds is None:
+            target_kinds: list[str] = list(_REFRESHABLE_VIEWS.keys())
+        else:
+            # De-duplicate while preserving order so logs are deterministic.
+            seen: set[str] = set()
+            target_kinds = []
+            for k in kinds:
+                if k in seen:
+                    continue
+                seen.add(k)
+                target_kinds.append(k)
+            if not target_kinds:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message="`kinds` must be non-empty when provided.",
+                )
+            if len(target_kinds) > _MAX_REFRESH_KINDS:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message=(
+                        f"`kinds` exceeds the cap of {_MAX_REFRESH_KINDS} "
+                        f"distinct values ({len(target_kinds)} given)."
+                    ),
+                )
+            unknown = [k for k in target_kinds if k not in _REFRESHABLE_VIEWS]
+            if unknown:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message=(
+                        f"Unknown kinds {unknown!r}; valid kinds: "
+                        f"{sorted(_REFRESHABLE_VIEWS.keys())}."
+                    ),
+                )
+
+        pool = await get_pool()
+        results: list[dict[str, Any]] = []
+        t_total = time.perf_counter()
+        for kind in target_kinds:
+            view_name = _REFRESHABLE_VIEWS[kind]
+            results.append(await _refresh_one_view(pool, kind=kind, view=view_name))
+        total_ms = int((time.perf_counter() - t_total) * 1000)
+        return {
+            "refreshed": results,
+            "total_ms": total_ms,
+            "refreshed_at": _now_iso(),
+        }
+
     return mcp
+
+
+async def _refresh_one_view(
+    pool: Any,
+    *,
+    kind: str,
+    view: str,
+) -> dict[str, Any]:
+    """Refresh a single materialized view, isolating any per-view error.
+
+    Acquires its own connection (vs. sharing across all five) so a
+    failure on one doesn't poison the txn state of the next. Tries
+    ``REFRESH MATERIALIZED VIEW CONCURRENTLY`` first; falls back to the
+    blocking form when Postgres rejects the concurrent path because the
+    view lacks a unique index.
+
+    Returns one of:
+
+    - ``{kind, view, mode: "concurrent", status: "ok", duration_ms}``
+    - ``{kind, view, mode: "non_concurrent", status: "ok", duration_ms}``
+    - ``{kind, view, mode, status: "error", duration_ms, error: {...}}``
+
+    The function never raises — per-view failures are surfaced as the
+    ``status="error"`` row so the parent ``refresh_views`` tool can
+    still attempt the remaining views.
+    """
+    # Postgres only rejects ``REFRESH MATERIALIZED VIEW CONCURRENTLY``
+    # when the view has no unique index that covers every row. The
+    # error class is ``FeatureNotSupportedError`` (SQLSTATE 0A000) with
+    # a message that includes "CONCURRENTLY".
+    t0 = time.perf_counter()
+    mode = "concurrent"
+    try:
+        async with pool.acquire() as conn:
+            try:
+                # asyncpg requires bare statements for DDL — no params.
+                await conn.execute(f'REFRESH MATERIALIZED VIEW CONCURRENTLY "{view}"')
+            except asyncpg.exceptions.FeatureNotSupportedError as exc:
+                # Fall back to a blocking refresh. New connection so we
+                # don't reuse one that might be in a bad txn state.
+                if "CONCURRENTLY" not in str(exc).upper():
+                    raise
+                logger.info(
+                    "design_system_mcp.refresh.fallback_non_concurrent",
+                    view=view,
+                    kind=kind,
+                    reason=str(exc),
+                )
+                mode = "non_concurrent"
+                async with pool.acquire() as conn2:
+                    await conn2.execute(f'REFRESH MATERIALIZED VIEW "{view}"')
+    except Exception as exc:  # noqa: BLE001 — we record any failure
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        logger.warning(
+            "design_system_mcp.refresh.error",
+            view=view,
+            kind=kind,
+            mode=mode,
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
+        return {
+            "kind": kind,
+            "view": view,
+            "mode": mode,
+            "status": "error",
+            "duration_ms": duration_ms,
+            "error": {
+                "type": type(exc).__name__,
+                "message": str(exc),
+            },
+        }
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "kind": kind,
+        "view": view,
+        "mode": mode,
+        "status": "ok",
+        "duration_ms": duration_ms,
+    }
 
 
 def _stringify_uuids(row: dict[str, Any]) -> dict[str, Any]:

@@ -1093,13 +1093,28 @@ class SequenceStepWriter:
     positions are unique per (sequence_id, parent_step_id IS NULL);
     at a non-root level, per (sequence_id, parent_step_id).
 
-    We DO NOT enforce ``UNIQUE(sequence_id, parent_step_id, position)``
-    at the SQL layer (the live schema doesn't) — the density check
-    here is the only line of defence. A parallel writer can technically
-    create a duplicate; we accept that as a known limitation, since
-    the read-side (``get_sequence``) tolerates collisions (it orders
-    by ``COALESCE(parent_step_id::text, ''), position`` which is stable
-    even with dupes).
+    **DB-enforced uniqueness (belt-and-suspenders).** As of
+    design-system-schema migration 005 the live database carries two
+    partial unique indexes on this table:
+
+    - ``sequence_steps_uniq_root`` — ``UNIQUE(sequence_id, position)
+      WHERE parent_step_id IS NULL``
+    - ``sequence_steps_uniq_nested`` — ``UNIQUE(sequence_id,
+      parent_step_id, position) WHERE parent_step_id IS NOT NULL``
+
+    Two partials (not one composite) because Postgres treats
+    ``NULL`` as distinct in a plain UNIQUE constraint — without the
+    ``WHERE parent_step_id IS NULL`` partial, two root-level steps at
+    the same position would slip through.
+
+    The Python-side density check still runs first because (a) it
+    distinguishes ``position_not_dense`` (a gap) from ``position_taken``
+    (a duplicate) which the DB constraint cannot, and (b) it returns a
+    helpful "next available position" suggestion. The unique indexes are
+    the race backstop: if two writers slip past the pre-flight check
+    concurrently, exactly one wins and the loser receives
+    :class:`asyncpg.exceptions.UniqueViolationError`, which the writer's
+    insert clause catches and re-raises as ``position_taken``.
     """
 
     def __init__(self, conn: asyncpg.Connection) -> None:
@@ -1114,40 +1129,62 @@ class SequenceStepWriter:
             parent_step_id=payload.parent_step_id,
             position=payload.position,
         )
-        async with self._conn.transaction():
-            row = await self._conn.fetchrow(
-                """
-                INSERT INTO sequence_steps (
-                    sequence_id, parent_step_id, position, action_id, on_kind,
-                    on_id, precondition_state_id, postcondition_state_id,
-                    branch_label, branch_condition, emits_signal, input_example,
-                    notes
-                ) VALUES (
-                    $1, $2, $3, $4, $5::block_kind,
-                    $6, $7, $8,
-                    $9, $10::jsonb, $11::signal_kind, $12::jsonb,
-                    $13
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO sequence_steps (
+                        sequence_id, parent_step_id, position, action_id, on_kind,
+                        on_id, precondition_state_id, postcondition_state_id,
+                        branch_label, branch_condition, emits_signal, input_example,
+                        notes
+                    ) VALUES (
+                        $1, $2, $3, $4, $5::block_kind,
+                        $6, $7, $8,
+                        $9, $10::jsonb, $11::signal_kind, $12::jsonb,
+                        $13
+                    )
+                    RETURNING id, sequence_id, parent_step_id, branch_label,
+                              position, action_id, on_kind, on_id,
+                              precondition_state_id, postcondition_state_id,
+                              branch_condition, emits_signal, input_example, notes,
+                              created_at
+                    """,
+                    sequence_id,
+                    payload.parent_step_id,
+                    payload.position,
+                    payload.action_id,
+                    payload.on_kind,
+                    payload.on_id,
+                    payload.precondition_state_id,
+                    payload.postcondition_state_id,
+                    payload.branch_label,
+                    json.dumps(payload.branch_condition) if payload.branch_condition else None,
+                    payload.emits_signal,
+                    json.dumps(payload.input_example) if payload.input_example else None,
+                    payload.notes,
                 )
-                RETURNING id, sequence_id, parent_step_id, branch_label,
-                          position, action_id, on_kind, on_id,
-                          precondition_state_id, postcondition_state_id,
-                          branch_condition, emits_signal, input_example, notes,
-                          created_at
-                """,
-                sequence_id,
-                payload.parent_step_id,
-                payload.position,
-                payload.action_id,
-                payload.on_kind,
-                payload.on_id,
-                payload.precondition_state_id,
-                payload.postcondition_state_id,
-                payload.branch_label,
-                json.dumps(payload.branch_condition) if payload.branch_condition else None,
-                payload.emits_signal,
-                json.dumps(payload.input_example) if payload.input_example else None,
-                payload.notes,
-            )
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            # Race-loser path: another writer slipped between the
+            # density pre-flight check and our INSERT. The partial
+            # unique indexes added in design-system-schema migration
+            # 005 catch this at the DB. We translate the raw asyncpg
+            # error to the same ``position_taken`` envelope the
+            # density pre-flight uses, so the caller sees one shape
+            # whether they lost a race or hit the in-process check.
+            if exc.constraint_name in (
+                "sequence_steps_uniq_root",
+                "sequence_steps_uniq_nested",
+            ):
+                raise WriterError(
+                    category="client",
+                    code="position_taken",
+                    message=(
+                        "A step already exists at that (sequence, parent, "
+                        "position) coordinate."
+                    ),
+                ) from None
+            raise
         return dict(row)
 
     async def _check_step_density(

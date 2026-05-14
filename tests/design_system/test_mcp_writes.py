@@ -903,15 +903,18 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 21 read + 13 write + 2 introspection = 36 tools.
+        """Sanity: 21 read + 13 write + 7 delete + 4 remove + 2 introspection
+        + 1 refresh = 48 tools.
 
         The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
-        two writes (``create_action``, ``add_flow_flow``). If a new tool
-        lands without updating this count, the test fires.
+        two writes (``create_action``, ``add_flow_flow``). The deletes/removes
+        cohort adds 7 delete + 4 remove tools. ``refresh_views`` is the lone
+        operational tool. If a new tool lands without updating this count,
+        the test fires.
         """
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == 36, [t.name for t in tools]
+        assert len(tools) == 48, [t.name for t in tools]
 
     def test_write_tools_carry_write_capability(self) -> None:
         mcp = mcp_module._build_mcp()
