@@ -1,3 +1,19 @@
+# Design-System Schema — v2.3 (Plain-English Mirror)
+
+> **Product context (v2.3):** This schema currently powers **Pepper**, a single-surface (web) AI-support product. Earlier drafts (v2 / v2.2) assumed a multi-surface product (Neura Extension + Workshop). v2.3 removes the multi-surface assumptions: the `surface` enum and the `flows.surface` column are gone. In v2.3 a "surface" is simply a block (page / screen / section / component); flows themselves do not carry surface.
+
+## What changed in v2.3
+
+- **`surface` enum dropped.** Was `(extension, workshop, both)`. Pepper has one surface (web). The enum had no other consumers.
+- **`flows.surface` column dropped.** Surfaces are blocks (pages/screens/sections/components), not flows. Flow-level concepts that drove the column move into `user_persona`, `design_principles`, `anti_patterns` where they truly belong.
+- **`flow_flows` junction added.** Parent → child flow relationship (a parent flow decomposes into N child flows, one per named branch / failure path). Carries `branch_label` and sibling `position`. See §6.2.
+- **Parent action_sequence is computed.** The parent flow does not own a "summation" action_sequence row. Its canonical journey is derived by traversing `flow_flows` in branch_label/position order; each child flow owns its own action_sequence(s). No flag on `action_sequences` is needed.
+- **`flow_full` view updated.** Now aggregates `child_flows` as well as pages and satellites.
+
+See `migrations/003_drop_flow_surface_add_flow_flows.sql` for the diff.
+
+---
+
 # Neura Design-System Schema — v2.2 (Plain-English Mirror)
 
 This document mirrors `design_system_schema_v2.sql` table-by-table in everyday language. The structure follows the SQL file 1:1 — same section numbers, same order — so you can use it as a reference manual without reading the SQL.

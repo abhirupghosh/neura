@@ -324,6 +324,24 @@ All three docs are committed into the Neura wheel
 (`src/neura/design_system/docs/`) and ship with the deployment — there
 is no developer-machine file read at request time.
 
+### Visual explainers (human-only — browseable HTML)
+
+The same `src/neura/design_system/docs/` directory ships two
+interactive HTML reference pages. They're not exposed via MCP because
+they're meant to be opened in a browser, not consumed by an agent. Use
+them when you're trying to build a mental model of the schema or
+debug how a flow gets modeled.
+
+| File                                  | What it shows |
+|---------------------------------------|---------------|
+| `schema_v2_interactive.html`          | Clickable map of every table, edge, and concept band. Filter tabs isolate the hierarchy, polymorphic satellites, sequences, and materialized views. Diagram is v2.2-shaped with a v2.3 banner at the top. |
+| `flows_schema_mapping_pepper.html`    | Worked example of how the two Pepper hero flows decompose into 22 child flows, 45 sections, 22 sequences. Includes a column-by-column glossary and the full v2.3 schema changelog. |
+
+The companion narrative `flows_schema_mapping_pepper.md` explains the
+modeling rationale behind v2.3 (why `flow_flows` exists, why parent
+sequences are computed) and is the recommended starting point if you
+plan to seed new flows via MCP.
+
 ## Sample query (Claude Code)
 
 > Find a primary CTA component, then fetch its canonical screenshot.
