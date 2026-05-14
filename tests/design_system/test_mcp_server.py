@@ -970,15 +970,28 @@ class TestRegistration:
         assert any("/mcp/design-system" in p for p in paths)
 
     def test_every_tool_advertises_read_capability(self) -> None:
-        """Audit item #2 — capability tag on every tool."""
-        from neura.design_system.mcp_server import CAP_READ_DESIGN_SYSTEM
+        """Audit item #2 — capability tag on every tool.
+
+        Originally every tool was read-only and carried
+        ``read:design_system``. With the write surface added in PR
+        feat/mcp-writes-and-docs, create_* / add_* tools instead carry
+        ``write:design_system``. The invariant the audit cares about is
+        "every tool advertises a design-system capability" — either
+        flavour is acceptable.
+        """
+        from neura.design_system.mcp_server import (
+            CAP_READ_DESIGN_SYSTEM,
+            CAP_WRITE_DESIGN_SYSTEM,
+        )
 
         app = FastAPI()
         mcp = mcp_module.register_design_system_mcp(app)
+        valid = {CAP_READ_DESIGN_SYSTEM, CAP_WRITE_DESIGN_SYSTEM}
         for tool in mcp._tool_manager.list_tools():
             caps = (tool.meta or {}).get("capabilities") or []
-            assert CAP_READ_DESIGN_SYSTEM in caps, (
-                f"tool {tool.name} missing {CAP_READ_DESIGN_SYSTEM} capability"
+            assert any(c in valid for c in caps), (
+                f"tool {tool.name} advertises no design-system capability "
+                f"(meta.capabilities={caps})"
             )
 
 

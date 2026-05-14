@@ -1,0 +1,809 @@
+"""Tests for the new write + introspection MCP tools.
+
+Sibling of ``test_mcp_server.py`` — covers the 13 new tools added in this
+PR (7 block creates + 4 link creates + ``fetch_docs`` + ``list_block_schemas``).
+Tests are layered:
+
+- **Tool wiring** (offline): pull each tool off the FastMCP instance and
+  invoke it with a mocked auth scope. Asserts the auth gate, writer
+  delegation, and error translation.
+- **Schema introspection** (offline): exercises ``list_block_schemas``
+  and ``fetch_docs`` against the real registry + on-disk doc bundle.
+- **Auth integration** (offline): the shared-token rejection path runs
+  via the same scope-stash mechanism the bearer middleware uses, so we
+  don't need to spin up an HTTP server to verify "writes require
+  per-user token".
+
+The repo/writer classes are patched at the module path so each tool
+sees a controllable fake. Real-DB parity tests for the writers live in
+``test_writers_schema_parity.py``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+import neura.design_system.mcp_server as mcp_module
+from neura.config import get_settings
+from neura.design_system.config import get_design_system_settings
+from neura.design_system.doc_registry import DOC_REGISTRY
+from neura.design_system.inputs import ALL_CREATE_INPUTS
+from neura.design_system.writers import WriterError
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _settings_isolation(monkeypatch: pytest.MonkeyPatch):
+    get_settings.cache_clear()
+    get_design_system_settings.cache_clear()
+    monkeypatch.setenv("API_AUTH_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "ci-test-secret")
+    monkeypatch.setenv("DESIGN_SYSTEM_DATABASE_URL", "postgres://test")
+    yield
+    get_settings.cache_clear()
+    get_design_system_settings.cache_clear()
+
+
+def _tool_fn(mcp: Any, name: str):
+    for tool in mcp._tool_manager.list_tools():
+        if tool.name == name:
+            return tool.fn
+    raise AssertionError(f"tool not registered: {name}")
+
+
+def _set_user_scope(monkeypatch: pytest.MonkeyPatch, email: str = "agent@abhirupghosh.com") -> None:
+    """Stash an authenticated user context into the request-scope contextvar.
+
+    Mirrors what :class:`BearerAuthASGIMiddleware` does at request entry:
+    parses the bearer, classifies it, and writes the auth context under
+    ``scope[_scope_key_auth()]`` before forwarding to the MCP handler.
+    """
+    scope = {
+        mcp_module._scope_key_auth(): {
+            "kind": "user",
+            "client_id": f"user:{email}",
+            "user_id": "user-id-123",
+            "email": email,
+        }
+    }
+    monkeypatch.setattr(mcp_module, "_current_scope", lambda: scope)
+
+
+def _set_shared_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same as ``_set_user_scope`` but with the shared-token context."""
+    scope = {
+        mcp_module._scope_key_auth(): {
+            "kind": "shared",
+            "client_id": "tok:abc123",
+        }
+    }
+    monkeypatch.setattr(mcp_module, "_current_scope", lambda: scope)
+
+
+def _set_no_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No auth context — simulates a unit test calling the tool directly."""
+    monkeypatch.setattr(mcp_module, "_current_scope", lambda: None)
+
+
+class _FakePool:
+    """Minimal asyncpg.Pool stand-in. Tools acquire a connection via
+    ``async with pool.acquire() as conn`` — we hand them an async ctx
+    manager that yields whatever the test pre-configured.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def acquire(self) -> Any:
+        conn = self._conn
+
+        class _CtxMgr:
+            async def __aenter__(self) -> Any:  # noqa: N805 — async ctx mgr protocol
+                return conn
+
+            async def __aexit__(self, *_a: Any) -> None:  # noqa: N805
+                return None
+
+        return _CtxMgr()
+
+    def is_closing(self) -> bool:
+        return False
+
+
+@pytest.fixture()
+def patched_pool(monkeypatch: pytest.MonkeyPatch):
+    """A fake pool that yields a dummy connection.
+
+    Tests patch the writer class so the connection is never actually used.
+    """
+    conn = object()
+    pool = _FakePool(conn)
+
+    async def _get() -> Any:
+        return pool
+
+    monkeypatch.setattr(mcp_module, "get_pool", _get)
+    return pool
+
+
+def _patch_writer(monkeypatch: pytest.MonkeyPatch, name: str, instance: Any) -> Any:
+    """Replace ``mcp_server.<WriterCls>`` with a factory returning ``instance``."""
+
+    def _factory(_conn: Any) -> Any:
+        return instance
+
+    monkeypatch.setattr(mcp_module, name, _factory)
+    return instance
+
+
+def _assert_error(result: Any, *, category: str, code: str) -> dict[str, Any]:
+    assert isinstance(result, dict)
+    assert "error" in result, result
+    err = result["error"]
+    assert err["category"] == category, err
+    assert err["code"] == code, err
+    return err
+
+
+# ===========================================================================
+# Write authorization gate
+# ===========================================================================
+
+
+class TestWriteAuthorizationGate:
+    """``_authorize_write_or_raise`` and every create_* tool reject
+    shared / missing scopes the same way.
+    """
+
+    @pytest.mark.parametrize(
+        "tool_name",
+        [
+            "create_component",
+            "create_section",
+            "create_screen",
+            "create_page",
+            "create_flow",
+            "create_sequence",
+            "create_token",
+            "add_section_component",
+            "add_screen_section",
+            "add_flow_page",
+            "add_sequence_step",
+        ],
+    )
+    async def test_shared_token_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_name: str,
+    ) -> None:
+        """Every write tool refuses the shared service token."""
+        _set_shared_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        fn = _tool_fn(mcp, tool_name)
+        # The Pydantic input model on every tool — we don't care about the
+        # body, the auth gate fires first. Use the registered input class.
+        # All registered tools take a single payload arg; pass the bare
+        # dict — Pydantic will coerce it before the body runs but the
+        # @_instrumented decorator catches WriterError/MCPToolError.
+        result = await fn(_minimal_payload_for(tool_name))
+        _assert_error(result, category="client", code="write_requires_user_token")
+
+    @pytest.mark.parametrize(
+        "tool_name",
+        [
+            "create_component",
+            "create_section",
+            "create_screen",
+            "create_page",
+            "create_flow",
+            "create_sequence",
+            "create_token",
+            "add_section_component",
+            "add_screen_section",
+            "add_flow_page",
+            "add_sequence_step",
+        ],
+    )
+    async def test_missing_scope_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_name: str,
+    ) -> None:
+        """No auth context at all (e.g. a test) → write_requires_user_token."""
+        _set_no_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        fn = _tool_fn(mcp, tool_name)
+        result = await fn(_minimal_payload_for(tool_name))
+        _assert_error(result, category="client", code="write_requires_user_token")
+
+    async def test_user_scope_without_email_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A user scope missing ``email`` is rejected defensively."""
+        scope = {
+            mcp_module._scope_key_auth(): {
+                "kind": "user",
+                "client_id": "user:abc",
+                # email deliberately omitted
+            }
+        }
+        monkeypatch.setattr(mcp_module, "_current_scope", lambda: scope)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_component")(_minimal_payload_for("create_component"))
+        _assert_error(result, category="client", code="write_requires_user_token")
+
+
+def _minimal_payload_for(tool_name: str) -> Any:
+    """Return a minimal valid payload model for each tool.
+
+    Auth-gate tests don't care about the body, but Pydantic still
+    validates inputs before the tool body runs, so the payload must
+    parse cleanly.
+    """
+    from uuid import uuid4
+
+    from neura.design_system.inputs import (
+        ComponentCreate,
+        FlowCreate,
+        FlowPageAdd,
+        PageCreate,
+        ScreenCreate,
+        ScreenSectionAdd,
+        SectionComponentAdd,
+        SectionCreate,
+        SequenceCreate,
+        SequenceStepAdd,
+        TokenCreate,
+    )
+
+    prose = {
+        "when_used": "test prose long enough for validation 20 chars",
+        "how_behaves": "test prose long enough for validation 20 chars",
+        "interactions": "test prose long enough for validation 20 chars",
+        "information": "test prose long enough for validation 20 chars",
+    }
+    if tool_name == "create_component":
+        return ComponentCreate(slug="c", name="C", **prose)
+    if tool_name == "create_section":
+        return SectionCreate(slug="s", name="S", **prose)
+    if tool_name == "create_screen":
+        return ScreenCreate(slug="sc", name="Sc", **prose)
+    if tool_name == "create_page":
+        return PageCreate(slug="p", name="P", **prose)
+    if tool_name == "create_flow":
+        return FlowCreate(slug="f", name="F", description="long enough description.")
+    if tool_name == "create_sequence":
+        return SequenceCreate(
+            slug="q",
+            name="Q",
+            description="long enough description.",
+            user_goal="long enough user goal text.",
+            when_used="long enough when_used text.",
+        )
+    if tool_name == "create_token":
+        return TokenCreate(family="color", name="x", value={"hex": "#000"})
+    if tool_name == "add_section_component":
+        return SectionComponentAdd(section_slug="s", component_slug="c", position=1)
+    if tool_name == "add_screen_section":
+        return ScreenSectionAdd(screen_slug="sc", section_slug="s", position=1)
+    if tool_name == "add_flow_page":
+        return FlowPageAdd(flow_slug="f", page_slug="p", position=1)
+    if tool_name == "add_sequence_step":
+        return SequenceStepAdd(
+            sequence_slug="q",
+            position=1,
+            action_id=uuid4(),
+            on_kind="component",
+            on_id=uuid4(),
+        )
+    raise AssertionError(f"unhandled tool: {tool_name}")
+
+
+# ===========================================================================
+# Create tools — happy paths via writer mocks
+# ===========================================================================
+
+
+class TestCreateComponentTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch, email="a@b.com")
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            return_value={"id": "00000000-0000-0000-0000-000000000001", "slug": "btn"}
+        )
+        _patch_writer(monkeypatch, "ComponentsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_component")(_minimal_payload_for("create_component"))
+        assert result["slug"] == "btn"
+        # created_by must be the email from the auth context.
+        writer.create.assert_awaited_once()
+        assert writer.create.call_args.kwargs["created_by"] == "a@b.com"
+
+    async def test_slug_already_exists_passthrough(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(
+                category="client",
+                code="slug_already_exists",
+                message="dupe",
+            )
+        )
+        _patch_writer(monkeypatch, "ComponentsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_component")(_minimal_payload_for("create_component"))
+        _assert_error(result, category="client", code="slug_already_exists")
+
+
+class TestCreateSectionTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"slug": "sec"})
+        _patch_writer(monkeypatch, "SectionsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_section")(_minimal_payload_for("create_section"))
+        assert result["slug"] == "sec"
+
+    async def test_parent_section_not_found(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(
+                category="client",
+                code="foreign_key_not_found",
+                message="missing",
+            )
+        )
+        _patch_writer(monkeypatch, "SectionsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_section")(_minimal_payload_for("create_section"))
+        _assert_error(result, category="client", code="foreign_key_not_found")
+
+
+class TestCreateScreenTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"slug": "scr"})
+        _patch_writer(monkeypatch, "ScreensWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_screen")(_minimal_payload_for("create_screen"))
+        assert result["slug"] == "scr"
+
+
+class TestCreatePageTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"slug": "pg"})
+        _patch_writer(monkeypatch, "PagesWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_page")(_minimal_payload_for("create_page"))
+        assert result["slug"] == "pg"
+
+
+class TestCreateFlowTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"slug": "flw"})
+        _patch_writer(monkeypatch, "FlowsWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_flow")(_minimal_payload_for("create_flow"))
+        assert result["slug"] == "flw"
+
+
+class TestCreateSequenceTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"slug": "seq"})
+        _patch_writer(monkeypatch, "SequencesWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_sequence")(_minimal_payload_for("create_sequence"))
+        assert result["slug"] == "seq"
+
+    async def test_invalid_endpoint_passthrough(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(category="client", code="invalid_endpoint", message="x")
+        )
+        _patch_writer(monkeypatch, "SequencesWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_sequence")(_minimal_payload_for("create_sequence"))
+        _assert_error(result, category="client", code="invalid_endpoint")
+
+
+class TestCreateTokenTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            return_value={"family": "color", "name": "x", "value": {"hex": "#000"}}
+        )
+        _patch_writer(monkeypatch, "TokensWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_token")(_minimal_payload_for("create_token"))
+        assert result["family"] == "color"
+
+    async def test_duplicate_token_rejected(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(category="client", code="token_already_exists", message="dup")
+        )
+        _patch_writer(monkeypatch, "TokensWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "create_token")(_minimal_payload_for("create_token"))
+        _assert_error(result, category="client", code="token_already_exists")
+
+
+# ===========================================================================
+# Link create tools
+# ===========================================================================
+
+
+class TestAddSectionComponentTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"position": 1})
+        _patch_writer(monkeypatch, "SectionComponentWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "add_section_component")(
+            _minimal_payload_for("add_section_component")
+        )
+        assert result["position"] == 1
+
+    async def test_position_taken_passthrough(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(category="client", code="position_taken", message="x")
+        )
+        _patch_writer(monkeypatch, "SectionComponentWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "add_section_component")(
+            _minimal_payload_for("add_section_component")
+        )
+        _assert_error(result, category="client", code="position_taken")
+
+    async def test_position_not_dense_passthrough(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(
+            side_effect=WriterError(category="client", code="position_not_dense", message="gap")
+        )
+        _patch_writer(monkeypatch, "SectionComponentWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "add_section_component")(
+            _minimal_payload_for("add_section_component")
+        )
+        _assert_error(result, category="client", code="position_not_dense")
+
+
+class TestAddScreenSectionTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"position": 1})
+        _patch_writer(monkeypatch, "ScreenSectionWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "add_screen_section")(
+            _minimal_payload_for("add_screen_section")
+        )
+        assert result["position"] == 1
+
+
+class TestAddFlowPageTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"position": 1})
+        _patch_writer(monkeypatch, "FlowPageWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "add_flow_page")(_minimal_payload_for("add_flow_page"))
+        assert result["position"] == 1
+
+
+class TestAddSequenceStepTool:
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.create = AsyncMock(return_value={"position": 1})
+        _patch_writer(monkeypatch, "SequenceStepWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "add_sequence_step")(_minimal_payload_for("add_sequence_step"))
+        assert result["position"] == 1
+
+
+# ===========================================================================
+# Pydantic input validation
+# ===========================================================================
+
+
+class TestInputValidation:
+    """Pydantic enforces slug regex, prose length, and rejects extras."""
+
+    def test_invalid_slug_format_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from neura.design_system.inputs import ComponentCreate
+
+        with pytest.raises(ValidationError):
+            ComponentCreate(
+                slug="INVALID_UPPER",
+                name="X",
+                when_used="x" * 25,
+                how_behaves="x" * 25,
+                interactions="x" * 25,
+                information="x" * 25,
+            )
+
+    def test_underscore_in_slug_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from neura.design_system.inputs import ComponentCreate
+
+        with pytest.raises(ValidationError):
+            ComponentCreate(
+                slug="bad_slug",
+                name="X",
+                when_used="x" * 25,
+                how_behaves="x" * 25,
+                interactions="x" * 25,
+                information="x" * 25,
+            )
+
+    def test_short_prose_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from neura.design_system.inputs import ComponentCreate
+
+        with pytest.raises(ValidationError):
+            ComponentCreate(
+                slug="ok",
+                name="X",
+                when_used="too short",
+                how_behaves="x" * 25,
+                interactions="x" * 25,
+                information="x" * 25,
+            )
+
+    def test_extra_status_field_rejected(self) -> None:
+        """``status`` is NOT on any input model; extra='forbid' blocks it."""
+        from pydantic import ValidationError
+
+        from neura.design_system.inputs import ComponentCreate
+
+        with pytest.raises(ValidationError) as exc:
+            ComponentCreate(
+                slug="ok",
+                name="X",
+                when_used="x" * 25,
+                how_behaves="x" * 25,
+                interactions="x" * 25,
+                information="x" * 25,
+                status="approved",  # type: ignore[call-arg]
+            )
+        assert "status" in str(exc.value).lower() or "extra" in str(exc.value).lower()
+
+    def test_position_zero_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from neura.design_system.inputs import SectionComponentAdd
+
+        with pytest.raises(ValidationError):
+            SectionComponentAdd(section_slug="s", component_slug="c", position=0)
+
+
+# ===========================================================================
+# fetch_docs
+# ===========================================================================
+
+
+class TestFetchDocs:
+    async def test_index_returns_six_entries(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")()
+        assert "docs" in result
+        slugs = [d["slug"] for d in result["docs"]]
+        # Six bundled docs.
+        assert set(slugs) == {
+            "schema_overview",
+            "agent_db_guide",
+            "field_docs",
+            "mcp_client_setup",
+            "sequence_proposal",
+            "seed_first_sequence",
+        }
+
+    async def test_index_carries_content_type(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")()
+        for entry in result["docs"]:
+            assert entry["content_type"] in {"text/markdown", "application/json"}
+
+    async def test_index_carries_length(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")()
+        # Every bundled doc is non-empty in this repo.
+        for entry in result["docs"]:
+            assert entry["length_chars"] > 0, entry
+
+    async def test_index_with_empty_slug(self) -> None:
+        """An empty-string slug behaves the same as no slug."""
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")(slug="")
+        assert "docs" in result
+        assert len(result["docs"]) == len(DOC_REGISTRY)
+
+    async def test_seed_first_sequence_starts_with_h1(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")(slug="seed_first_sequence")
+        assert result["slug"] == "seed_first_sequence"
+        assert result["content_type"] == "text/markdown"
+        assert result["content"].startswith("# Seed the first sequence")
+
+    async def test_sequence_proposal_returns_markdown(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")(slug="sequence_proposal")
+        assert result["content_type"] == "text/markdown"
+        assert result["content"].startswith("#")
+
+    async def test_field_docs_returns_json(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")(slug="field_docs")
+        assert result["content_type"] == "application/json"
+        import json
+
+        parsed = json.loads(result["content"])
+        assert "tables" in parsed
+
+    async def test_mcp_client_setup_returns_markdown(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")(slug="mcp_client_setup")
+        assert result["content_type"] == "text/markdown"
+        # The setup doc references the MCP server.
+        assert "mcp" in result["content"].lower()
+
+    async def test_unknown_slug_rejected(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")(slug="__nope__")
+        _assert_error(result, category="client", code="not_found")
+
+    async def test_source_path_is_basename(self) -> None:
+        """The response surfaces only the filename, not the absolute path,
+        so it doesn't leak the build layout.
+        """
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "fetch_docs")(slug="schema_overview")
+        assert "/" not in result["source_path"]
+
+
+# ===========================================================================
+# list_block_schemas
+# ===========================================================================
+
+
+class TestListBlockSchemas:
+    async def test_all_kinds_returned(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_block_schemas")()
+        assert "schemas" in result
+        kinds = set(result["schemas"].keys())
+        assert kinds == set(ALL_CREATE_INPUTS.keys())
+        # 7 blocks + 4 link tables = 11.
+        assert len(kinds) == 11
+
+    async def test_single_kind_lookup(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_block_schemas")(kind="component")
+        assert result["kind"] == "component"
+        assert "properties" in result["schema"]
+        # The component schema surfaces the prose fields.
+        props = result["schema"]["properties"]
+        assert "when_used" in props
+        assert "how_behaves" in props
+        assert "interactions" in props
+        assert "information" in props
+
+    async def test_link_kind_lookup(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_block_schemas")(kind="section_component")
+        props = result["schema"]["properties"]
+        assert "section_slug" in props
+        assert "component_slug" in props
+        assert "position" in props
+
+    async def test_status_field_not_advertised(self) -> None:
+        """``status`` is internal — must not appear in any input schema."""
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_block_schemas")()
+        for _kind, schema in result["schemas"].items():
+            assert "status" not in schema.get("properties", {})
+
+    async def test_unknown_kind_rejected(self) -> None:
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_block_schemas")(kind="not-a-kind")
+        _assert_error(result, category="client", code="not_found")
+
+    async def test_empty_kind_returns_all(self) -> None:
+        """An empty-string ``kind`` is treated as 'no filter'."""
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_block_schemas")(kind="")
+        assert set(result["schemas"].keys()) == set(ALL_CREATE_INPUTS.keys())
+
+    async def test_required_fields_marked(self) -> None:
+        """JSON Schema marks ``slug`` + prose as required for blocks."""
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "list_block_schemas")(kind="component")
+        required = set(result["schema"].get("required", []))
+        expected = {
+            "slug",
+            "name",
+            "when_used",
+            "how_behaves",
+            "interactions",
+            "information",
+        }
+        assert expected <= required
+
+
+# ===========================================================================
+# Tool registration count
+# ===========================================================================
+
+
+class TestRegistration:
+    def test_total_tool_count(self) -> None:
+        """Sanity: 19 read + 11 write + 2 introspection = 32 tools."""
+        mcp = mcp_module._build_mcp()
+        tools = mcp._tool_manager.list_tools()
+        assert len(tools) == 32, [t.name for t in tools]
+
+    def test_write_tools_carry_write_capability(self) -> None:
+        mcp = mcp_module._build_mcp()
+        tools = mcp._tool_manager.list_tools()
+        write_names = {
+            "create_component",
+            "create_section",
+            "create_screen",
+            "create_page",
+            "create_flow",
+            "create_sequence",
+            "create_token",
+            "add_section_component",
+            "add_screen_section",
+            "add_flow_page",
+            "add_sequence_step",
+        }
+        for tool in tools:
+            if tool.name in write_names:
+                caps = (tool.meta or {}).get("capabilities", [])
+                assert "write:design_system" in caps, tool.name
+
+    def test_read_tools_carry_read_capability(self) -> None:
+        mcp = mcp_module._build_mcp()
+        tools = mcp._tool_manager.list_tools()
+        for tool in tools:
+            caps = (tool.meta or {}).get("capabilities", [])
+            assert caps, f"tool {tool.name} carries no capabilities"

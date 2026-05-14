@@ -303,13 +303,20 @@ class TestDualUserMCPSession:
             assert body["id"] == 2
             tools = body["result"]["tools"]
             tool_names = [t["name"] for t in tools]
-            assert len(tools) == 19, f"expected 19 tools, got {len(tools)}: {tool_names}"
+            # 19 read tools + 11 write tools + 2 introspection = 32. The
+            # write tools are advertised here even though they require a
+            # per-user token at call time; tool-listing is open to all
+            # authenticated callers.
+            assert len(tools) == 32, f"expected 32 tools, got {len(tools)}: {tool_names}"
             # Spot-check a representative slice across the surface.
             assert {
                 "search_components",
                 "get_component",
                 "list_token_families",
                 "search_schema_docs",
+                "create_component",
+                "fetch_docs",
+                "list_block_schemas",
             }.issubset(set(tool_names))
 
         # Auth log should carry user-A identity, not the shared-token form.
@@ -340,7 +347,8 @@ class TestDualUserMCPSession:
             status, body = await _post(client, TOKEN_B, _list_tools_body(req_id=11))
             assert status == 200
             assert body["id"] == 11
-            assert len(body["result"]["tools"]) == 19
+            # 19 read + 11 write + 2 introspection = 32 tools advertised.
+            assert len(body["result"]["tools"]) == 32
 
         accepted_b = [e for e in recording_logger.auth_events() if e.get("user_id") == USER_B.id]
         assert accepted_b
