@@ -301,14 +301,16 @@ function BootLog({ focused }: { focused: boolean }) {
     };
   }, [pushLine]);
 
+  const bootComplete = lines.length >= BOOT_SEED.length;
+
   useEffect(() => {
-    if (lines.length < BOOT_SEED.length) return;
+    if (!bootComplete) return;
     let cancelled = false;
 
     const tick = () => {
       if (cancelled) return;
       const pick = HEARTBEATS[Math.floor(Math.random() * HEARTBEATS.length)];
-      pushLine(pick, { atTime: Date.now() });
+      pushLine(pick, 800 + Math.floor(Math.random() * 1800));
       const next = 1400 + Math.floor(Math.random() * 2200);
       timeoutId = setTimeout(tick, next);
     };
@@ -318,7 +320,7 @@ function BootLog({ focused }: { focused: boolean }) {
       cancelled = true;
       clearTimeout(timeoutId);
     };
-  }, [lines.length, pushLine]);
+  }, [bootComplete, pushLine]);
 
   useLayoutEffect(() => {
     const el = containerRef.current;
