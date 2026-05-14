@@ -238,14 +238,16 @@ Body shape:
     "schema_docs": { "status": "healthy", "field_count": 131 }
   },
   "transport": "streamable_http",
-  "tool_count": 19,
+  "tool_count": 32,
   "checked_at": "2026-05-14T04:30:00Z"
 }
 ```
 
-## Tools exposed (19)
+## Tools exposed (32 total — 19 read + 11 write + 2 introspection)
 
-All read-only. Default `status` filter is `approved` (per
+Read tools accept either the shared `API_AUTH_TOKEN` or a per-user
+bearer. Write tools require a per-user bearer (see "Creating blocks"
+below). Default `status` filter on read tools is `approved` (per
 `AGENT_DB_GUIDE.md`'s "the status gate is sacred" rule). Pass
 `status=null` or `status="draft"` to override.
 
@@ -435,6 +437,120 @@ client's env — every `.mcp.json` example above works unchanged.
   so support traces map cleanly to a Better-Auth identity.
 - **Cheap revocation** — flip `is_active` or run `--revoke`; effect is
   immediate (no in-process cache).
+
+## Creating blocks
+
+Six block-create tools (`create_component` / `create_section` /
+`create_screen` / `create_page` / `create_flow` / `create_sequence`)
+and one token-create tool (`create_token`) seed the design system.
+Four link-table tools (`add_section_component` / `add_screen_section` /
+`add_flow_page` / `add_sequence_step`) compose them into the hierarchy.
+
+**Auth requirement.** Writes require a **per-user bearer token**. The
+shared `API_AUTH_TOKEN` is read-only — calling a write tool with it
+returns `{"error": {"category": "client", "code":
+"write_requires_user_token", ...}}`. Mint a per-user token from
+`/settings/api-keys`.
+
+**Draft-only.** Every create stamps `status='draft'`. Approval is a
+human UI action, not an MCP write. The input schemas advertised via
+`list_block_schemas` do not include a `status` field; an `extra="forbid"`
+guard rejects callers that try to slip it in.
+
+**Materialized view lag.** The base tables (`components`, `sections`,
+etc.) see new rows immediately, so `get_<kind>(slug)` returns the new
+row right after a successful create. The `*_full` materialized views
+queried by `list_<kind>` / `search_*` lag by however long the next
+view refresh takes (cron-driven; see `_HEALTH_TODO.md`).
+
+### Discover the schema first
+
+Call `list_block_schemas` to learn which fields are required:
+
+```json
+{ "name": "list_block_schemas", "arguments": { "kind": "component" } }
+```
+
+The response is a Pydantic-generated JSON Schema with `required` /
+`properties`. Use it to assemble the payload.
+
+### One-line example per kind
+
+```jsonc
+// create_component
+{
+  "name": "create_component",
+  "arguments": {
+    "payload": {
+      "slug": "primary-button",
+      "name": "Primary Button",
+      "when_used": "Highlights the primary action on a page or modal.",
+      "how_behaves": "Solid fill, hover lifts elevation, focus shows ring.",
+      "interactions": "Enter/Space activates; Tab focuses; 44px touch target.",
+      "information": "Renders a label, optional leading icon.",
+      "category": "action"
+    }
+  }
+}
+
+// create_section (slug FK to parent_section)
+{ "name": "create_section", "arguments": { "payload": { "slug": "topbar", "name": "Topbar",
+  "when_used": "...", "how_behaves": "...", "interactions": "...", "information": "...",
+  "shell_area": "header" } } }
+
+// create_screen (slug FK to page)
+{ "name": "create_screen", "arguments": { "payload": { "slug": "inbox-default", "name": "Inbox",
+  "when_used": "...", "how_behaves": "...", "interactions": "...", "information": "...",
+  "page_slug": "inbox", "is_default_screen": true } } }
+
+// create_page
+{ "name": "create_page", "arguments": { "payload": { "slug": "inbox", "name": "Inbox",
+  "when_used": "...", "how_behaves": "...", "interactions": "...", "information": "...",
+  "route_path": "/inbox" } } }
+
+// create_flow (no prose fields — flows use persona / surface / criteria instead)
+{ "name": "create_flow", "arguments": { "payload": { "slug": "onboarding", "name": "Onboarding",
+  "description": "First-run setup for a new account.", "surface": "extension" } } }
+
+// create_sequence (endpoints are (kind, slug) pairs)
+{ "name": "create_sequence", "arguments": { "payload": { "slug": "submit-reply", "name": "Submit reply",
+  "description": "Agent reviews and submits an AI suggestion.",
+  "user_goal": "Send the reply.", "when_used": "Auto-reply confidence ≥ 80%." } } }
+
+// create_token (no slug — uniqueness on family + name)
+{ "name": "create_token", "arguments": { "payload": { "family": "color",
+  "name": "brand/500", "value": { "hex": "#4f46e5" } } } }
+
+// add_section_component (positions are dense 1..N within parent)
+{ "name": "add_section_component", "arguments": { "payload": { "section_slug": "topbar",
+  "component_slug": "primary-button", "position": 1, "slot_name": "main" } } }
+
+// add_screen_section
+{ "name": "add_screen_section", "arguments": { "payload": { "screen_slug": "inbox-default",
+  "section_slug": "topbar", "position": 1 } } }
+
+// add_flow_page
+{ "name": "add_flow_page", "arguments": { "payload": { "flow_slug": "onboarding",
+  "page_slug": "inbox", "position": 1 } } }
+
+// add_sequence_step (parent_step_id self-ref for tree shape; UUIDs not slugs)
+{ "name": "add_sequence_step", "arguments": { "payload": { "sequence_slug": "submit-reply",
+  "position": 1, "action_id": "00000000-...", "on_kind": "component",
+  "on_id": "00000000-..." } } }
+```
+
+### Error codes specific to writes
+
+| Code                        | Category | Meaning                                                |
+| --------------------------- | -------- | ------------------------------------------------------ |
+| `write_requires_user_token` | client   | Caller used the shared token; mint per-user.           |
+| `slug_already_exists`       | client   | Slug collides with an existing row.                    |
+| `foreign_key_not_found`     | client   | An FK slug (`page_slug`, etc.) doesn't resolve.        |
+| `token_already_exists`      | client   | `(family, name)` collides.                             |
+| `invalid_endpoint`          | client   | Sequence start/end kind+slug must be set together.     |
+| `position_taken`            | client   | Link-table position already occupied; use suggested.   |
+| `position_not_dense`        | client   | Position would leave a gap; use suggested.             |
+| `position_below_one`        | client   | Positions are 1-indexed.                               |
 
 ## Why bearer-auth and not OAuth?
 

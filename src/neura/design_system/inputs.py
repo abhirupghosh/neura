@@ -1,0 +1,392 @@
+"""Input models for the design-system MCP write tools.
+
+These are the **public contract** of the write surface — every ``create_*``
+and ``add_*`` MCP tool takes one of these as its argument schema. They
+ship through ``list_block_schemas`` so designer agents can introspect
+the required-vs-optional shape of each kind before they call a writer.
+
+Design rules (mirror the read-path conventions):
+
+- ``from __future__ import annotations`` everywhere.
+- Slugs are kebab-case (``^[a-z0-9]+(-[a-z0-9]+)*$``), capped at 64 chars.
+- Prose fields (``when_used`` / ``how_behaves`` / ``interactions`` /
+  ``information``) are required for block creates that have them; the
+  shape mirrors the ``_BlockBase`` Pydantic split.
+- Foreign keys come in as **slugs**, not UUIDs — the writer resolves
+  them. This keeps the tool surface human-friendly: agents don't have
+  to maintain a slug→UUID cache.
+- ``status`` is intentionally NOT on any input model. Every MCP create
+  is forced to ``draft``; human approval lives in the UI. The auth
+  guard in :mod:`neura.design_system.writers` enforces this — input
+  models simply never expose the field.
+
+Per-field constraints (length floors / ceilings) are deliberately
+permissive on the lower bound (>=20 chars for prose, >=1 for slugs)
+because we want agents to draft fast and iterate. The upper bounds
+(4000 chars for prose) protect the DB from runaway pasted-in payloads.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from neura.design_system.models import (
+    ComponentCategory,
+    SequenceSignal,
+    ShellArea,
+    Surface,
+    TokenFamily,
+)
+
+# ---------------------------------------------------------------------------
+# Field-level constants
+# ---------------------------------------------------------------------------
+
+SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+"""Kebab-case slug: lowercase letters/digits separated by single hyphens.
+
+No leading/trailing hyphens; no double hyphens; no underscores or
+uppercase. Slug uniqueness is enforced at the DB layer (unique index);
+the regex is purely surface-level (a typo before round-trip)."""
+
+SLUG_MAX_LEN = 64
+
+PROSE_MIN_LEN = 20
+PROSE_MAX_LEN = 4000
+
+
+def _strip(v: str) -> str:
+    """Trim whitespace; used by the prose validators below."""
+    return v.strip()
+
+
+# ---------------------------------------------------------------------------
+# Bases
+# ---------------------------------------------------------------------------
+
+
+class _InputBase(BaseModel):
+    """Shared model_config — strict by default.
+
+    ``extra="forbid"`` means any unexpected field is a validation error.
+    That's the right call for write inputs: typos like ``status="approved"``
+    would otherwise be silently dropped. The writer's own audit check
+    *also* rejects an explicit ``status``, but stopping it here means the
+    Pydantic JSON-Schema surfaced via ``list_block_schemas`` advertises
+    exactly the fields the writer accepts.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        populate_by_name=True,
+    )
+
+
+class _SlugMixin(_InputBase):
+    """Carries the common ``slug`` field used by every block create."""
+
+    slug: str = Field(
+        ...,
+        min_length=1,
+        max_length=SLUG_MAX_LEN,
+        pattern=SLUG_PATTERN,
+        description="Kebab-case identifier, unique within the table.",
+    )
+
+
+class _ProseMixin(BaseModel):
+    """The four agent-facing prose fields shared by component/section/screen/page.
+
+    Lives as a mixin (not on ``_BlockCreateBase``) so :class:`SectionCreate`
+    can inherit it independently of :class:`ComponentCreate` without
+    multiple-inheritance gymnastics. Each field is stripped and
+    length-checked; an empty/short input fails validation with a clear
+    message that an agent can self-correct on.
+    """
+
+    when_used: str = Field(
+        ...,
+        min_length=PROSE_MIN_LEN,
+        max_length=PROSE_MAX_LEN,
+        description="When to reach for this block; the UX problem it solves.",
+    )
+    how_behaves: str = Field(
+        ...,
+        min_length=PROSE_MIN_LEN,
+        max_length=PROSE_MAX_LEN,
+        description="Visual / state behaviour (hover, focus, loading, disabled).",
+    )
+    interactions: str = Field(
+        ...,
+        min_length=PROSE_MIN_LEN,
+        max_length=PROSE_MAX_LEN,
+        description="Keyboard model, ARIA roles, touch targets.",
+    )
+    information: str = Field(
+        ...,
+        min_length=PROSE_MIN_LEN,
+        max_length=PROSE_MAX_LEN,
+        description="What data this block accepts or displays.",
+    )
+
+    @field_validator("when_used", "how_behaves", "interactions", "information")
+    @classmethod
+    def _trim_prose(cls, v: str) -> str:
+        return _strip(v)
+
+
+# ---------------------------------------------------------------------------
+# Block creates
+# ---------------------------------------------------------------------------
+
+
+class ComponentCreate(_SlugMixin, _ProseMixin):
+    """Args for the ``create_component`` MCP tool.
+
+    Required: ``slug``, ``name``, the four prose fields.
+    Optional: category / tags / storybook / component_path / props_schema /
+    default_props / description.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200)
+    category: ComponentCategory | None = None
+    tags: list[str] = Field(default_factory=list, max_length=50)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    component_path: str | None = Field(default=None, max_length=512)
+    props_schema: dict[str, Any] | None = None
+    default_props: dict[str, Any] | None = None
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class SectionCreate(_SlugMixin, _ProseMixin):
+    """Args for the ``create_section`` MCP tool.
+
+    ``parent_section_slug`` is a slug, not a UUID — the writer resolves it.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200)
+    shell_area: ShellArea | None = None
+    layout_config: dict[str, Any] | None = None
+    parent_section_slug: str | None = Field(
+        default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
+    )
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class ScreenCreate(_SlugMixin, _ProseMixin):
+    """Args for the ``create_screen`` MCP tool.
+
+    ``page_slug`` is a slug, not a UUID — the writer resolves it.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    page_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position_in_screen: str | None = Field(default=None, max_length=64)
+    is_default_screen: bool = False
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+
+
+class PageCreate(_SlugMixin, _ProseMixin):
+    """Args for the ``create_page`` MCP tool."""
+
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    route_path: str | None = Field(default=None, max_length=512)
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class FlowCreate(_SlugMixin):
+    """Args for the ``create_flow`` MCP tool.
+
+    Flows lack the four prose fields in the live schema; they instead
+    carry user_persona / surface / success_criteria / etc. See
+    :class:`neura.design_system.models.Flow` for the rationale.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    user_persona: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    surface: Surface | None = None
+    success_criteria: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    design_principles: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    anti_patterns: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    use_cases: list[str] = Field(default_factory=list, max_length=50)
+    actions_summary: dict[str, Any] | None = None
+
+
+class SequenceCreate(_SlugMixin):
+    """Args for the ``create_sequence`` MCP tool.
+
+    Sequences sit alongside the hierarchy as a sixth lens; they reference
+    the block where they start/end via (kind, slug) pairs. The writer
+    resolves each slug to a UUID and stores ``starts_on_id`` /
+    ``ends_on_id``.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    user_goal: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    when_used: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    feature_area: str | None = Field(default=None, max_length=200)
+    starts_on_kind: str | None = None
+    starts_on_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    ends_on_kind: str | None = None
+    ends_on_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    preconditions: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    expected_outcome: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    emits_signals: list[SequenceSignal] = Field(default_factory=list, max_length=10)
+
+
+class TokenCreate(_InputBase):
+    """Args for the ``create_token`` MCP tool.
+
+    Tokens are NOT slug-keyed — they use ``(family, name)`` for uniqueness.
+    The ``value`` JSONB shape is family-specific; the writer does not
+    validate the shape (per AGENT_DB_GUIDE §1.1, that lives in the
+    consumer, not in the seeder).
+    """
+
+    family: TokenFamily
+    name: str = Field(..., min_length=1, max_length=200)
+    value: dict[str, Any] = Field(..., description="Family-specific value (see schema §14).")
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    usage_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    alias_of: UUID | None = None
+
+
+# ---------------------------------------------------------------------------
+# Link table creates
+# ---------------------------------------------------------------------------
+
+
+class SectionComponentAdd(_InputBase):
+    """Args for the ``add_section_component`` MCP tool.
+
+    Wires a component into a section at a given position. Density is
+    enforced by the writer: positions run 1..N within a parent, no gaps.
+    """
+
+    section_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    component_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position: int = Field(..., ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+
+
+class ScreenSectionAdd(_InputBase):
+    """Args for the ``add_screen_section`` MCP tool."""
+
+    screen_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    section_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position: int = Field(..., ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+
+
+class FlowPageAdd(_InputBase):
+    """Args for the ``add_flow_page`` MCP tool.
+
+    The live ``flow_pages`` table doesn't carry separate ``transition_kind``
+    / ``transition_params`` columns — both fold into a single
+    ``transitions`` JSONB column. We expose the conceptual fields on the
+    input model for clarity, and the writer composes them into the JSONB
+    blob.
+    """
+
+    flow_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    page_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position: int = Field(..., ge=1)
+    transition_kind: str | None = Field(default=None, max_length=200)
+    transition_params: dict[str, Any] | None = None
+
+
+class SequenceStepAdd(_InputBase):
+    """Args for the ``add_sequence_step`` MCP tool.
+
+    Sequence steps form a tree: ``parent_step_id`` self-references. We
+    accept it as UUID directly because steps are internal to a sequence
+    and the agent already has the parent's ID from the response of a
+    prior ``add_sequence_step`` call.
+
+    ``on_kind`` + ``on_id`` are the block the step targets — same
+    polymorphic discriminator used by satellite tables.
+    """
+
+    sequence_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    parent_step_id: UUID | None = None
+    position: int = Field(..., ge=1)
+    action_id: UUID
+    on_kind: str = Field(..., description="One of: flow / page / screen / section / component.")
+    on_id: UUID
+    precondition_state_id: UUID | None = None
+    postcondition_state_id: UUID | None = None
+    branch_label: str | None = Field(default=None, max_length=200)
+    branch_condition: dict[str, Any] | None = None
+    emits_signal: SequenceSignal | None = None
+    input_example: dict[str, Any] | None = None
+    notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+# ---------------------------------------------------------------------------
+# Public registry — name → model class
+# ---------------------------------------------------------------------------
+
+
+# Kind → input class for block creates. Keyed by the conceptual block
+# kind (singular noun) so the ``list_block_schemas(kind=…)`` lookup
+# is intuitive: ``list_block_schemas("component")`` returns the
+# ``ComponentCreate`` schema.
+BLOCK_CREATE_INPUTS: dict[str, type[BaseModel]] = {
+    "component": ComponentCreate,
+    "section": SectionCreate,
+    "screen": ScreenCreate,
+    "page": PageCreate,
+    "flow": FlowCreate,
+    "sequence": SequenceCreate,
+    "token": TokenCreate,
+}
+
+# Link-table create inputs. Keyed by the junction's conceptual name so
+# the schema-introspection tool can advertise all 11 inputs in one go.
+LINK_CREATE_INPUTS: dict[str, type[BaseModel]] = {
+    "section_component": SectionComponentAdd,
+    "screen_section": ScreenSectionAdd,
+    "flow_page": FlowPageAdd,
+    "sequence_step": SequenceStepAdd,
+}
+
+
+# Combined view consumed by ``list_block_schemas`` (block + link tables).
+ALL_CREATE_INPUTS: dict[str, type[BaseModel]] = {
+    **BLOCK_CREATE_INPUTS,
+    **LINK_CREATE_INPUTS,
+}
+
+
+__all__ = [
+    "ALL_CREATE_INPUTS",
+    "BLOCK_CREATE_INPUTS",
+    "ComponentCreate",
+    "FlowCreate",
+    "FlowPageAdd",
+    "LINK_CREATE_INPUTS",
+    "PROSE_MAX_LEN",
+    "PROSE_MIN_LEN",
+    "PageCreate",
+    "ScreenCreate",
+    "ScreenSectionAdd",
+    "SLUG_MAX_LEN",
+    "SLUG_PATTERN",
+    "SectionComponentAdd",
+    "SectionCreate",
+    "SequenceCreate",
+    "SequenceStepAdd",
+    "TokenCreate",
+]
