@@ -8,7 +8,7 @@ import {
   FIXTURE_SECTIONS_FULL,
 } from "./fixture";
 
-const BASE = "/api/design-system";
+const BASE = "/api/proxy/design-system";
 
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { headers: { Accept: "application/json" } });
