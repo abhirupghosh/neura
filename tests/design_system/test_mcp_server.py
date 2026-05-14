@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import sys
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -1170,33 +1171,479 @@ class TestAuthLogging:
 
 
 class TestClassifyBearer:
-    """Direct unit tests for the bearer outcome classifier."""
+    """Direct unit tests for the bearer outcome classifier.
 
-    def test_missing_header(self) -> None:
-        outcome = mcp_module._classify_bearer({"type": "http", "headers": []})
+    ``_classify_bearer`` is async and returns a ``(outcome, ctx)`` tuple.
+    """
+
+    async def test_missing_header(self) -> None:
+        outcome, ctx = await mcp_module._classify_bearer({"type": "http", "headers": []})
         assert outcome == "missing"
+        assert ctx is None
 
-    def test_malformed(self) -> None:
+    async def test_malformed(self) -> None:
         scope = {"type": "http", "headers": [(b"authorization", b"NotBearer xyz")]}
-        assert mcp_module._classify_bearer(scope) == "malformed"
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+        assert outcome == "malformed"
+        assert ctx is None
 
-    def test_invalid_token(
+    async def test_invalid_token(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv("API_AUTH_TOKEN", "right")
         get_settings.cache_clear()
-        scope = {"type": "http", "headers": [(b"authorization", b"Bearer wrong")]}
-        assert mcp_module._classify_bearer(scope) == "invalid"
+        scope: dict[str, Any] = {
+            "type": "http",
+            "headers": [(b"authorization", b"Bearer wrong")],
+        }
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+        assert outcome == "invalid"
+        assert ctx is None
 
-    def test_ok(
+    async def test_ok_shared(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv("API_AUTH_TOKEN", "shared-secret")
         get_settings.cache_clear()
-        scope = {"type": "http", "headers": [(b"authorization", b"Bearer shared-secret")]}
-        assert mcp_module._classify_bearer(scope) == "ok"
+        scope: dict[str, Any] = {
+            "type": "http",
+            "headers": [(b"authorization", b"Bearer shared-secret")],
+        }
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+        assert outcome == "ok_shared"
+        assert ctx is not None
+        assert ctx["kind"] == "shared"
+        # client_id starts with "tok:" + 12 hex chars
+        assert ctx["client_id"].startswith("tok:")
+        assert len(ctx["client_id"]) == len("tok:") + 12
+        # scope was mutated so downstream consumers see the same ctx.
+        assert scope[mcp_module._scope_key_auth()] is ctx
+
+
+class TestPerUserTokenAuth:
+    """Per-user API token fallback against ``users.api_token``.
+
+    Mirrors :func:`neura.server.api_auth.api_auth_dependency`: shared
+    token first, then DB lookup. Inactive users always reject. A
+    missing DB pool never crashes the auth path.
+    """
+
+    def _make_scope(
+        self,
+        *,
+        token: str = "user-token-value",
+        app: Any = None,
+    ) -> dict[str, Any]:
+        from datetime import UTC, datetime
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "headers": [(b"authorization", f"Bearer {token}".encode("latin-1"))],
+        }
+        if app is not None:
+            scope["app"] = app
+        # Stash a no-op now to keep parity with ASGI-real scope shape.
+        scope["__test_ts"] = datetime.now(UTC).isoformat()
+        return scope
+
+    def _app_with_pool(self, pool: Any) -> Any:
+        """Build a stub object with the same attribute path the real
+        FastAPI app exposes: ``app.state.ctx.db_pool``.
+        """
+
+        class _Ctx:
+            db_pool = pool
+
+        class _State:
+            ctx = _Ctx()
+
+        class _App:
+            state = _State()
+
+        return _App()
+
+    async def test_valid_per_user_token_accepts_and_stashes_identity(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A valid per-user token returns ``ok_user`` and writes the
+        resolved user id + email into the scope's auth context."""
+        monkeypatch.setenv("API_AUTH_TOKEN", "shared-not-this")
+        get_settings.cache_clear()
+
+        user = SimpleNamespace(
+            id="user-uuid-123",
+            email="abhirup.ghosh@abhirupghosh.com",
+            is_active=True,
+        )
+
+        async def _fake_lookup(_scope: Any, _token: str) -> Any:
+            return user
+
+        monkeypatch.setattr(mcp_module, "_lookup_user_by_token", _fake_lookup)
+
+        scope = self._make_scope(token="user-personal-token")
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+
+        assert outcome == "ok_user"
+        assert ctx is not None
+        assert ctx["kind"] == "user"
+        assert ctx["user_id"] == "user-uuid-123"
+        assert ctx["email"] == "abhirup.ghosh@abhirupghosh.com"
+        assert ctx["client_id"] == "user:user-uuid-123"
+        # Scope mutation — downstream consumers see the same dict.
+        assert scope[mcp_module._scope_key_auth()] is ctx
+
+    async def test_inactive_user_rejected_even_if_token_matches(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An ``is_active=False`` user must NOT authenticate.
+
+        Defensive check: ``UserRepository.get_by_api_token`` already
+        filters by ``is_active=TRUE``, but we keep this branch in
+        ``_classify_bearer`` so a future repo widening can't quietly
+        let inactive users in.
+        """
+        monkeypatch.setenv("API_AUTH_TOKEN", "shared-not-this")
+        get_settings.cache_clear()
+
+        inactive = SimpleNamespace(
+            id="user-uuid-deactivated",
+            email="ex.employee@abhirupghosh.com",
+            is_active=False,
+        )
+
+        async def _fake_lookup(_scope: Any, _token: str) -> Any:
+            return inactive
+
+        monkeypatch.setattr(mcp_module, "_lookup_user_by_token", _fake_lookup)
+
+        scope = self._make_scope(token="dormant-token")
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+        assert outcome == "invalid"
+        assert ctx is None
+        # Scope must NOT carry an auth context on reject.
+        assert mcp_module._scope_key_auth() not in scope
+
+    async def test_inactive_user_emits_structured_warning(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("API_AUTH_TOKEN", "shared-not-this")
+        get_settings.cache_clear()
+        inactive = SimpleNamespace(
+            id="u-1",
+            email="ex@example.com",
+            is_active=False,
+        )
+
+        async def _fake_lookup(_scope: Any, _token: str) -> Any:
+            return inactive
+
+        monkeypatch.setattr(mcp_module, "_lookup_user_by_token", _fake_lookup)
+
+        records: list[tuple[str, dict[str, Any]]] = []
+
+        class _RecordingLogger:
+            def warning(self, event: str, **fields: Any) -> None:
+                records.append((event, fields))
+
+            def info(self, *a: Any, **k: Any) -> None:  # pragma: no cover
+                pass
+
+            def exception(self, *a: Any, **k: Any) -> None:  # pragma: no cover
+                pass
+
+        monkeypatch.setattr(mcp_module, "logger", _RecordingLogger())
+        await mcp_module._classify_bearer(self._make_scope())
+
+        auth_events = [r for r in records if r[0] == "design_system_mcp.auth"]
+        assert auth_events
+        _, fields = auth_events[0]
+        assert fields["result"] == "denied"
+        assert fields["reason"] == "inactive_user"
+        assert fields["auth_method"] == "user_token"
+        assert fields["user_id"] == "u-1"
+        assert fields["email"] == "ex@example.com"
+
+    async def test_unknown_token_rejected_with_invalid(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Token not found in DB AND doesn't match shared → ``invalid``."""
+        monkeypatch.setenv("API_AUTH_TOKEN", "shared-not-this")
+        get_settings.cache_clear()
+
+        async def _fake_lookup(_scope: Any, _token: str) -> Any:
+            return None
+
+        monkeypatch.setattr(mcp_module, "_lookup_user_by_token", _fake_lookup)
+        outcome, ctx = await mcp_module._classify_bearer(self._make_scope(token="ghost-token"))
+        assert outcome == "invalid"
+        assert ctx is None
+
+    async def test_missing_db_pool_falls_through_to_invalid(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """No DB pool (``ctx.db_pool=None`` or ``scope['app']`` absent)
+        means we skip the DB fallback entirely instead of crashing.
+        With no shared match either, the outcome is ``invalid``.
+        """
+        monkeypatch.setenv("API_AUTH_TOKEN", "shared-not-this")
+        get_settings.cache_clear()
+        scope = self._make_scope(token="any", app=self._app_with_pool(None))
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+        assert outcome == "invalid"
+        assert ctx is None
+
+    async def test_db_lookup_exception_does_not_crash(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A raised exception in the DB lookup must NOT propagate.
+
+        Validates :func:`_lookup_user_by_token` swallows the error and
+        logs it. We exercise the real function (not the mocked one)
+        with a UserRepository that raises.
+        """
+        monkeypatch.setenv("API_AUTH_TOKEN", "shared-not-this")
+        get_settings.cache_clear()
+
+        class _BoomRepo:
+            def __init__(self, *_a: Any, **_k: Any) -> None:
+                pass
+
+            async def get_by_api_token(self, _token: str) -> Any:
+                raise RuntimeError("connection refused")
+
+        monkeypatch.setattr(
+            "neura.db.repositories.user_repo.UserRepository",
+            _BoomRepo,
+        )
+        scope = self._make_scope(
+            token="any",
+            app=self._app_with_pool(object()),  # truthy pool sentinel
+        )
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+        assert outcome == "invalid"
+        assert ctx is None
+
+    async def test_shared_token_still_works(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Regression: the shared-token fast path keeps its previous behavior."""
+        monkeypatch.setenv("API_AUTH_TOKEN", "exactly-this")
+        get_settings.cache_clear()
+
+        # DB lookup must NOT be reached on the shared-token path.
+        async def _should_not_run(_s: Any, _t: str) -> Any:
+            raise AssertionError("DB lookup should not run for shared-token auth")
+
+        monkeypatch.setattr(mcp_module, "_lookup_user_by_token", _should_not_run)
+
+        scope = self._make_scope(token="exactly-this")
+        outcome, ctx = await mcp_module._classify_bearer(scope)
+        assert outcome == "ok_shared"
+        assert ctx is not None
+        assert ctx["kind"] == "shared"
+        assert ctx["client_id"].startswith("tok:")
+
+    async def test_per_user_client_id_flows_into_instrumentation(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+    ) -> None:
+        """End-to-end: per-user auth → tool log records ``client_id=user:<id>``.
+
+        Mounts a fresh MCP server, runs a tool with a scope pre-loaded
+        with the per-user auth context (the same shape the middleware
+        writes), captures the structured log emitted by ``@_instrumented``.
+        """
+        records: list[tuple[str, dict[str, Any]]] = []
+
+        class _RecordingLogger:
+            def info(self, event: str, **fields: Any) -> None:
+                records.append((event, fields))
+
+            def warning(self, *a: Any, **k: Any) -> None:  # pragma: no cover
+                pass
+
+            def exception(self, *a: Any, **k: Any) -> None:  # pragma: no cover
+                pass
+
+        monkeypatch.setattr(mcp_module, "logger", _RecordingLogger())
+
+        # Build a scope as the middleware would: auth context stashed.
+        scope: dict[str, Any] = {
+            "type": "http",
+            "headers": [(b"authorization", b"Bearer xyz")],
+            mcp_module._scope_key_auth(): {
+                "kind": "user",
+                "client_id": "user:abhirup-1",
+                "user_id": "abhirup-1",
+                "email": "abhirup.ghosh@abhirupghosh.com",
+            },
+        }
+        token_var = mcp_module._request_scope_var.set(scope)
+        try:
+            repo = AsyncMock()
+            repo.list = AsyncMock(return_value=[])
+            _patch_repo(monkeypatch, "ComponentsRepo", repo)
+
+            mcp = mcp_module._build_mcp()
+            await _tool_fn(mcp, "list_components")()
+        finally:
+            mcp_module._request_scope_var.reset(token_var)
+
+        tool_events = [r for r in records if r[0] == "design_system_mcp.tool"]
+        assert tool_events, "no design_system_mcp.tool log emitted"
+        _, fields = tool_events[0]
+        assert fields["client_id"] == "user:abhirup-1"
+        assert fields["success"] is True
+
+    async def test_shared_token_client_id_stays_token_hash(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        patched_pool: object,
+    ) -> None:
+        """Regression: shared-token auth keeps the ``tok:<hash>`` client_id."""
+        records: list[tuple[str, dict[str, Any]]] = []
+
+        class _RecordingLogger:
+            def info(self, event: str, **fields: Any) -> None:
+                records.append((event, fields))
+
+            def warning(self, *a: Any, **k: Any) -> None:  # pragma: no cover
+                pass
+
+            def exception(self, *a: Any, **k: Any) -> None:  # pragma: no cover
+                pass
+
+        monkeypatch.setattr(mcp_module, "logger", _RecordingLogger())
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "headers": [(b"authorization", b"Bearer shared-xyz")],
+            mcp_module._scope_key_auth(): {
+                "kind": "shared",
+                "client_id": "tok:abcdef012345",
+            },
+        }
+        token_var = mcp_module._request_scope_var.set(scope)
+        try:
+            repo = AsyncMock()
+            repo.list = AsyncMock(return_value=[])
+            _patch_repo(monkeypatch, "ComponentsRepo", repo)
+            mcp = mcp_module._build_mcp()
+            await _tool_fn(mcp, "list_components")()
+        finally:
+            mcp_module._request_scope_var.reset(token_var)
+
+        tool_events = [r for r in records if r[0] == "design_system_mcp.tool"]
+        assert tool_events
+        assert tool_events[0][1]["client_id"] == "tok:abcdef012345"
+
+
+class TestPerUserAuthViaHTTP:
+    """End-to-end through the FastAPI test client.
+
+    Verifies the live `/health` route accepts a per-user token when the
+    app's bootstrap ``ctx.db_pool`` is reachable from the scope.
+    """
+
+    def _attach_fake_ctx(
+        self,
+        app: FastAPI,
+        user: Any | None,
+        *,
+        raises: Exception | None = None,
+    ) -> None:
+        """Stash a ``ctx.db_pool`` and a fake ``UserRepository`` factory."""
+
+        class _Ctx:
+            db_pool = object()  # truthy sentinel
+
+        app.state.ctx = _Ctx()
+
+        class _FakeRepo:
+            def __init__(self, *_a: Any, **_k: Any) -> None:
+                pass
+
+            async def get_by_api_token(self, _token: str) -> Any:
+                if raises is not None:
+                    raise raises
+                return user
+
+        # Patch the import site that `_lookup_user_by_token` uses.
+        import neura.db.repositories.user_repo as _user_repo_mod
+
+        _user_repo_mod.UserRepository = _FakeRepo  # type: ignore[misc]
+
+    def test_per_user_token_accepted_at_health(
+        self,
+        app_with_mcp: FastAPI,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`/health` with a per-user token succeeds and shows status=healthy."""
+        user = SimpleNamespace(
+            id="user-abhirup",
+            email="abhirup.ghosh@abhirupghosh.com",
+            is_active=True,
+        )
+        self._attach_fake_ctx(app_with_mcp, user)
+
+        fake_pool = AsyncMock()
+        fake_pool.fetchval = AsyncMock(return_value=1)
+        fake_pool.is_closing = lambda: False
+
+        async def _fake_get_pool() -> object:
+            return fake_pool
+
+        monkeypatch.setattr(mcp_module, "get_pool", _fake_get_pool)
+
+        client = TestClient(app_with_mcp)
+        resp = client.get(
+            "/mcp/design-system/health",
+            headers={"Authorization": "Bearer user-personal-token"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "healthy"
+
+    def test_per_user_token_inactive_is_rejected_at_health(
+        self,
+        app_with_mcp: FastAPI,
+    ) -> None:
+        inactive = SimpleNamespace(
+            id="u-i",
+            email="x@y.com",
+            is_active=False,
+        )
+        self._attach_fake_ctx(app_with_mcp, inactive)
+
+        client = TestClient(app_with_mcp)
+        resp = client.get(
+            "/mcp/design-system/health",
+            headers={"Authorization": "Bearer dormant-token"},
+        )
+        assert resp.status_code == 401
+
+    def test_unknown_token_rejected_at_health(
+        self,
+        app_with_mcp: FastAPI,
+    ) -> None:
+        self._attach_fake_ctx(app_with_mcp, None)
+        client = TestClient(app_with_mcp)
+        resp = client.get(
+            "/mcp/design-system/health",
+            headers={"Authorization": "Bearer never-issued"},
+        )
+        assert resp.status_code == 401
 
 
 class TestErrorEnvelopeShape:

@@ -287,12 +287,28 @@ async def _check_pool_breaker() -> None:
 def _client_id_from_scope(scope: Scope | None) -> str:
     """Stable, log-safe identifier for the calling client.
 
-    Today we hash the bearer token to a short hex digest. If/when the
-    auth model upgrades to JWTs we can read ``sub`` and surface that
-    instead — same call site.
+    Resolution order:
+
+    1. If the auth middleware accepted the request, it stashed an auth
+       context under ``scope[_scope_key_auth()]`` with a ready-made
+       ``client_id`` field: ``user:<uuid>`` for per-user tokens, or
+       ``tok:<hash12>`` for the shared service token. That value
+       wins — it's the source of truth and matches what tests assert.
+    2. Otherwise we re-derive a token hash from the header (e.g. for
+       requests that never went through the middleware, like the
+       FastAPI ``/health`` route's pre-auth log line).
+    3. Anything else → ``"anonymous"`` / ``"unparseable"``.
+
+    If/when the auth model upgrades to JWTs the middleware can stash a
+    ``user:<sub>`` value here without changing any call site.
     """
     if not scope:
         return "anonymous"
+    auth_ctx = scope.get(_scope_key_auth()) if isinstance(scope, dict) else None
+    if isinstance(auth_ctx, dict):
+        cid = auth_ctx.get("client_id")
+        if isinstance(cid, str) and cid:
+            return cid
     headers = dict(scope.get("headers") or [])
     auth = headers.get(b"authorization")
     if not auth:
@@ -1055,8 +1071,8 @@ class BearerAuthASGIMiddleware:
             await self.app(scope, receive, send)
             return
 
-        outcome = _classify_bearer(scope)
-        if outcome != "ok":
+        outcome, ctx = await _classify_bearer(scope)
+        if not outcome.startswith("ok_"):
             logger.warning(
                 "design_system_mcp.auth",
                 ts=_now_iso(),
@@ -1080,6 +1096,22 @@ class BearerAuthASGIMiddleware:
             await response(scope, receive, send)
             return
 
+        # Log a per-user accept exactly once. The shared-token case is
+        # high-volume and uninteresting; the per-user case is operator-
+        # relevant (identifies which Better-Auth identity is making calls).
+        if outcome == "ok_user" and ctx is not None:
+            logger.info(
+                "design_system_mcp.auth",
+                ts=_now_iso(),
+                method="auth",
+                result="accepted",
+                auth_method="user_token",
+                user_id=ctx.get("user_id"),
+                email=ctx.get("email"),
+                client_ip=_client_ip(scope),
+                path=scope.get("path"),
+            )
+
         token_var = _request_scope_var.set(scope)
         try:
             await self.app(scope, receive, send)
@@ -1087,17 +1119,53 @@ class BearerAuthASGIMiddleware:
             _request_scope_var.reset(token_var)
 
 
-_AuthOutcome = Literal["ok", "missing", "invalid", "malformed"]
+_AuthOutcome = Literal["ok_shared", "ok_user", "missing", "invalid", "malformed"]
+"""Result of bearer classification. ``ok_*`` are accept states; the rest reject.
+
+The two accept states are kept distinct so per-tool instrumentation can
+emit ``client_id=user:<uuid>`` for the per-user path and the token-hash
+form for the shared-token path. Operators can grep one user's activity
+without enumerating every shared-token consumer.
+"""
 
 
-def _classify_bearer(scope: Scope) -> _AuthOutcome:
-    """Classify the request's auth state for logging.
+def _scope_key_auth() -> str:
+    """Single key for the scope-stashed auth context. Centralised so the
+    middleware, the instrumentation decorator, and tests all agree on it.
+    """
+    return "neura.mcp.auth"
 
-    Returns:
-        ``ok`` — header parsed and token matched.
-        ``missing`` — no Authorization header.
-        ``malformed`` — header present but not a parseable ``Bearer <x>``.
-        ``invalid`` — well-formed bearer but token didn't verify.
+
+async def _classify_bearer(scope: Scope) -> tuple[_AuthOutcome, dict[str, Any] | None]:
+    """Classify the request's auth state. Mutates ``scope`` on success.
+
+    Authentication order (mirrors :func:`neura.server.api_auth.api_auth_dependency`):
+
+    1. **Shared token** — ``hmac.compare_digest`` against ``API_AUTH_TOKEN``.
+       Fast path; no DB hit.
+    2. **Per-user token** — async lookup against ``users.api_token`` via
+       :class:`neura.db.repositories.user_repo.UserRepository`. Only
+       accepted when the row exists AND ``is_active=True``. The DB pool
+       is reached via ``scope["app"].state.ctx.db_pool``; absence of a
+       pool (very early startup or test apps without bootstrap) means
+       we silently skip step 2 — we never crash on missing
+       infrastructure.
+
+    Returns a ``(outcome, auth_context)`` pair. On success
+    (``ok_shared`` / ``ok_user``) the context is also stashed under
+    ``scope[_scope_key_auth()]`` so downstream consumers
+    (:func:`_client_id_from_scope`, instrumentation decorator) can read
+    the resolved identity without re-parsing the header.
+
+    Outcome values:
+
+    - ``ok_shared`` — verified against the shared ``API_AUTH_TOKEN``.
+    - ``ok_user`` — matched a row in ``users.api_token`` for an active user.
+    - ``missing`` — no ``Authorization`` header.
+    - ``malformed`` — header present but not a parseable ``Bearer <token>``.
+    - ``invalid`` — well-formed bearer but no shared/user match. An
+      inactive user's token also returns ``invalid`` (the row exists
+      but ``get_by_api_token`` filters by ``is_active=TRUE``).
     """
     # Lazy import — avoids a cycle with neura.main / neura.config at app build.
     from neura.server.api_auth import verify_api_token
@@ -1105,24 +1173,106 @@ def _classify_bearer(scope: Scope) -> _AuthOutcome:
     headers = dict(scope.get("headers") or [])
     auth_header = headers.get(b"authorization")
     if not auth_header:
-        return "missing"
+        return "missing", None
     try:
         text = auth_header.decode("latin-1")
     except UnicodeDecodeError:
-        return "malformed"
-    scheme, _, token = text.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        return "malformed"
-    return "ok" if verify_api_token(token.strip()) else "invalid"
+        return "malformed", None
+    scheme, _, raw = text.partition(" ")
+    token = raw.strip()
+    if scheme.lower() != "bearer" or not token:
+        return "malformed", None
+
+    # 1. Shared token fast path.
+    if verify_api_token(token):
+        ctx = {
+            "kind": "shared",
+            "client_id": "tok:" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12],
+        }
+        scope[_scope_key_auth()] = ctx
+        return "ok_shared", ctx
+
+    # 2. Per-user token via DB. Reach the pool through the outer
+    # FastAPI app's bootstrap context — same path that the REST routes
+    # use via ``request.app.state.ctx.db_pool``.
+    user = await _lookup_user_by_token(scope, token)
+    if user is None:
+        return "invalid", None
+
+    if not getattr(user, "is_active", False):
+        # ``get_by_api_token`` already filters on ``is_active=TRUE``, so
+        # this branch is defensive — protects against a future where
+        # the repo widens. Log it loudly because it's an unexpected path.
+        logger.warning(
+            "design_system_mcp.auth",
+            ts=_now_iso(),
+            method="auth",
+            result="denied",
+            reason="inactive_user",
+            auth_method="user_token",
+            user_id=getattr(user, "id", None),
+            email=getattr(user, "email", None),
+            client_ip=_client_ip(scope),
+            path=scope.get("path"),
+        )
+        return "invalid", None
+
+    ctx = {
+        "kind": "user",
+        "client_id": f"user:{user.id}",
+        "user_id": user.id,
+        "email": user.email,
+    }
+    scope[_scope_key_auth()] = ctx
+    return "ok_user", ctx
 
 
-def _check_bearer_token(scope: Scope) -> bool:
+async def _lookup_user_by_token(scope: Scope, token: str) -> Any | None:
+    """Async DB lookup for a per-user API token. Returns ``None`` on miss.
+
+    Tolerates a missing DB pool (returns ``None``) so a misconfigured
+    app cannot crash the auth path. Swallows lookup exceptions for the
+    same reason — we'd rather fall through to ``invalid`` than expose
+    a 5xx.
+    """
+    db_pool = _scope_db_pool(scope)
+    if db_pool is None:
+        return None
+    try:
+        from neura.db.repositories.user_repo import UserRepository
+
+        return await UserRepository(db=db_pool).get_by_api_token(token)
+    except Exception as exc:  # noqa: BLE001 — surfaced via log only
+        logger.warning(
+            "design_system_mcp.auth.user_lookup_failed",
+            ts=_now_iso(),
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return None
+
+
+def _scope_db_pool(scope: Scope) -> Any | None:
+    """Pull the bootstrap DB pool off ``scope["app"].state.ctx``.
+
+    Mirrors :func:`neura.server.api_auth._get_db_pool`. Returns ``None``
+    when the app has no bootstrap context yet (e.g. during a unit test
+    that mounts the MCP server on a bare FastAPI app with no ``state.ctx``).
+    """
+    app = scope.get("app")
+    state = getattr(app, "state", None)
+    ctx = getattr(state, "ctx", None) if state is not None else None
+    return getattr(ctx, "db_pool", None) if ctx is not None else None
+
+
+async def _check_bearer_token(scope: Scope) -> bool:
     """Return True iff the request carries a valid bearer token.
 
     Kept as a thin wrapper around :func:`_classify_bearer` for callers
     that don't need the failure reason (e.g. the FastAPI health route).
     """
-    return _classify_bearer(scope) == "ok"
+    outcome, _ = await _classify_bearer(scope)
+    return outcome.startswith("ok_")
 
 
 def _client_ip(scope: Scope) -> str | None:
@@ -1179,8 +1329,8 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
         for granular state. Use ``/ready`` for an aggressive readiness
         gate that returns HTTP 503 on any degraded check.
         """
-        if not _check_bearer_token(request.scope):
-            return _unauthorized_response(request.scope)
+        if not await _check_bearer_token(request.scope):
+            return await _unauthorized_response(request.scope)
         snapshot = await _build_health_snapshot(tool_count)
         return JSONResponse(snapshot)
 
@@ -1193,8 +1343,8 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
         granular body so external monitors can render a status page;
         ``/ready`` is the binary signal.
         """
-        if not _check_bearer_token(request.scope):
-            return _unauthorized_response(request.scope)
+        if not await _check_bearer_token(request.scope):
+            return await _unauthorized_response(request.scope)
         snapshot = await _build_health_snapshot(tool_count)
         status_code = 200 if snapshot["status"] == "healthy" else 503
         return JSONResponse(snapshot, status_code=status_code)
@@ -1224,16 +1374,20 @@ _DB_PING_TIMEOUT_S = 2.0
 """How long to wait for ``SELECT 1`` before declaring the DB unreachable."""
 
 
-def _unauthorized_response(scope: Scope | None = None) -> JSONResponse:
+async def _unauthorized_response(scope: Scope | None = None) -> JSONResponse:
     """Standard 401 payload for the health/ready endpoints.
 
     Also emits the same ``design_system_mcp.auth`` structured log line
     the ASGI middleware emits, so monitoring sees a consistent stream
     of auth-denied events regardless of whether the path went through
     the mount or hit an explicit FastAPI route handler.
+
+    Async because it re-runs :func:`_classify_bearer` to pull the
+    failure reason for the log line, and the classifier may need to
+    consult the DB on the per-user-token path.
     """
     if scope is not None:
-        reason = _classify_bearer(scope)
+        reason, _ = await _classify_bearer(scope)
         logger.warning(
             "design_system_mcp.auth",
             ts=_now_iso(),

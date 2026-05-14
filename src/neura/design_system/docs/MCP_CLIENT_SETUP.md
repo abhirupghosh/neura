@@ -350,24 +350,67 @@ railway redeploy -y --service neura-api
 After step 2, every existing client gets `401 unauthorized` until they
 pick up the new value. Coordinate the cutover.
 
-### Future: per-agent keys
+### Per-user tokens (recommended)
 
-The Neura `users` table already carries a unique `api_token` per row,
-and `api_auth_dependency` in `neura.server.api_auth` falls back to a
-DB lookup when the shared token doesn't match — so REST clients can
-already authenticate with a per-user token.
+The MCP server accepts **two** kinds of bearer simultaneously:
 
-The MCP server's ASGI auth middleware does not yet consult that DB
-fallback; today it only accepts the shared token. Adding per-user
-support is a small change (call `verify_api_token`, then fall back
-to `UserRepository.get_by_api_token`, classify the bearer either way).
-If you need per-agent rotation without coordinating across every
-consumer, request the wiring as a follow-up.
+1. The shared `API_AUTH_TOKEN` (above) — coarse, single rotation
+   point.
+2. A **per-user token** stored in `users.api_token`. Any active
+   Neura user (created via Better Auth or seeded by
+   `scripts/seed_users.py`) can hold one. Same column that already
+   gates the REST routes via `api_auth_dependency` in
+   `neura.server.api_auth`; the MCP middleware now performs the same
+   DB fallback.
+
+Auth resolution on every MCP request:
+
+```
+Bearer <token>
+  ├─ matches API_AUTH_TOKEN?       → accept (logs as tok:<hash12>)
+  └─ row in users.api_token AND
+     is_active = TRUE?              → accept (logs as user:<uuid>)
+  └─ otherwise                      → 401
+```
+
+Inactive users are rejected even if their token still matches —
+revocation is a flip of `is_active` (or a `--revoke` below).
+
+#### Get your token
+
+```bash
+# Print the current token for a user.
+uv run python scripts/user-api-token.py --email you@abhirupghosh.com
+
+# Rotate to a fresh 64-char hex token. The new value is printed
+# exactly once — capture it before the script exits.
+uv run python scripts/user-api-token.py --email you@abhirupghosh.com --rotate
+
+# Revoke (sets api_token = NULL; client gets 401 immediately).
+uv run python scripts/user-api-token.py --email you@abhirupghosh.com --revoke
+```
+
+Requires `DATABASE_URL` (or `MYSQL_*`) env vars in your shell — point
+at the Neura production DB to issue production tokens. The script is
+operator-only by design; there is no public mint endpoint.
+
+Once you have a token, paste it into `$NEURA_API_TOKEN` in your
+client's env — every `.mcp.json` example above works unchanged.
+
+#### Why prefer per-user over shared?
+
+- **Independent rotation** — rotate your own key without breaking
+  every other consumer.
+- **Grep-able logs** — accepted requests log `client_id=user:<uuid>`,
+  so support traces map cleanly to a Better-Auth identity.
+- **Cheap revocation** — flip `is_active` or run `--revoke`; effect is
+  immediate (no in-process cache).
 
 ## Why bearer-auth and not OAuth?
 
 This server is intended for machine-to-machine use by trusted internal
-agents (Claude Code, Codex, pepper, design-system-schema). A single
-shared service token gives the right granularity. If per-user identity
-becomes necessary, see [Future: per-agent keys](#future-per-agent-keys)
-above.
+agents (Claude Code, Codex, pepper, design-system-schema). Bearer
+tokens — either the shared service token or per-user tokens from
+`users.api_token` — give the right granularity without standing up
+an OAuth dance. See [Per-user tokens](#per-user-tokens-recommended)
+above for the recommended issuance flow.
