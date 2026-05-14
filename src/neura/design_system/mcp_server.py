@@ -161,9 +161,7 @@ def _build_mcp() -> FastMCP:
             List of ``{slug, name, category, status, when_used}`` summaries.
         """
         pool = await get_pool()
-        rows = await ComponentsRepo(pool).list(
-            status=status, category=category, search=query
-        )
+        rows = await ComponentsRepo(pool).list(status=status, category=category, search=query)
         return [
             {
                 "slug": r.slug,
@@ -642,12 +640,11 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
       same bearer-auth requirement, for monitoring.
     """
     mcp = _build_mcp()
-    mcp_app = mcp.streamable_http_app()
-    guarded = BearerAuthASGIMiddleware(mcp_app)
-    app.mount(_MOUNT_PATH, guarded)
-
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
 
+    # Register the health route BEFORE mounting the MCP sub-app so that
+    # ``/mcp/design-system/health`` is matched against the explicit GET
+    # handler rather than being swallowed by the mount's catch-all.
     @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
     async def design_system_mcp_health(request: Request) -> Response:
         """Bearer-auth-gated liveness probe for the MCP server.
@@ -687,6 +684,13 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
                 {"ok": False, "error": str(exc)},
                 status_code=200,
             )
+
+    # Mount LAST so that the explicit ``/health`` route above is matched
+    # before the catch-all sub-app handler. The sub-app is wrapped in
+    # bearer-auth middleware that 401s any request missing the header.
+    mcp_app = mcp.streamable_http_app()
+    guarded = BearerAuthASGIMiddleware(mcp_app)
+    app.mount(_MOUNT_PATH, guarded)
 
     logger.info(
         "design_system_mcp.registered",
