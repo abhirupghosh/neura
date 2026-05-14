@@ -1560,6 +1560,7 @@ class TestPerUserAuthViaHTTP:
         self,
         app: FastAPI,
         user: Any | None,
+        monkeypatch: pytest.MonkeyPatch,
         *,
         raises: Exception | None = None,
     ) -> None:
@@ -1580,9 +1581,12 @@ class TestPerUserAuthViaHTTP:
                 return user
 
         # Patch the import site that `_lookup_user_by_token` uses.
-        import neura.db.repositories.user_repo as _user_repo_mod
-
-        _user_repo_mod.UserRepository = _FakeRepo  # type: ignore[misc]
+        # Routed through monkeypatch so the original class is restored after
+        # the test — otherwise the global mutation leaks across files (e.g.
+        # tests/server/test_api_me.py picks up the fake and explodes).
+        monkeypatch.setattr(
+            "neura.db.repositories.user_repo.UserRepository", _FakeRepo
+        )
 
     def test_per_user_token_accepted_at_health(
         self,
@@ -1595,7 +1599,7 @@ class TestPerUserAuthViaHTTP:
             email="abhirup.ghosh@abhirupghosh.com",
             is_active=True,
         )
-        self._attach_fake_ctx(app_with_mcp, user)
+        self._attach_fake_ctx(app_with_mcp, user, monkeypatch)
 
         fake_pool = AsyncMock()
         fake_pool.fetchval = AsyncMock(return_value=1)
@@ -1618,13 +1622,14 @@ class TestPerUserAuthViaHTTP:
     def test_per_user_token_inactive_is_rejected_at_health(
         self,
         app_with_mcp: FastAPI,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         inactive = SimpleNamespace(
             id="u-i",
             email="x@y.com",
             is_active=False,
         )
-        self._attach_fake_ctx(app_with_mcp, inactive)
+        self._attach_fake_ctx(app_with_mcp, inactive, monkeypatch)
 
         client = TestClient(app_with_mcp)
         resp = client.get(
@@ -1636,8 +1641,9 @@ class TestPerUserAuthViaHTTP:
     def test_unknown_token_rejected_at_health(
         self,
         app_with_mcp: FastAPI,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        self._attach_fake_ctx(app_with_mcp, None)
+        self._attach_fake_ctx(app_with_mcp, None, monkeypatch)
         client = TestClient(app_with_mcp)
         resp = client.get(
             "/mcp/design-system/health",
