@@ -1,0 +1,54 @@
+"""Settings for the design-system module.
+
+Kept module-local rather than folded into ``neura.config.Settings`` so the
+module can be imported and exercised in isolation. Both env vars are
+optional; consumers must handle the unset case gracefully.
+
+- ``DESIGN_SYSTEM_DATABASE_URL`` — asyncpg-compatible Postgres DSN. The
+  recommended role is ``design_system_reader`` (read-only, 20 conns, 30s
+  statement_timeout). Empty / unset → ``database_url`` is ``None`` and any
+  attempt to fetch a pool raises a clear runtime error.
+- ``DESIGN_SYSTEM_STORYBOOK_URL`` — Chromatic / Storybook publish URL the
+  Inspector lens will iframe. Empty / unset → the ``/api/design-system/config``
+  endpoint returns ``storybook_url: None`` and the UI hides the iframe.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class DesignSystemSettings(BaseSettings):
+    """Module-scoped settings for the design-system contract.
+
+    Both fields are optional. The module must import cleanly even when
+    neither is set so that the rest of Neura keeps booting in environments
+    without access to the design-system Postgres.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    DESIGN_SYSTEM_DATABASE_URL: str = ""
+    DESIGN_SYSTEM_STORYBOOK_URL: str = ""
+
+    @property
+    def database_url(self) -> str | None:
+        """Return the configured DSN or ``None`` if unset."""
+        return self.DESIGN_SYSTEM_DATABASE_URL or None
+
+    @property
+    def storybook_url(self) -> str | None:
+        """Return the configured Storybook URL or ``None`` if unset."""
+        return self.DESIGN_SYSTEM_STORYBOOK_URL or None
+
+
+@lru_cache
+def get_design_system_settings() -> DesignSystemSettings:
+    """Cached settings singleton, mirroring :func:`neura.config.get_settings`."""
+    return DesignSystemSettings()

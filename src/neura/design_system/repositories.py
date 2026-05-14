@@ -1,0 +1,583 @@
+"""Read-only repositories over the design-system Postgres.
+
+Each repo accepts either an :class:`asyncpg.Pool` or an
+:class:`asyncpg.Connection`. Queries are **always parameterised** —
+never string-concatenated — and only use ``SELECT`` (this module is
+backed by the ``design_system_reader`` role, but defence-in-depth lives
+in this file too).
+
+Pydantic models are constructed from ``asyncpg.Record`` mappings via
+``model_validate``. JSONB columns arrive as Python ``dict`` already
+(thanks to asyncpg's codecs once we register them — see
+:func:`_register_json_codec`).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from collections.abc import Iterable, Sequence
+from typing import Any
+from uuid import UUID
+
+import asyncpg
+
+from neura.design_system.models import (
+    ActionSequence,
+    Component,
+    ComponentFull,
+    Flow,
+    FlowFull,
+    Page,
+    PageFull,
+    Prototype,
+    Screen,
+    ScreenFull,
+    Section,
+    SectionFull,
+    SequenceStep,
+    Token,
+)
+
+# A handle to either a pool (which we acquire from) or a live connection.
+ConnLike = asyncpg.Pool | asyncpg.Connection
+
+
+# ---------------------------------------------------------------------------
+# Internals
+# ---------------------------------------------------------------------------
+
+
+async def _register_json_codec(conn: asyncpg.Connection) -> None:
+    """Decode jsonb/json columns into Python dicts/lists transparently.
+
+    asyncpg returns JSONB as ``str`` by default; registering this codec
+    saves every call site from doing ``json.loads(...)``.
+    """
+    await conn.set_type_codec(
+        "jsonb",
+        encoder=json.dumps,
+        decoder=json.loads,
+        schema="pg_catalog",
+    )
+    await conn.set_type_codec(
+        "json",
+        encoder=json.dumps,
+        decoder=json.loads,
+        schema="pg_catalog",
+    )
+
+
+async def _acquire(conn_or_pool: ConnLike) -> tuple[asyncpg.Connection, bool]:
+    """Yield a connection; return ``(conn, must_release)``."""
+    if isinstance(conn_or_pool, asyncpg.Pool):
+        conn = await conn_or_pool.acquire()
+        # Already-registered codec on this connection is fine; suppress.
+        with contextlib.suppress(asyncpg.exceptions.DuplicateObjectError, ValueError):
+            await _register_json_codec(conn)
+        return conn, True
+    return conn_or_pool, False
+
+
+async def _release(pool_or_conn: ConnLike, conn: asyncpg.Connection, must_release: bool) -> None:
+    if must_release and isinstance(pool_or_conn, asyncpg.Pool):
+        await pool_or_conn.release(conn)
+
+
+def _rows_to_models[T](rows: Iterable[asyncpg.Record], model: type[T]) -> list[T]:
+    return [model.model_validate(dict(r)) for r in rows]  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------------------
+# Block repos
+# ---------------------------------------------------------------------------
+
+
+_COMPONENT_COLUMNS = (
+    "id, slug, name, when_used, how_behaves, interactions, information, "
+    "category, tags, component_path, props_schema, default_props, "
+    "storybook_ref, description, status, version, created_by, created_at, "
+    "updated_at, canonical_prototype_id"
+)
+
+
+class ComponentsRepo:
+    """Read access over the ``components`` table."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list(
+        self,
+        *,
+        status: str | None = None,
+        category: str | None = None,
+        search: str | None = None,
+    ) -> list[Component]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            params.append(status)
+            clauses.append(f"status = ${len(params)}")
+        if category:
+            params.append(category)
+            clauses.append(f"category = ${len(params)}")
+        if search:
+            params.append(f"%{search}%")
+            idx = len(params)
+            clauses.append(
+                f"(name ILIKE ${idx} OR slug ILIKE ${idx} "
+                f"OR when_used ILIKE ${idx} OR information ILIKE ${idx})"
+            )
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT {_COMPONENT_COLUMNS} FROM components {where} ORDER BY slug"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Component)
+
+    async def get(self, slug: str) -> Component | None:
+        sql = f"SELECT {_COMPONENT_COLUMNS} FROM components WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Component.model_validate(dict(row)) if row else None
+
+    async def full(self, slug: str) -> ComponentFull | None:
+        sql = "SELECT * FROM component_full WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return ComponentFull.model_validate(dict(row)) if row else None
+
+
+_SECTION_COLUMNS = (
+    "id, slug, name, when_used, how_behaves, interactions, information, "
+    "shell_area, layout_config, parent_section_id, storybook_ref, description, "
+    "status, version, created_by, created_at, updated_at, canonical_prototype_id"
+)
+
+
+class SectionsRepo:
+    """Read access over the ``sections`` table."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list(
+        self,
+        *,
+        status: str | None = None,
+        search: str | None = None,
+    ) -> list[Section]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            params.append(status)
+            clauses.append(f"status = ${len(params)}")
+        if search:
+            params.append(f"%{search}%")
+            idx = len(params)
+            clauses.append(f"(name ILIKE ${idx} OR slug ILIKE ${idx})")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT {_SECTION_COLUMNS} FROM sections {where} ORDER BY slug"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Section)
+
+    async def get(self, slug: str) -> Section | None:
+        sql = f"SELECT {_SECTION_COLUMNS} FROM sections WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Section.model_validate(dict(row)) if row else None
+
+    async def full(self, slug: str) -> SectionFull | None:
+        sql = "SELECT * FROM section_full WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return SectionFull.model_validate(dict(row)) if row else None
+
+
+_SCREEN_COLUMNS = (
+    "id, slug, name, when_used, how_behaves, interactions, information, "
+    "screen_position, surface, page_id, is_default_screen, description, "
+    "storybook_ref, purpose, status, version, created_by, created_at, "
+    "updated_at, canonical_prototype_id"
+)
+
+
+class ScreensRepo:
+    """Read access over the ``screens`` table."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list(
+        self,
+        *,
+        status: str | None = None,
+        surface: str | None = None,
+        search: str | None = None,
+    ) -> list[Screen]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            params.append(status)
+            clauses.append(f"status = ${len(params)}")
+        if surface:
+            params.append(surface)
+            clauses.append(f"surface = ${len(params)}")
+        if search:
+            params.append(f"%{search}%")
+            idx = len(params)
+            clauses.append(f"(name ILIKE ${idx} OR slug ILIKE ${idx})")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT {_SCREEN_COLUMNS} FROM screens {where} ORDER BY slug"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Screen)
+
+    async def get(self, slug: str) -> Screen | None:
+        sql = f"SELECT {_SCREEN_COLUMNS} FROM screens WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Screen.model_validate(dict(row)) if row else None
+
+    async def full(self, slug: str) -> ScreenFull | None:
+        sql = "SELECT * FROM screen_full WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return ScreenFull.model_validate(dict(row)) if row else None
+
+
+_PAGE_COLUMNS = (
+    "id, slug, name, when_used, how_behaves, interactions, information, "
+    "surface, parent_page_id, route_path, purpose, description, "
+    "status, version, created_by, created_at, updated_at, canonical_prototype_id"
+)
+
+
+class PagesRepo:
+    """Read access over the ``pages`` table."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list(
+        self,
+        *,
+        status: str | None = None,
+        surface: str | None = None,
+        search: str | None = None,
+    ) -> list[Page]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            params.append(status)
+            clauses.append(f"status = ${len(params)}")
+        if surface:
+            params.append(surface)
+            clauses.append(f"surface = ${len(params)}")
+        if search:
+            params.append(f"%{search}%")
+            idx = len(params)
+            clauses.append(f"(name ILIKE ${idx} OR slug ILIKE ${idx})")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT {_PAGE_COLUMNS} FROM pages {where} ORDER BY slug"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Page)
+
+    async def get(self, slug: str) -> Page | None:
+        sql = f"SELECT {_PAGE_COLUMNS} FROM pages WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Page.model_validate(dict(row)) if row else None
+
+    async def full(self, slug: str) -> PageFull | None:
+        sql = "SELECT * FROM page_full WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return PageFull.model_validate(dict(row)) if row else None
+
+
+_FLOW_COLUMNS = (
+    "id, slug, name, when_used, how_behaves, interactions, information, "
+    "user_persona, surface, success_criteria, design_principles, anti_patterns, "
+    "feature_area, actions_summary, use_cases, description, "
+    "status, version, created_by, created_at, updated_at, canonical_prototype_id"
+)
+
+
+class FlowsRepo:
+    """Read access over the ``flows`` table."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list(
+        self,
+        *,
+        status: str | None = None,
+        surface: str | None = None,
+        search: str | None = None,
+    ) -> list[Flow]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            params.append(status)
+            clauses.append(f"status = ${len(params)}")
+        if surface:
+            params.append(surface)
+            clauses.append(f"surface = ${len(params)}")
+        if search:
+            params.append(f"%{search}%")
+            idx = len(params)
+            clauses.append(f"(name ILIKE ${idx} OR slug ILIKE ${idx})")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT {_FLOW_COLUMNS} FROM flows {where} ORDER BY slug"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Flow)
+
+    async def get(self, slug: str) -> Flow | None:
+        sql = f"SELECT {_FLOW_COLUMNS} FROM flows WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Flow.model_validate(dict(row)) if row else None
+
+    async def full(self, slug: str) -> FlowFull | None:
+        sql = "SELECT * FROM flow_full WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return FlowFull.model_validate(dict(row)) if row else None
+
+
+# ---------------------------------------------------------------------------
+# Tokens, sequences, prototypes, health
+# ---------------------------------------------------------------------------
+
+
+_TOKEN_COLUMNS = (
+    "id, family, name, value, description, usage_notes, alias_of, "
+    "canonical_prototype_id, status, version, created_at, updated_at"
+)
+
+
+class TokensRepo:
+    """Read access over ``design_tokens``."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list_families(self) -> list[str]:
+        sql = "SELECT DISTINCT family::text AS family FROM design_tokens ORDER BY family"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return [r["family"] for r in rows]
+
+    async def list_by_family(self, family: str) -> list[Token]:
+        sql = (
+            f"SELECT {_TOKEN_COLUMNS} FROM design_tokens "
+            "WHERE family = $1::token_family ORDER BY name"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, family)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Token)
+
+    async def get(self, family: str, name: str) -> Token | None:
+        sql = (
+            f"SELECT {_TOKEN_COLUMNS} FROM design_tokens "
+            "WHERE family = $1::token_family AND name = $2 LIMIT 1"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, family, name)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Token.model_validate(dict(row)) if row else None
+
+
+_SEQUENCE_COLUMNS = (
+    "id, slug, name, description, feature_area, starts_on_kind, starts_on_id, "
+    "ends_on_kind, ends_on_id, when_used, user_goal, preconditions, "
+    "expected_outcome, emits_signals, canonical_prototype_id, "
+    "status, version, created_by, created_at, updated_at"
+)
+
+_STEP_COLUMNS = (
+    "id, sequence_id, parent_step_id, branch_label, position, action_id, "
+    "on_kind, on_id, precondition_state_id, postcondition_state_id, "
+    "branch_condition, emits_signal, input_example, notes, created_at"
+)
+
+
+class SequencesRepo:
+    """Read access over ``action_sequences`` + ``sequence_steps``."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list(self, *, status: str | None = None) -> list[ActionSequence]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            params.append(status)
+            clauses.append(f"status = ${len(params)}")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT {_SEQUENCE_COLUMNS} FROM action_sequences {where} ORDER BY slug"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, ActionSequence)
+
+    async def get(self, slug: str) -> ActionSequence | None:
+        sql = f"SELECT {_SEQUENCE_COLUMNS} FROM action_sequences WHERE slug = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return ActionSequence.model_validate(dict(row)) if row else None
+
+    async def steps(self, sequence_id: UUID) -> list[SequenceStep]:
+        sql = (
+            f"SELECT {_STEP_COLUMNS} FROM sequence_steps "
+            "WHERE sequence_id = $1 "
+            "ORDER BY COALESCE(parent_step_id::text, ''), position"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, sequence_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, SequenceStep)
+
+
+_PROTOTYPE_COLUMNS = (
+    "id, target_kind, target_id, source, image_url, video_url, thumbnail_url, "
+    "is_live_rendition, prompt, model, parent_id, notes, created_by, created_at"
+)
+
+
+class PrototypesRepo:
+    """Read access over the polymorphic ``prototypes`` table."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list_for(self, target_kind: str, target_id: UUID) -> list[Prototype]:
+        sql = (
+            f"SELECT {_PROTOTYPE_COLUMNS} FROM prototypes "
+            "WHERE target_kind = $1::block_kind AND target_id = $2 "
+            "ORDER BY is_live_rendition DESC, created_at DESC NULLS LAST"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, target_kind, target_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Prototype)
+
+    async def canonical(self, target_kind: str, target_id: UUID) -> Prototype | None:
+        sql = (
+            f"SELECT {_PROTOTYPE_COLUMNS} FROM prototypes "
+            "WHERE target_kind = $1::block_kind AND target_id = $2 "
+            "  AND is_live_rendition = TRUE "
+            "LIMIT 1"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, target_kind, target_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Prototype.model_validate(dict(row)) if row else None
+
+
+# Tables we report counts for in the health endpoint. Ordered so the UI
+# can render them in hierarchy order.
+_COUNT_TABLES: Sequence[str] = (
+    "components",
+    "sections",
+    "screens",
+    "pages",
+    "flows",
+    "prototypes",
+    "action_sequences",
+    "sequence_steps",
+    "design_tokens",
+)
+
+
+class HealthRepo:
+    """Lightweight liveness + row-count probe."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def row_counts(self) -> dict[str, int]:
+        # One ``count(*)`` per table is fine at this scale (≤ a few thousand
+        # rows per table). We deliberately do **not** parameterise the
+        # table name — it comes from a closed allow-list above.
+        conn, must_release = await _acquire(self._conn)
+        try:
+            counts: dict[str, int] = {}
+            for table in _COUNT_TABLES:
+                # Defensive: table name is a literal from _COUNT_TABLES; never
+                # taken from user input.
+                assert table.isidentifier(), f"unsafe table name: {table}"
+                row = await conn.fetchrow(f"SELECT count(*)::int AS c FROM {table}")
+                counts[table] = int(row["c"]) if row else 0
+            return counts
+        finally:
+            await _release(self._conn, conn, must_release)
