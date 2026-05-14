@@ -1,0 +1,427 @@
+/**
+ * Central "Rendition Hero" surface — the designer's primary visual
+ * read on the component. Three tabs:
+ *
+ * 1. Image — canonical prototype image with a checkered backdrop.
+ * 2. View live — Storybook iframe (lazy-mounted on tab activation).
+ * 3. All prototypes — grid of every prototype; click → full-bleed dialog.
+ */
+"use client";
+
+import { useMemo, useState } from "react";
+import { ExternalLink, ImageOff, Maximize2 } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
+import type { DSComponent, Prototype } from "@/lib/design-system/types";
+import {
+  buildStorybookIframeUrl,
+  deriveStoryId,
+} from "./storybook-id";
+
+interface RenditionHeroProps {
+  component: DSComponent;
+  prototypes: Prototype[] | undefined;
+  storybookUrl: string | null | undefined;
+}
+
+const CHECKER_BG =
+  "bg-[conic-gradient(at_50%_50%,_#0000_25%,_currentColor_25%_50%,_#0000_50%_75%,_currentColor_75%)] bg-[length:24px_24px] text-muted-foreground/15";
+
+function formatRelative(iso: string | null): string {
+  if (!iso) return "unknown";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "unknown";
+  const seconds = Math.floor((Date.now() - then) / 1000);
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
+/**
+ * Extract a Storybook story id from a `storybook_ref` URL, fall back to
+ * deriving one from the component_path. Returns null if we can't form one.
+ */
+function resolveStoryId(component: DSComponent): string | null {
+  const ref = component.storybook_ref;
+  if (ref) {
+    try {
+      const u = new URL(ref);
+      // Pattern: ...&path=%2Fstory%2Fui-button--default
+      const path = u.searchParams.get("path");
+      if (path) {
+        // path looks like "/story/ui-button--default"
+        const parts = path.split("/").filter(Boolean);
+        const last = parts[parts.length - 1];
+        if (last && last.includes("--")) return last;
+      }
+      // Alternative: ?id=ui-button--default
+      const id = u.searchParams.get("id");
+      if (id) return id;
+    } catch {
+      /* fall through */
+    }
+  }
+  return deriveStoryId(component.component_path);
+}
+
+export function RenditionHero({
+  component,
+  prototypes,
+  storybookUrl,
+}: RenditionHeroProps) {
+  const [tab, setTab] = useState<"image" | "live" | "prototypes">("image");
+  const [openProto, setOpenProto] = useState<Prototype | null>(null);
+
+  const canonical = useMemo(() => {
+    if (!prototypes) return null;
+    if (component.canonical_prototype_id) {
+      const hit = prototypes.find(
+        (p) => p.id === component.canonical_prototype_id,
+      );
+      if (hit) return hit;
+    }
+    return prototypes.find((p) => p.is_live_rendition) ?? prototypes[0] ?? null;
+  }, [prototypes, component.canonical_prototype_id]);
+
+  const storyId = useMemo(() => resolveStoryId(component), [component]);
+  const iframeUrl = buildStorybookIframeUrl(storybookUrl, storyId);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col rounded-lg border bg-card">
+      <div className="flex items-center justify-between border-b px-4 py-2.5">
+        <Tabs
+          value={tab}
+          onValueChange={(v) => setTab(v as typeof tab)}
+          className="flex-1"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <TabsList variant="line">
+              <TabsTrigger value="image" data-testid="hero-tab-image">
+                Image
+              </TabsTrigger>
+              <TabsTrigger value="live" data-testid="hero-tab-live">
+                View live
+              </TabsTrigger>
+              <TabsTrigger value="prototypes" data-testid="hero-tab-prototypes">
+                All prototypes
+                {prototypes && prototypes.length > 0 ? (
+                  <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {prototypes.length}
+                  </span>
+                ) : null}
+              </TabsTrigger>
+            </TabsList>
+
+            {component.storybook_ref ? (
+              <a
+                href={component.storybook_ref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+              >
+                Open in Storybook
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            ) : null}
+          </div>
+
+          <TabsContent value="image" className="mt-3">
+            <ImagePane
+              prototype={canonical}
+              componentName={component.name}
+            />
+          </TabsContent>
+
+          <TabsContent value="live" className="mt-3">
+            <LivePane
+              storybookUrl={storybookUrl}
+              storyId={storyId}
+              iframeUrl={iframeUrl}
+              isActive={tab === "live"}
+              componentName={component.name}
+            />
+          </TabsContent>
+
+          <TabsContent value="prototypes" className="mt-3">
+            <PrototypesPane
+              prototypes={prototypes ?? []}
+              onOpen={(p) => setOpenProto(p)}
+            />
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      <Dialog
+        open={!!openProto}
+        onOpenChange={(o) => !o && setOpenProto(null)}
+      >
+        <DialogContent className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-medium">
+              <span className="font-mono text-xs text-muted-foreground">
+                {openProto?.source} · {openProto?.model ?? "unknown model"}
+              </span>
+            </DialogTitle>
+          </DialogHeader>
+          {openProto ? (
+            <div
+              className={cn(
+                "relative aspect-[4/3] w-full overflow-hidden rounded-md",
+                CHECKER_BG,
+              )}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={openProto.image_url}
+                alt={openProto.notes ?? "prototype"}
+                className="absolute inset-0 h-full w-full object-contain"
+              />
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function ImagePane({
+  prototype,
+  componentName,
+}: {
+  prototype: Prototype | null;
+  componentName: string;
+}) {
+  if (!prototype || !prototype.image_url) {
+    return (
+      <div
+        className={cn(
+          "flex aspect-[16/9] w-full items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground",
+          CHECKER_BG,
+        )}
+      >
+        <div className="flex flex-col items-center gap-2 rounded-md bg-background/80 px-4 py-3 text-center backdrop-blur">
+          <ImageOff className="h-5 w-5" />
+          <p>No canonical prototype yet for {componentName}.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div
+        className={cn(
+          "relative w-full overflow-hidden rounded-md border",
+          CHECKER_BG,
+        )}
+      >
+        <div className="relative aspect-[16/9] w-full">
+          {/* Using a plain <img> so external prototype hosts (R2, Chromatic,
+              Figma, etc.) don't need next/image remotePatterns entries. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={prototype.image_url}
+            alt={`${componentName} canonical prototype`}
+            className="absolute inset-0 h-full w-full object-contain"
+            loading="eager"
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        <Badge variant="outline" className="font-mono text-[10px]">
+          {prototype.source}
+        </Badge>
+        {prototype.model ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {prototype.model}
+          </Badge>
+        ) : null}
+        {prototype.is_live_rendition ? (
+          <Badge className="bg-emerald-500/15 text-emerald-700 text-[10px] hover:bg-emerald-500/20">
+            live rendition
+          </Badge>
+        ) : null}
+        <span className="ml-auto">
+          captured {formatRelative(prototype.created_at)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function LivePane({
+  storybookUrl,
+  storyId,
+  iframeUrl,
+  isActive,
+  componentName,
+}: {
+  storybookUrl: string | null | undefined;
+  storyId: string | null;
+  iframeUrl: string | null;
+  isActive: boolean;
+  componentName: string;
+}) {
+  const [errored, setErrored] = useState(false);
+
+  if (!storybookUrl) {
+    return (
+      <Notice title="Storybook URL not configured">
+        Set <code className="font-mono">DESIGN_SYSTEM_STORYBOOK_URL</code> on
+        the backend to enable the live-rendition iframe.
+      </Notice>
+    );
+  }
+  if (!storyId) {
+    return (
+      <Notice title="No story mapping">
+        Could not derive a Storybook story id for{" "}
+        <strong>{componentName}</strong>. Add a{" "}
+        <code className="font-mono">storybook_ref</code> with{" "}
+        <code className="font-mono">?path=/story/&lt;id&gt;</code> on the
+        component row.
+      </Notice>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="relative w-full overflow-hidden rounded-md border bg-background">
+        <div className="relative aspect-[16/9] w-full">
+          {isActive && !errored && iframeUrl ? (
+            <iframe
+              key={iframeUrl}
+              src={iframeUrl}
+              title={`Storybook · ${componentName}`}
+              className="absolute inset-0 h-full w-full"
+              loading="lazy"
+              onError={() => setErrored(true)}
+              data-testid="hero-storybook-iframe"
+            />
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
+              {errored ? "Iframe failed to load." : "Loading story…"}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        <Badge variant="outline" className="font-mono text-[10px]">
+          story · {storyId}
+        </Badge>
+        <a
+          href={iframeUrl ?? "#"}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="ml-auto flex items-center gap-1 hover:text-foreground"
+        >
+          Open in new tab
+          <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
+    </div>
+  );
+}
+
+function PrototypesPane({
+  prototypes,
+  onOpen,
+}: {
+  prototypes: Prototype[];
+  onOpen: (p: Prototype) => void;
+}) {
+  if (prototypes.length === 0) {
+    return (
+      <Notice title="No prototypes yet">
+        Render one with the live-rendition pipeline or attach a screenshot.
+      </Notice>
+    );
+  }
+  const sorted = [...prototypes].sort((a, b) => {
+    if (a.is_live_rendition !== b.is_live_rendition) {
+      return a.is_live_rendition ? -1 : 1;
+    }
+    return (b.created_at ?? "").localeCompare(a.created_at ?? "");
+  });
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      {sorted.map((p) => (
+        <button
+          key={p.id}
+          type="button"
+          onClick={() => onOpen(p)}
+          className={cn(
+            "group flex flex-col gap-1.5 rounded-md border bg-background p-1.5 text-left hover:shadow-md",
+            CHECKER_BG.replace("text-muted-foreground/15", "text-muted-foreground/10"),
+          )}
+        >
+          <div className="relative aspect-[4/3] w-full overflow-hidden rounded">
+            {p.image_url ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={p.thumbnail_url ?? p.image_url}
+                alt={p.source}
+                className="absolute inset-0 h-full w-full object-contain"
+                loading="lazy"
+              />
+            ) : (
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
+                no image
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-0 flex items-end justify-end p-1.5 opacity-0 group-hover:opacity-100">
+              <Maximize2 className="h-3.5 w-3.5 text-foreground" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 px-1 pb-0.5">
+            <Badge
+              variant="outline"
+              className="font-mono text-[9px] uppercase"
+            >
+              {p.source}
+            </Badge>
+            {p.is_live_rendition ? (
+              <Badge className="bg-emerald-500/15 text-emerald-700 text-[9px] hover:bg-emerald-500/20">
+                live
+              </Badge>
+            ) : null}
+            <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+              {formatRelative(p.created_at)}
+            </span>
+          </div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Notice({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-start gap-1 rounded-md border border-dashed bg-muted/30 p-4 text-sm">
+      <p className="font-medium">{title}</p>
+      <p className="text-xs text-muted-foreground">{children}</p>
+    </div>
+  );
+}
+
+export { Button };
