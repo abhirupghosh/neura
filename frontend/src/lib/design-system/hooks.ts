@@ -181,14 +181,78 @@ export function useFlowFull(slug: string | null | undefined) {
 
 // ---------- Tokens ----------
 
+/**
+ * Build-time fallback for design tokens. When the live API returns an empty
+ * payload (today's production case — `design_tokens` is empty), we lazy-load
+ * the JSON manifest produced by `frontend/scripts/sync-design-tokens.ts`.
+ *
+ * Once tokens are seeded server-side, the live API will return them and the
+ * fallback path simply does nothing — no flag flip required.
+ */
+interface GeneratedTokenEntry {
+  family: string;
+  name: string;
+  css_var: string | null;
+  value: unknown;
+  status: string;
+}
+
+async function loadGeneratedManifest(): Promise<GeneratedTokenEntry[]> {
+  try {
+    const mod = await import("../../styles/tokens.generated.json");
+    const data = (mod as { default?: unknown }).default ?? mod;
+    return Array.isArray(data) ? (data as GeneratedTokenEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toToken(entry: GeneratedTokenEntry): Token {
+  // The generated manifest has fewer fields than the API's `Token`. Fill the
+  // gaps with defaults so consumer components don't need to special-case
+  // the fallback shape.
+  return {
+    id: `generated:${entry.family}:${entry.name}`,
+    family: entry.family as Token["family"],
+    name: entry.name,
+    value: (entry.value as Record<string, unknown>) ?? {},
+    description: null,
+    usage_notes: null,
+    alias_of: null,
+    canonical_prototype_id: null,
+    status: (entry.status as Token["status"]) ?? "approved",
+    version: 1,
+    created_at: null,
+    updated_at: null,
+  };
+}
+
 export function useTokenFamilies() {
-  return useSWR<string[]>("/tokens/families", designSystemFetcher, swrDefaults);
+  return useSWR<string[]>(
+    "/tokens/families",
+    async (path: string) => {
+      const live = await designSystemFetcher<string[]>(path);
+      if (live && live.length > 0) return live;
+      // Fall back to the build-time manifest so the UI shows seeded families.
+      const manifest = await loadGeneratedManifest();
+      if (manifest.length === 0) return live ?? [];
+      return Array.from(new Set(manifest.map((m) => m.family))).sort();
+    },
+    swrDefaults,
+  );
 }
 
 export function useTokensByFamily(family: string | null | undefined) {
   return useSWR<Token[]>(
     family ? `/tokens/families/${family}` : null,
-    designSystemFetcher,
+    async (path: string) => {
+      const live = await designSystemFetcher<Token[]>(path);
+      if (live && live.length > 0) return live;
+      const manifest = await loadGeneratedManifest();
+      return manifest
+        .filter((entry) => entry.family === family)
+        .map(toToken);
+    },
     swrDefaults,
   );
 }
