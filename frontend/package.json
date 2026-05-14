@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "build:schema-docs": "tsx scripts/parse-schema-docs.ts",
-    "dev": "npm run build:schema-docs && next dev",
-    "build": "npm run build:schema-docs && next build",
+    "dev": "next dev",
+    "build": "next build",
     "start": "next start",
     "lint": "eslint",
     "a11y": "playwright test --config playwright.a11y.config.ts",
