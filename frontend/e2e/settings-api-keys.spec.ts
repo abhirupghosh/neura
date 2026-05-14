@@ -156,6 +156,29 @@ test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
     state.mints[0].fingerprint
   );
 
+  // MCP setup card: the snippet block must be present once the user has a
+  // token, the Claude Code config (the default tab) must contain the production
+  // MCP URL, and the public-guide link must point at the unauth setup path so
+  // agents can fetch it directly.
+  const setupCard = page.getByTestId("mcp-setup-card");
+  await expect(setupCard).toBeVisible();
+  // Hint only appears in the empty state, so it must be hidden now.
+  await expect(page.getByTestId("mcp-setup-hint")).toBeHidden();
+  await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
+    "https://neura-api.up.railway.app/mcp/design-system"
+  );
+  await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
+    "${NEURA_API_TOKEN}"
+  );
+  const guideLink = page.getByTestId("mcp-setup-guide-link");
+  await expect(guideLink).toBeVisible();
+  await expect(guideLink).toHaveAttribute(
+    "href",
+    "https://neura-api.up.railway.app/mcp/design-system/setup"
+  );
+  await expect(guideLink).toHaveAttribute("target", "_blank");
+  await expect(guideLink).toHaveAttribute("rel", "noopener noreferrer");
+
   // Rotate — the confirm dialog appears, confirming mints a new token and
   // reveals it again with the new fingerprint.
   await page.getByRole("button", { name: "Rotate" }).click();

@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,9 +18,44 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs";
+import {
   type MintedApiToken,
   useApiToken,
 } from "@/lib/account/use-api-token";
+
+// Production MCP endpoints. Kept as module-level constants so the snippet
+// strings stay diff-friendly and the public guide URL is a single source of
+// truth that we can swap if Railway aliases change.
+const MCP_SERVER_URL = "https://neura-api.up.railway.app/mcp/design-system";
+const MCP_SETUP_GUIDE_URL =
+  "https://neura-api.up.railway.app/mcp/design-system/setup";
+
+const CLAUDE_CODE_SNIPPET = `{
+  "mcpServers": {
+    "neura-design-system": {
+      "type": "http",
+      "url": "${MCP_SERVER_URL}",
+      "headers": {
+        "Authorization": "Bearer \${NEURA_API_TOKEN}"
+      }
+    }
+  }
+}`;
+
+const CODEX_SNIPPET = `[mcp_servers.neura-design-system]
+type = "http"
+url = "${MCP_SERVER_URL}"
+headers = { Authorization = "Bearer \${NEURA_API_TOKEN}" }`;
+
+// Cursor uses the same shape as Claude Code (.cursor/mcp.json).
+const CURSOR_SNIPPET = CLAUDE_CODE_SNIPPET;
+
+const SHELL_EXPORT_SNIPPET = "export NEURA_API_TOKEN=<the value above>";
 
 type Toast = { type: "success" | "error"; message: string };
 
@@ -237,6 +278,199 @@ function ConfirmDialog({
   );
 }
 
+/**
+ * A tiny code-block + copy-button pair. Matches the look of the token reveal
+ * dialog (`size="sm"`, `variant="outline"`, transient "Copied" affordance via
+ * a 2s window timeout) so users see one consistent copy interaction on the
+ * page.
+ */
+function CopyableCodeBlock({
+  value,
+  label,
+  testId,
+  language,
+}: {
+  value: string;
+  label: string;
+  testId?: string;
+  language?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2_000);
+    } catch {
+      setCopied(false);
+    }
+  }, [value]);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-muted-foreground">
+          {label}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleCopy}
+          aria-label={`Copy ${label}`}
+        >
+          {copied ? (
+            <>
+              <Check className="size-4" /> Copied
+            </>
+          ) : (
+            <>
+              <Copy className="size-4" /> Copy
+            </>
+          )}
+        </Button>
+      </div>
+      <pre
+        data-testid={testId}
+        data-language={language}
+        className="rounded-md border bg-muted/40 p-3 font-mono text-xs overflow-x-auto whitespace-pre"
+      >
+        {value}
+      </pre>
+    </div>
+  );
+}
+
+function McpSetupCard({ tokenExists }: { tokenExists: boolean }) {
+  const [urlCopied, setUrlCopied] = useState(false);
+
+  const handleCopyUrl = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(MCP_SETUP_GUIDE_URL);
+      setUrlCopied(true);
+      window.setTimeout(() => setUrlCopied(false), 2_000);
+    } catch {
+      setUrlCopied(false);
+    }
+  }, []);
+
+  return (
+    <section
+      data-testid="mcp-setup-card"
+      className="rounded-lg border p-6 space-y-5"
+    >
+      <div className="space-y-1">
+        <h2 className="text-sm font-semibold">Use your token with an MCP client</h2>
+        <p className="text-xs text-muted-foreground">
+          Paste this into your agent&apos;s MCP config, then export the token in
+          your shell. The snippet uses{" "}
+          <code className="font-mono bg-muted px-1 py-0.5 rounded">
+            ${"{NEURA_API_TOKEN}"}
+          </code>{" "}
+          so it&apos;s safe to share.
+        </p>
+        {!tokenExists ? (
+          <p
+            data-testid="mcp-setup-hint"
+            className="text-xs text-muted-foreground italic pt-1"
+          >
+            Generate a token above first — the snippets below show what
+            you&apos;ll configure once you have one.
+          </p>
+        ) : null}
+      </div>
+
+      <Tabs defaultValue="claude-code" className="gap-3">
+        <TabsList>
+          <TabsTrigger value="claude-code">Claude Code</TabsTrigger>
+          <TabsTrigger value="codex">Codex CLI</TabsTrigger>
+          <TabsTrigger value="cursor">Cursor</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="claude-code" className="space-y-3">
+          <CopyableCodeBlock
+            value={CLAUDE_CODE_SNIPPET}
+            label=".mcp.json"
+            testId="mcp-snippet-claude-code"
+            language="json"
+          />
+        </TabsContent>
+
+        <TabsContent value="codex" className="space-y-3">
+          <CopyableCodeBlock
+            value={CODEX_SNIPPET}
+            label="~/.codex/config.toml"
+            testId="mcp-snippet-codex"
+            language="toml"
+          />
+        </TabsContent>
+
+        <TabsContent value="cursor" className="space-y-3">
+          <CopyableCodeBlock
+            value={CURSOR_SNIPPET}
+            label=".cursor/mcp.json"
+            testId="mcp-snippet-cursor"
+            language="json"
+          />
+        </TabsContent>
+      </Tabs>
+
+      <div className="space-y-2">
+        <p className="text-xs font-medium text-muted-foreground">
+          Then export the token in your shell:
+        </p>
+        <CopyableCodeBlock
+          value={SHELL_EXPORT_SNIPPET}
+          label="shell"
+          testId="mcp-snippet-shell"
+          language="bash"
+        />
+      </div>
+
+      <div className="border-t pt-4 space-y-3">
+        <p className="text-sm font-medium">
+          Or, point your agent at the public guide
+        </p>
+        <p className="text-xs text-muted-foreground">
+          Agents can fetch this URL directly — no auth needed. The page returns
+          markdown with full client-config snippets for Claude Code, Codex CLI,
+          and Cursor.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            data-testid="mcp-setup-guide-link"
+            href={MCP_SETUP_GUIDE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 font-mono text-xs underline underline-offset-2 break-all"
+          >
+            {MCP_SETUP_GUIDE_URL}
+            <ExternalLink aria-hidden className="size-3 shrink-0" />
+          </a>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleCopyUrl}
+            aria-label="Copy guide URL"
+          >
+            {urlCopied ? (
+              <>
+                <Check className="size-4" /> Copied
+              </>
+            ) : (
+              <>
+                <Copy className="size-4" /> Copy URL
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function ApiKeysSettingsPage() {
   const { data, isLoading, error, mint, revoke } = useApiToken();
 
@@ -439,6 +673,8 @@ export default function ApiKeysSettingsPage() {
           </li>
         </ul>
       </section>
+
+      <McpSetupCard tokenExists={exists} />
 
       <RevealedTokenDialog minted={minted} onDismiss={dismissReveal} />
 

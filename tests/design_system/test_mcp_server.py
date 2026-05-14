@@ -1675,3 +1675,112 @@ class TestErrorEnvelopeShape:
         err = mcp_module.MCPToolError(category="client", code="not_found", message="missing")
         body = err.to_response(correlation_id="abc")
         assert "retry_after_s" not in body["error"]
+
+
+class TestPublicSetupEndpoint:
+    """The public unauthenticated MCP-setup guide.
+
+    Solves the chicken-and-egg problem of a remote agent needing the
+    guide to learn how to mint a bearer token — the guide itself must
+    therefore be readable without one. These tests confirm:
+
+    1. The route returns 200 without any ``Authorization`` header.
+    2. The route ignores invalid bearer headers (does not 401).
+    3. The body contains the agent callout and the token-mint URL.
+    4. The well-known alias serves the same body.
+    5. When the markdown failed to load at import time, the route
+       degrades to a 503 plain-text body.
+    6. The route does NOT pass through :class:`BearerAuthASGIMiddleware` —
+       it emits no ``design_system_mcp.auth`` log line on an unauth'd
+       request.
+    """
+
+    def test_setup_returns_200_without_auth(self, client: TestClient) -> None:
+        resp = client.get("/mcp/design-system/setup")
+        assert resp.status_code == 200
+        assert resp.text.startswith("# Neura Design-System MCP Server")
+        assert resp.headers["content-type"].startswith("text/markdown")
+        # Cache + no-index hints
+        assert "max-age=300" in resp.headers.get("cache-control", "")
+        assert resp.headers.get("x-robots-tag") == "noindex"
+
+    def test_setup_ignores_invalid_bearer(self, client: TestClient) -> None:
+        """An invalid bearer must NOT trigger a 401 — the public route
+        bypasses the auth middleware entirely."""
+        resp = client.get(
+            "/mcp/design-system/setup",
+            headers={"Authorization": "Bearer not-a-real-token"},
+        )
+        assert resp.status_code == 200
+        assert resp.text.startswith("# Neura Design-System MCP Server")
+
+    def test_setup_body_contains_agent_callout_and_mint_url(
+        self,
+        client: TestClient,
+    ) -> None:
+        resp = client.get("/mcp/design-system/setup")
+        assert resp.status_code == 200
+        assert "Reading this as an agent?" in resp.text
+        assert "https://neura.abhirupghosh.com/settings/api-keys" in resp.text
+
+    def test_well_known_alias_returns_same_body(self, client: TestClient) -> None:
+        primary = client.get("/mcp/design-system/setup")
+        alias = client.get("/.well-known/mcp/design-system")
+        assert primary.status_code == 200
+        assert alias.status_code == 200
+        assert alias.text == primary.text
+        assert alias.headers["content-type"].startswith("text/markdown")
+
+    def test_setup_503_when_markdown_missing(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """If the bundled markdown failed to load (None at import), the
+        route serves a 503 plain-text error rather than a markdown 200.
+        """
+        monkeypatch.setattr(mcp_module, "_PUBLIC_SETUP_MD", None)
+        monkeypatch.setattr(
+            mcp_module,
+            "_PUBLIC_SETUP_ERROR",
+            "FileNotFoundError: missing",
+        )
+
+        resp = client.get("/mcp/design-system/setup")
+        assert resp.status_code == 503
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert "setup guide unavailable" in resp.text
+        assert "FileNotFoundError" in resp.text
+
+    def test_setup_does_not_trip_bearer_auth_middleware(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """No ``design_system_mcp.auth`` log line is emitted on an
+        unauthenticated GET to the public setup URL — confirming the
+        FastAPI route is matched before the mount and the bearer-auth
+        middleware never runs.
+        """
+        records: list[tuple[str, dict[str, Any]]] = []
+
+        class _RecordingLogger:
+            def warning(self, event: str, **fields: Any) -> None:
+                records.append((event, fields))
+
+            def info(self, event: str, **fields: Any) -> None:
+                records.append((event, fields))
+
+            def exception(self, event: str, **fields: Any) -> None:  # pragma: no cover
+                records.append((event, fields))
+
+        monkeypatch.setattr(mcp_module, "logger", _RecordingLogger())
+
+        resp = client.get("/mcp/design-system/setup")
+        assert resp.status_code == 200
+
+        auth_events = [r for r in records if r[0] == "design_system_mcp.auth"]
+        assert auth_events == [], (
+            "public setup route must not go through BearerAuthASGIMiddleware, "
+            f"but got auth events: {auth_events}"
+        )
