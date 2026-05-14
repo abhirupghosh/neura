@@ -43,8 +43,13 @@ export interface LayoutOptions {
 }
 
 const DEFAULTS: Required<LayoutOptions> = {
-  rowHeight: 150,
-  topPadding: 80,
+  // Rows are tall enough to make the empty placeholders feel substantial
+  // and to keep the section→component bezier curves readable. Combined with
+  // a generous topPadding, the laid-out graph approaches a 3:1 width:height
+  // ratio at the production count (56 components), which still fits any
+  // reasonable viewport once the canvas applies aspect-ratio correction.
+  rowHeight: 320,
+  topPadding: 160,
   sidePadding: 60,
   minNodeGap: 16,
   componentNodeWidth: 84,

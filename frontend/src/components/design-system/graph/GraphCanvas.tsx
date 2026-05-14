@@ -2,7 +2,6 @@
 
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -122,24 +121,87 @@ export function GraphCanvas({
     h: 800,
   });
 
-  // Pan/zoom state expressed as a viewBox over the SVG coordinate system.
-  const initialViewBox: ViewBox = {
-    x: 0,
-    y: 0,
-    width: graph.contentWidth,
-    height: graph.contentHeight,
-  };
-  const [viewBox, setViewBox] = useState<ViewBox>(initialViewBox);
+  /**
+   * Compute an initial viewBox that frames every node with a 5% margin and
+   * matches the viewport aspect ratio. Without this, the SVG's
+   * `preserveAspectRatio=meet` leaves enormous empty bands at the top/bottom
+   * because the content is ~6× wider than tall.
+   */
+  const computeFit = useCallback(
+    (vw: number, vh: number): ViewBox => {
+      const pad = 0.04;
+      const gw = graph.contentWidth;
+      const gh = graph.contentHeight;
+      if (vw <= 0 || vh <= 0) {
+        return { x: 0, y: 0, width: gw, height: gh };
+      }
+      const aspectViewport = vw / vh;
+      const aspectGraph = gw / gh;
+      let width: number;
+      let height: number;
+      if (aspectGraph > aspectViewport) {
+        // Graph is wider than the viewport — pad height so it shows up nicely.
+        width = gw * (1 + pad * 2);
+        height = width / aspectViewport;
+      } else {
+        height = gh * (1 + pad * 2);
+        width = height * aspectViewport;
+      }
+      return {
+        x: gw / 2 - width / 2,
+        y: gh / 2 - height / 2,
+        width,
+        height,
+      };
+    },
+    [graph.contentWidth, graph.contentHeight]
+  );
 
-  // Reset viewBox if the graph size changes (e.g. data refetched).
-  useEffect(() => {
-    setViewBox({
+  // Pan/zoom state plus the graph dimensions the viewBox was last sized for.
+  // Storing both in a single state object lets us detect dimension changes
+  // during render (per React 19's "store information from previous renders"
+  // guidance) without an effect or a ref, and without losing the user's
+  // current pan/zoom on unrelated re-renders.
+  const [zoomState, setZoomState] = useState<{
+    viewBox: ViewBox;
+    fittedFor: { w: number; h: number; vw: number; vh: number };
+  }>(() => ({
+    viewBox: {
       x: 0,
       y: 0,
       width: graph.contentWidth,
       height: graph.contentHeight,
+    },
+    fittedFor: { w: graph.contentWidth, h: graph.contentHeight, vw: 0, vh: 0 },
+  }));
+  const viewBox = zoomState.viewBox;
+  if (
+    zoomState.fittedFor.w !== graph.contentWidth ||
+    zoomState.fittedFor.h !== graph.contentHeight ||
+    (zoomState.fittedFor.vw === 0 && viewport.w > 0)
+  ) {
+    setZoomState({
+      viewBox: computeFit(viewport.w, viewport.h),
+      fittedFor: {
+        w: graph.contentWidth,
+        h: graph.contentHeight,
+        vw: viewport.w,
+        vh: viewport.h,
+      },
     });
-  }, [graph.contentWidth, graph.contentHeight]);
+  }
+  const setViewBox = useCallback(
+    (updater: ViewBox | ((prev: ViewBox) => ViewBox)) => {
+      setZoomState((prev) => ({
+        ...prev,
+        viewBox:
+          typeof updater === "function"
+            ? (updater as (p: ViewBox) => ViewBox)(prev.viewBox)
+            : updater,
+      }));
+    },
+    []
+  );
 
   useLayoutEffect(() => {
     if (!containerRef.current) return;
@@ -155,13 +217,8 @@ export function GraphCanvas({
   }, []);
 
   const zoomToFit = useCallback(() => {
-    setViewBox({
-      x: 0,
-      y: 0,
-      width: graph.contentWidth,
-      height: graph.contentHeight,
-    });
-  }, [graph.contentWidth, graph.contentHeight]);
+    setViewBox(computeFit(viewport.w, viewport.h));
+  }, [computeFit, viewport.w, viewport.h, setViewBox]);
 
   const zoomBy = useCallback(
     (factor: number, focusClientX?: number, focusClientY?: number) => {
@@ -197,7 +254,7 @@ export function GraphCanvas({
         };
       });
     },
-    [graph.contentWidth, graph.contentHeight]
+    [graph.contentWidth, graph.contentHeight, setViewBox]
   );
 
   // Wheel = zoom; click-drag = pan.
