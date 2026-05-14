@@ -55,6 +55,12 @@ from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from neura.design_system.doc_registry import (
+    DOC_BY_SLUG,
+    DOC_REGISTRY,
+    DocEntry,
+)
+from neura.design_system.inputs import ALL_CREATE_INPUTS
 from neura.design_system.pool import (
     DesignSystemNotConfiguredError,
     get_pool,
@@ -1095,6 +1101,104 @@ def _build_mcp() -> FastMCP:
         """
         return _read_doc_safe(_SCHEMA_DOCS_JSON_PATH, fallback="{}")
 
+    # ------------------------------------------------------------------
+    # Doc bundle + schema introspection (offline, no DB)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Return the index of bundled docs (no slug) or the body of "
+            "one doc (with slug). Six docs ship today: schema_overview, "
+            "agent_db_guide, field_docs, mcp_client_setup, "
+            "sequence_proposal, seed_first_sequence."
+        ),
+        meta=_CAPS_META,
+    )
+    @_instrumented("fetch_docs")
+    async def fetch_docs(slug: str | None = None) -> dict[str, Any]:
+        """Fetch the doc bundle index or a single doc body.
+
+        Without ``slug``: returns ``{docs: [{slug, title, summary,
+        length_chars}, ...]}`` so an agent can discover what's available.
+
+        With ``slug``: returns ``{slug, title, content, content_type,
+        source_path}`` where ``content`` is the raw markdown body (or
+        the stringified JSON for ``field_docs``). ``content_type`` is
+        either ``text/markdown`` or ``application/json`` so clients can
+        branch on rendering.
+
+        Unknown slug raises ``client:not_found``.
+        """
+        if slug is None or slug == "":
+            return {"docs": [_doc_index_entry(entry) for entry in DOC_REGISTRY]}
+        entry = DOC_BY_SLUG.get(slug)
+        if entry is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=(
+                    f"No doc found for slug={slug!r}. "
+                    f"Call fetch_docs() (no args) to list available slugs."
+                ),
+            )
+        # Empty fallback for JSON is "{}" so consumers can json.loads() it
+        # even when the source file failed to load. Markdown falls back to
+        # "" — _read_doc_safe logs a warning in either case.
+        fallback = "{}" if entry.content_type == "application/json" else ""
+        body = _read_doc_safe(entry.source_path, fallback=fallback)
+        return {
+            "slug": entry.slug,
+            "title": entry.title,
+            "content": body,
+            "content_type": entry.content_type,
+            "source_path": entry.source_path.name,
+        }
+
+    @mcp.tool(
+        description=(
+            "Return the JSON Schema for one or every create-input kind. "
+            "Use this BEFORE calling create_* / add_* to know which fields "
+            "are required."
+        ),
+        meta=_CAPS_META,
+    )
+    @_instrumented("list_block_schemas")
+    async def list_block_schemas(kind: str | None = None) -> dict[str, Any]:
+        """Return JSON Schema for create-input kinds.
+
+        Without ``kind``: returns ``{schemas: {kind: schema, ...}}`` for
+        every supported kind — seven block creates (component / section /
+        screen / page / flow / sequence / token) plus four link-table
+        creates (section_component / screen_section / flow_page /
+        sequence_step).
+
+        With ``kind``: returns ``{kind, schema}`` for that one kind.
+        Unknown kind raises ``client:not_found``.
+
+        The returned JSON Schema reflects the **input** contract — fields
+        the writer accepts, with their types, required flags, and string
+        constraints. It deliberately does NOT include the ``status``
+        field (writes are always ``draft``) or the ``created_by`` field
+        (the writer stamps that from the authenticated user).
+        """
+        if kind is None or kind == "":
+            return {
+                "schemas": {
+                    name: model.model_json_schema() for name, model in ALL_CREATE_INPUTS.items()
+                }
+            }
+        model = ALL_CREATE_INPUTS.get(kind)
+        if model is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=(
+                    f"No schema found for kind={kind!r}. "
+                    f"Valid kinds: {sorted(ALL_CREATE_INPUTS.keys())}."
+                ),
+            )
+        return {"kind": kind, "schema": model.model_json_schema()}
+
     return mcp
 
 
@@ -1105,6 +1209,27 @@ def _not_found(kind: str, slug: str) -> MCPToolError:
         code="not_found",
         message=f"No {kind} found for slug={slug!r}.",
     )
+
+
+def _doc_index_entry(entry: DocEntry) -> dict[str, Any]:
+    """Render a :class:`DocEntry` as the index payload returned by ``fetch_docs``.
+
+    Includes ``length_chars`` so clients can decide whether to pull the
+    body up-front or lazily. Reading the file is best-effort — a missing
+    file degrades the index entry to ``length_chars=0`` rather than
+    failing the whole index call.
+    """
+    try:
+        length = len(entry.source_path.read_text(encoding="utf-8"))
+    except OSError:
+        length = 0
+    return {
+        "slug": entry.slug,
+        "title": entry.title,
+        "summary": entry.summary,
+        "length_chars": length,
+        "content_type": entry.content_type,
+    }
 
 
 def _read_doc_safe(path: Path, *, fallback: str = "") -> str:
