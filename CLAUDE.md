@@ -218,7 +218,7 @@ Project-scoped MCP servers are available to **all agents including subagents**:
 
 #### Neura also **hosts** an MCP server
 
-In addition to consuming the third-party MCP servers above, Neura serves its own MCP endpoint at `POST /mcp/design-system` (Streamable HTTP transport, bearer-auth via `API_AUTH_TOKEN`). It exposes read-only access to the design-system Postgres (19 tools — `search_components`, `get_section`, `get_canonical_image`, `search_schema_docs`, …) and three doc resources (`design-system://schema-doc`, `design-system://agent-guide`, `design-system://field-docs`). Wiring instructions and the full tool list live in `src/neura/design_system/docs/MCP_CLIENT_SETUP.md`. This is how external Claude Code / Codex agents (pepper, design-system-schema) compose UI from canonical primitives without re-implementing SQL.
+In addition to consuming the third-party MCP servers above, Neura serves its own MCP endpoint at `POST /mcp/design-system` (Streamable HTTP transport, bearer-auth via `API_AUTH_TOKEN`). It exposes read-only access to the design-system Postgres (19 tools — `search_components`, `get_section`, `get_canonical_image`, `search_schema_docs`, …) and three doc resources (`design-system://schema-doc`, `design-system://agent-guide`, `design-system://field-docs`). Wiring instructions and the full tool list live in `src/neura/design_system/docs/MCP_CLIENT_SETUP.md`. This is how external Claude Code / Codex agents (pepper, design-system-schema) compose UI from canonical primitives without re-implementing SQL. Public setup URL: https://neura-api.up.railway.app/mcp/design-system/setup
 
 ### Permissions (Sandboxed Environment)
 

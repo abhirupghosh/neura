@@ -5,6 +5,13 @@ design-system database to remote AI agents. The server is read-only,
 bearer-auth-gated, and rides on the **Streamable HTTP** transport — the
 current MCP spec (SSE is legacy and is not used here).
 
+> **Reading this as an agent?** This page is the entry point for
+> configuring the Neura design-system MCP server. You need one thing
+> to proceed: a bearer token. Get one by asking your principal user
+> to visit `https://neura.abhirupghosh.com/settings/api-keys` in their
+> browser, generate a token, and paste it into your environment as
+> `NEURA_API_TOKEN`. Then continue with the Quick start below.
+
 ## Quick start (60 seconds)
 
 You need two values:
@@ -377,6 +384,12 @@ Inactive users are rejected even if their token still matches —
 revocation is a flip of `is_active` (or a `--revoke` below).
 
 #### Get your token
+
+- **Easiest** (recommended) — visit
+  `https://neura.abhirupghosh.com/settings/api-keys` and click "Generate
+  Token". Copy the value once; it's shown only at mint time.
+- **Operator CLI** — `scripts/user-api-token.py` (existing flow,
+  for admins managing tokens for other users).
 
 ```bash
 # Print the current token for a user.

@@ -52,7 +52,7 @@ import structlog
 from fastapi import FastAPI, Request
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from neura.design_system.pool import (
@@ -113,6 +113,44 @@ _DOCS_DIR = Path(__file__).resolve().parent / "docs"
 _SCHEMA_V2_PATH = _DOCS_DIR / "schema_v2.md"
 _AGENT_GUIDE_PATH = _DOCS_DIR / "agent_guide.md"
 _SCHEMA_DOCS_JSON_PATH = _DOCS_DIR / "schema_docs.json"
+_CLIENT_SETUP_PATH = _DOCS_DIR / "MCP_CLIENT_SETUP.md"
+
+
+def _load_public_setup_md() -> tuple[str | None, str | None]:
+    """Load the public MCP client-setup markdown at import time.
+
+    Returns ``(content, error_reason)``. The body is served unauthenticated
+    at ``GET /mcp/design-system/setup`` so remote agents can discover how
+    to configure the MCP server (including where to mint a bearer token)
+    without already holding credentials.
+
+    A missing or unreadable file degrades the public route to a 503 with
+    a plain-text body — it never crashes module import.
+    """
+    try:
+        body = _CLIENT_SETUP_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+        logger.warning(
+            "design_system_mcp.public_setup.load_failed",
+            path=str(_CLIENT_SETUP_PATH),
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return None, reason
+    if not body.strip():
+        logger.warning(
+            "design_system_mcp.public_setup.empty",
+            path=str(_CLIENT_SETUP_PATH),
+        )
+        return None, "file is empty"
+    return body, None
+
+
+_PUBLIC_SETUP_MD, _PUBLIC_SETUP_ERROR = _load_public_setup_md()
+"""Module-level cached copy of ``MCP_CLIENT_SETUP.md``. ``None`` when the
+file failed to load — the public route falls back to a 503 in that case.
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -1349,6 +1387,30 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
         status_code = 200 if snapshot["status"] == "healthy" else 503
         return JSONResponse(snapshot, status_code=status_code)
 
+    # Public unauthenticated setup guide. Registered BEFORE the mount so
+    # the FastAPI route matcher matches it first — never goes through
+    # :class:`BearerAuthASGIMiddleware`. Solves the chicken-and-egg of
+    # "agent needs the guide to learn how to get a token, but the guide
+    # itself requires a token to read."
+    @app.get(
+        f"{_MOUNT_PATH}/setup",
+        response_class=PlainTextResponse,
+        include_in_schema=False,
+    )
+    def design_system_mcp_public_setup() -> Response:
+        return _public_setup_response()
+
+    # Conventional well-known discovery alias. Agents that probe
+    # ``/.well-known/mcp/design-system`` (the de-facto path for MCP
+    # metadata) succeed even if they don't know the primary URL.
+    @app.get(
+        "/.well-known/mcp/design-system",
+        response_class=PlainTextResponse,
+        include_in_schema=False,
+    )
+    def design_system_mcp_public_setup_well_known() -> Response:
+        return _public_setup_response()
+
     # Mount LAST so that the explicit ``/health`` route above is matched
     # before the catch-all sub-app handler. The sub-app is wrapped in
     # bearer-auth middleware that 401s any request missing the header.
@@ -1372,6 +1434,31 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
 
 _DB_PING_TIMEOUT_S = 2.0
 """How long to wait for ``SELECT 1`` before declaring the DB unreachable."""
+
+
+def _public_setup_response() -> Response:
+    """Render the public MCP setup guide (or a 503 if the file failed to load).
+
+    Served unauthenticated — anyone (including agents that don't yet have
+    a bearer token) can fetch this URL to learn how to mint one and
+    configure the MCP server. The body is essentially static (changes
+    only on deploy), so a 5-minute browser/proxy cache is plenty.
+    """
+    if _PUBLIC_SETUP_MD is None:
+        reason = _PUBLIC_SETUP_ERROR or "unknown error"
+        return PlainTextResponse(
+            f"setup guide unavailable: {reason}",
+            status_code=503,
+            media_type="text/plain; charset=utf-8",
+        )
+    return PlainTextResponse(
+        _PUBLIC_SETUP_MD,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Cache-Control": "public, max-age=300",
+            "X-Robots-Tag": "noindex",
+        },
+    )
 
 
 async def _unauthorized_response(scope: Scope | None = None) -> JSONResponse:
@@ -1497,4 +1584,5 @@ __all__ = [
     "register_design_system_mcp",
     "_build_mcp",
     "_schema_docs_index",
+    "_PUBLIC_SETUP_MD",
 ]
