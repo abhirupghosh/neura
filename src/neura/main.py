@@ -19,6 +19,7 @@ from neura.server.api_codex_oauth import codex_oauth_router
 from neura.server.api_devin import devin_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_linear import linear_public_router, linear_router
+from neura.server.api_me import register_api_me
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_slack_oauth import slack_oauth_public_router, slack_oauth_router
@@ -86,6 +87,7 @@ def create_app() -> FastAPI:
     application.include_router(project_router)
     application.include_router(project_members_router)
     application.include_router(design_system_router)
+    register_api_me(application)
 
     # Hosted MCP server exposing the design-system DB to remote agents.
     # Mounted at /mcp/design-system with bearer-auth middleware.

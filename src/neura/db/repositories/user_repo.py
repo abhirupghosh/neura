@@ -95,6 +95,24 @@ class UserRepository(BaseRepository):
         )
         return User(**rows[0]) if rows else None
 
+    async def update_api_token(self, user_id: str, token: str) -> None:
+        """Set the user's personal API token and stamp issued_at to NOW().
+
+        Used by the self-service /api/me/api-token mint+rotate endpoint. Any
+        previous token is silently replaced — rotation is idempotent.
+        """
+        await self._execute(
+            f"UPDATE {self.TABLE} SET api_token = %s, api_token_issued_at = NOW() WHERE id = %s",
+            (token, user_id),
+        )
+
+    async def clear_api_token(self, user_id: str) -> None:
+        """Revoke the user's personal API token. Idempotent."""
+        await self._execute(
+            f"UPDATE {self.TABLE} SET api_token = NULL, api_token_issued_at = NULL WHERE id = %s",
+            (user_id,),
+        )
+
     async def get_by_agent_slot(self, slot: str) -> User | None:
         """Fetch an active user by agent slot."""
         rows = await self._execute(
