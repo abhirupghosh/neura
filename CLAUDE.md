@@ -201,11 +201,28 @@ All agents use `permissionMode: bypassPermissions` (sandboxed environment) and p
 
 ### Skills
 
-| Skill | Location | Purpose |
-|-------|----------|---------|
-| `neura-dev-workflow` | `.claude/skills/workflow/SKILL.md` | Encodes golden rules: no direct main commits, one commit per phase, tests before PR, Linear always current, Greptile >= 4/5 |
-| `config-summary` | `.claude/skills/workflow/CONFIG-SUMMARY.md` | Full system reference: file map, MCP subagent patterns, how-to-modify recipes for self-maintenance |
-| `docs` | `.claude/skills/docs/SKILL.md` | Router for documentation work. Reads as a small routing table that points to focused sub-skills (`pr-page`, `feature-spec`, `adr`, `runbook`) and references (`frontmatter`, `html-components`, `agent-context-pack`, `governance`). Designed for progressive disclosure — agents load only what they need |
+Skills come from the central [agent-skills](https://github.com/abhirupghosh/agent-skills) registry.
+One-time machine setup installs everything (gstack, shared engineering/docs/security
+skills, gitnexus wrappers, settings, SessionStart hook):
+
+```bash
+git clone https://github.com/abhirupghosh/agent-skills.git ~/code/agent-skills
+~/code/agent-skills/scripts/bootstrap.sh
+```
+
+After that, the first Claude/Codex session in this repo auto-installs neura's
+repo-specific skills (`neura-dev-workflow`) into `.claude/skills/` and
+`.agents/skills/`. No manual command needed.
+
+| Skill | Source | Purpose |
+|-------|--------|---------|
+| `neura-dev-workflow` | agent-skills (`repo-specific/neura/`) | Encodes golden rules: no direct main commits, one commit per phase, tests before PR, Linear always current, Greptile >= 4/5 |
+| `docs-system` | agent-skills (`docs/`) | Router for documentation work: progressive-disclosure sub-skills for `pr-page`, `feature-spec`, `adr`, `runbook` plus shared references and templates |
+| `gitnexus-*` | agent-skills (`engineering/`) | Six skills wrapping the GitNexus MCP tools (guide, cli, exploring, impact-analysis, debugging, refactoring) |
+| pepper/scaffold/secret-scanner/plan/etc. | agent-skills (`engineering/`, `security/`) | Generic Neura engineering skills available in every repo |
+
+To edit any skill, edit it in agent-skills and push there — changes propagate
+on the next sync (within a session via the SessionStart hook).
 
 ### MCP Servers (`.mcp.json`)
 
@@ -336,13 +353,15 @@ To check whether embeddings exist, inspect `.gitnexus/meta.json` — the `stats.
 
 ## CLI
 
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
+GitNexus skills are routed by name (installed globally via agent-skills):
+
+| Task | Skill |
+|------|-------|
+| Understand architecture / "How does X work?" | `/gitnexus-exploring` |
+| Blast radius / "What breaks if I change X?" | `/gitnexus-impact-analysis` |
+| Trace bugs / "Why is X failing?" | `/gitnexus-debugging` |
+| Rename / extract / split / refactor | `/gitnexus-refactoring` |
+| Tools, resources, schema reference | `/gitnexus-guide` |
+| Index, status, clean, wiki CLI commands | `/gitnexus-cli` |
 
 <!-- gitnexus:end -->
