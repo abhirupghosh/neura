@@ -114,7 +114,9 @@ def _block_prose_sql() -> dict[str, str]:
     }
 
 
-async def _insert_component(pool: asyncpg.Pool, slug: str = "btn") -> uuid.UUID:
+async def _insert_component(
+    pool: asyncpg.Pool, slug: str = "btn", status: str = "approved"
+) -> uuid.UUID:
     row_id = uuid.uuid4()
     async with pool.acquire() as conn:
         await conn.execute(
@@ -122,17 +124,20 @@ async def _insert_component(pool: asyncpg.Pool, slug: str = "btn") -> uuid.UUID:
             INSERT INTO components (
                 id, slug, name, when_used, how_behaves, interactions, information,
                 category, status, version, description
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'action', 'approved', 1, 'desc')
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'action', $8::block_status, 1, 'desc')
             """,
             row_id,
             slug,
             "Button",
             *_block_prose_sql().values(),
+            status,
         )
     return row_id
 
 
-async def _insert_section(pool: asyncpg.Pool, slug: str = "topbar") -> uuid.UUID:
+async def _insert_section(
+    pool: asyncpg.Pool, slug: str = "topbar", status: str = "approved"
+) -> uuid.UUID:
     row_id = uuid.uuid4()
     async with pool.acquire() as conn:
         await conn.execute(
@@ -140,17 +145,20 @@ async def _insert_section(pool: asyncpg.Pool, slug: str = "topbar") -> uuid.UUID
             INSERT INTO sections (
                 id, slug, name, when_used, how_behaves, interactions, information,
                 shell_area, status, version, description
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'header', 'approved', 1, 'desc')
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'header', $8::block_status, 1, 'desc')
             """,
             row_id,
             slug,
             "Topbar",
             *_block_prose_sql().values(),
+            status,
         )
     return row_id
 
 
-async def _insert_page(pool: asyncpg.Pool, slug: str = "inbox") -> uuid.UUID:
+async def _insert_page(
+    pool: asyncpg.Pool, slug: str = "inbox", status: str = "approved"
+) -> uuid.UUID:
     row_id = uuid.uuid4()
     async with pool.acquire() as conn:
         await conn.execute(
@@ -162,19 +170,23 @@ async def _insert_page(pool: asyncpg.Pool, slug: str = "inbox") -> uuid.UUID:
             ) VALUES (
                 $1, $2, $3, 'desc', '/inbox', 'triage',
                 $4, $5, $6, $7,
-                'approved', 1
+                $8::block_status, 1
             )
             """,
             row_id,
             slug,
             "Inbox",
             *_block_prose_sql().values(),
+            status,
         )
     return row_id
 
 
 async def _insert_screen(
-    pool: asyncpg.Pool, slug: str = "inbox-default", page_id: uuid.UUID | None = None
+    pool: asyncpg.Pool,
+    slug: str = "inbox-default",
+    page_id: uuid.UUID | None = None,
+    status: str = "approved",
 ) -> uuid.UUID:
     row_id = uuid.uuid4()
     async with pool.acquire() as conn:
@@ -187,7 +199,7 @@ async def _insert_screen(
             ) VALUES (
                 $1, $2, $3, 'desc', $4, 'primary',
                 true, $5, $6, $7, $8,
-                'triage', 'approved', 1
+                'triage', $9::block_status, 1
             )
             """,
             row_id,
@@ -195,11 +207,14 @@ async def _insert_screen(
             "Inbox Screen",
             page_id,
             *_block_prose_sql().values(),
+            status,
         )
     return row_id
 
 
-async def _insert_flow(pool: asyncpg.Pool, slug: str = "onboarding") -> uuid.UUID:
+async def _insert_flow(
+    pool: asyncpg.Pool, slug: str = "onboarding", status: str = "approved"
+) -> uuid.UUID:
     """Insert a flow row using ONLY columns that exist on the real table."""
     row_id = uuid.uuid4()
     async with pool.acquire() as conn:
@@ -212,13 +227,14 @@ async def _insert_flow(pool: asyncpg.Pool, slug: str = "onboarding") -> uuid.UUI
             ) VALUES (
                 $1, $2, $3, 'desc', 'first-time user', 'extension',
                 'user installs', 'low friction', 'modal overload',
-                ARRAY['install', 'first-run']::text[], $4, 'approved', 1
+                ARRAY['install', 'first-run']::text[], $4, $5::block_status, 1
             )
             """,
             row_id,
             slug,
             "Onboarding",
             json.dumps({"primary": "install"}),
+            status,
         )
     return row_id
 
@@ -243,7 +259,9 @@ async def _insert_token(
     return row_id
 
 
-async def _insert_sequence(pool: asyncpg.Pool, slug: str = "submit") -> uuid.UUID:
+async def _insert_sequence(
+    pool: asyncpg.Pool, slug: str = "submit", status: str = "approved"
+) -> uuid.UUID:
     row_id = uuid.uuid4()
     async with pool.acquire() as conn:
         await conn.execute(
@@ -253,11 +271,12 @@ async def _insert_sequence(pool: asyncpg.Pool, slug: str = "submit") -> uuid.UUI
                 status, version
             ) VALUES (
                 $1, $2, 'Submit', 'desc', 'when ready', 'submit',
-                'approved', 1
+                $3::block_status, 1
             )
             """,
             row_id,
             slug,
+            status,
         )
     return row_id
 
@@ -431,6 +450,139 @@ class TestRoundTripRowToModel:
         assert counts["components"] == 1
         assert counts["design_tokens"] == 1
         assert counts["flows"] == 0
+
+
+# ---------------------------------------------------------------------------
+# include_drafts parity: filter behaviour with mixed-status rows
+# ---------------------------------------------------------------------------
+
+
+class TestStatusFilterBehavior:
+    """Parity tests for the ``status=`` filter widening pattern.
+
+    Production state today: every block carries ``status='draft'`` because
+    no human has flipped the approval bit yet. The MCP tools default to
+    ``include_drafts=False`` (only ``approved`` rows), and clients opt
+    into drafts by passing ``include_drafts=True`` — which translates to
+    a repo call with ``status=['approved', 'draft']``.
+
+    These tests assert that translation works end-to-end against a real
+    Postgres engine: the SQL is right, the parameter is bound right, and
+    the result set matches expectation. They would also catch a
+    regression where the repo accidentally tightens to ``approved``-only
+    or loosens to "all statuses".
+    """
+
+    async def test_components_default_excludes_drafts(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """``status='approved'`` (the default) hides draft rows."""
+        await _insert_component(asyncpg_pool, slug="approved-btn", status="approved")
+        await _insert_component(asyncpg_pool, slug="draft-btn", status="draft")
+        rows = await ComponentsRepo(asyncpg_pool).list(status="approved")
+        slugs = {r.slug for r in rows}
+        assert slugs == {"approved-btn"}
+
+    async def test_components_widened_list_includes_drafts(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """``status=['approved', 'draft']`` returns both, but NOT other statuses."""
+        await _insert_component(asyncpg_pool, slug="approved-btn", status="approved")
+        await _insert_component(asyncpg_pool, slug="draft-btn", status="draft")
+        await _insert_component(asyncpg_pool, slug="deprecated-btn", status="deprecated")
+        await _insert_component(asyncpg_pool, slug="proposed-btn", status="proposed")
+        rows = await ComponentsRepo(asyncpg_pool).list(status=["approved", "draft"])
+        slugs = {r.slug for r in rows}
+        assert slugs == {"approved-btn", "draft-btn"}
+        assert "deprecated-btn" not in slugs
+        assert "proposed-btn" not in slugs
+
+    async def test_components_only_drafts_present(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """Mirrors production today — every row is draft, default returns 0."""
+        await _insert_component(asyncpg_pool, slug="d1", status="draft")
+        await _insert_component(asyncpg_pool, slug="d2", status="draft")
+        assert await ComponentsRepo(asyncpg_pool).list(status="approved") == []
+        widened = await ComponentsRepo(asyncpg_pool).list(status=["approved", "draft"])
+        assert {r.slug for r in widened} == {"d1", "d2"}
+
+    async def test_components_explicit_status_narrows_below_widened_filter(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """Explicit single ``status='rejected'`` keeps a narrow gate.
+
+        This is the property the MCP ``_resolve_status_filter`` helper
+        protects: if a caller passes an explicit non-default status, the
+        ``include_drafts`` flag must NOT widen the gate.
+        """
+        await _insert_component(asyncpg_pool, slug="rej", status="rejected")
+        await _insert_component(asyncpg_pool, slug="appr", status="approved")
+        await _insert_component(asyncpg_pool, slug="drf", status="draft")
+        rows = await ComponentsRepo(asyncpg_pool).list(status="rejected")
+        assert {r.slug for r in rows} == {"rej"}
+
+    async def test_components_none_status_returns_all_rows(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """``status=None`` skips the gate entirely (escape hatch)."""
+        await _insert_component(asyncpg_pool, slug="a", status="approved")
+        await _insert_component(asyncpg_pool, slug="d", status="draft")
+        await _insert_component(asyncpg_pool, slug="p", status="proposed")
+        rows = await ComponentsRepo(asyncpg_pool).list(status=None)
+        assert {r.slug for r in rows} == {"a", "d", "p"}
+
+    async def test_components_empty_list_status_treated_as_no_filter(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """An empty list does NOT silently hide every row; treats as no filter."""
+        await _insert_component(asyncpg_pool, slug="a", status="approved")
+        await _insert_component(asyncpg_pool, slug="d", status="draft")
+        rows = await ComponentsRepo(asyncpg_pool).list(status=[])
+        assert {r.slug for r in rows} == {"a", "d"}
+
+    async def test_sections_widened_filter(self, asyncpg_pool: asyncpg.Pool) -> None:
+        await _insert_section(asyncpg_pool, slug="appr-sec", status="approved")
+        await _insert_section(asyncpg_pool, slug="drf-sec", status="draft")
+        rows = await SectionsRepo(asyncpg_pool).list(status=["approved", "draft"])
+        assert {r.slug for r in rows} == {"appr-sec", "drf-sec"}
+
+    async def test_screens_widened_filter(self, asyncpg_pool: asyncpg.Pool) -> None:
+        await _insert_screen(asyncpg_pool, slug="appr-scr", status="approved")
+        await _insert_screen(asyncpg_pool, slug="drf-scr", status="draft")
+        rows = await ScreensRepo(asyncpg_pool).list(status=["approved", "draft"])
+        assert {r.slug for r in rows} == {"appr-scr", "drf-scr"}
+
+    async def test_pages_widened_filter(self, asyncpg_pool: asyncpg.Pool) -> None:
+        await _insert_page(asyncpg_pool, slug="appr-pg", status="approved")
+        await _insert_page(asyncpg_pool, slug="drf-pg", status="draft")
+        rows = await PagesRepo(asyncpg_pool).list(status=["approved", "draft"])
+        assert {r.slug for r in rows} == {"appr-pg", "drf-pg"}
+
+    async def test_flows_widened_filter(self, asyncpg_pool: asyncpg.Pool) -> None:
+        await _insert_flow(asyncpg_pool, slug="appr-flw", status="approved")
+        await _insert_flow(asyncpg_pool, slug="drf-flw", status="draft")
+        rows = await FlowsRepo(asyncpg_pool).list(status=["approved", "draft"])
+        assert {r.slug for r in rows} == {"appr-flw", "drf-flw"}
+
+    async def test_sequences_widened_filter(self, asyncpg_pool: asyncpg.Pool) -> None:
+        await _insert_sequence(asyncpg_pool, slug="appr-seq", status="approved")
+        await _insert_sequence(asyncpg_pool, slug="drf-seq", status="draft")
+        rows = await SequencesRepo(asyncpg_pool).list(status=["approved", "draft"])
+        assert {r.slug for r in rows} == {"appr-seq", "drf-seq"}
+
+    async def test_widened_filter_excludes_proposed_and_deprecated(
+        self, asyncpg_pool: asyncpg.Pool
+    ) -> None:
+        """Per the include_drafts contract: drafts only, NOT proposed/deprecated.
+
+        These two statuses carry distinct workflow meaning and must not
+        leak through the drafts opt-in. A caller who genuinely wants one
+        of them passes an explicit ``status=...``.
+        """
+        await _insert_component(asyncpg_pool, slug="appr", status="approved")
+        await _insert_component(asyncpg_pool, slug="drf", status="draft")
+        await _insert_component(asyncpg_pool, slug="prop", status="proposed")
+        await _insert_component(asyncpg_pool, slug="rej", status="rejected")
+        await _insert_component(asyncpg_pool, slug="dep", status="deprecated")
+        rows = await ComponentsRepo(asyncpg_pool).list(status=["approved", "draft"])
+        assert {r.slug for r in rows} == {"appr", "drf"}
 
 
 # ---------------------------------------------------------------------------

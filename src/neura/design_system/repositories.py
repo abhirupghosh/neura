@@ -135,6 +135,43 @@ def _rows_to_models[T](rows: Iterable[asyncpg.Record], model: type[T]) -> list[T
     return [model.model_validate(dict(r)) for r in rows]  # type: ignore[attr-defined]
 
 
+# Accepted shapes for the ``status`` filter on every block repo.
+# - ``None``     → no filter (caller wants every row regardless of status).
+# - ``str``      → exact match: ``status = $N``.
+# - ``list[str]`` → membership: ``status = ANY($N::text[])``.
+StatusFilter = str | list[str] | None
+
+
+def _build_status_clause(status: StatusFilter, params: list[Any]) -> str | None:
+    """Build a single WHERE clause for the ``status`` filter, or ``None``.
+
+    Appends the parameter(s) onto ``params`` and returns the SQL fragment.
+    Returns ``None`` when no filter should be applied. Centralised so
+    every repo widens to ``include_drafts`` the same way.
+
+    The empty-list case is treated as "no filter" deliberately: callers
+    composing a filter list shouldn't accidentally hide every row by
+    handing in ``[]``. Loud opt-in via ``None`` is the supported way to
+    skip the gate.
+    """
+    if status is None:
+        return None
+    if isinstance(status, str):
+        params.append(status)
+        return f"status = ${len(params)}"
+    if not status:
+        # Empty list → treat as "no filter" rather than "no rows".
+        return None
+    params.append(list(status))
+    # The ``status`` column is an enum (``block_status``). Cast each
+    # element of the parameter array to ``block_status`` so the ``ANY``
+    # comparison resolves; without the cast Postgres errors with
+    # ``operator does not exist: block_status = text``. The cast is safe
+    # — invalid values would have failed long before they reached SQL
+    # (the model uses a ``Literal`` for status).
+    return f"status = ANY(${len(params)}::block_status[])"
+
+
 # ---------------------------------------------------------------------------
 # Block repos
 # ---------------------------------------------------------------------------
@@ -157,15 +194,15 @@ class ComponentsRepo:
     async def list(
         self,
         *,
-        status: str | None = None,
+        status: StatusFilter = None,
         category: str | None = None,
         search: str | None = None,
     ) -> list[Component]:
         clauses: list[str] = []
         params: list[Any] = []
-        if status:
-            params.append(status)
-            clauses.append(f"status = ${len(params)}")
+        status_clause = _build_status_clause(status, params)
+        if status_clause is not None:
+            clauses.append(status_clause)
         if category:
             params.append(category)
             clauses.append(f"category = ${len(params)}")
@@ -220,14 +257,14 @@ class SectionsRepo:
     async def list(
         self,
         *,
-        status: str | None = None,
+        status: StatusFilter = None,
         search: str | None = None,
     ) -> list[Section]:
         clauses: list[str] = []
         params: list[Any] = []
-        if status:
-            params.append(status)
-            clauses.append(f"status = ${len(params)}")
+        status_clause = _build_status_clause(status, params)
+        if status_clause is not None:
+            clauses.append(status_clause)
         if search:
             params.append(f"%{search}%")
             idx = len(params)
@@ -283,15 +320,15 @@ class ScreensRepo:
     async def list(
         self,
         *,
-        status: str | None = None,
+        status: StatusFilter = None,
         surface: str | None = None,  # noqa: ARG002 — kept for API back-compat
         search: str | None = None,
     ) -> list[Screen]:
         clauses: list[str] = []
         params: list[Any] = []
-        if status:
-            params.append(status)
-            clauses.append(f"status = ${len(params)}")
+        status_clause = _build_status_clause(status, params)
+        if status_clause is not None:
+            clauses.append(status_clause)
         # ``surface`` is intentionally ignored — see class docstring.
         if search:
             params.append(f"%{search}%")
@@ -347,15 +384,15 @@ class PagesRepo:
     async def list(
         self,
         *,
-        status: str | None = None,
+        status: StatusFilter = None,
         surface: str | None = None,  # noqa: ARG002 — kept for API back-compat
         search: str | None = None,
     ) -> list[Page]:
         clauses: list[str] = []
         params: list[Any] = []
-        if status:
-            params.append(status)
-            clauses.append(f"status = ${len(params)}")
+        status_clause = _build_status_clause(status, params)
+        if status_clause is not None:
+            clauses.append(status_clause)
         # ``surface`` ignored — see class docstring.
         if search:
             params.append(f"%{search}%")
@@ -405,15 +442,15 @@ class FlowsRepo:
     async def list(
         self,
         *,
-        status: str | None = None,
+        status: StatusFilter = None,
         surface: str | None = None,
         search: str | None = None,
     ) -> list[Flow]:
         clauses: list[str] = []
         params: list[Any] = []
-        if status:
-            params.append(status)
-            clauses.append(f"status = ${len(params)}")
+        status_clause = _build_status_clause(status, params)
+        if status_clause is not None:
+            clauses.append(status_clause)
         if surface:
             params.append(surface)
             clauses.append(f"surface = ${len(params)}")
@@ -520,12 +557,12 @@ class SequencesRepo:
     def __init__(self, conn_or_pool: ConnLike) -> None:
         self._conn = conn_or_pool
 
-    async def list(self, *, status: str | None = None) -> list[ActionSequence]:
+    async def list(self, *, status: StatusFilter = None) -> list[ActionSequence]:
         clauses: list[str] = []
         params: list[Any] = []
-        if status:
-            params.append(status)
-            clauses.append(f"status = ${len(params)}")
+        status_clause = _build_status_clause(status, params)
+        if status_clause is not None:
+            clauses.append(status_clause)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT {_SEQUENCE_COLUMNS} FROM action_sequences {where} ORDER BY slug"
         conn, must_release = await _acquire(self._conn)
