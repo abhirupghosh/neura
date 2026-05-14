@@ -1,6 +1,15 @@
 "use client";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
 
@@ -30,10 +39,10 @@ const STATUS_LABEL: Record<LogStatus, string> = {
   err: "[err] ",
 };
 
-const BOOT_BASE_EPOCH = Date.UTC(2025, 4, 22, 10, 14, 3, 217);
-
 function fmtTs(epochMs: number): string {
-  return new Date(epochMs).toISOString();
+  const d = new Date(epochMs);
+  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
 }
 
 const BOOT_SEED: Omit<LogLine, "id" | "ts">[] = [
@@ -230,25 +239,53 @@ export default function LoginPage() {
   );
 }
 
+let clockSnapshot = 0;
+function subscribeClock(notify: () => void): () => void {
+  clockSnapshot = Date.now();
+  const id = setInterval(() => {
+    clockSnapshot = Date.now();
+    notify();
+  }, 250);
+  return () => clearInterval(id);
+}
+function getClockSnapshot(): number {
+  return clockSnapshot;
+}
+function getServerClockSnapshot(): number {
+  return 0;
+}
+
 function BootLog({ focused }: { focused: boolean }) {
   const [lines, setLines] = useState<LogLine[]>([]);
+  const now = useSyncExternalStore(subscribeClock, getClockSnapshot, getServerClockSnapshot);
+  const nowText = now ? fmtTs(now) : "";
   const containerRef = useRef<HTMLDivElement>(null);
   const idRef = useRef(0);
-  const epochRef = useRef(BOOT_BASE_EPOCH);
+  const epochRef = useRef(0);
 
-  const pushLine = useCallback((seed: Omit<LogLine, "id" | "ts">, stepMs = 11) => {
-    epochRef.current += stepMs + Math.floor(Math.random() * 6);
-    idRef.current += 1;
-    const next: LogLine = { ...seed, id: idRef.current, ts: fmtTs(epochRef.current) };
-    setLines((prev) => {
-      const merged = [...prev, next];
-      return merged.length > 220 ? merged.slice(merged.length - 220) : merged;
-    });
-  }, []);
+  const pushLine = useCallback(
+    (seed: Omit<LogLine, "id" | "ts">, opts?: { atTime?: number; stepMs?: number }) => {
+      if (opts?.atTime != null) {
+        epochRef.current = opts.atTime;
+      } else {
+        const step = opts?.stepMs ?? 11;
+        epochRef.current += step + Math.floor(Math.random() * 6);
+      }
+      idRef.current += 1;
+      const next: LogLine = { ...seed, id: idRef.current, ts: fmtTs(epochRef.current) };
+      setLines((prev) => {
+        const merged = [...prev, next];
+        return merged.length > 220 ? merged.slice(merged.length - 220) : merged;
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    epochRef.current = Date.now();
 
     const stream = (i: number) => {
       if (cancelled || i >= BOOT_SEED.length) return;
@@ -271,7 +308,7 @@ function BootLog({ focused }: { focused: boolean }) {
     const tick = () => {
       if (cancelled) return;
       const pick = HEARTBEATS[Math.floor(Math.random() * HEARTBEATS.length)];
-      pushLine(pick, 800 + Math.floor(Math.random() * 1800));
+      pushLine(pick, { atTime: Date.now() });
       const next = 1400 + Math.floor(Math.random() * 2200);
       timeoutId = setTimeout(tick, next);
     };
@@ -329,8 +366,8 @@ function BootLog({ focused }: { focused: boolean }) {
             <LogRow key={line.id} line={line} padSvc={longestSvc} />
           ))}
           <div className="flex items-baseline gap-3 whitespace-pre text-zinc-500">
-            <span className="text-zinc-600">
-              {lines.length ? lines[lines.length - 1].ts : fmtTs(BOOT_BASE_EPOCH)}
+            <span suppressHydrationWarning className="text-zinc-600">
+              {nowText}
             </span>
             <span className="inline-block h-[0.95em] w-[0.55em] translate-y-[0.15em] animate-[blink_1s_steps(2,end)_infinite] bg-emerald-400/80" />
           </div>
