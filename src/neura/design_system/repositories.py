@@ -96,7 +96,7 @@ def _rows_to_models[T](rows: Iterable[asyncpg.Record], model: type[T]) -> list[T
 _COMPONENT_COLUMNS = (
     "id, slug, name, when_used, how_behaves, interactions, information, "
     "category, tags, component_path, props_schema, default_props, "
-    "storybook_ref, description, status, version, created_by, created_at, "
+    "storybook_ref, NULL::text AS description, status, version, created_by, created_at, "
     "updated_at, canonical_prototype_id"
 )
 
