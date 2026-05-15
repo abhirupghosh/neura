@@ -178,6 +178,171 @@ def _build_status_clause(status: StatusFilter, params: list[Any]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Inlined ``*_full`` view bodies for ``get_<block>(slug)``.
+#
+# The matching materialized views (``component_full`` / ``section_full`` /
+# ``screen_full`` / ``page_full`` / ``flow_full``) are eventually consistent
+# — they only see new rows after ``REFRESH MATERIALIZED VIEW``. To honour
+# the documented contract that ``get_<kind>(slug)`` reads fresh state
+# (HEALTH_TODO §"Materialized view refresh"), each ``.full(slug)`` method
+# below executes the matview body as an ad-hoc query against the base
+# tables. ``list_*`` keeps using the matview for paginated reads.
+#
+# Each constant has a single ``{slug_predicate}`` placeholder so the repo
+# can wire ``WHERE <alias>.slug = $1`` at call time.
+# ---------------------------------------------------------------------------
+
+_COMPONENT_FULL_SELECT = """
+SELECT
+  c.id, c.slug, c.name, c.category, c.status, c.version,
+  to_jsonb(c.*) AS component,
+  (SELECT jsonb_agg(to_jsonb(bs.*)) FROM block_states bs
+     WHERE bs.owner_kind = 'component' AND bs.owner_id = c.id) AS states,
+  (SELECT jsonb_agg(to_jsonb(pt.*) ORDER BY pt.is_live_rendition DESC, pt.created_at DESC)
+     FROM prototypes pt
+     WHERE pt.target_kind = 'component' AND pt.target_id = c.id) AS prototypes,
+  (SELECT jsonb_agg(to_jsonb(ac.*)) FROM actions ac
+     WHERE ac.owner_kind = 'component' AND ac.owner_id = c.id) AS actions,
+  (SELECT jsonb_agg(jsonb_build_object('binding', to_jsonb(ba.*), 'animation', to_jsonb(an.*)))
+     FROM block_animations ba JOIN animations an ON an.id = ba.animation_id
+     WHERE ba.owner_kind = 'component' AND ba.owner_id = c.id) AS animations,
+  (SELECT jsonb_agg(to_jsonb(r.*) ORDER BY r.created_at DESC) FROM revisions r
+     WHERE r.target_kind = 'component' AND r.target_id = c.id) AS revisions
+FROM components c
+WHERE c.slug = $1
+LIMIT 1
+"""
+
+_SECTION_FULL_SELECT = """
+SELECT
+  s.id, s.slug, s.name, s.shell_area, s.status, s.version,
+  to_jsonb(s.*) AS section,
+  (SELECT jsonb_agg(jsonb_build_object(
+            'position',       sc.position,
+            'slot_name',      sc.slot_name,
+            'props_override', sc.props_override,
+            'agent_notes',    sc.agent_notes,
+            'component',      to_jsonb(c.*))
+          ORDER BY sc.position)
+     FROM section_components sc JOIN components c ON c.id = sc.component_id
+     WHERE sc.section_id = s.id) AS components,
+  (SELECT jsonb_agg(to_jsonb(child.*)) FROM sections child
+     WHERE child.parent_section_id = s.id) AS nested_sections,
+  (SELECT jsonb_agg(to_jsonb(bs.*)) FROM block_states bs
+     WHERE bs.owner_kind = 'section' AND bs.owner_id = s.id) AS states,
+  (SELECT jsonb_agg(to_jsonb(pt.*) ORDER BY pt.is_live_rendition DESC, pt.created_at DESC)
+     FROM prototypes pt
+     WHERE pt.target_kind = 'section' AND pt.target_id = s.id) AS prototypes,
+  (SELECT jsonb_agg(to_jsonb(ac.*)) FROM actions ac
+     WHERE ac.owner_kind = 'section' AND ac.owner_id = s.id) AS actions,
+  (SELECT jsonb_agg(jsonb_build_object('binding', to_jsonb(ba.*), 'animation', to_jsonb(an.*)))
+     FROM block_animations ba JOIN animations an ON an.id = ba.animation_id
+     WHERE ba.owner_kind = 'section' AND ba.owner_id = s.id) AS animations,
+  (SELECT jsonb_agg(to_jsonb(r.*) ORDER BY r.created_at DESC) FROM revisions r
+     WHERE r.target_kind = 'section' AND r.target_id = s.id) AS revisions
+FROM sections s
+WHERE s.slug = $1
+LIMIT 1
+"""
+
+_SCREEN_FULL_SELECT = """
+SELECT
+  sc.id, sc.slug, sc.name, sc.page_id, sc.position_in_screen, sc.is_default_screen,
+  sc.status, sc.version,
+  to_jsonb(sc.*) AS screen,
+  (SELECT jsonb_agg(jsonb_build_object(
+            'position',        ss.position,
+            'shell_area',      ss.shell_area,
+            'config_override', ss.config_override,
+            'section',         to_jsonb(sec.*))
+          ORDER BY ss.position)
+     FROM screen_sections ss JOIN sections sec ON sec.id = ss.section_id
+     WHERE ss.screen_id = sc.id) AS sections,
+  (SELECT jsonb_agg(to_jsonb(bs.*)) FROM block_states bs
+     WHERE bs.owner_kind = 'screen' AND bs.owner_id = sc.id) AS states,
+  (SELECT jsonb_agg(to_jsonb(pt.*) ORDER BY pt.is_live_rendition DESC, pt.created_at DESC)
+     FROM prototypes pt
+     WHERE pt.target_kind = 'screen' AND pt.target_id = sc.id) AS prototypes,
+  (SELECT jsonb_agg(to_jsonb(ac.*)) FROM actions ac
+     WHERE ac.owner_kind = 'screen' AND ac.owner_id = sc.id) AS actions,
+  (SELECT jsonb_agg(jsonb_build_object('binding', to_jsonb(ba.*), 'animation', to_jsonb(an.*)))
+     FROM block_animations ba JOIN animations an ON an.id = ba.animation_id
+     WHERE ba.owner_kind = 'screen' AND ba.owner_id = sc.id) AS animations,
+  (SELECT jsonb_agg(to_jsonb(r.*) ORDER BY r.created_at DESC) FROM revisions r
+     WHERE r.target_kind = 'screen' AND r.target_id = sc.id) AS revisions
+FROM screens sc
+WHERE sc.slug = $1
+LIMIT 1
+"""
+
+_PAGE_FULL_SELECT = """
+SELECT
+  p.id, p.slug, p.name, p.route_path, p.purpose,
+  to_jsonb(p.*) AS page,
+  (SELECT jsonb_agg(
+            jsonb_build_object(
+              'screen',             to_jsonb(s.*),
+              'position_in_screen', s.position_in_screen,
+              'is_default_screen',  s.is_default_screen,
+              'sections', (
+                SELECT jsonb_agg(
+                         jsonb_build_object('section', to_jsonb(sec.*), 'position', ss.position)
+                         ORDER BY ss.position)
+                FROM screen_sections ss JOIN sections sec ON sec.id = ss.section_id
+                WHERE ss.screen_id = s.id),
+              'states', (
+                SELECT jsonb_agg(to_jsonb(bs.*))
+                FROM block_states bs
+                WHERE bs.owner_kind = 'screen' AND bs.owner_id = s.id))
+            ORDER BY s.is_default_screen DESC, s.position_in_screen)
+     FROM screens s WHERE s.page_id = p.id) AS screens,
+  (SELECT jsonb_agg(to_jsonb(bs.*)) FROM block_states bs
+     WHERE bs.owner_kind = 'page' AND bs.owner_id = p.id) AS states,
+  (SELECT jsonb_agg(to_jsonb(pt.*) ORDER BY pt.is_live_rendition DESC, pt.created_at DESC)
+     FROM prototypes pt
+     WHERE pt.target_kind = 'page' AND pt.target_id = p.id) AS prototypes,
+  (SELECT jsonb_agg(to_jsonb(ac.*)) FROM actions ac
+     WHERE ac.owner_kind = 'page' AND ac.owner_id = p.id) AS actions,
+  (SELECT jsonb_agg(to_jsonb(r.*) ORDER BY r.created_at DESC) FROM revisions r
+     WHERE r.target_kind = 'page' AND r.target_id = p.id) AS revisions
+FROM pages p
+WHERE p.slug = $1
+LIMIT 1
+"""
+
+_FLOW_FULL_SELECT = """
+SELECT
+  f.id, f.slug, f.name, f.user_persona,
+  to_jsonb(f.*) AS flow,
+  (SELECT jsonb_agg(jsonb_build_object(
+            'position',  fp.position,
+            'is_entry',  fp.is_entry,
+            'is_exit',   fp.is_exit,
+            'page',      to_jsonb(p.*))
+          ORDER BY fp.position)
+     FROM flow_pages fp JOIN pages p ON p.id = fp.page_id
+     WHERE fp.flow_id = f.id) AS pages,
+  (SELECT jsonb_agg(jsonb_build_object(
+            'branch_label', ff.branch_label,
+            'position',     ff.position,
+            'child',        to_jsonb(c.*))
+          ORDER BY ff.branch_label NULLS FIRST, ff.position)
+     FROM flow_flows ff JOIN flows c ON c.id = ff.child_id
+     WHERE ff.parent_id = f.id) AS child_flows,
+  (SELECT jsonb_agg(to_jsonb(bs.*)) FROM block_states bs
+     WHERE bs.owner_kind = 'flow' AND bs.owner_id = f.id) AS states,
+  (SELECT jsonb_agg(to_jsonb(pt.*) ORDER BY pt.is_live_rendition DESC, pt.created_at DESC)
+     FROM prototypes pt
+     WHERE pt.target_kind = 'flow' AND pt.target_id = f.id) AS prototypes,
+  (SELECT jsonb_agg(to_jsonb(r.*) ORDER BY r.created_at DESC) FROM revisions r
+     WHERE r.target_kind = 'flow' AND r.target_id = f.id) AS revisions
+FROM flows f
+WHERE f.slug = $1
+LIMIT 1
+"""
+
+
 _COMPONENT_COLUMNS = (
     "id, slug, name, when_used, how_behaves, interactions, information, "
     "category, tags, component_path, props_schema, default_props, "
@@ -233,10 +398,9 @@ class ComponentsRepo:
         return Component.model_validate(dict(row)) if row else None
 
     async def full(self, slug: str) -> ComponentFull | None:
-        sql = "SELECT * FROM component_full WHERE slug = $1 LIMIT 1"
         conn, must_release = await _acquire(self._conn)
         try:
-            row = await conn.fetchrow(sql, slug)
+            row = await conn.fetchrow(_COMPONENT_FULL_SELECT, slug)
         finally:
             await _release(self._conn, conn, must_release)
         return ComponentFull.model_validate(dict(row)) if row else None
@@ -289,10 +453,9 @@ class SectionsRepo:
         return Section.model_validate(dict(row)) if row else None
 
     async def full(self, slug: str) -> SectionFull | None:
-        sql = "SELECT * FROM section_full WHERE slug = $1 LIMIT 1"
         conn, must_release = await _acquire(self._conn)
         try:
-            row = await conn.fetchrow(sql, slug)
+            row = await conn.fetchrow(_SECTION_FULL_SELECT, slug)
         finally:
             await _release(self._conn, conn, must_release)
         return SectionFull.model_validate(dict(row)) if row else None
@@ -354,10 +517,9 @@ class ScreensRepo:
         return Screen.model_validate(dict(row)) if row else None
 
     async def full(self, slug: str) -> ScreenFull | None:
-        sql = "SELECT * FROM screen_full WHERE slug = $1 LIMIT 1"
         conn, must_release = await _acquire(self._conn)
         try:
-            row = await conn.fetchrow(sql, slug)
+            row = await conn.fetchrow(_SCREEN_FULL_SELECT, slug)
         finally:
             await _release(self._conn, conn, must_release)
         return ScreenFull.model_validate(dict(row)) if row else None
@@ -418,10 +580,9 @@ class PagesRepo:
         return Page.model_validate(dict(row)) if row else None
 
     async def full(self, slug: str) -> PageFull | None:
-        sql = "SELECT * FROM page_full WHERE slug = $1 LIMIT 1"
         conn, must_release = await _acquire(self._conn)
         try:
-            row = await conn.fetchrow(sql, slug)
+            row = await conn.fetchrow(_PAGE_FULL_SELECT, slug)
         finally:
             await _release(self._conn, conn, must_release)
         return PageFull.model_validate(dict(row)) if row else None
@@ -481,10 +642,9 @@ class FlowsRepo:
         return Flow.model_validate(dict(row)) if row else None
 
     async def full(self, slug: str) -> FlowFull | None:
-        sql = "SELECT * FROM flow_full WHERE slug = $1 LIMIT 1"
         conn, must_release = await _acquire(self._conn)
         try:
-            row = await conn.fetchrow(sql, slug)
+            row = await conn.fetchrow(_FLOW_FULL_SELECT, slug)
         finally:
             await _release(self._conn, conn, must_release)
         return FlowFull.model_validate(dict(row)) if row else None
