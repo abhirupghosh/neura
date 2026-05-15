@@ -378,11 +378,14 @@ class TestComponentsRepo:
         result = await repo.full("button")
         assert isinstance(result, ComponentFull)
         sql, slug = conn.fetchrow.call_args.args
-        assert "FROM component_full" in sql
+        assert "FROM components c" in sql
+        assert "to_jsonb(c.*) AS component" in sql
+        assert "WHERE c.slug = $1" in sql
+        assert "component_full" not in sql
         assert slug == "button"
 
-    async def test_full_returns_none_when_view_empty(self, conn: AsyncMock) -> None:
-        """``full(slug)`` returns ``None`` when the materialized view has no row."""
+    async def test_full_returns_none_when_base_row_missing(self, conn: AsyncMock) -> None:
+        """``full(slug)`` returns ``None`` when the base ``components`` row is absent."""
         conn.fetchrow.return_value = None
         repo = ComponentsRepo(conn)
         result = await repo.full("nope")
