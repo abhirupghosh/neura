@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
 import { code } from "@streamdown/code";
 import {
@@ -10,6 +10,8 @@ import {
   EyeOff,
   ExternalLink,
   History,
+  Loader2,
+  MessageSquareReply,
 } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -23,11 +25,20 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/utils/time";
+import { postPRComment } from "@/lib/api/pr-diff";
 import type {
   PRCommentThread,
   PRInlineComment,
   PRReactions,
 } from "@/lib/api/pr-diff";
+
+import { handleWriteError } from "./pr-add-comment-button";
+import { PRCommentComposer } from "./pr-comment-composer";
+import {
+  insertInlineComment,
+  replaceInlineComment,
+  usePRWriteContext,
+} from "./pr-write-context";
 
 interface PrCommentThreadProps {
   thread: PRCommentThread;
@@ -143,10 +154,148 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
               threadResolvedBy={thread.resolvedBy}
             />
           ))}
+          {!thread.pending ? <ReplyForm thread={thread} /> : null}
         </div>
       ) : null}
     </div>
   );
+}
+
+/**
+ * Inline reply box under the thread. Hidden while the root thread is
+ * still pending (Phase 7b) because GitHub has no comment id to reply to
+ * yet. Optimistically appends a synthetic reply to the cache so the user
+ * sees their text immediately.
+ */
+function ReplyForm({ thread }: { thread: PRCommentThread }) {
+  const ctx = usePRWriteContext();
+  const [open, setOpen] = useState(false);
+
+  const handleSubmit = useCallback(
+    async (body: string) => {
+      const synthetic = buildSyntheticReply({
+        body,
+        root: thread.comments[0],
+        viewer: ctx.viewer ?? null,
+      });
+
+      await ctx.mutateComments((prev) => insertInlineComment(prev, synthetic));
+      try {
+        const real = await postPRComment(ctx.owner, ctx.repo, ctx.number, {
+          kind: "reply",
+          body,
+          in_reply_to: thread.rootId,
+        });
+        await ctx.mutateComments((prev) =>
+          replaceInlineComment(prev, synthetic.id, real),
+        );
+        ctx.notify({ message: "Reply posted", tone: "success" });
+        setOpen(false);
+      } catch (err) {
+        await ctx.mutateComments((prev) =>
+          replaceInlineComment(prev, synthetic.id, null),
+        );
+        await handleWriteError(err, ctx);
+        throw err;
+      }
+    },
+    [ctx, thread.comments, thread.rootId],
+  );
+
+  if (!open) {
+    return (
+      <div className="px-3 py-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => setOpen(true)}
+          className="-ml-1.5 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          data-testid={`pr-thread-reply-toggle-${thread.rootId}`}
+        >
+          <MessageSquareReply className="size-3" aria-hidden />
+          Reply
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="border-l-2 border-muted bg-muted/20 px-3 py-2 pl-5">
+      <PRCommentComposer
+        autoFocus
+        compact
+        placeholder="Write a reply…"
+        submitLabel="Reply"
+        onSubmit={handleSubmit}
+        onCancel={() => setOpen(false)}
+        data-testid={`pr-thread-reply-composer-${thread.rootId}`}
+      />
+    </div>
+  );
+}
+
+/**
+ * Build a synthetic reply that satisfies `PRInlineComment` so the cache
+ * insert + groupCommentsIntoThreads path doesn't need a special case.
+ * Reuses the root's path/line/side so the reply sticks to the same
+ * thread bucket until the real response lands.
+ */
+let syntheticReplyCounter = -1_000_000;
+function buildSyntheticReply(args: {
+  body: string;
+  root: PRInlineComment;
+  viewer: { login: string; avatar_url?: string } | null;
+}): PRInlineComment {
+  const id = syntheticReplyCounter;
+  syntheticReplyCounter -= 1;
+  const nowIso = new Date().toISOString();
+  const login = args.viewer?.login ?? "you";
+  return {
+    id,
+    node_id: `synthetic-reply:${id}`,
+    review_id: null,
+    thread_id: args.root.thread_id,
+    in_reply_to_id: args.root.id,
+    path: args.root.path,
+    line: args.root.line,
+    original_line: args.root.original_line,
+    side: args.root.side,
+    start_line: null,
+    start_side: null,
+    diff_hunk: args.root.diff_hunk,
+    commit_id: "",
+    original_commit_id: "",
+    subject_type: args.root.subject_type,
+    body: args.body,
+    author: {
+      login,
+      type: "User",
+      id: 0,
+      ...(args.viewer?.avatar_url ? { avatar_url: args.viewer.avatar_url } : {}),
+    },
+    created_at: nowIso,
+    updated_at: nowIso,
+    reactions: {
+      "+1": 0,
+      "-1": 0,
+      laugh: 0,
+      hooray: 0,
+      confused: 0,
+      heart: 0,
+      rocket: 0,
+      eyes: 0,
+      total_count: 0,
+    },
+    html_url: "",
+    resolved: null,
+    resolved_by: null,
+    outdated: null,
+    collapsed: null,
+    minimized: null,
+    minimized_reason: null,
+    pending: true,
+  };
 }
 
 interface CommentRowProps {
@@ -157,20 +306,24 @@ interface CommentRowProps {
 
 function CommentRow({ comment, isReply, threadResolvedBy }: CommentRowProps) {
   const minimized = comment.minimized === true;
+  const pending = comment.pending === true;
   return (
     <article
+      data-pending={pending || undefined}
+      data-testid={pending ? `pr-comment-pending-${comment.id}` : undefined}
       className={cn(
         "px-3 py-2 text-sm",
-        isReply && "border-l-2 border-muted bg-muted/20 pl-5"
+        isReply && "border-l-2 border-muted bg-muted/20 pl-5",
+        pending && "opacity-60",
       )}
     >
-      <CommentHeader comment={comment} resolvedBy={threadResolvedBy} />
+      <CommentHeader comment={comment} resolvedBy={threadResolvedBy} pending={pending} />
       {minimized ? (
         <MinimizedBody comment={comment} />
       ) : (
         <CommentBody body={comment.body} />
       )}
-      <CommentFooter comment={comment} />
+      {pending ? null : <CommentFooter comment={comment} />}
     </article>
   );
 }
@@ -178,9 +331,11 @@ function CommentRow({ comment, isReply, threadResolvedBy }: CommentRowProps) {
 function CommentHeader({
   comment,
   resolvedBy,
+  pending = false,
 }: {
   comment: PRInlineComment;
   resolvedBy: { login: string } | null;
+  pending?: boolean;
 }) {
   const isBot = comment.author?.type === "Bot";
   const login = comment.author?.login ?? "unknown";
@@ -213,6 +368,15 @@ function CommentHeader({
       >
         {formatTimeAgo(comment.created_at)}
       </time>
+      {pending ? (
+        <span
+          className="ml-1 inline-flex items-center gap-1 text-[10px] text-muted-foreground"
+          aria-live="polite"
+        >
+          <Loader2 className="size-3 animate-spin" aria-hidden />
+          Posting…
+        </span>
+      ) : null}
       {isAnonymousResolver && comment === comment ? null : null}
     </div>
   );

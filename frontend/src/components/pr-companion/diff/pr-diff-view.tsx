@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import {
   Columns2,
   FileText,
@@ -20,8 +20,14 @@ import {
   fetchPRComments,
   fetchPRFiles,
   groupCommentsIntoThreads,
+  type PRCommentsResponse,
   type PRCommentThread,
 } from "@/lib/api/pr-diff";
+import {
+  PRWriteProvider,
+  type PRWriteToast,
+} from "@/components/pr-companion/comments/pr-write-context";
+import { PrWriteToasts, usePrWriteToastBus } from "@/components/pr-companion/comments/pr-write-toasts";
 
 import { PrDiffError } from "./pr-diff-error";
 import { PrDiffFile, type DiffStyle, type ThemeType } from "./pr-diff-file";
@@ -45,10 +51,47 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
   // Inline review comments fetched separately so the diff renders ASAP even
   // if the GraphQL state merge stalls. SWR dedupes the second request when
   // the user navigates back.
-  const { data: commentsData } = useSWR(
-    ["pr-comments", owner, repo, prNumber],
+  const commentsKey = useMemo(
+    () => ["pr-comments", owner, repo, prNumber] as const,
+    [owner, repo, prNumber],
+  );
+  const { data: commentsData, mutate: mutateComments } = useSWR(
+    commentsKey,
     () => fetchPRComments(owner, repo, prNumber),
     { revalidateOnFocus: false }
+  );
+
+  // SWR's global `mutate` is used to invalidate sibling caches (files, diff,
+  // reviews) on a 409 stale-SHA without needing a hook per key.
+  const { mutate: globalMutate } = useSWRConfig();
+  const { notify, toasts } = usePrWriteToastBus();
+
+  const writeContextValue = useMemo(
+    () => ({
+      owner,
+      repo,
+      number: prNumber,
+      commentsKey,
+      mutateComments: async (
+        fn: (prev: PRCommentsResponse | undefined) => PRCommentsResponse | undefined,
+      ) =>
+        mutateComments(fn, {
+          revalidate: false,
+          populateCache: true,
+        }),
+      refetchAfterStaleSha: async () => {
+        // The 409 path: ask SWR to revalidate everything the diff page
+        // depends on so the user sees the new head before retrying.
+        await Promise.all([
+          mutateComments(),
+          globalMutate(["pr-files", owner, repo, prNumber]),
+          globalMutate(["pr-diff", owner, repo, prNumber]),
+          globalMutate(["pr-reviews", owner, repo, prNumber]),
+        ]);
+      },
+      notify: (toast: PRWriteToast) => notify(toast),
+    }),
+    [owner, repo, prNumber, commentsKey, mutateComments, globalMutate, notify],
   );
 
   // User-controlled filter: resolved threads show by default because the
@@ -161,6 +204,8 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
   }
 
   return (
+    <PRWriteProvider value={writeContextValue}>
+    <PrWriteToasts toasts={toasts} />
     <section
       ref={containerRef}
       aria-labelledby="pr-diff-heading"
@@ -237,6 +282,7 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
         </div>
       </div>
     </section>
+    </PRWriteProvider>
   );
 }
 

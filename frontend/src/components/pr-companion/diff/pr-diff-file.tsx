@@ -1,8 +1,8 @@
 "use client";
 
-import { forwardRef, memo, useMemo, useState } from "react";
+import { forwardRef, memo, useCallback, useMemo, useState } from "react";
 import { PatchDiff } from "@pierre/diffs/react";
-import type { DiffLineAnnotation } from "@pierre/diffs";
+import type { DiffLineAnnotation, GetHoveredLineResult } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,7 @@ import type {
   PRFileStatus,
 } from "@/lib/api/pr-diff";
 
+import { PrAddCommentButton } from "../comments/pr-add-comment-button";
 import { PrCommentThread } from "../comments/pr-comment-thread";
 
 export type DiffStyle = "split" | "unified";
@@ -132,6 +133,18 @@ function PrDiffFileImpl(
     []
   );
 
+  // `renderGutterUtility` is called by @pierre/diffs every time the hover
+  // target changes and is responsible for returning a ReactNode anchored
+  // to the hovered gutter cell. We hand it a stable component that reads
+  // the hovered line lazily from the callback so this closure doesn't
+  // re-execute on every pointer move (keeps render cost flat).
+  const renderGutterUtility = useCallback(
+    (getHoveredLine: () => GetHoveredLineResult<"diff"> | undefined) => (
+      <PrAddCommentButton path={file.filename} getHoveredLine={getHoveredLine} />
+    ),
+    [file.filename],
+  );
+
   return (
     <section
       ref={ref}
@@ -203,6 +216,7 @@ function PrDiffFileImpl(
             }}
             lineAnnotations={annotations}
             renderAnnotation={renderAnnotation}
+            renderGutterUtility={renderGutterUtility}
           />
         ) : (
           <div className="flex items-start gap-2 px-3 py-4 text-sm text-muted-foreground">

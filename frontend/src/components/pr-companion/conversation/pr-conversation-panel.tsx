@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo } from "react";
-import useSWR from "swr";
+import { useCallback, useMemo } from "react";
+import useSWR, { useSWRConfig } from "swr";
 import { MessageSquareText } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -9,8 +9,22 @@ import {
   fetchPRComments,
   fetchPRReviews,
   groupCommentsIntoThreads,
+  postPRComment,
+  type PRCommentsResponse,
 } from "@/lib/api/pr-diff";
 import { buildConversationFeed } from "@/lib/pr-conversation";
+import { PRCommentComposer } from "@/components/pr-companion/comments/pr-comment-composer";
+import {
+  PRWriteProvider,
+  insertConversationComment,
+  replaceConversationComment,
+  type PRWriteToast,
+} from "@/components/pr-companion/comments/pr-write-context";
+import {
+  PrWriteToasts,
+  usePrWriteToastBus,
+} from "@/components/pr-companion/comments/pr-write-toasts";
+import { handleWriteError } from "@/components/pr-companion/comments/pr-add-comment-button";
 
 import { PrConversationCommentCard } from "./pr-conversation-comment-card";
 import { PrReviewCard } from "./pr-review-card";
@@ -32,8 +46,12 @@ interface PrConversationPanelProps {
  * mount is free (cf. Phase 5's `pr-comments` key in pr-diff-view.tsx).
  */
 export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPanelProps) {
-  const { data: commentsData } = useSWR(
-    ["pr-comments", owner, repo, prNumber],
+  const commentsKey = useMemo(
+    () => ["pr-comments", owner, repo, prNumber] as const,
+    [owner, repo, prNumber],
+  );
+  const { data: commentsData, mutate: mutateComments } = useSWR(
+    commentsKey,
     () => fetchPRComments(owner, repo, prNumber),
     { revalidateOnFocus: false }
   );
@@ -41,6 +59,67 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
     ["pr-reviews", owner, repo, prNumber],
     () => fetchPRReviews(owner, repo, prNumber),
     { revalidateOnFocus: false }
+  );
+
+  const { mutate: globalMutate } = useSWRConfig();
+  const { notify, toasts } = usePrWriteToastBus();
+
+  const writeContextValue = useMemo(
+    () => ({
+      owner,
+      repo,
+      number: prNumber,
+      commentsKey,
+      mutateComments: async (
+        fn: (prev: PRCommentsResponse | undefined) => PRCommentsResponse | undefined,
+      ) =>
+        mutateComments(fn, {
+          revalidate: false,
+          populateCache: true,
+        }),
+      refetchAfterStaleSha: async () => {
+        await Promise.all([
+          mutateComments(),
+          globalMutate(["pr-files", owner, repo, prNumber]),
+          globalMutate(["pr-diff", owner, repo, prNumber]),
+          globalMutate(["pr-reviews", owner, repo, prNumber]),
+        ]);
+      },
+      notify: (toast: PRWriteToast) => notify(toast),
+    }),
+    [owner, repo, prNumber, commentsKey, mutateComments, globalMutate, notify],
+  );
+
+  const handleConversationSubmit = useCallback(
+    async (body: string) => {
+      const synthetic = buildSyntheticConversation(body);
+      await mutateComments(
+        (prev: PRCommentsResponse | undefined) =>
+          insertConversationComment(prev, synthetic),
+        { revalidate: false, populateCache: true },
+      );
+      try {
+        const real = await postPRComment(owner, repo, prNumber, {
+          kind: "conversation",
+          body,
+        });
+        await mutateComments(
+          (prev: PRCommentsResponse | undefined) =>
+            replaceConversationComment(prev, synthetic.id, real as typeof synthetic),
+          { revalidate: false, populateCache: true },
+        );
+        notify({ message: "Comment posted", tone: "success" });
+      } catch (err) {
+        await mutateComments(
+          (prev: PRCommentsResponse | undefined) =>
+            replaceConversationComment(prev, synthetic.id, null),
+          { revalidate: false, populateCache: true },
+        );
+        await handleWriteError(err, writeContextValue);
+        throw err;
+      }
+    },
+    [mutateComments, notify, owner, prNumber, repo, writeContextValue],
   );
 
   const inlineThreads = useMemo(
@@ -71,6 +150,8 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
   const empty = !loading && items.length === 0;
 
   return (
+    <PRWriteProvider value={writeContextValue}>
+    <PrWriteToasts toasts={toasts} />
     <section
       aria-labelledby="pr-conversation-heading"
       data-testid="pr-conversation-panel"
@@ -138,8 +219,59 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
           ))}
         </ol>
       )}
+
+      {/*
+        Sticky-ish composer at the bottom of the panel — anchors any PR-level
+        comment the user wants to leave outside the inline diff. Always
+        present (no toggle); the Conversation panel is already a "discuss
+        this PR" surface so an idle textarea reinforces the affordance.
+      */}
+      <div className="mt-4 border-t pt-3">
+        <PRCommentComposer
+          placeholder="Leave a PR-level comment…"
+          submitLabel="Comment"
+          onSubmit={handleConversationSubmit}
+          data-testid="pr-conversation-composer"
+        />
+      </div>
     </section>
+    </PRWriteProvider>
   );
+}
+
+/**
+ * Synthetic conversation-comment row for the optimistic insert. Mirrors
+ * the GitHub conversation-comment shape with `pending: true` so the
+ * renderer dims it. Negative id collision-free with real GitHub ids.
+ */
+let syntheticConversationCounter = -10_000_000;
+function buildSyntheticConversation(body: string): import("@/lib/api/pr-diff").PRConversationComment {
+  const id = syntheticConversationCounter;
+  syntheticConversationCounter -= 1;
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    node_id: `synthetic-conversation:${id}`,
+    body,
+    author: { login: "you", type: "User", id: 0 },
+    created_at: nowIso,
+    updated_at: nowIso,
+    reactions: {
+      "+1": 0,
+      "-1": 0,
+      laugh: 0,
+      hooray: 0,
+      confused: 0,
+      heart: 0,
+      rocket: 0,
+      eyes: 0,
+      total_count: 0,
+    },
+    html_url: "",
+    minimized: false,
+    minimized_reason: null,
+    pending: true,
+  };
 }
 
 function feedItemKey(

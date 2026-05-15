@@ -98,6 +98,12 @@ export interface PRInlineComment {
   collapsed: boolean | null;
   minimized: boolean | null;
   minimized_reason: string | null;
+  /**
+   * Client-only flag (Phase 7b) — true while the optimistic insert is in
+   * flight to GitHub. Never set by the backend. The renderer dims the
+   * comment and disables follow-up actions until it clears.
+   */
+  pending?: boolean;
 }
 
 /**
@@ -116,6 +122,8 @@ export interface PRConversationComment {
   html_url: string;
   minimized: boolean | null;
   minimized_reason: string | null;
+  /** Client-only optimistic flag (Phase 7b); see PRInlineComment.pending. */
+  pending?: boolean;
 }
 
 export interface PRCommentsResponse {
@@ -135,6 +143,170 @@ export async function fetchPRComments(
   return fetchJson<PRCommentsResponse>(
     `/api/prs/${encodeSegment(owner)}/${encodeSegment(repo)}/${number}/comments`
   );
+}
+
+// --- PR comment writes (Phase 7b) -------------------------------------------
+
+/**
+ * Discriminated request body for ``POST /api/prs/{o}/{r}/{n}/comments``.
+ *
+ * Mirrors the Pydantic models in
+ * ``src/neura/server/api_admin_orchestration.py`` (Phase 7a commit
+ * ``0e15c49``). The discriminator key is ``kind``; pass each variant's
+ * required fields and nothing else — the server validates strictly.
+ *
+ * For ``inline`` requests, never include ``commit_id``; the backend
+ * resolves it from the PR head SHA at write time. ``start_line`` and
+ * ``start_side`` are either both null (single-line) or both set
+ * (multi-line range); mixing the two causes a 422 from Pydantic.
+ */
+export type CreateInlineComment = {
+  kind: "inline";
+  body: string;
+  path: string;
+  line: number;
+  side: "LEFT" | "RIGHT";
+  start_line?: number | null;
+  start_side?: "LEFT" | "RIGHT" | null;
+};
+
+export type CreateReplyComment = {
+  kind: "reply";
+  body: string;
+  in_reply_to: number;
+};
+
+export type CreateConversationCommentRequest = {
+  kind: "conversation";
+  body: string;
+};
+
+export type CreateCommentRequest =
+  | CreateInlineComment
+  | CreateReplyComment
+  | CreateConversationCommentRequest;
+
+/**
+ * Failure modes the writer UI maps to distinct user-facing affordances.
+ *
+ * - ``validation``  → 400/422: Pydantic / GitHub field-level error, surface
+ *                     the ``detail`` verbatim to the composer.
+ * - ``not_found``   → 404: PR does not exist (or repo access denied).
+ * - ``stale_sha``   → 409: PR head moved between read and write; UI should
+ *                     refetch diff/files/comments and re-enable the form
+ *                     without auto-retrying (line anchors may no longer
+ *                     apply).
+ * - ``upstream``    → 502 (or other 5xx) — GitHub unreachable / errored.
+ * - ``network``     → ``fetch`` rejected before we ever got a status.
+ */
+export type PRCommentWriteReason =
+  | "validation"
+  | "not_found"
+  | "stale_sha"
+  | "upstream"
+  | "network";
+
+export class PRCommentWriteError extends Error {
+  status: number;
+  detail: string;
+  reason: PRCommentWriteReason;
+
+  constructor(status: number, detail: string, reason: PRCommentWriteReason) {
+    super(detail);
+    this.name = "PRCommentWriteError";
+    this.status = status;
+    this.detail = detail;
+    this.reason = reason;
+  }
+}
+
+function reasonForStatus(status: number): PRCommentWriteReason {
+  if (status === 404) return "not_found";
+  if (status === 409) return "stale_sha";
+  if (status === 400 || status === 422) return "validation";
+  if (status >= 500) return "upstream";
+  // Other 4xx (401/403) — treat as upstream so the UI shows a generic retry;
+  // the message is preserved in PRCommentWriteError.detail for debugging.
+  return "upstream";
+}
+
+/**
+ * Overload signatures so callers get the precise response shape per kind
+ * without an extra type-narrow on their side.
+ */
+export async function postPRComment(
+  owner: string,
+  repo: string,
+  number: number,
+  body: CreateInlineComment | CreateReplyComment
+): Promise<PRInlineComment>;
+export async function postPRComment(
+  owner: string,
+  repo: string,
+  number: number,
+  body: CreateConversationCommentRequest
+): Promise<PRConversationComment>;
+export async function postPRComment(
+  owner: string,
+  repo: string,
+  number: number,
+  body: CreateCommentRequest
+): Promise<PRInlineComment | PRConversationComment>;
+export async function postPRComment(
+  owner: string,
+  repo: string,
+  number: number,
+  body: CreateCommentRequest
+): Promise<PRInlineComment | PRConversationComment> {
+  const path = `/api/prs/${encodeSegment(owner)}/${encodeSegment(repo)}/${number}/comments`;
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${proxyPath(path)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Network request failed";
+    throw new PRCommentWriteError(0, message, "network");
+  }
+
+  if (res.ok) {
+    return (await res.json()) as PRInlineComment | PRConversationComment;
+  }
+
+  // Try to extract a FastAPI / Pydantic ``detail`` payload; fall back to text.
+  let detail = "";
+  try {
+    const text = await res.text();
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { detail?: unknown };
+        if (typeof parsed.detail === "string") {
+          detail = parsed.detail;
+        } else if (parsed.detail != null) {
+          // Pydantic validation errors come back as a list of dicts; render
+          // the first ``msg`` so the composer can show something concrete.
+          if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+            const first = parsed.detail[0] as { msg?: string };
+            if (typeof first?.msg === "string") detail = first.msg;
+            else detail = JSON.stringify(parsed.detail);
+          } else {
+            detail = JSON.stringify(parsed.detail);
+          }
+        } else {
+          detail = text;
+        }
+      } catch {
+        detail = text;
+      }
+    }
+  } catch {
+    /* swallow; we'll fall through to the generic message below */
+  }
+
+  if (!detail) detail = `API error ${res.status}`;
+  throw new PRCommentWriteError(res.status, detail, reasonForStatus(res.status));
 }
 
 // --- Thread grouping ---------------------------------------------------------
@@ -161,6 +333,12 @@ export interface PRCommentThread {
   outdated: boolean;
   /** GraphQL hint that the thread starts collapsed (e.g. resolved threads). */
   collapsed: boolean;
+  /**
+   * Client-only (Phase 7b): true while the root optimistic insert is still
+   * in flight. Reply boxes hide for pending threads — we don't have a real
+   * GitHub id to reply to yet.
+   */
+  pending?: boolean;
   /** Ordered ascending by `created_at`; index 0 is the root. */
   comments: PRInlineComment[];
 }
@@ -227,6 +405,7 @@ export function groupCommentsIntoThreads(
       resolvedBy: root.resolved_by,
       outdated: root.outdated === true,
       collapsed: root.collapsed === true || root.resolved === true,
+      pending: root.pending === true,
       comments: bucket,
     });
   }

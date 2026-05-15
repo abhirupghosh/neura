@@ -26,16 +26,19 @@ interface PrConversationCommentCardProps {
  */
 export function PrConversationCommentCard({ comment }: PrConversationCommentCardProps) {
   const minimized = comment.minimized === true;
+  const pending = comment.pending === true;
   return (
     <article
       data-testid={`pr-conversation-comment-${comment.id}`}
       data-minimized={minimized || undefined}
+      data-pending={pending || undefined}
       className={cn(
         "rounded-md border bg-card text-card-foreground shadow-sm",
-        minimized && "border-muted-foreground/20 bg-muted/40"
+        minimized && "border-muted-foreground/20 bg-muted/40",
+        pending && "opacity-60"
       )}
     >
-      <Header comment={comment} />
+      <Header comment={comment} pending={pending} />
       <div className="px-3 py-2 text-sm">
         {minimized ? (
           <MinimizedStub reason={comment.minimized_reason}>
@@ -44,13 +47,23 @@ export function PrConversationCommentCard({ comment }: PrConversationCommentCard
         ) : (
           <Body body={comment.body} />
         )}
-        <Footer comment={comment} />
+        {pending ? (
+          <p className="mt-1 text-[11px] text-muted-foreground">Posting…</p>
+        ) : (
+          <Footer comment={comment} />
+        )}
       </div>
     </article>
   );
 }
 
-function Header({ comment }: { comment: PRConversationComment }) {
+function Header({
+  comment,
+  pending = false,
+}: {
+  comment: PRConversationComment;
+  pending?: boolean;
+}) {
   const isBot = comment.author?.type === "Bot";
   const login = comment.author?.login ?? "unknown";
   const avatarUrl =
@@ -82,6 +95,14 @@ function Header({ comment }: { comment: PRConversationComment }) {
       >
         {formatTimeAgo(comment.created_at)}
       </time>
+      {pending ? (
+        <span
+          className="ml-1 text-[10px] text-muted-foreground"
+          aria-live="polite"
+        >
+          · Posting…
+        </span>
+      ) : null}
     </div>
   );
 }
