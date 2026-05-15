@@ -1,5 +1,7 @@
 # Neura — Multi-Source Agent Platform
 
+> **Skills:** This repo's Claude/Codex skills come from [agent-skills](https://github.com/abhirupghosh/agent-skills). Run `~/code/agent-skills/scripts/setup.sh` once per machine; per-repo install is automatic via the SessionStart hook.
+
 ## Quick Reference
 
 ```bash
