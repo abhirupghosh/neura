@@ -62,7 +62,10 @@ export function ScreenRenderer({ screen }: ScreenRendererProps) {
       {/* Defensive: if we encountered any unknown area, render it as
           a clearly-flagged region rather than dropping silently. */}
       {Array.from(grouped.entries())
-        .filter(([area]) => !SHELL_AREA_ORDER.includes(area))
+        .filter(
+          ([area]) =>
+            !(SHELL_AREA_ORDER as readonly string[]).includes(area as string),
+        )
         .map(([area, rows]) => (
           <ShellAreaRegion key={`unknown-${area}`} area={area} rows={rows} />
         ))}
