@@ -7,6 +7,7 @@ import {
   BookOpen,
   GitBranch,
   LayoutGrid,
+  Monitor,
   MousePointerClick,
   Palette,
   Table2,
@@ -27,6 +28,7 @@ interface LensEntry {
 const LENSES: LensEntry[] = [
   { href: "/design-system/catalog", label: "Catalog", icon: LayoutGrid },
   { href: "/design-system/inspector", label: "Inspector", icon: MousePointerClick },
+  { href: "/design-system/screens", label: "Screens", icon: Monitor },
   { href: "/design-system/tokens", label: "Tokens", icon: Palette },
   { href: "/design-system/sequences", label: "Sequences", icon: GitBranch },
   { href: "/design-system/graph", label: "Graph", icon: Workflow },

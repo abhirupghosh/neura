@@ -44,7 +44,8 @@ export type ShellArea =
   | "sidebar_left"
   | "sidebar_right"
   | "header"
-  | "modal";
+  | "modal"
+  | "footer_bar";
 
 export type Surface = "extension" | "workshop" | "both";
 
