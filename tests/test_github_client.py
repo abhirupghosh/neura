@@ -54,6 +54,65 @@ class TestPostReviewComment:
                 line=1,
             )
 
+    @respx.mock
+    async def test_multiline_kwargs_reach_payload(self, github_client: GitHubClient) -> None:
+        """Phase 7a: side / start_line / start_side are forwarded as JSON
+        fields when supplied; otherwise the payload stays the legacy shape
+        for back-compat with single-line callers."""
+        import json as _json
+
+        route = respx.post("https://api.github.com/repos/owner/repo/pulls/1/comments").mock(
+            return_value=httpx.Response(201, json={"id": 7})
+        )
+        await github_client.post_review_comment(
+            owner="owner",
+            repo="repo",
+            pr_number=1,
+            body="block",
+            commit_id="abc123",
+            path="src/main.py",
+            line=42,
+            side="RIGHT",
+            start_line=40,
+            start_side="RIGHT",
+        )
+        assert route.called
+        payload = _json.loads(route.calls.last.request.content)
+        assert payload == {
+            "body": "block",
+            "commit_id": "abc123",
+            "path": "src/main.py",
+            "line": 42,
+            "side": "RIGHT",
+            "start_line": 40,
+            "start_side": "RIGHT",
+        }
+
+    @respx.mock
+    async def test_omitting_multiline_keeps_legacy_payload(
+        self, github_client: GitHubClient
+    ) -> None:
+        """Existing callers that pass only the original positional kwargs
+        must produce the original payload — no side/start_* keys leak in."""
+        import json as _json
+
+        route = respx.post("https://api.github.com/repos/owner/repo/pulls/1/comments").mock(
+            return_value=httpx.Response(201, json={"id": 7})
+        )
+        await github_client.post_review_comment(
+            owner="owner",
+            repo="repo",
+            pr_number=1,
+            body="x",
+            commit_id="abc",
+            path="f.py",
+            line=1,
+        )
+        payload = _json.loads(route.calls.last.request.content)
+        assert "side" not in payload
+        assert "start_line" not in payload
+        assert "start_side" not in payload
+
 
 class TestPostIssueComment:
     @respx.mock

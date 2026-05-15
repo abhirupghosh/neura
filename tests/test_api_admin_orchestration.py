@@ -813,6 +813,8 @@ class _FakePRClient:
 
     async def get_pr_status(self, owner: str, repo: str, number: int) -> dict[str, Any]:
         self.calls.append(("get_pr_status", (owner, repo, number)))
+        if getattr(self, "_get_pr_status_raises", None) is not None:
+            raise self._get_pr_status_raises  # type: ignore[misc]
         return self.pr_meta
 
     async def get_check_runs(self, owner: str, repo: str, sha: str) -> list[dict[str, Any]]:
@@ -826,6 +828,106 @@ class _FakePRClient:
     async def list_open_prs_index(self, owner: str, repo: str) -> Any:
         self.calls.append(("list_open_prs_index", (owner, repo)))
         return self.open_prs_index
+
+    # ------------------------------------------------------------------
+    # Write helpers (NEURA-500 phase 7a). The route resolves head SHA via
+    # get_pr_status, then calls post_review_comment / reply_to_review_comment /
+    # post_issue_comment. Each method optionally raises a configured exception
+    # so individual tests can simulate GitHub 4xx / 5xx responses.
+    # ------------------------------------------------------------------
+    def configure_post_review_comment(
+        self,
+        *,
+        returns: dict[str, Any] | None = None,
+        raises: BaseException | None = None,
+    ) -> None:
+        self._post_review_returns = returns
+        self._post_review_raises = raises
+
+    def configure_reply_to_review_comment(
+        self,
+        *,
+        returns: dict[str, Any] | None = None,
+        raises: BaseException | None = None,
+    ) -> None:
+        self._reply_returns = returns
+        self._reply_raises = raises
+
+    def configure_post_issue_comment(
+        self,
+        *,
+        returns: dict[str, Any] | None = None,
+        raises: BaseException | None = None,
+    ) -> None:
+        self._post_issue_returns = returns
+        self._post_issue_raises = raises
+
+    def configure_get_pr_status(
+        self,
+        *,
+        raises: BaseException | None = None,
+    ) -> None:
+        self._get_pr_status_raises = raises
+
+    async def post_review_comment(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        body: str,
+        commit_id: str,
+        path: str,
+        line: int,
+        *,
+        side: str | None = None,
+        start_line: int | None = None,
+        start_side: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(
+            (
+                "post_review_comment",
+                (
+                    owner,
+                    repo,
+                    pr_number,
+                    body,
+                    commit_id,
+                    path,
+                    line,
+                    side,
+                    start_line,
+                    start_side,
+                ),
+            )
+        )
+        if getattr(self, "_post_review_raises", None) is not None:
+            raise self._post_review_raises  # type: ignore[misc]
+        return getattr(self, "_post_review_returns", None) or {}
+
+    async def reply_to_review_comment(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        comment_id: int,
+        body: str,
+    ) -> dict[str, Any]:
+        self.calls.append(("reply_to_review_comment", (owner, repo, pr_number, comment_id, body)))
+        if getattr(self, "_reply_raises", None) is not None:
+            raise self._reply_raises  # type: ignore[misc]
+        return getattr(self, "_reply_returns", None) or {}
+
+    async def post_issue_comment(
+        self,
+        owner: str,
+        repo: str,
+        issue_number: int,
+        body: str,
+    ) -> dict[str, Any]:
+        self.calls.append(("post_issue_comment", (owner, repo, issue_number, body)))
+        if getattr(self, "_post_issue_raises", None) is not None:
+            raise self._post_issue_raises  # type: ignore[misc]
+        return getattr(self, "_post_issue_returns", None) or {}
 
 
 def _patch_github_resolver(client: _FakePRClient) -> Any:
@@ -1255,3 +1357,354 @@ def test_orchestration_endpoints_are_rate_limited() -> None:
 
     assert first.status_code == 202
     assert second.status_code == 429
+
+
+# --------------------------------------------------------------------------
+# PR Companion write path (NEURA-500 phase 7a)
+# --------------------------------------------------------------------------
+
+
+def _inline_github_response(**overrides: Any) -> dict[str, Any]:
+    """Minimal REST inline-comment response GitHub returns from a POST."""
+    base = {
+        "id": 9001,
+        "node_id": "PRRC_new",
+        "pull_request_review_id": None,
+        "in_reply_to_id": None,
+        "path": "src/a.py",
+        "line": 42,
+        "original_line": 42,
+        "side": "RIGHT",
+        "start_line": None,
+        "start_side": None,
+        "diff_hunk": "@@ -40,3 +40,3 @@\n-x\n+y",
+        "commit_id": "head-sha-current",
+        "original_commit_id": "head-sha-current",
+        "subject_type": "line",
+        "body": "looks off",
+        "user": {"login": "alice", "type": "User", "id": 42},
+        "created_at": "2026-05-15T10:00:00Z",
+        "updated_at": "2026-05-15T10:00:00Z",
+        "reactions": {"total_count": 0},
+        "html_url": "https://github.com/o/r/pull/1#discussion_r9001",
+    }
+    base.update(overrides)
+    return base
+
+
+def _issue_github_response(**overrides: Any) -> dict[str, Any]:
+    base = {
+        "id": 9101,
+        "node_id": "IC_new",
+        "body": "thanks!",
+        "user": {"login": "alice", "type": "User", "id": 42},
+        "created_at": "2026-05-15T10:05:00Z",
+        "updated_at": "2026-05-15T10:05:00Z",
+        "reactions": {"total_count": 0},
+        "html_url": "https://github.com/o/r/pull/1#issuecomment-9101",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_create_proxy_pr_comment_inline_resolves_head_sha_server_side() -> None:
+    """Inline POST: client cannot send commit_id. Server reads get_pr_status
+    and forwards head.sha to post_review_comment; response mirrors GET shape."""
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head-sha-current"}})
+    fake.configure_post_review_comment(returns=_inline_github_response())
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "looks off",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+            },
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    # Shape matches _inline_comment_view: review_id renamed from
+    # pull_request_review_id, overlay state stays null on a fresh comment.
+    assert body["id"] == 9001
+    assert body["review_id"] is None
+    assert body["thread_id"] is None
+    assert body["resolved"] is None
+    assert body["minimized"] is None
+    assert body["author"] == {"login": "alice", "type": "User", "id": 42}
+    # Server resolved head SHA via get_pr_status, then forwarded it as
+    # commit_id; no commit_id field exists in the request.
+    method_calls = [c for c in fake.calls if c[0] in {"get_pr_status", "post_review_comment"}]
+    assert method_calls[0][0] == "get_pr_status"
+    post_args = method_calls[1][1]
+    # Positional: owner, repo, pr, body, commit_id, path, line, side, start_line, start_side
+    assert post_args[4] == "head-sha-current"
+    assert post_args[5] == "src/a.py"
+    assert post_args[6] == 42
+    assert post_args[7] == "RIGHT"
+    assert post_args[8] is None
+    assert post_args[9] is None
+
+
+def test_create_proxy_pr_comment_inline_multiline_forwards_start_fields() -> None:
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head-sha-current"}})
+    fake.configure_post_review_comment(returns=_inline_github_response(line=42, start_line=40))
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "block looks off",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+                "start_line": 40,
+                "start_side": "RIGHT",
+            },
+        )
+
+    assert response.status_code == 201
+    post_call = next(c for c in fake.calls if c[0] == "post_review_comment")
+    args = post_call[1]
+    assert args[7] == "RIGHT"  # side
+    assert args[8] == 40  # start_line
+    assert args[9] == "RIGHT"  # start_side
+
+
+def test_create_proxy_pr_comment_reply_uses_reply_endpoint() -> None:
+    fake = _FakePRClient()
+    fake.configure_reply_to_review_comment(
+        returns=_inline_github_response(id=9002, in_reply_to_id=3239064362)
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={"kind": "reply", "body": "agree", "in_reply_to": 3239064362},
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["id"] == 9002
+    assert body["in_reply_to_id"] == 3239064362
+    reply_call = next(c for c in fake.calls if c[0] == "reply_to_review_comment")
+    # Positional: owner, repo, pr_number, comment_id, body
+    assert reply_call[1] == ("o", "r", 1, 3239064362, "agree")
+    # We did not call get_pr_status for replies.
+    assert not any(c[0] == "get_pr_status" for c in fake.calls)
+
+
+def test_create_proxy_pr_comment_conversation_uses_issue_endpoint() -> None:
+    fake = _FakePRClient()
+    fake.configure_post_issue_comment(returns=_issue_github_response())
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={"kind": "conversation", "body": "thanks!"},
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    # _conversation_comment_view shape: no path/line fields, has minimized.
+    assert body["id"] == 9101
+    assert body["body"] == "thanks!"
+    assert "path" not in body
+    assert body["minimized"] is None
+    assert body["minimized_reason"] is None
+    issue_call = next(c for c in fake.calls if c[0] == "post_issue_comment")
+    assert issue_call[1] == ("o", "r", 1, "thanks!")
+
+
+def test_create_proxy_pr_comment_validation_rejects_empty_body() -> None:
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head-sha-current"}})
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+            },
+        )
+    assert response.status_code == 422  # FastAPI/Pydantic validation
+    # No GitHub call attempted on validation failure.
+    assert not any(c[0] == "post_review_comment" for c in fake.calls)
+
+
+def test_create_proxy_pr_comment_validation_rejects_partial_multiline() -> None:
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head-sha-current"}})
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "x",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+                "start_line": 40,
+                # start_side omitted on purpose
+            },
+        )
+    assert response.status_code == 422
+
+
+def test_create_proxy_pr_comment_validation_rejects_start_line_after_line() -> None:
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head-sha-current"}})
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "x",
+                "path": "src/a.py",
+                "line": 40,
+                "side": "RIGHT",
+                "start_line": 42,
+                "start_side": "RIGHT",
+            },
+        )
+    assert response.status_code == 422
+
+
+def test_create_proxy_pr_comment_stale_sha_maps_to_409_retry() -> None:
+    """GitHub 422 'commit_id is not a valid commit SHA' becomes HTTP 409
+    so the frontend can refetch + retry."""
+    from neura.github.client import GitHubAPIError
+
+    fake = _FakePRClient(pr_meta={"head": {"sha": "stale-sha"}})
+    fake.configure_post_review_comment(
+        raises=GitHubAPIError(422, "commit_id is not a valid commit SHA"),
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "x",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+            },
+        )
+
+    assert response.status_code == 409
+    assert "retry" in response.json()["detail"].lower()
+
+
+def test_create_proxy_pr_comment_other_422_bubbles_message() -> None:
+    """GitHub 422 for any other reason (line not in diff) bubbles as 422."""
+    from neura.github.client import GitHubAPIError
+
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head1"}})
+    fake.configure_post_review_comment(
+        raises=GitHubAPIError(
+            422, "pull_request_review_thread.line: line must be part of the diff"
+        ),
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "x",
+                "path": "src/a.py",
+                "line": 99999,
+                "side": "RIGHT",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "line must be part of the diff" in response.json()["detail"]
+
+
+def test_create_proxy_pr_comment_404_pr_bubbles() -> None:
+    """get_pr_status raising 404 bubbles as HTTP 404."""
+    from neura.github.client import GitHubAPIError
+
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head1"}})
+    fake.configure_get_pr_status(raises=GitHubAPIError(404, "Not Found"))
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "x",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+            },
+        )
+
+    assert response.status_code == 404
+
+
+def test_create_proxy_pr_comment_upstream_500_maps_to_502() -> None:
+    """GitHub 5xx collapses to 502 to mark the upstream failure boundary."""
+    from neura.github.client import GitHubAPIError
+
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head1"}})
+    fake.configure_post_review_comment(raises=GitHubAPIError(500, "Internal Server Error"))
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "x",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+            },
+        )
+
+    assert response.status_code == 502
+
+
+def test_create_proxy_pr_comment_unknown_kind_rejected_before_github_call() -> None:
+    """Discriminator rejects unknown kinds at the Pydantic boundary."""
+    fake = _FakePRClient()
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={"kind": "totally-bogus", "body": "x"},
+        )
+    assert response.status_code == 422
+    assert fake.calls == []
+
+
+def test_create_proxy_pr_comment_inline_502_when_head_sha_missing() -> None:
+    """If GitHub returns a PR without head.sha we surface 502 rather than
+    forwarding an empty commit_id to post_review_comment."""
+    fake = _FakePRClient(pr_meta={"head": {}})
+    fake.configure_post_review_comment(returns=_inline_github_response())
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.post(
+            "/api/proxy/prs/o/r/1/comments",
+            json={
+                "kind": "inline",
+                "body": "x",
+                "path": "src/a.py",
+                "line": 42,
+                "side": "RIGHT",
+            },
+        )
+
+    assert response.status_code == 502
+    # We bail before issuing the POST.
+    assert not any(c[0] == "post_review_comment" for c in fake.calls)

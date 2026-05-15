@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -114,6 +114,58 @@ class MeetingBriefPreferenceResponse(BaseModel):
 
     meeting_id: str
     preferences: dict[str, Any] = Field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------
+# PR Companion / review-page write (NEURA-500 phase 7a)
+# --------------------------------------------------------------------------
+
+
+class CreateInlineCommentRequest(BaseModel):
+    """Request body for a line-anchored inline review comment.
+
+    The server resolves ``commit_id`` from the PR's current head SHA at
+    request time — clients do not (and cannot) supply it. A stale head SHA
+    is the dominant 422 from GitHub here; resolving server-side minimizes
+    the race window between read and write. See route docstring.
+    """
+
+    kind: Literal["inline"]
+    body: str = Field(..., min_length=1)
+    path: str = Field(..., min_length=1)
+    line: int = Field(..., ge=1)
+    side: Literal["LEFT", "RIGHT"]
+    start_line: int | None = Field(default=None, ge=1)
+    start_side: Literal["LEFT", "RIGHT"] | None = None
+
+    @model_validator(mode="after")
+    def _validate_multiline(self) -> CreateInlineCommentRequest:
+        if (self.start_line is None) != (self.start_side is None):
+            raise ValueError("start_line and start_side must both be set or both be null")
+        if self.start_line is not None and self.start_line > self.line:
+            raise ValueError("start_line must be <= line")
+        return self
+
+
+class CreateReplyCommentRequest(BaseModel):
+    """Reply to an existing inline review comment by its REST id."""
+
+    kind: Literal["reply"]
+    body: str = Field(..., min_length=1)
+    in_reply_to: int = Field(..., gt=0)
+
+
+class CreateConversationCommentRequest(BaseModel):
+    """Top-level PR conversation (issue-comment) post."""
+
+    kind: Literal["conversation"]
+    body: str = Field(..., min_length=1)
+
+
+CreateCommentRequest = Annotated[
+    CreateInlineCommentRequest | CreateReplyCommentRequest | CreateConversationCommentRequest,
+    Field(discriminator="kind"),
+]
 
 
 _DEFAULT_MEETING_ACTION_BODY = Body(default_factory=MeetingActionRequest)
@@ -538,6 +590,115 @@ async def get_proxy_pr_comments(
             "threads_has_more": threads_result.has_more,
         },
     }
+
+
+_STALE_SHA_MARKERS = ("commit_id is not a valid commit sha", "no commit found for sha")
+
+
+def _map_github_error_to_http(exc: Any) -> HTTPException:
+    """Translate a :class:`GitHubAPIError` into the right ``HTTPException``.
+
+    The GitHub 422 with ``commit_id is not a valid commit SHA`` is the
+    well-known race where a new push lands between the server reading the
+    head SHA and POSTing the inline comment. We surface it as ``409`` with a
+    stable ``detail`` so the frontend can refetch + retry. All other 422s
+    bubble verbatim (e.g. "line is not part of the diff"). 4xx other than
+    404/422 pass through unchanged; 5xx collapses to ``502 Bad Gateway`` to
+    mark the upstream failure boundary clearly.
+    """
+    status_code = getattr(exc, "status_code", None)
+    message = str(exc)
+    lowered = message.lower()
+    if status_code == 404:
+        return HTTPException(status_code=404, detail=message)
+    if status_code == 422 and any(marker in lowered for marker in _STALE_SHA_MARKERS):
+        return HTTPException(
+            status_code=409,
+            detail="PR head moved during write — retry",
+        )
+    if status_code == 422:
+        return HTTPException(status_code=422, detail=message)
+    if isinstance(status_code, int) and 400 <= status_code < 500:
+        return HTTPException(status_code=status_code, detail=message)
+    return HTTPException(status_code=502, detail=message)
+
+
+@admin_orchestration_router.post(
+    "/proxy/prs/{owner}/{repo}/{number}/comments",
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_proxy_pr_comment(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+    payload: Annotated[CreateCommentRequest, Body()],
+) -> dict[str, Any]:
+    """Create a PR comment on GitHub: ``inline``, ``reply``, or ``conversation``.
+
+    The response shape matches a single item in the GET ``/comments``
+    response — ``_inline_comment_view`` for ``inline`` and ``reply``,
+    ``_conversation_comment_view`` for ``conversation`` — so the frontend
+    can insert directly into its local SWR cache without a transform.
+    GraphQL thread-state fields (``thread_id``, ``resolved``, ``outdated``,
+    ``collapsed``, ``minimized``, ``minimized_reason``, ``resolved_by``)
+    stay ``null``: a brand-new comment hasn't been threaded yet on the
+    GitHub side, and the next GET will fetch the real state.
+
+    For ``kind=inline``, the server fetches the PR head SHA via
+    ``get_pr_status`` at request time and uses it as ``commit_id``. Clients
+    cannot supply ``commit_id``; this minimizes the race window where a new
+    push lands between read and write. If a push still races us, GitHub
+    returns 422 ``commit_id is not a valid commit SHA`` and we surface 409
+    with ``detail="PR head moved during write — retry"`` so the frontend
+    can refetch the comments list and retry.
+    """
+    from neura.github.client import GitHubAPIError
+
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            if isinstance(payload, CreateInlineCommentRequest):
+                pr_meta = await client.get_pr_status(owner, repo, number)
+                head_sha = (pr_meta.get("head") or {}).get("sha")
+                if not head_sha:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="GitHub returned no head SHA for PR",
+                    )
+                comment = await client.post_review_comment(
+                    owner,
+                    repo,
+                    number,
+                    body=payload.body,
+                    commit_id=head_sha,
+                    path=payload.path,
+                    line=payload.line,
+                    side=payload.side,
+                    start_line=payload.start_line,
+                    start_side=payload.start_side,
+                )
+                return _inline_comment_view(comment)
+            if isinstance(payload, CreateReplyCommentRequest):
+                comment = await client.reply_to_review_comment(
+                    owner,
+                    repo,
+                    number,
+                    comment_id=payload.in_reply_to,
+                    body=payload.body,
+                )
+                return _inline_comment_view(comment)
+            # Conversation (issue) comment.
+            comment = await client.post_issue_comment(
+                owner,
+                repo,
+                number,
+                body=payload.body,
+            )
+            return _conversation_comment_view(comment)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
 
 
 @admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/reviews")

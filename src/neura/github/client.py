@@ -232,15 +232,34 @@ class GitHubClient:
         commit_id: str,
         path: str,
         line: int,
+        *,
+        side: str | None = None,
+        start_line: int | None = None,
+        start_side: str | None = None,
     ) -> dict[str, Any]:
-        """Post an inline review comment on a pull request."""
+        """Post an inline review comment on a pull request.
+
+        ``side``, ``start_line``, and ``start_side`` are forwarded only when
+        non-``None`` so existing callers (single-line right-side comments) keep
+        their previous payload shape exactly. Multi-line comments require
+        ``start_line`` and ``start_side`` to both be set; GitHub also expects
+        ``side`` to be present alongside them, but callers can pass it
+        independently for single-line comments that need to anchor to the
+        left/deleted side.
+        """
         url = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments"
-        payload = {
+        payload: dict[str, Any] = {
             "body": body,
             "commit_id": commit_id,
             "path": path,
             "line": line,
         }
+        if side is not None:
+            payload["side"] = side
+        if start_line is not None:
+            payload["start_line"] = start_line
+        if start_side is not None:
+            payload["start_side"] = start_side
         response = await self._request("POST", url, json=payload)
         return response.json()
 
