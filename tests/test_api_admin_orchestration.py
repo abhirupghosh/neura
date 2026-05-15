@@ -626,6 +626,76 @@ def test_proxy_pr_falls_back_to_materialized_github_pr_artifact() -> None:
     ]
 
 
+def test_repo_aware_proxy_pr_filters_db_lookup_by_owner_and_repo() -> None:
+    """The new ``/proxy/prs/{owner}/{repo}/{number}`` endpoint must filter on
+    the exact ``(owner, repo, number)`` tuple — no LIKE wildcard, no
+    cross-repo fallback."""
+    db = RecordingPrCompanionDb()
+    client = _client(SimpleNamespace(db_pool=db), role="viewer", tenant_id="tenant-e2e")
+
+    response = client.get("/api/proxy/prs/abhirupghosh/neura/42")
+
+    assert response.status_code == 200
+    assert response.json()["number"] == 42
+    assert db.calls[0][1] == (
+        "tenant-e2e",
+        "artifact",
+        "github",
+        "github-pr:abhirupghosh/neura#42",
+    )
+
+
+def test_repo_aware_proxy_pr_returns_404_when_repo_does_not_match() -> None:
+    """If a caller asks for the wrong repo at a known number, return 404
+    rather than the most-recent match — disambiguation is the whole point."""
+    db = RecordingPrCompanionDb()
+    client = _client(SimpleNamespace(db_pool=db), role="viewer", tenant_id="tenant-e2e")
+
+    response = client.get("/api/proxy/prs/abhirupghosh/design-system-schema/42")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "PR Companion not found"
+
+
+def test_repo_aware_proxy_pr_delegates_owner_repo_to_service() -> None:
+    """When a service implements get_pr, it must receive owner and repo
+    kwargs so the service can disambiguate without re-parsing the URL."""
+    service = RecordingAdminService()
+    client = _client(SimpleNamespace(admin_orchestration_service=service), role="viewer")
+
+    response = client.get("/api/proxy/prs/abhirupghosh/neura/42")
+
+    assert response.status_code == 200
+    assert service.calls[0][0] == "get_pr"
+    assert service.calls[0][1]["owner"] == "abhirupghosh"
+    assert service.calls[0][1]["repo"] == "neura"
+    assert service.calls[0][1]["number"] == 42
+
+
+def test_legacy_proxy_pr_emits_warning_when_falling_back_to_number_only() -> None:
+    """Legacy callers still resolve, but must trip a ``legacy_pr_lookup``
+    warning so we can audit how often this path is hit in production."""
+    db = RecordingPrCompanionDb()
+    client = _client(SimpleNamespace(db_pool=db), role="viewer", tenant_id="tenant-e2e")
+    recorded: list[dict[str, Any]] = []
+
+    class _Recorder:
+        def warning(self, event: str, **kwargs: Any) -> None:
+            recorded.append({"event": event, **kwargs})
+
+    with patch(
+        "neura.server.api_admin_orchestration._get_pr_lookup_logger",
+        return_value=_Recorder(),
+    ):
+        response = client.get("/api/proxy/prs/42")
+
+    assert response.status_code == 200
+    legacy_warnings = [entry for entry in recorded if entry["event"] == "legacy_pr_lookup"]
+    assert len(legacy_warnings) == 1
+    assert legacy_warnings[0]["number"] == 42
+    assert legacy_warnings[0]["source_id"] == "github-pr:abhirupghosh/neura#42"
+
+
 def test_proxy_entity_db_reader_fallback_returns_404_when_missing() -> None:
     repo = RecordingEntityReadRepository(None)
     client = _client(SimpleNamespace(entity_read_repo=repo), role="viewer")

@@ -249,15 +249,67 @@ async def get_proxy_entity(
     return _as_mapping(result)
 
 
+@admin_orchestration_router.get(
+    "/proxy/prs/{owner}/{repo}/{number}",
+    response_model=ProxyPayloadResponse,
+)
+async def get_proxy_pr_repo_aware(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+    tenant_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Read a PR Companion payload disambiguated by ``(owner, repo, number)``."""
+    return await _get_proxy_pr_impl(
+        request,
+        number=number,
+        owner=owner,
+        repo=repo,
+        tenant_id=tenant_id,
+    )
+
+
 @admin_orchestration_router.get("/proxy/prs/{number}", response_model=ProxyPayloadResponse)
 async def get_proxy_pr(
     number: int,
     request: Request,
     tenant_id: str | None = Query(default=None),
 ) -> dict[str, Any]:
-    """Read the PR Companion payload scoped to the authenticated caller."""
+    """Legacy number-only PR Companion endpoint.
+
+    Returns the most-recent matching PR across all repos for backwards
+    compatibility with PR comments emitted before repo-aware URLs landed.
+    Emits a ``legacy_pr_lookup`` warning to flag ambiguous resolutions.
+    """
+    return await _get_proxy_pr_impl(
+        request,
+        number=number,
+        owner=None,
+        repo=None,
+        tenant_id=tenant_id,
+    )
+
+
+async def _get_proxy_pr_impl(
+    request: Request,
+    *,
+    number: int,
+    owner: str | None,
+    repo: str | None,
+    tenant_id: str | None,
+) -> dict[str, Any]:
     user = _require_authenticated_user(request)
     resolved_tenant_id = _tenant_id(request, tenant_id)
+    service_kwargs: dict[str, Any] = {
+        "tenant_id": resolved_tenant_id,
+        "user": user,
+        "number": number,
+    }
+    if owner is not None:
+        service_kwargs["owner"] = owner
+    if repo is not None:
+        service_kwargs["repo"] = repo
     try:
         result = await _call_ctx_service(
             request,
@@ -268,9 +320,7 @@ async def get_proxy_pr(
             ),
             method_names=("get_pr", "get_pr_payload"),
             unavailable_detail="PR proxy service unavailable",
-            tenant_id=resolved_tenant_id,
-            user=user,
-            number=number,
+            **service_kwargs,
         )
     except HTTPException as exc:
         if exc.status_code != 503:
@@ -279,6 +329,8 @@ async def get_proxy_pr(
             request,
             tenant_id=resolved_tenant_id,
             number=number,
+            owner=owner,
+            repo=repo,
             asker_user_id=str(_user_value(user, "id", default="")),
         )
     return _as_mapping(result)
@@ -570,11 +622,17 @@ async def _read_pr_companion_from_db(
     tenant_id: str,
     number: int,
     asker_user_id: str,
+    owner: str | None = None,
+    repo: str | None = None,
 ) -> dict[str, Any]:
     ctx = getattr(request.app.state, "ctx", None)
     db_pool = getattr(ctx, "db_pool", None) if ctx else None
     if db_pool is None:
         raise HTTPException(status_code=503, detail="PR proxy service unavailable")
+
+    source_id_pattern = (
+        f"github-pr:{owner}/{repo}#{number}" if owner and repo else f"%#{number}"
+    )
 
     pr_rows = await _execute_proxy_select(
         db_pool,
@@ -600,12 +658,27 @@ async def _read_pr_companion_from_db(
         ORDER BY updated_at DESC
         LIMIT 25
         """,
-        (tenant_id, "artifact", "github", f"%#{number}"),
+        (tenant_id, "artifact", "github", source_id_pattern),
         tenant_id=tenant_id,
     )
-    pr_row = _matching_pr_row(pr_rows, number=number, asker_user_id=asker_user_id)
+    pr_row = _matching_pr_row(
+        pr_rows,
+        number=number,
+        asker_user_id=asker_user_id,
+        owner=owner,
+        repo=repo,
+    )
     if pr_row is None:
         raise HTTPException(status_code=404, detail="PR Companion not found")
+    if not (owner and repo):
+        logger = _get_pr_lookup_logger()
+        logger.warning(
+            "legacy_pr_lookup",
+            number=number,
+            tenant_id=tenant_id,
+            source_id=pr_row.get("source_id"),
+            candidate_count=len(pr_rows),
+        )
 
     decision_rows = await _execute_proxy_select(
         db_pool,
@@ -659,7 +732,12 @@ def _matching_pr_row(
     *,
     number: int,
     asker_user_id: str,
+    owner: str | None = None,
+    repo: str | None = None,
 ) -> dict[str, Any] | None:
+    expected_source_id = (
+        f"github-pr:{owner}/{repo}#{number}" if owner and repo else None
+    )
     for row in rows:
         if not _proxy_visible_to_asker(row.get("visibility_scope"), asker_user_id):
             continue
@@ -669,9 +747,22 @@ def _matching_pr_row(
             continue
         if properties.get("subtype") != "github_pr":
             continue
-        if _int_value(pr.get("number")) == number:
-            return row
+        if _int_value(pr.get("number")) != number:
+            continue
+        if expected_source_id is not None and row.get("source_id") != expected_source_id:
+            continue
+        return row
     return None
+
+
+def _get_pr_lookup_logger() -> Any:
+    """Return a structlog logger for PR lookup warnings.
+
+    Isolated as a helper so tests can monkeypatch the import cheaply.
+    """
+    import structlog
+
+    return structlog.get_logger("neura.server.api_admin_orchestration")
 
 
 def _pr_companion_payload(

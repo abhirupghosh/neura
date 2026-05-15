@@ -187,7 +187,21 @@ export async function getOrgBrainEntity(
   return apiFetch<OrgBrainEntity>(`/api/entities/${entityId}${qs}`);
 }
 
-export async function getPrCompanion(prNumber: number | string): Promise<PrCompanion> {
+export async function getPrCompanion(
+  prNumber: number | string,
+  options: { owner?: string | null; repo?: string | null } = {}
+): Promise<PrCompanion> {
+  // Prefer the repo-aware path so PR numbers stay unambiguous across repos.
+  // Fall back to the legacy number-only path for callers that still don't
+  // know the owner/repo (e.g. old GitHub comments redirected through the
+  // backwards-compat shim).
+  const owner = options.owner?.trim();
+  const repo = options.repo?.trim();
+  if (owner && repo) {
+    return apiFetch<PrCompanion>(
+      `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${prNumber}`
+    );
+  }
   return apiFetch<PrCompanion>(`/api/prs/${prNumber}`);
 }
 
