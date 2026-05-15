@@ -16,7 +16,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { fetchPRFiles } from "@/lib/api/pr-diff";
+import {
+  fetchPRComments,
+  fetchPRFiles,
+  groupCommentsIntoThreads,
+  type PRCommentThread,
+} from "@/lib/api/pr-diff";
 
 import { PrDiffError } from "./pr-diff-error";
 import { PrDiffFile, type DiffStyle, type ThemeType } from "./pr-diff-file";
@@ -36,6 +41,20 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
     () => fetchPRFiles(owner, repo, prNumber),
     { revalidateOnFocus: false }
   );
+
+  // Inline review comments fetched separately so the diff renders ASAP even
+  // if the GraphQL state merge stalls. SWR dedupes the second request when
+  // the user navigates back.
+  const { data: commentsData } = useSWR(
+    ["pr-comments", owner, repo, prNumber],
+    () => fetchPRComments(owner, repo, prNumber),
+    { revalidateOnFocus: false }
+  );
+
+  // User-controlled filter: resolved threads show by default because the
+  // ticket requires them to be visible on the diff. Toggling it off mirrors
+  // GitHub's "Show resolved conversations" preference.
+  const [showResolved, setShowResolved] = useState(true);
 
   // Auto-switch to unified below 900px. The user toggle still wins when set
   // explicitly via the buttons.
@@ -93,6 +112,38 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
 
   const files = useMemo(() => data?.files ?? [], [data]);
 
+  const threads = useMemo<PRCommentThread[]>(
+    () => (commentsData ? groupCommentsIntoThreads(commentsData.inline) : []),
+    [commentsData]
+  );
+
+  const summary = useMemo(() => {
+    let resolved = 0;
+    let outdated = 0;
+    for (const t of threads) {
+      if (t.resolved) resolved++;
+      if (t.outdated) outdated++;
+    }
+    return { total: threads.length, resolved, outdated };
+  }, [threads]);
+
+  // Filter threads after computing summary so the counts always reflect the
+  // full server state, not the local toggle.
+  const visibleThreads = useMemo(
+    () => (showResolved ? threads : threads.filter((t) => !t.resolved)),
+    [threads, showResolved]
+  );
+
+  const threadsByPath = useMemo(() => {
+    const map = new Map<string, PRCommentThread[]>();
+    for (const t of visibleThreads) {
+      const list = map.get(t.path);
+      if (list) list.push(t);
+      else map.set(t.path, [t]);
+    }
+    return map;
+  }, [visibleThreads]);
+
   if (isLoading) {
     return <PrDiffLoading />;
   }
@@ -129,6 +180,16 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
               {files.length} changed {files.length === 1 ? "file" : "files"}.{" "}
               Syntax-highlighted preview via @pierre/diffs.
             </p>
+            {summary.total > 0 ? (
+              <p
+                className="mt-1 text-xs text-muted-foreground"
+                data-testid="pr-diff-comments-summary"
+              >
+                {summary.total} {summary.total === 1 ? "comment" : "comments"}
+                {summary.resolved > 0 ? ` · ${summary.resolved} resolved` : ""}
+                {summary.outdated > 0 ? ` · ${summary.outdated} outdated` : ""}
+              </p>
+            ) : null}
           </div>
           {data?.has_more ? (
             <Badge variant="outline" className="ml-2 text-[10px]">
@@ -143,6 +204,9 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
           setThemeType={setThemeType}
           expanded={expanded}
           toggleExpanded={() => setExpanded((prev) => !prev)}
+          showResolved={showResolved}
+          setShowResolved={setShowResolved}
+          hasResolved={summary.resolved > 0}
         />
       </header>
 
@@ -166,6 +230,7 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
                 diffStyle={effectiveDiffStyle}
                 themeType={themeType}
                 expanded={expanded}
+                threads={threadsByPath.get(file.filename)}
               />
             );
           })}
@@ -182,6 +247,9 @@ interface DiffToolbarProps {
   setThemeType: (theme: ThemeType) => void;
   expanded: boolean;
   toggleExpanded: () => void;
+  showResolved: boolean;
+  setShowResolved: (next: boolean) => void;
+  hasResolved: boolean;
 }
 
 function DiffToolbar({
@@ -191,6 +259,9 @@ function DiffToolbar({
   setThemeType,
   expanded,
   toggleExpanded,
+  showResolved,
+  setShowResolved,
+  hasResolved,
 }: DiffToolbarProps) {
   return (
     <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Diff controls">
@@ -244,6 +315,18 @@ function DiffToolbar({
           bordered
         />
       </div>
+      {hasResolved ? (
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs hover:bg-muted">
+          <input
+            type="checkbox"
+            checked={showResolved}
+            onChange={(e) => setShowResolved(e.target.checked)}
+            className="size-3 accent-primary"
+            data-testid="pr-diff-show-resolved"
+          />
+          <span>Show resolved</span>
+        </label>
+      ) : null}
       <Button variant="outline" size="sm" onClick={toggleExpanded}>
         {expanded ? (
           <>

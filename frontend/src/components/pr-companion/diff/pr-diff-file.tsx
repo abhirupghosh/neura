@@ -2,12 +2,19 @@
 
 import { forwardRef, memo, useMemo, useState } from "react";
 import { PatchDiff } from "@pierre/diffs/react";
+import type { DiffLineAnnotation } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { PRFile, PRFileStatus } from "@/lib/api/pr-diff";
+import type {
+  PRCommentThread,
+  PRFile,
+  PRFileStatus,
+} from "@/lib/api/pr-diff";
+
+import { PrCommentThread } from "../comments/pr-comment-thread";
 
 export type DiffStyle = "split" | "unified";
 export type ThemeType = "system" | "light" | "dark";
@@ -18,6 +25,11 @@ interface PrDiffFileProps {
   diffStyle: DiffStyle;
   themeType: ThemeType;
   expanded: boolean;
+  /**
+   * Threads for *this file only*. Parent does the per-path filtering so the
+   * memoization stays cheap; we never iterate the full set here.
+   */
+  threads?: PRCommentThread[];
 }
 
 const STATUS_CLASS: Record<PRFileStatus, string> = {
@@ -72,7 +84,7 @@ function buildUnifiedPatch(file: PRFile): string | null {
 }
 
 function PrDiffFileImpl(
-  { fileId, file, diffStyle, themeType, expanded }: PrDiffFileProps,
+  { fileId, file, diffStyle, themeType, expanded, threads }: PrDiffFileProps,
   ref: React.ForwardedRef<HTMLElement>
 ) {
   // Per-file collapse defaults to "open" but follows the global `expanded`
@@ -80,6 +92,45 @@ function PrDiffFileImpl(
   const [open, setOpen] = useState(true);
   const effectiveOpen = expanded && open;
   const unifiedPatch = useMemo(() => buildUnifiedPatch(file), [file]);
+
+  // Map our thread shape onto `@pierre/diffs` annotation slots. The library
+  // mounts our `renderAnnotation` outside the Shadow DOM, so Tailwind reaches
+  // the child component. GitHub's `side` enum maps directly to pierre's
+  // `additions` / `deletions` axes.
+  const annotations = useMemo<DiffLineAnnotation<PRCommentThread>[]>(() => {
+    if (!threads || threads.length === 0) return [];
+    const out: DiffLineAnnotation<PRCommentThread>[] = [];
+    for (const t of threads) {
+      const anchor = t.line ?? t.originalLine;
+      if (anchor == null) {
+        // Should not happen with valid GitHub data; emit once per render and
+        // skip the annotation so we don't crash @pierre/diffs.
+        if (typeof console !== "undefined") {
+          console.warn(
+            `[pr-companion] thread ${t.rootId} on ${t.path} has no anchor line; skipping annotation`
+          );
+        }
+        continue;
+      }
+      out.push({
+        side: t.side === "LEFT" ? "deletions" : "additions",
+        lineNumber: anchor,
+        metadata: t,
+      });
+    }
+    return out;
+  }, [threads]);
+
+  const renderAnnotation = useMemo(
+    () =>
+      function renderAnnotation(
+        annotation: DiffLineAnnotation<PRCommentThread>
+      ) {
+        if (!annotation.metadata) return null;
+        return <PrCommentThread thread={annotation.metadata} />;
+      },
+    []
+  );
 
   return (
     <section
@@ -140,7 +191,7 @@ function PrDiffFileImpl(
       </header>
       <div id={`${fileId}-body`} hidden={!effectiveOpen}>
         {unifiedPatch ? (
-          <PatchDiff
+          <PatchDiff<PRCommentThread>
             patch={unifiedPatch}
             disableWorkerPool
             options={{
@@ -150,6 +201,8 @@ function PrDiffFileImpl(
               expandUnchanged: false,
               hunkSeparators: "line-info",
             }}
+            lineAnnotations={annotations}
+            renderAnnotation={renderAnnotation}
           />
         ) : (
           <div className="flex items-start gap-2 px-3 py-4 text-sm text-muted-foreground">
