@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { formatTimeAgo } from "@/lib/utils/time";
+import { stripEmptyFencedCodeBlocks } from "@/lib/pr-patch-helpers";
 import { postPRComment } from "@/lib/api/pr-diff";
 import type {
   PRCommentThread,
@@ -386,10 +387,16 @@ function CommentBody({ body }: { body: string }) {
   // The chat UI also uses Streamdown for markdown — keeps tokenization,
   // table, and code-block parity with the rest of the app. Disable the
   // streaming animation since these comments are static.
+  //
+  // Some bots (notably Devin Review) emit empty ```suggestion fences as
+  // placeholders even when there's no replacement. Streamdown renders
+  // those as a tall grey ghost box — we filter them out client-side so
+  // the comment body stays compact.
+  const cleaned = useMemo(() => stripEmptyFencedCodeBlocks(body), [body]);
   return (
     <div className="prose prose-sm dark:prose-invert max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-2 [&_code]:text-[11px]">
       <Streamdown plugins={{ code }} isAnimating={false}>
-        {body}
+        {cleaned}
       </Streamdown>
     </div>
   );

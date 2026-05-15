@@ -8,6 +8,10 @@ import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-rea
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  extractPatchRightLineNumbers,
+  isThreadAnchoredInPatch,
+} from "@/lib/pr-patch-helpers";
 import type {
   PRCommentThread,
   PRFile,
@@ -101,25 +105,38 @@ function PrDiffFileImpl(
   const effectiveOpen = expanded && open;
   const unifiedPatch = useMemo(() => buildUnifiedPatch(file), [file]);
 
-  // Map our thread shape onto `@pierre/diffs` annotation slots. The library
+  // Partition threads into "anchored in the current patch" (Pierre will
+  // render these as inline annotations) and "outdated / orphaned" (Pierre
+  // silently drops them because the line no longer exists in the hunks).
+  // The latter bucket falls back to a collapsed "Outdated comments"
+  // section rendered below the diff — see `outdatedThreads` below.
+  const rightLines = useMemo(
+    () => extractPatchRightLineNumbers(file.patch),
+    [file.patch],
+  );
+
+  const { anchoredThreads, outdatedThreads } = useMemo(() => {
+    const anchored: PRCommentThread[] = [];
+    const outdated: PRCommentThread[] = [];
+    for (const t of threads ?? []) {
+      if (isThreadAnchoredInPatch(t, rightLines)) {
+        anchored.push(t);
+      } else {
+        outdated.push(t);
+      }
+    }
+    return { anchoredThreads: anchored, outdatedThreads: outdated };
+  }, [threads, rightLines]);
+
+  // Map anchored threads onto `@pierre/diffs` annotation slots. The library
   // mounts our `renderAnnotation` outside the Shadow DOM, so Tailwind reaches
   // the child component. GitHub's `side` enum maps directly to pierre's
   // `additions` / `deletions` axes.
   const annotations = useMemo<DiffLineAnnotation<PRCommentThread>[]>(() => {
-    if (!threads || threads.length === 0) return [];
     const out: DiffLineAnnotation<PRCommentThread>[] = [];
-    for (const t of threads) {
+    for (const t of anchoredThreads) {
       const anchor = t.line ?? t.originalLine;
-      if (anchor == null) {
-        // Should not happen with valid GitHub data; emit once per render and
-        // skip the annotation so we don't crash @pierre/diffs.
-        if (typeof console !== "undefined") {
-          console.warn(
-            `[pr-companion] thread ${t.rootId} on ${t.path} has no anchor line; skipping annotation`
-          );
-        }
-        continue;
-      }
+      if (anchor == null) continue; // should not happen — isThreadAnchoredInPatch filters
       out.push({
         side: t.side === "LEFT" ? "deletions" : "additions",
         lineNumber: anchor,
@@ -127,7 +144,7 @@ function PrDiffFileImpl(
       });
     }
     return out;
-  }, [threads]);
+  }, [anchoredThreads]);
 
   const renderAnnotation = useMemo(
     () =>
@@ -249,8 +266,52 @@ function PrDiffFileImpl(
             </p>
           </div>
         )}
+        {outdatedThreads.length > 0 ? (
+          <OutdatedThreadsSection threads={outdatedThreads} />
+        ) : null}
       </div>
     </section>
+  );
+}
+
+/**
+ * Collapsed fallback for review threads whose anchor line no longer
+ * exists in the current patch — Pierre silently drops these from the
+ * inline annotation pass, so without this fallback they vanish from
+ * the UI entirely. Rendered below the diff body in the same file
+ * shell. Mirrors GitHub's "Outdated comments" affordance.
+ */
+function OutdatedThreadsSection({ threads }: { threads: PRCommentThread[] }) {
+  const [open, setOpen] = useState(false);
+  const lines = threads
+    .map((t) => t.originalLine ?? t.line)
+    .filter((n): n is number => n != null)
+    .sort((a, b) => a - b);
+  const lineSummary = lines.length > 0 ? ` (originally on line${lines.length === 1 ? "" : "s"} ${lines.join(", ")})` : "";
+  return (
+    <details
+      className="border-t bg-muted/20"
+      open={open}
+      onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}
+      data-testid="pr-diff-outdated-threads"
+    >
+      <summary className="group flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-muted-foreground hover:text-foreground">
+        {open ? (
+          <ChevronDown className="size-3.5" aria-hidden />
+        ) : (
+          <ChevronRight className="size-3.5" aria-hidden />
+        )}
+        <span>
+          {threads.length} outdated {threads.length === 1 ? "comment" : "comments"}
+          {lineSummary}
+        </span>
+      </summary>
+      <div className="border-t px-3 py-2">
+        {threads.map((t) => (
+          <PrCommentThread key={t.rootId} thread={t} />
+        ))}
+      </div>
+    </details>
   );
 }
 
