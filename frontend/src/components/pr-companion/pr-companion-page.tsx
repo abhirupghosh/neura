@@ -35,6 +35,7 @@ import type { SourceEvidence } from "@/components/ui/source-evidence";
 import { getPrCompanion } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
+import { PRStackProvider } from "@/components/pr-companion/stack/pr-stack-context";
 import type {
   PrCompanion,
   PrCompanionAddendum,
@@ -75,6 +76,15 @@ const PrConversationPanel = dynamic(
 const PrChecksPanel = dynamic(
   () =>
     import("./checks/pr-checks-panel").then((mod) => mod.PrChecksPanel),
+  { ssr: false }
+);
+
+// Stacked-PR sidebar (Phase 9) renders in the right rail when the
+// current PR is part of a stack. Self-hides for lone PRs; lazy-loaded
+// for parity with the other islands above.
+const PRStackSidebar = dynamic(
+  () =>
+    import("./stack/pr-stack-sidebar").then((mod) => mod.PRStackSidebar),
   { ssr: false }
 );
 
@@ -169,6 +179,77 @@ export function PrCompanionSurface({
   const rail = buildSourceRail(companion);
   const diffTarget = resolveDiffTarget(companion);
 
+  // Phase 9: wrap the entire surface with a stack provider when we know
+  // the (owner, repo, number) triple. The provider returns null-safe
+  // values for lone PRs (sidebar self-hides, nav bar self-hides) so the
+  // wrap is free in the common case.
+  const surface = (
+    <PrCompanionSurfaceInner
+      companion={companion}
+      showBackendPendingBanner={showBackendPendingBanner}
+      readiness={readiness}
+      readinessStyle={readinessStyle}
+      ReadinessIcon={ReadinessIcon}
+      timeline={timeline}
+      linkedWork={linkedWork}
+      artifacts={artifacts}
+      testMedia={testMedia}
+      discussions={discussions}
+      compiledSummary={compiledSummary}
+      addenda={addenda}
+      rail={rail}
+      diffTarget={diffTarget}
+    />
+  );
+
+  if (diffTarget) {
+    return (
+      <PRStackProvider
+        owner={diffTarget.owner}
+        repo={diffTarget.repo}
+        number={diffTarget.number}
+      >
+        {surface}
+      </PRStackProvider>
+    );
+  }
+
+  return surface;
+}
+
+interface PrCompanionSurfaceInnerProps {
+  companion: PrCompanion;
+  showBackendPendingBanner: boolean;
+  readiness: PrCompanionReadiness;
+  readinessStyle: (typeof statusStyles)[PrCompanionReadinessStatus];
+  ReadinessIcon: LucideIcon;
+  timeline: PrCompanionTimelineEvent[];
+  linkedWork: PrCompanionLinkedItem[];
+  artifacts: PrCompanionLinkedItem[];
+  testMedia: PrCompanionTestMedia[];
+  discussions: PrCompanionDiscussion[];
+  compiledSummary: PrCompanionClaim[];
+  addenda: PrCompanionAddendum[];
+  rail: SourceRailData;
+  diffTarget: { owner: string; repo: string; number: number } | null;
+}
+
+function PrCompanionSurfaceInner({
+  companion,
+  showBackendPendingBanner,
+  readiness,
+  readinessStyle,
+  ReadinessIcon,
+  timeline,
+  linkedWork,
+  artifacts,
+  testMedia,
+  discussions,
+  compiledSummary,
+  addenda,
+  rail,
+  diffTarget,
+}: PrCompanionSurfaceInnerProps) {
   return (
     <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
@@ -376,7 +457,10 @@ export function PrCompanionSurface({
           </section>
         </div>
 
-        <PrCompanionSourceRail rail={rail} />
+        <div className="flex min-w-0 flex-col gap-4">
+          {diffTarget ? <PRStackSidebar /> : null}
+          <PrCompanionSourceRail rail={rail} />
+        </div>
       </div>
     </div>
   );

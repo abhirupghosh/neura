@@ -16,6 +16,7 @@ import type {
 
 import { PrAddCommentButton } from "../comments/pr-add-comment-button";
 import { PrCommentThread } from "../comments/pr-comment-thread";
+import { PROriginatingPill } from "../stack/pr-originating-pill";
 
 export type DiffStyle = "split" | "unified";
 export type ThemeType = "system" | "light" | "dark";
@@ -31,6 +32,12 @@ interface PrDiffFileProps {
    * memoization stays cheap; we never iterate the full set here.
    */
   threads?: PRCommentThread[];
+  /**
+   * PR number that first introduced this filename upstack (Phase 9). When
+   * set, renders a "from #N" pill on the file header so reviewers can
+   * tell the change predates the current PR.
+   */
+  originatingPR?: number;
 }
 
 const STATUS_CLASS: Record<PRFileStatus, string> = {
@@ -85,7 +92,7 @@ function buildUnifiedPatch(file: PRFile): string | null {
 }
 
 function PrDiffFileImpl(
-  { fileId, file, diffStyle, themeType, expanded, threads }: PrDiffFileProps,
+  { fileId, file, diffStyle, themeType, expanded, threads, originatingPR }: PrDiffFileProps,
   ref: React.ForwardedRef<HTMLElement>
 ) {
   // Per-file collapse defaults to "open" but follows the global `expanded`
@@ -180,6 +187,9 @@ function PrDiffFileImpl(
             ) : null}
             <span className="font-medium">{file.filename}</span>
           </p>
+          {originatingPR ? (
+            <PROriginatingPill prNumber={originatingPR} size="sm" className="shrink-0" />
+          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Badge

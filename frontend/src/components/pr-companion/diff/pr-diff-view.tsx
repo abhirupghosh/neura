@@ -34,6 +34,8 @@ import { PrDiffFile, type DiffStyle, type ThemeType } from "./pr-diff-file";
 import { PrDiffLoading } from "./pr-diff-loading";
 import { PrFileTree } from "./pr-file-tree";
 import { useMediaQuery } from "./use-media-query";
+import { PRStackNavBar } from "../stack/pr-stack-nav-bar";
+import { useOriginatingPRFiles } from "../stack/use-originating-pr-files";
 
 interface PrDiffViewProps {
   owner: string;
@@ -155,6 +157,11 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
 
   const files = useMemo(() => data?.files ?? [], [data]);
 
+  // Phase 9: filename → originating parent PR for the "from #N" badge.
+  // The hook safely returns an empty Map when no stack provider is
+  // mounted or the current PR is lone, so we can use it unconditionally.
+  const originatingPRByFile = useOriginatingPRFiles();
+
   const threads = useMemo<PRCommentThread[]>(
     () => (commentsData ? groupCommentsIntoThreads(commentsData.inline) : []),
     [commentsData]
@@ -206,6 +213,7 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
   return (
     <PRWriteProvider value={writeContextValue}>
     <PrWriteToasts toasts={toasts} />
+    <PRStackNavBar />
     <section
       ref={containerRef}
       aria-labelledby="pr-diff-heading"
@@ -261,6 +269,7 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
             files={files}
             activeFileId={activeFileId}
             onSelect={handleSelect}
+            originatingPRByFile={originatingPRByFile}
           />
         </aside>
         <div className="min-w-0 space-y-3">
@@ -276,6 +285,7 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
                 themeType={themeType}
                 expanded={expanded}
                 threads={threadsByPath.get(file.filename)}
+                originatingPR={originatingPRByFile.get(file.filename)}
               />
             );
           })}

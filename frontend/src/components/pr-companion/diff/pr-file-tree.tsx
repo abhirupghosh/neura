@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PRFile, PRFileStatus } from "@/lib/api/pr-diff";
+import { PROriginatingPill } from "../stack/pr-originating-pill";
 
 interface PrFileTreeProps {
   files: PRFile[];
@@ -22,6 +23,12 @@ interface PrFileTreeProps {
   activeFileId?: string;
   /** Invoked when a file row is clicked. The view scrolls the file into view. */
   onSelect: (fileId: string) => void;
+  /**
+   * Optional filename → originating-PR-number map (Phase 9). When the
+   * current PR is part of a stack, files first introduced upstack get
+   * a "from #N" pill next to the row label.
+   */
+  originatingPRByFile?: Map<string, number>;
 }
 
 type TreeNode =
@@ -102,9 +109,10 @@ interface FileRowProps {
   depth: number;
   isActive: boolean;
   onSelect: (fileId: string) => void;
+  originatingPR?: number;
 }
 
-function FileRow({ node, depth, isActive, onSelect }: FileRowProps) {
+function FileRow({ node, depth, isActive, onSelect, originatingPR }: FileRowProps) {
   const badge = statusBadge(node.file.status);
   return (
     <li>
@@ -132,6 +140,9 @@ function FileRow({ node, depth, isActive, onSelect }: FileRowProps) {
         <span className="min-w-0 flex-1 truncate" title={node.path}>
           {node.name}
         </span>
+        {originatingPR ? (
+          <PROriginatingPill prNumber={originatingPR} className="shrink-0" />
+        ) : null}
         <span
           className="shrink-0 text-[10px] tabular-nums text-muted-foreground"
           aria-label={`${node.file.additions} additions, ${node.file.deletions} deletions`}
@@ -149,9 +160,10 @@ interface DirRowProps {
   depth: number;
   activeFileId?: string;
   onSelect: (fileId: string) => void;
+  originatingPRByFile?: Map<string, number>;
 }
 
-function DirRow({ node, depth, activeFileId, onSelect }: DirRowProps) {
+function DirRow({ node, depth, activeFileId, onSelect, originatingPRByFile }: DirRowProps) {
   // All directories default to expanded — most PRs touch a small set of dirs.
   return (
     <li>
@@ -173,6 +185,7 @@ function DirRow({ node, depth, activeFileId, onSelect }: DirRowProps) {
               depth={depth + 1}
               activeFileId={activeFileId}
               onSelect={onSelect}
+              originatingPRByFile={originatingPRByFile}
             />
           ) : (
             <FileRow
@@ -181,6 +194,7 @@ function DirRow({ node, depth, activeFileId, onSelect }: DirRowProps) {
               depth={depth + 1}
               isActive={child.id === activeFileId}
               onSelect={onSelect}
+              originatingPR={originatingPRByFile?.get(child.file.filename)}
             />
           )
         )}
@@ -189,7 +203,7 @@ function DirRow({ node, depth, activeFileId, onSelect }: DirRowProps) {
   );
 }
 
-export function PrFileTree({ files, activeFileId, onSelect }: PrFileTreeProps) {
+export function PrFileTree({ files, activeFileId, onSelect, originatingPRByFile }: PrFileTreeProps) {
   const tree = useMemo(() => buildTree(files), [files]);
   const totals = useMemo(
     () =>
@@ -240,6 +254,7 @@ export function PrFileTree({ files, activeFileId, onSelect }: PrFileTreeProps) {
                   depth={0}
                   activeFileId={activeFileId}
                   onSelect={onSelect}
+                  originatingPRByFile={originatingPRByFile}
                 />
               ) : (
                 <FileRow
@@ -248,6 +263,7 @@ export function PrFileTree({ files, activeFileId, onSelect }: PrFileTreeProps) {
                   depth={0}
                   isActive={child.id === activeFileId}
                   onSelect={onSelect}
+                  originatingPR={originatingPRByFile?.get(child.file.filename)}
                 />
               )
             )}
