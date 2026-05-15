@@ -63,6 +63,7 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
 
   return (
     <div
+      id={`pr-comment-thread-${thread.rootId}`}
       data-testid={`pr-comment-thread-${thread.rootId}`}
       data-resolved={thread.resolved || undefined}
       data-outdated={thread.outdated || undefined}

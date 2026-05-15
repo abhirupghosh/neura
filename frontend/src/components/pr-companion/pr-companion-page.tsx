@@ -58,6 +58,17 @@ const PrDiffView = dynamic(
   { ssr: false, loading: () => <PrDiffLoading /> }
 );
 
+// Conversation panel (Phase 6) lives directly below the diff so the inline
+// findings on the diff stay vertically close to the review cards that wrap
+// them. Lazy-loaded to keep the initial bundle slim, matching the diff view.
+const PrConversationPanel = dynamic(
+  () =>
+    import("./conversation/pr-conversation-panel").then(
+      (mod) => mod.PrConversationPanel
+    ),
+  { ssr: false }
+);
+
 const statusStyles: Record<
   PrCompanionReadinessStatus,
   {
@@ -251,6 +262,14 @@ export function PrCompanionSurface({
 
           {diffTarget ? (
             <PrDiffView
+              owner={diffTarget.owner}
+              repo={diffTarget.repo}
+              prNumber={diffTarget.number}
+            />
+          ) : null}
+
+          {diffTarget ? (
+            <PrConversationPanel
               owner={diffTarget.owner}
               repo={diffTarget.repo}
               prNumber={diffTarget.number}

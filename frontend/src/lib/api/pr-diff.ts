@@ -284,3 +284,58 @@ export async function fetchPRDiff(
     `/api/prs/${encodeSegment(owner)}/${encodeSegment(repo)}/${number}/diff`
   );
 }
+
+// --- PR reviews (Phase 6) ----------------------------------------------------
+
+/**
+ * Review states surfaced by GitHub.
+ *
+ * - APPROVED          — explicit approve (green)
+ * - CHANGES_REQUESTED — explicit request changes (red)
+ * - COMMENTED         — submitted review without approve/changes verdict;
+ *                       most bot review jobs (Greptile, code-quality) use this
+ *                       state purely as a wrapper around inline findings
+ * - DISMISSED         — review was dismissed by another maintainer
+ * - PENDING           — draft, not yet submitted (rare in REST; included for parity)
+ */
+export type PRReviewState =
+  | "APPROVED"
+  | "CHANGES_REQUESTED"
+  | "COMMENTED"
+  | "DISMISSED"
+  | "PENDING";
+
+/**
+ * Projected PR review submission. Backend contract is defined in
+ * `api_admin_orchestration._review_view` — keep the field set in lockstep.
+ *
+ * `inline_comment_ids` is the list of inline review-comment ids this review
+ * authored. We use it to compute per-review summary counters
+ * (total / resolved / outdated) by intersecting with `PRCommentThread`s.
+ */
+export interface PRReview {
+  id: number;
+  node_id: string;
+  author: { login: string; type: string; id: number; avatar_url?: string };
+  state: PRReviewState;
+  /** Markdown review body. Often empty when the review only carries inline findings. */
+  body: string;
+  commit_id: string;
+  submitted_at: string;
+  html_url: string;
+  inline_comment_ids: number[];
+}
+
+export interface PRReviewsResponse {
+  reviews: PRReview[];
+}
+
+export async function fetchPRReviews(
+  owner: string,
+  repo: string,
+  number: number
+): Promise<PRReviewsResponse> {
+  return fetchJson<PRReviewsResponse>(
+    `/api/prs/${encodeSegment(owner)}/${encodeSegment(repo)}/${number}/reviews`
+  );
+}
