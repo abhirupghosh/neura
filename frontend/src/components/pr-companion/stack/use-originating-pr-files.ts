@@ -19,8 +19,8 @@
  * unconditionally without an outer branch.
  */
 
-import { useMemo } from "react";
-import useSWR from "swr";
+import { useEffect, useMemo, useState } from "react";
+import useSWR, { useSWRConfig } from "swr";
 
 import { fetchPRFiles, type PRFile } from "@/lib/api/pr-diff";
 import { computeOriginatingPRFiles } from "@/lib/pr-stack";
@@ -31,52 +31,80 @@ export function useOriginatingPRFiles(): Map<string, number> {
   const stack = ctx?.stack;
   const owner = ctx?.owner;
   const repo = ctx?.repo;
+  const { mutate } = useSWRConfig();
+
   // Memoize so the dep array of the final useMemo stays stable across
   // renders when the stack response is unchanged. Without this the
   // `entries` reference flips every render (new empty array via ??).
   const entries = useMemo(() => stack?.entries ?? [], [stack]);
 
-  // We need a stable-length loop. The hook is remounted on PR
-  // navigation, so this is fine in practice; ESLint's
-  // react-hooks/rules-of-hooks won't catch a constant-length loop here,
-  // but we keep the indirection minimal so future grep finds the
-  // pattern.
-  const parentFileResponses = entries.map((entry) =>
-    // eslint-disable-next-line react-hooks/rules-of-hooks
-    useSWR(
-      owner && repo && !entry.is_current
-        ? ["pr-files", owner, repo, entry.number]
-        : null,
-      () => fetchPRFiles(owner!, repo!, entry.number),
-      { revalidateOnFocus: false }
-    )
+  // Fan-out file fetch for parent PRs WITHOUT calling useSWR in a loop.
+  // The earlier `entries.map(() => useSWR(...))` shape violated the Rules
+  // of Hooks because `entries.length` flips from 0 (pre-stack) → N
+  // (post-stack), causing "Rendered more hooks than during the previous
+  // render". We fetch imperatively here and store results in state so the
+  // hook count is constant across renders.
+  const [parentFilesByPR, setParentFilesByPR] = useState<Map<number, PRFile[]>>(
+    () => new Map(),
   );
+  useEffect(() => {
+    if (!owner || !repo) return;
+    let cancelled = false;
+    const parents = entries.filter((e) => !e.is_current);
+    if (parents.length === 0) return;
+    Promise.all(
+      parents.map(async (entry) => {
+        // Reuse SWR cache via mutate(key, fetcher): if the diff view (or
+        // a previous render) already populated this key, SWR returns the
+        // cached value without a fresh fetch. We use the global `mutate`
+        // because that's the documented surface for "fetch and update
+        // the cache" outside a useSWR call site.
+        const key = ["pr-files", owner, repo, entry.number] as const;
+        try {
+          const data = await mutate(key, () => fetchPRFiles(owner, repo, entry.number), {
+            revalidate: false,
+            populateCache: true,
+          });
+          return { number: entry.number, files: data?.files ?? [] };
+        } catch {
+          return { number: entry.number, files: [] };
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      setParentFilesByPR((prev) => {
+        const next = new Map(prev);
+        for (const r of results) next.set(r.number, r.files);
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, repo, entries, mutate]);
 
-  // The current PR's files are fetched by `PrDiffView` already. We
-  // duplicate the SWR call here with the same key — SWR will return the
-  // cached payload without hitting the network. If the diff view hasn't
-  // mounted yet (e.g. checks panel rendered first), this triggers the
-  // fetch; either way the cache stays warm.
+  // The current PR's files are already fetched by `PrDiffView`. Subscribe
+  // to the same SWR key so this hook re-renders when the data arrives.
   const currentEntry = entries.find((e) => e.is_current);
   const { data: currentData } = useSWR(
     owner && repo && currentEntry
       ? ["pr-files", owner, repo, currentEntry.number]
       : null,
     () => fetchPRFiles(owner!, repo!, currentEntry!.number),
-    { revalidateOnFocus: false }
+    { revalidateOnFocus: false },
   );
 
   return useMemo(() => {
     if (!stack || stack.entries.length <= 1) return new Map<string, number>();
     const filesByPR = new Map<number, PRFile[]>();
-    entries.forEach((entry, idx) => {
+    entries.forEach((entry) => {
       if (entry.is_current) {
         if (currentData?.files) filesByPR.set(entry.number, currentData.files);
         return;
       }
-      const resp = parentFileResponses[idx]?.data;
-      if (resp?.files) filesByPR.set(entry.number, resp.files);
+      const cached = parentFilesByPR.get(entry.number);
+      if (cached) filesByPR.set(entry.number, cached);
     });
     return computeOriginatingPRFiles(stack, filesByPR);
-  }, [stack, entries, currentData, parentFileResponses]);
+  }, [stack, entries, currentData, parentFilesByPR]);
 }
