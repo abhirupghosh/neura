@@ -630,9 +630,7 @@ async def _read_pr_companion_from_db(
     if db_pool is None:
         raise HTTPException(status_code=503, detail="PR proxy service unavailable")
 
-    source_id_pattern = (
-        f"github-pr:{owner}/{repo}#{number}" if owner and repo else f"%#{number}"
-    )
+    source_id_pattern = f"github-pr:{owner}/{repo}#{number}" if owner and repo else f"%#{number}"
 
     pr_rows = await _execute_proxy_select(
         db_pool,
@@ -735,9 +733,7 @@ def _matching_pr_row(
     owner: str | None = None,
     repo: str | None = None,
 ) -> dict[str, Any] | None:
-    expected_source_id = (
-        f"github-pr:{owner}/{repo}#{number}" if owner and repo else None
-    )
+    expected_source_id = f"github-pr:{owner}/{repo}#{number}" if owner and repo else None
     for row in rows:
         if not _proxy_visible_to_asker(row.get("visibility_scope"), asker_user_id):
             continue

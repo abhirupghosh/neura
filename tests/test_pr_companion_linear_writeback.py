@@ -199,7 +199,7 @@ async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
             (
                 "PR #42 opens against this ticket.\n\n"
                 "GitHub: https://github.com/abhirupghosh/neura/pull/42\n"
-                "Companion: https://neura.abhirupghosh.com/abhirupghosh/neura/pr/42"
+                "Companion: https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
             ),
         )
     ]

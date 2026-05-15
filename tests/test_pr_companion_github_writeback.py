@@ -109,12 +109,11 @@ class FakeGitHubClient:
 
 def test_github_comment_body_keeps_scope_narrow() -> None:
     body = build_github_companion_comment_body(
-        "https://neura.abhirupghosh.com/abhirupghosh/neura/pr/42"
+        "https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
     )
 
     assert (
-        body
-        == "Neura PR Companion: https://neura.abhirupghosh.com/abhirupghosh/neura/pr/42"
+        body == "Neura PR Companion: https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
     )
 
 
@@ -137,7 +136,7 @@ def test_companion_link_uses_repo_aware_frontend_pr_page(
     try:
         assert (
             companion_link(raw_event, number=42)
-            == "https://neura.abhirupghosh.com/abhirupghosh/neura/pr/42"
+            == "https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
         )
     finally:
         get_settings.cache_clear()
@@ -158,7 +157,7 @@ def test_companion_link_falls_back_to_repository_block(
     try:
         assert (
             companion_link(raw_event, number=97)
-            == "https://neura.abhirupghosh.com/abhirupghosh/design-system-schema/pr/97"
+            == "https://neura.abhirupghosh.com/pr/r/abhirupghosh/design-system-schema/97"
         )
     finally:
         get_settings.cache_clear()
@@ -254,7 +253,7 @@ async def test_writeback_emits_repo_aware_companion_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When the payload omits an explicit companion_url, the bot must derive a
-    repo-prefixed URL (``/{owner}/{repo}/pr/{number}``) so PR numbers stay
+    repo-prefixed URL (``/pr/r/{owner}/{repo}/{number}``) so PR numbers stay
     unambiguous across repos."""
     get_settings.cache_clear()
     monkeypatch.setenv("FRONTEND_URL", "https://neura.abhirupghosh.com")
@@ -314,12 +313,10 @@ async def test_writeback_emits_repo_aware_companion_url(
 
     assert result.posted == 1
     posted_bodies = [
-        call[3]
-        for client in FakeGitHubClient.instances
-        for call in client.post_issue_comment_calls
+        call[3] for client in FakeGitHubClient.instances for call in client.post_issue_comment_calls
     ]
     assert posted_bodies == [
-        "Neura PR Companion: https://neura.abhirupghosh.com/abhirupghosh/design-system-schema/pr/97"
+        "Neura PR Companion: https://neura.abhirupghosh.com/pr/r/abhirupghosh/design-system-schema/97"
     ]
 
 

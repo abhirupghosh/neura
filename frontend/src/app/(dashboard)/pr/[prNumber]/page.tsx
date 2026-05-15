@@ -11,7 +11,7 @@
  *    (which already emits a server-side `legacy_pr_lookup` warning log so
  *    we can audit how often this path is hit in production)
  *  - if the response carries a usable `repository` ("owner/repo"), redirect
- *    to the canonical `/pr/{owner}/{repo}/{prNumber}` URL
+ *    to the canonical `/pr/r/{owner}/{repo}/{prNumber}` URL
  *  - if lookup returns 404 → render a "Not found" view
  *  - if the response shape is unrecognisable → fall through to the regular
  *    PrCompanionPage shell rather than dead-ending the user
@@ -60,7 +60,7 @@ export default function LegacyPrPage() {
         if (cancelled) return;
         const parsed = parseRepository(companion.repository);
         if (parsed) {
-          const target = `/pr/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(
+          const target = `/pr/r/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(
             parsed.repo
           )}/${prNumber}`;
           // The backend resolved a single most-recent match across repos.
@@ -125,7 +125,7 @@ export default function LegacyPrPage() {
           repo-agnostic, so if you have the same PR number across multiple
           repos, paste a repo-aware URL like{" "}
           <code className="rounded bg-muted px-1.5 py-0.5 text-xs">
-            /pr/{`{owner}`}/{`{repo}`}/{prNumber}
+            /pr/r/{`{owner}`}/{`{repo}`}/{prNumber}
           </code>
           .
         </p>

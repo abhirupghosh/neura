@@ -160,11 +160,13 @@ def build_github_companion_comment_body(companion_url: str) -> str:
 def companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
     """Return the Neura PR Companion URL for a GitHub PR payload.
 
-    Prefers a repo-aware URL shape (``/{owner}/{repo}/pr/{number}``) that
-    matches GitHub's own URL convention so PR numbers collide-free across
-    repos. Falls back to the legacy ``/pr/{number}`` shape only when owner
-    or repo cannot be determined from the payload, so the bot still emits
-    a usable link.
+    Emits a repo-aware URL shape (``/pr/r/{owner}/{repo}/{number}``) so PR
+    numbers stay collide-free across repos. The ``/r/`` segment is a static
+    disambiguator that prevents a Next.js route-slug collision with the
+    legacy ``/pr/{number}`` route (Next refuses two sibling dynamic
+    segments with different slug names at the same depth). Falls back to
+    the legacy ``/pr/{number}`` shape only when owner or repo cannot be
+    determined from the payload, so the bot still emits a usable link.
     """
     for key in ("companion_url", "neura_companion_url", "pr_companion_url"):
         value = raw_event.get(key)
@@ -185,7 +187,7 @@ def companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
 
     owner, repo = _companion_link_owner_repo(raw_event)
     if owner and repo:
-        return f"{frontend_url}/{owner}/{repo}/pr/{number}"
+        return f"{frontend_url}/pr/r/{owner}/{repo}/{number}"
 
     logger.warning(
         "pr_companion.companion_link_repo_unavailable",
