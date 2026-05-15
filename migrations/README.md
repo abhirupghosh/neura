@@ -44,3 +44,25 @@ test suite (`tests/design_system/test_repositories_schema_parity.py`
 and `tests/design_system/test_writers_schema_parity.py`). **Every time
 you ship a migration, edit the fixture in the same PR** so the parity
 suite stays honest.
+
+## Seed history (Pepper hero flows, 2026-05-15)
+
+Migrations 003–006 plus PR #100 (writer rename `sequence_signal` →
+`signal_kind`) unblocked the full Pepper hero-flows seed against prod:
+
+- 25 flows / 22 flow_flows / 6 pages / 13 screens / 64 sections /
+  40 screen_sections / 248 section_components / 23 action_sequences
+  (incl. 1 smoke probe) / 65 sequence_steps / 66 actions
+  (incl. 1 smoke probe) / 65 design_tokens
+- All draft; promotion to `approved` remains a human UI action.
+
+The seed scripts (`seed.py`, `seed_compositions.py`, `seed_tokens.py`)
+live in workspace scratch at `.context/seed-pepper-flows/` and are
+gitignored on purpose — they are one-shot bootstrap tooling, not
+ongoing infrastructure. If you ever need to re-bootstrap a fresh
+design-system Postgres, regenerate them from `pepper-seed.json`
+(extracted from vienna's `flows_schema_mapping_pepper.html` via
+`extract.mjs`) plus `frontend/src/app/globals.css :root` (for token
+values). Animations and additional token families (typography,
+spacing, motion, etc.) remain unseeded — they need design input rather
+than mechanical extraction.

@@ -237,6 +237,26 @@
     <code style="background:#0f0f17; padding:1px 5px; border-radius:3px; color:#e7e7ee;">flow_flows</code> nests child flows under parent flows; a parent's action_sequence is computed from its children rather than stored.
     For the v2.3 mapping see <a href="flows_schema_mapping_pepper.html" style="color:#a78bfa;">flows_schema_mapping_pepper.html</a>.
   </div>
+  <div style="margin-top:10px; padding:10px 14px; background:#13241f; border:1px solid #2e6a4a; border-radius:8px; font-size:12.5px; color:#b8eed3;">
+    <strong style="color:#fff;">Migrations 003–006 + PR #100 applied (2026-05-15):</strong>
+    003 (drop <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">flows.surface</code> + add <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">flow_flows</code>),
+    004 (<code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">shell_area</code> += <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">footer_bar</code>),
+    005 (<code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">screen_sections</code> += <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">slot_name</code> + <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">props_override</code>),
+    006 (drop <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">screens_one_per_position_per_page</code> unique index so wizard pages can host multiple screens in <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">position='main'</code>),
+    PR #100 (writer rename <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">sequence_signal</code>→<code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">signal_kind</code> — sequence creation has never worked in prod before this fix).
+    MCP tool count 32→36 (added <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">add_flow_flow</code>, <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">create_action</code>, <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">list_actions</code>, <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">get_action</code>).
+  </div>
+  <div style="margin-top:10px; padding:10px 14px; background:#1a2030; border:1px solid #3a4a7a; border-radius:8px; font-size:12.5px; color:#b8c5ee;">
+    <strong style="color:#fff;">Seed snapshot (Pepper hero flows, 2026-05-15):</strong>
+    25 flows / 22 flow_flows / 6 pages / 13 screens / 64 sections / 40 screen_sections /
+    <strong>248</strong> section_components (+158 new) /
+    <strong>23</strong> action_sequences /
+    <strong>65</strong> sequence_steps /
+    <strong>66</strong> actions /
+    <strong>65</strong> design_tokens (60 color + 5 radius).
+    All draft; promotion to <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">approved</code> is a human UI action.
+    Animations + non-color/radius token families remain unseeded — they need design input.
+  </div>
   <div class="tabs" style="margin-top:12px;">
     <div class="tab active" data-filter="all">Everything</div>
     <div class="tab" data-filter="hierarchy">Hierarchy</div>
@@ -364,7 +384,7 @@ const NODES = [
       ['id', '(UUID, required, row id)', 'row identifier'],
       ['slug, name, description', '(string, required; slug unique)', 'identifiers and summary'],
       ['user_persona', '(string, required)', 'who performs this flow (prose; drives copy, density, vocabulary)'],
-      ['surface', '(enum: extension / workshop / both, required)', 'where this flow lives'],
+      ['surface', '(removed in v2.3 / migration 003)', 'was an enum (extension / workshop / both); dropped because a flow is a journey across blocks, not a place. Surface is now a block-level property.'],
       ['success_criteria', '(string, required)', 'what success looks like at the end'],
       ['design_principles', '(string, required)', 'UX patterns this flow MUST follow'],
       ['anti_patterns', '(string, required)', 'what to NEVER do in this flow'],
@@ -579,7 +599,7 @@ const NODES = [
     fields: [
       ['id', '(UUID, required, row id)', 'row identifier'],
       ['slug, name, description', '(string, required; slug unique)', 'identifiers'],
-      ['feature_area', '(string, optional)', 'legacy; flagged for removal in v2.3'],
+      ['feature_area', '(string, optional)', 'free-text grouping tag; retained in v2.3 (the v2.2 removal flag was reverted — feature_area is still useful as a filter).'],
       ['starts_on_kind, starts_on_id', '(enum + UUID, optional, polymorphic FK)', 'entry anchor'],
       ['ends_on_kind, ends_on_id', '(enum + UUID, optional, polymorphic FK)', 'terminal anchor'],
       ['when_used, user_goal', '(string, required)', 'agent-facing prose'],
