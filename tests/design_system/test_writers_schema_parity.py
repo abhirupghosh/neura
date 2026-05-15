@@ -1146,3 +1146,160 @@ class TestActionsWriter:
                     created_by="a@b",
                 )
         assert exc.value.code == "foreign_key_not_found"
+
+
+# ---------------------------------------------------------------------------
+# Partial unique indexes — design-system-schema migration 005 backstop
+# ---------------------------------------------------------------------------
+
+
+class TestSequenceStepsPartialUniqueIndexes:
+    """The fixture mirrors production's partial unique indexes.
+
+    Two partial indexes split the
+    ``UNIQUE(sequence_id, parent_step_id, position)`` invariant because
+    Postgres treats ``NULL`` as distinct in a plain UNIQUE; one partial
+    covers root-level rows (``parent_step_id IS NULL``) and the other
+    covers nested rows. The :class:`SequenceStepWriter` catches the
+    ``UniqueViolationError`` from either index as a race-loser backstop
+    behind its in-process density pre-check.
+    """
+
+    async def test_partial_unique_indexes_present(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """Both partials must be declared in the parity fixture."""
+        async with asyncpg_pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT indexname FROM pg_indexes WHERE tablename = 'sequence_steps'"
+            )
+        names = {r["indexname"] for r in rows}
+        assert "sequence_steps_uniq_root" in names, names
+        assert "sequence_steps_uniq_nested" in names, names
+
+    async def test_root_index_raises_unique_violation_on_collision(
+        self,
+        asyncpg_pool: asyncpg.Pool,
+    ) -> None:
+        """A direct INSERT bypassing the writer hits the partial index.
+
+        We INSERT twice at the same root-level (sequence_id, position)
+        without the writer's density pre-check; the second INSERT must
+        raise :class:`asyncpg.exceptions.UniqueViolationError` and the
+        ``constraint_name`` must match ``sequence_steps_uniq_root`` so
+        the writer's race-loser branch fires.
+        """
+        async with asyncpg_pool.acquire() as conn:
+            await SequencesWriter(conn).create(
+                _sequence_payload(slug="uniq-root-seq"), created_by="a@b"
+            )
+            seq_id = await conn.fetchval(
+                "SELECT id FROM action_sequences WHERE slug = $1", "uniq-root-seq"
+            )
+            await conn.execute(
+                "INSERT INTO sequence_steps "
+                "(sequence_id, parent_step_id, position, on_kind, on_id) "
+                "VALUES ($1, NULL, 1, 'component'::block_kind, $2)",
+                seq_id,
+                uuid.uuid4(),
+            )
+            with pytest.raises(asyncpg.exceptions.UniqueViolationError) as exc:
+                await conn.execute(
+                    "INSERT INTO sequence_steps "
+                    "(sequence_id, parent_step_id, position, on_kind, on_id) "
+                    "VALUES ($1, NULL, 1, 'component'::block_kind, $2)",
+                    seq_id,
+                    uuid.uuid4(),
+                )
+        assert exc.value.constraint_name == "sequence_steps_uniq_root"
+
+    async def test_nested_index_raises_unique_violation_on_collision(
+        self,
+        asyncpg_pool: asyncpg.Pool,
+    ) -> None:
+        """Nested duplicates hit ``sequence_steps_uniq_nested`` instead."""
+        async with asyncpg_pool.acquire() as conn:
+            await SequencesWriter(conn).create(
+                _sequence_payload(slug="uniq-nest-seq"), created_by="a@b"
+            )
+            # Seed a root step the children can hang off.
+            root = await SequenceStepWriter(conn).create(
+                SequenceStepAdd(
+                    sequence_slug="uniq-nest-seq",
+                    position=1,
+                    action_id=uuid.uuid4(),
+                    on_kind="component",
+                    on_id=uuid.uuid4(),
+                )
+            )
+            seq_id = root["sequence_id"]
+            parent_id = root["id"]
+            await conn.execute(
+                "INSERT INTO sequence_steps "
+                "(sequence_id, parent_step_id, position, on_kind, on_id) "
+                "VALUES ($1, $2, 1, 'component'::block_kind, $3)",
+                seq_id,
+                parent_id,
+                uuid.uuid4(),
+            )
+            with pytest.raises(asyncpg.exceptions.UniqueViolationError) as exc:
+                await conn.execute(
+                    "INSERT INTO sequence_steps "
+                    "(sequence_id, parent_step_id, position, on_kind, on_id) "
+                    "VALUES ($1, $2, 1, 'component'::block_kind, $3)",
+                    seq_id,
+                    parent_id,
+                    uuid.uuid4(),
+                )
+        assert exc.value.constraint_name == "sequence_steps_uniq_nested"
+
+    async def test_writer_translates_unique_violation_to_position_taken(
+        self,
+        asyncpg_pool: asyncpg.Pool,
+    ) -> None:
+        """Race-loser path: a direct INSERT then a writer call collide.
+
+        Bypass the writer's density check by inserting a row directly
+        first (which counts toward MAX(position)), then call the writer
+        on a colliding position. The writer's pre-flight check has to
+        fire — but if it didn't, the partial-unique index would. The
+        important shape is that the caller sees ``position_taken``,
+        not a raw ``UniqueViolationError``, when either path catches.
+
+        We verify the constraint-catch branch directly by patching the
+        writer to skip its density check, then calling create — exactly
+        the race-loser scenario.
+        """
+        async with asyncpg_pool.acquire() as conn:
+            await SequencesWriter(conn).create(_sequence_payload(slug="race-seq"), created_by="a@b")
+            seq_id = await conn.fetchval(
+                "SELECT id FROM action_sequences WHERE slug = $1", "race-seq"
+            )
+            # Seed an existing row at (seq_id, NULL, 1).
+            await conn.execute(
+                "INSERT INTO sequence_steps "
+                "(sequence_id, parent_step_id, position, on_kind, on_id) "
+                "VALUES ($1, NULL, 1, 'component'::block_kind, $2)",
+                seq_id,
+                uuid.uuid4(),
+            )
+
+            # Skip the in-process density check; the DB constraint
+            # is now the only line of defence — same shape a race
+            # loser sees in production.
+            writer = SequenceStepWriter(conn)
+
+            async def _noop(**_kw: Any) -> None:
+                return None
+
+            writer._check_step_density = _noop  # type: ignore[assignment]
+            with pytest.raises(WriterError) as exc:
+                await writer.create(
+                    SequenceStepAdd(
+                        sequence_slug="race-seq",
+                        position=1,
+                        action_id=uuid.uuid4(),
+                        on_kind="component",
+                        on_id=uuid.uuid4(),
+                    )
+                )
+        assert exc.value.code == "position_taken"
+        assert exc.value.category == "client"

@@ -903,15 +903,18 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 21 read + 13 write + 2 introspection = 36 tools.
+        """Sanity: 21 read + 13 write + 7 delete + 4 remove + 2 introspection
+        + 1 refresh = 48 tools.
 
         The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
-        two writes (``create_action``, ``add_flow_flow``). If a new tool
-        lands without updating this count, the test fires.
+        two writes (``create_action``, ``add_flow_flow``). The deletes/removes
+        cohort adds 7 delete + 4 remove tools. ``refresh_views`` is the lone
+        operational tool. If a new tool lands without updating this count,
+        the test fires.
         """
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == 36, [t.name for t in tools]
+        assert len(tools) == 48, [t.name for t in tools]
 
     def test_write_tools_carry_write_capability(self) -> None:
         mcp = mcp_module._build_mcp()
@@ -930,6 +933,17 @@ class TestRegistration:
             "add_flow_page",
             "add_flow_flow",
             "add_sequence_step",
+            "delete_component",
+            "delete_section",
+            "delete_screen",
+            "delete_page",
+            "delete_flow",
+            "delete_sequence",
+            "delete_token",
+            "remove_section_component",
+            "remove_screen_section",
+            "remove_flow_page",
+            "remove_sequence_step",
         }
         for tool in tools:
             if tool.name in write_names:
@@ -942,3 +956,273 @@ class TestRegistration:
         for tool in tools:
             caps = (tool.meta or {}).get("capabilities", [])
             assert caps, f"tool {tool.name} carries no capabilities"
+
+    def test_refresh_tool_carries_refresh_capability(self) -> None:
+        """`refresh_views` advertises its own capability (not `write`)."""
+        mcp = mcp_module._build_mcp()
+        for tool in mcp._tool_manager.list_tools():
+            if tool.name == "refresh_views":
+                caps = (tool.meta or {}).get("capabilities", [])
+                assert "refresh:design_system" in caps, caps
+                # Must NOT double-advertise write — splitting the tag is
+                # the whole point of having a separate capability.
+                assert "write:design_system" not in caps, caps
+                return
+        raise AssertionError("refresh_views tool not registered")
+
+
+# ===========================================================================
+# refresh_views — operational tool
+# ===========================================================================
+
+
+class _RecordingConn:
+    """Fake asyncpg connection whose ``execute`` records each statement.
+
+    Tests pre-configure ``raise_on`` to a mapping ``{view_name: exception}``
+    so a specific view's first execute raises that exception; the other
+    views land in ``calls`` like normal.
+    """
+
+    def __init__(
+        self,
+        *,
+        raise_on: dict[str, Exception] | None = None,
+        feature_not_supported_views: set[str] | None = None,
+    ) -> None:
+        self.calls: list[str] = []
+        self._raise_on = raise_on or {}
+        self._feature_not_supported_views = feature_not_supported_views or set()
+
+    async def execute(self, sql: str) -> None:
+        self.calls.append(sql)
+        # Identify the view name by quoted token presence; the SQL
+        # is always `REFRESH MATERIALIZED VIEW [CONCURRENTLY] "view"`.
+        for v in self._raise_on:
+            if f'"{v}"' in sql:
+                raise self._raise_on[v]
+        for v in self._feature_not_supported_views:
+            if f'"{v}"' in sql and "CONCURRENTLY" in sql:
+                # asyncpg's FeatureNotSupportedError matches what
+                # Postgres throws when the view has no unique index.
+                import asyncpg
+
+                raise asyncpg.exceptions.FeatureNotSupportedError(
+                    f'cannot refresh materialized view "{v}" concurrently — needs a unique index'
+                )
+
+
+class _RecordingPool:
+    """Fake pool that hands out a fresh ``_RecordingConn`` per ``acquire``.
+
+    All connections share the same ``calls`` list so the test can assert
+    the full call sequence in order.
+    """
+
+    def __init__(
+        self,
+        *,
+        raise_on: dict[str, Exception] | None = None,
+        feature_not_supported_views: set[str] | None = None,
+    ) -> None:
+        self.calls: list[str] = []
+        self._raise_on = raise_on or {}
+        self._feature_not_supported_views = feature_not_supported_views or set()
+
+    def acquire(self) -> Any:
+        conns_list = self.calls  # shared list across acquires
+        outer = self
+
+        class _CtxMgr:
+            async def __aenter__(self) -> Any:
+                inner = _RecordingConn(
+                    raise_on=outer._raise_on,
+                    feature_not_supported_views=outer._feature_not_supported_views,
+                )
+                # Mirror inner calls into the shared pool-level list.
+                orig_execute = inner.execute
+
+                async def _execute(sql: str) -> None:
+                    conns_list.append(sql)
+                    return await orig_execute(sql)
+
+                inner.execute = _execute  # type: ignore[assignment]
+                return inner
+
+            async def __aexit__(self, *_a: Any) -> None:
+                return None
+
+        return _CtxMgr()
+
+    def is_closing(self) -> bool:
+        return False
+
+
+@pytest.fixture()
+def recording_pool(monkeypatch: pytest.MonkeyPatch) -> _RecordingPool:
+    """A pool whose connections record every SQL statement they execute."""
+    pool = _RecordingPool()
+
+    async def _get() -> Any:
+        return pool
+
+    monkeypatch.setattr(mcp_module, "get_pool", _get)
+    return pool
+
+
+class TestRefreshViewsAuth:
+    """Per-user-token gate is enforced exactly like the write tools."""
+
+    async def test_shared_token_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _set_shared_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        fn = _tool_fn(mcp, "refresh_views")
+        result = await fn()
+        _assert_error(result, category="client", code="write_requires_user_token")
+
+    async def test_missing_scope_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _set_no_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        fn = _tool_fn(mcp, "refresh_views")
+        result = await fn()
+        _assert_error(result, category="client", code="write_requires_user_token")
+
+
+class TestRefreshViewsHappyPath:
+    """All five views refresh successfully against a fake pool."""
+
+    async def test_default_refreshes_all_five(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_pool: _RecordingPool,
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "refresh_views")()
+        # Top-level shape.
+        assert set(result.keys()) == {"refreshed", "total_ms", "refreshed_at"}
+        assert isinstance(result["total_ms"], int)
+        assert result["total_ms"] >= 0
+        assert result["refreshed_at"].endswith("Z")
+        # All five views appear, in registry order, each successfully.
+        kinds = [row["kind"] for row in result["refreshed"]]
+        views = [row["view"] for row in result["refreshed"]]
+        assert kinds == ["component", "section", "screen", "page", "flow"]
+        assert views == [
+            "component_full",
+            "section_full",
+            "screen_full",
+            "page_full",
+            "flow_full",
+        ]
+        for row in result["refreshed"]:
+            assert row["status"] == "ok", row
+            assert row["mode"] == "concurrent", row
+            assert isinstance(row["duration_ms"], int)
+            assert "error" not in row
+        # The pool saw exactly five CONCURRENTLY statements, one per view.
+        assert len(recording_pool.calls) == 5
+        for call in recording_pool.calls:
+            assert "CONCURRENTLY" in call
+
+    async def test_subset_refreshes_only_requested(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_pool: _RecordingPool,
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "refresh_views")(kinds=["component"])
+        assert [row["kind"] for row in result["refreshed"]] == ["component"]
+        assert result["refreshed"][0]["view"] == "component_full"
+        assert result["refreshed"][0]["status"] == "ok"
+        # Only one DB call.
+        assert len(recording_pool.calls) == 1
+        assert '"component_full"' in recording_pool.calls[0]
+
+    async def test_subset_deduplicates_repeats(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_pool: _RecordingPool,
+    ) -> None:
+        """Duplicate kind names refresh the view only once."""
+        _set_user_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "refresh_views")(kinds=["page", "page"])
+        assert [row["kind"] for row in result["refreshed"]] == ["page"]
+        assert len(recording_pool.calls) == 1
+
+
+class TestRefreshViewsInputValidation:
+    """Defensive caps on the ``kinds`` argument."""
+
+    async def test_empty_kinds_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recording_pool: _RecordingPool,
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "refresh_views")(kinds=[])
+        _assert_error(result, category="client", code="invalid_input")
+
+
+class TestRefreshViewsErrorHandling:
+    """A single failing view doesn't block the others."""
+
+    async def test_one_view_errors_others_succeed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """If one view raises, the others still refresh and the total is set."""
+        _set_user_scope(monkeypatch)
+        # Make screen_full's CONCURRENTLY raise a generic DB error.
+        import asyncpg
+
+        pool = _RecordingPool(
+            raise_on={"screen_full": asyncpg.exceptions.PostgresError("boom")},
+        )
+
+        async def _get() -> Any:
+            return pool
+
+        monkeypatch.setattr(mcp_module, "get_pool", _get)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "refresh_views")()
+        # Top-level shape preserved.
+        assert "total_ms" in result and isinstance(result["total_ms"], int)
+        assert len(result["refreshed"]) == 5
+        # Exactly one error, four oks.
+        statuses = [row["status"] for row in result["refreshed"]]
+        assert statuses.count("ok") == 4
+        assert statuses.count("error") == 1
+        # And the error row carries the expected metadata.
+        err_row = next(row for row in result["refreshed"] if row["status"] == "error")
+        assert err_row["kind"] == "screen"
+        assert err_row["view"] == "screen_full"
+        assert err_row["error"]["type"] == "PostgresError"
+        assert "boom" in err_row["error"]["message"]
+
+    async def test_concurrent_falls_back_to_non_concurrent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """When the view lacks a unique index, we fall back to the blocking refresh."""
+        _set_user_scope(monkeypatch)
+        pool = _RecordingPool(feature_not_supported_views={"flow_full"})
+
+        async def _get() -> Any:
+            return pool
+
+        monkeypatch.setattr(mcp_module, "get_pool", _get)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "refresh_views")(kinds=["flow"])
+        row = result["refreshed"][0]
+        assert row["status"] == "ok"
+        assert row["mode"] == "non_concurrent"
+        # The pool received TWO statements for flow_full — the failed
+        # CONCURRENTLY attempt followed by the plain REFRESH.
+        flow_calls = [c for c in pool.calls if '"flow_full"' in c]
+        assert len(flow_calls) == 2
+        assert "CONCURRENTLY" in flow_calls[0]
+        assert "CONCURRENTLY" not in flow_calls[1]

@@ -357,3 +357,29 @@ CREATE TABLE revisions (
     creation_strategy text,
     created_at timestamptz DEFAULT now()
 );
+
+-- ---------------------------------------------------------------------
+-- Partial unique indexes on sequence_steps (mirrors design-system-schema
+-- migration 005). These split the (sequence_id, parent_step_id, position)
+-- uniqueness constraint into two partial indexes because Postgres treats
+-- NULL as distinct in a regular UNIQUE — without partials a duplicate
+-- (sequence_id, NULL, position) tuple would slip through.
+--
+--   * ``sequence_steps_uniq_root`` covers root-level steps where
+--     ``parent_step_id IS NULL`` (siblings at the top of a sequence).
+--   * ``sequence_steps_uniq_nested`` covers nested steps within any
+--     given parent.
+--
+-- This is the DB-side backstop for ``SequenceStepWriter._check_step_density``;
+-- the writer's pre-flight check still runs first for a friendly error
+-- envelope, but if a race slips past it the UNIQUE constraint catches
+-- it and the writer raises ``position_taken`` from the UniqueViolation.
+-- ---------------------------------------------------------------------
+
+CREATE UNIQUE INDEX IF NOT EXISTS sequence_steps_uniq_root
+  ON sequence_steps (sequence_id, position)
+  WHERE parent_step_id IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS sequence_steps_uniq_nested
+  ON sequence_steps (sequence_id, parent_step_id, position)
+  WHERE parent_step_id IS NOT NULL;

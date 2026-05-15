@@ -974,18 +974,21 @@ class TestRegistration:
         Originally every tool was read-only and carried
         ``read:design_system``. With the write surface added in PR
         feat/mcp-writes-and-docs, create_* / add_* tools instead carry
-        ``write:design_system``. The invariant the audit cares about is
-        "every tool advertises a design-system capability" — either
-        flavour is acceptable.
+        ``write:design_system``. The ``refresh_views`` tool added in
+        feat/refresh-views-and-sequence-step-density carries
+        ``refresh:design_system``. The invariant the audit cares about
+        is "every tool advertises a design-system capability" — any of
+        the three flavours is acceptable.
         """
         from neura.design_system.mcp_server import (
             CAP_READ_DESIGN_SYSTEM,
+            CAP_REFRESH_DESIGN_SYSTEM,
             CAP_WRITE_DESIGN_SYSTEM,
         )
 
         app = FastAPI()
         mcp = mcp_module.register_design_system_mcp(app)
-        valid = {CAP_READ_DESIGN_SYSTEM, CAP_WRITE_DESIGN_SYSTEM}
+        valid = {CAP_READ_DESIGN_SYSTEM, CAP_WRITE_DESIGN_SYSTEM, CAP_REFRESH_DESIGN_SYSTEM}
         for tool in mcp._tool_manager.list_tools():
             caps = (tool.meta or {}).get("capabilities") or []
             assert any(c in valid for c in caps), (

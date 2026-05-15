@@ -48,6 +48,7 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import asyncpg
 import structlog
 from fastapi import FastAPI, Request
 from mcp.server.fastmcp import FastMCP
@@ -55,6 +56,14 @@ from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from neura.design_system.deleters import (
+    BlockDeleter,
+    FlowPageRemover,
+    ScreenSectionRemover,
+    SectionComponentRemover,
+    SequenceStepRemover,
+    TokenDeleter,
+)
 from neura.design_system.doc_registry import (
     DOC_BY_SLUG,
     DOC_REGISTRY,
@@ -131,6 +140,16 @@ is granted ONLY to per-user tokens. The shared ``API_AUTH_TOKEN`` cannot
 exercise these tools even though the bearer-auth middleware accepts it
 for reads. The tag is purely advertising at the tool-meta layer; the
 enforcement is the runtime auth check."""
+
+CAP_REFRESH_DESIGN_SYSTEM = "refresh:design_system"
+"""Capability tag attached to the ``refresh_views`` operations tool.
+
+Refresh is a write-adjacent action (mutates the materialized view
+snapshot, not the base tables) and is gated through the same per-user
+token check as create/add writes. It is split into its own capability
+so clients can advertise "I can refresh" separately from "I can write" —
+useful when a future role wants to refresh on a cron without holding
+broader write authority."""
 
 # ---------------------------------------------------------------------------
 # Input limits (audit item #2 / #5 — hard caps on every tool)
@@ -310,11 +329,17 @@ class MCPToolError(Exception):
         code: str,
         message: str,
         retry_after_s: int | None = None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         self.category: ErrorCategory = category
         self.code = code
         self.message = message
         self.retry_after_s = retry_after_s
+        # ``details`` carries code-specific structured data (e.g. the
+        # inbound-FK ``references`` list on ``foreign_key_referenced``).
+        # Kept as a free-form dict so we can add per-code shapes without
+        # widening the exception signature each time.
+        self.details = details
         super().__init__(f"[{category}:{code}] {message}")
 
     def to_response(self, correlation_id: str | None = None) -> dict[str, Any]:
@@ -330,6 +355,12 @@ class MCPToolError(Exception):
             payload["error"]["retry_after_s"] = self.retry_after_s
         if correlation_id is not None:
             payload["error"]["correlation_id"] = correlation_id
+        if self.details is not None:
+            # Splat the details dict onto the error envelope so callers
+            # can read ``error.references`` directly rather than dig
+            # through a nested ``details`` field.
+            for k, v in self.details.items():
+                payload["error"][k] = v
         return payload
 
 
@@ -446,7 +477,14 @@ def _writer_error_to_tool_error(exc: WriterError) -> MCPToolError:
     # mypy can't narrow ``str`` → ``ErrorCategory`` here; the caller
     # below knows writers only ever emit "client" or "server".
     category: ErrorCategory = exc.category if exc.category in ("client", "server") else "server"  # type: ignore[assignment]
-    return MCPToolError(category=category, code=exc.code, message=exc.message)
+    # Deleters stamp a ``references`` attribute on the WriterError when
+    # a hard delete hits an inbound FK; surface it onto the public
+    # response so the caller knows which remove_* tool to run.
+    details: dict[str, Any] | None = None
+    refs = getattr(exc, "references", None)
+    if refs is not None:
+        details = {"references": refs}
+    return MCPToolError(category=category, code=exc.code, message=exc.message, details=details)
 
 
 def _client_id_from_scope(scope: Scope | None) -> str:
@@ -640,6 +678,38 @@ Carries only the write capability; reads through the same connection
 authority happen via separate tools. Splitting the meta lets clients
 filter the tool list by capability (``tool.meta["capabilities"]``) and
 hide writes from agents that only hold a shared token."""
+
+_CAPS_REFRESH_META = {"capabilities": [CAP_REFRESH_DESIGN_SYSTEM]}
+"""Tool metadata for the ``refresh_views`` tool.
+
+Distinct from ``_CAPS_WRITE_META`` so a client UI can hide refresh
+from "writer" agents and show it only to "operator" agents — even
+though today the runtime gate is identical to the write gate."""
+
+# ---------------------------------------------------------------------------
+# Materialized-view registry for refresh_views
+# ---------------------------------------------------------------------------
+
+ViewKind = Literal["component", "section", "screen", "page", "flow"]
+"""The five materialized views ``refresh_views`` knows about. Mirrors the
+``*_full`` views queried by ``list_<kind>`` / ``search_*`` read tools."""
+
+_REFRESHABLE_VIEWS: dict[str, str] = {
+    "component": "component_full",
+    "section": "section_full",
+    "screen": "screen_full",
+    "page": "page_full",
+    "flow": "flow_full",
+}
+"""Mapping from public ``kind`` to the SQL view name. Public kind names
+match the singular block kinds (the same shape ``list_block_schemas``
+returns) rather than the ``_full`` suffix so callers don't need to know
+the schema-side naming."""
+
+_MAX_REFRESH_KINDS = 5
+"""Defensive cap on how many distinct kinds a single ``refresh_views``
+call may request. We only have 5 views today, so anything beyond is a
+caller bug (duplicate values, accidental list-of-lists, etc.)."""
 
 
 def _build_mcp() -> FastMCP:
@@ -1762,7 +1832,567 @@ def _build_mcp() -> FastMCP:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)
 
+    # ------------------------------------------------------------------
+    # Delete tools — block deletes (soft/hard) + link-table removes
+    # ------------------------------------------------------------------
+    #
+    # Every delete tool follows the same arc:
+    #
+    #   1. _authorize_write_or_raise() — reject shared tokens.
+    #   2. await _check_pool_breaker() — guard against a closed pool.
+    #   3. acquire a connection and hand it to the deleter.
+    #   4. translate any WriterError into an MCPToolError.
+    #
+    # Deletes default to SOFT mode (status='deprecated'); hard mode
+    # requires hard=True and surfaces inbound FK conflicts as
+    # ``client/foreign_key_referenced`` so the caller can run the
+    # matching remove_* tool first.
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a component by slug. "
+            "Per-user token required. Soft delete sets status='deprecated'; "
+            "hard delete issues DELETE FROM and surfaces FK violations as "
+            "structured errors. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_component")
+    async def delete_component(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a component row.
+
+        Args:
+            slug: Component slug.
+            hard: Hard delete via DELETE FROM. Default ``False`` →
+                ``UPDATE SET status='deprecated'``.
+            force: Required when the target's status is ``approved``;
+                bypasses the un-approval gate.
+
+        Returns:
+            ``{deleted, was_present, was_already_deprecated?, kind, slug,
+              mode?, references?}`` envelope.
+
+        Raises:
+            client/write_requires_user_token: shared-token caller.
+            client/approved_row_requires_force: approved row without force.
+            client/foreign_key_referenced: hard delete blocked by inbound FK.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="component",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a section by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_section")
+    async def delete_section(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a section row. See :func:`delete_component`."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="section",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a screen by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_screen")
+    async def delete_screen(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a screen row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="screen",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a page by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_page")
+    async def delete_page(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a page row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="page",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete a flow by slug. "
+            "Per-user token required. Approved rows require force=True."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_flow")
+    async def delete_flow(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete a flow row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="flow",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Soft-delete (default) or hard-delete an action sequence by slug. "
+            "Per-user token required. Approved rows require force=True. "
+            "Hard delete is blocked by any sequence_steps rows; remove the "
+            "steps first via remove_sequence_step."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_sequence")
+    async def delete_sequence(
+        slug: str,
+        hard: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Delete an action_sequences row."""
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockDeleter(conn).delete(
+                    kind="sequence",
+                    slug=slug,
+                    hard=hard,
+                    force=force,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Delete a design token by (family, name). Per-user token required. "
+            "Tokens have no status column, so soft and hard delete collapse "
+            "into the same DELETE; the ``force`` parameter is accepted for "
+            "API symmetry but ignored. When hard=False, the response carries "
+            "soft_collapsed_to_hard=True so callers see the override."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("delete_token")
+    async def delete_token(
+        family: str,
+        name: str,
+        hard: bool = False,
+        force: bool = False,  # noqa: ARG001 — accepted for API symmetry with delete_*
+    ) -> dict[str, Any]:
+        """Delete a design_tokens row.
+
+        Args:
+            family: Token family (color / typography / ...).
+            name: Token name within the family.
+            hard: Accepted but a no-op — tokens always delete physically.
+            force: Accepted for API symmetry; tokens have no status workflow
+                so there is no approval gate to override.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await TokenDeleter(conn).delete(
+                    family=family,
+                    name=name,
+                    hard=hard,
+                    deleted_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Link-table remove tools — re-densify positions in same transaction
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Remove the link between a section and a component. Per-user "
+            "token required. Re-densifies sibling positions in the same "
+            "transaction so the 1..N invariant survives. Idempotent: "
+            "missing link returns removed=false, was_present=false."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_section_component")
+    async def remove_section_component(
+        section_slug: str,
+        component_slug: str,
+    ) -> dict[str, Any]:
+        """Remove a section_components row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SectionComponentRemover(conn).remove(
+                    section_slug=section_slug,
+                    component_slug=component_slug,
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Remove the link between a screen and a section. Per-user "
+            "token required. Re-densifies sibling positions."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_screen_section")
+    async def remove_screen_section(
+        screen_slug: str,
+        section_slug: str,
+    ) -> dict[str, Any]:
+        """Remove a screen_sections row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await ScreenSectionRemover(conn).remove(
+                    screen_slug=screen_slug,
+                    section_slug=section_slug,
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Remove the link between a flow and a page. Per-user "
+            "token required. Re-densifies sibling positions."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_flow_page")
+    async def remove_flow_page(
+        flow_slug: str,
+        page_slug: str,
+    ) -> dict[str, Any]:
+        """Remove a flow_pages row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await FlowPageRemover(conn).remove(
+                    flow_slug=flow_slug,
+                    page_slug=page_slug,
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Remove a sequence step by its row UUID (steps don't carry "
+            "unique slugs within a sequence — fetch the id via "
+            "get_sequence). Per-user token required. Re-densifies sibling "
+            "positions within the (sequence, parent_step_id) group."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("remove_sequence_step")
+    async def remove_sequence_step(
+        sequence_slug: str,
+        step_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        """Remove a sequence_steps row."""
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SequenceStepRemover(conn).remove(
+                    sequence_slug=sequence_slug,
+                    step_id=step_id,
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Refresh tool — operational
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Refresh the materialized views that back the read/list/get "
+            "tools so recent creates surface immediately. Per-user token "
+            "required. Without arguments, refreshes all five "
+            "(component_full, section_full, screen_full, page_full, "
+            "flow_full). Pass ``kinds`` to refresh a subset."
+        ),
+        meta=_CAPS_REFRESH_META,
+    )
+    @_instrumented("refresh_views")
+    async def refresh_views(
+        kinds: list[ViewKind] | None = None,
+    ) -> dict[str, Any]:
+        """Refresh one or more design-system materialized views.
+
+        Each view is refreshed in its own short-lived connection acquired
+        from the pool. The tool tries ``REFRESH MATERIALIZED VIEW
+        CONCURRENTLY`` first (no read-side lock — readers see the old
+        snapshot until commit). When Postgres rejects the concurrent
+        path because the view has no unique index covering all its
+        rows, we fall back to the plain ``REFRESH MATERIALIZED VIEW``
+        which takes a brief AccessExclusiveLock — the response records
+        ``mode="non_concurrent"`` in that case so callers can correlate
+        a momentary read stall.
+
+        Per-view errors are non-fatal: a refresh that raises any other
+        ``asyncpg`` error is recorded with ``status="error"`` and the
+        next view is attempted, so a single broken view never blocks
+        the others.
+
+        Args:
+            kinds: Optional subset of view kinds to refresh. ``None``
+                refreshes all five. Duplicates are de-duplicated. More
+                than ``_MAX_REFRESH_KINDS`` distinct kinds is rejected
+                with ``client:invalid_input``.
+
+        Returns:
+            ``{refreshed: [{view, mode, status, duration_ms, error?}, ...],
+              total_ms, refreshed_at}``.
+
+            ``mode`` is ``"concurrent"`` or ``"non_concurrent"``.
+            ``status`` is ``"ok"`` or ``"error"``. ``error`` is present
+            only when ``status="error"`` and carries the asyncpg error
+            class name plus message.
+
+        Raises:
+            MCPToolError: ``client:write_requires_user_token`` for
+                shared-token callers; ``client:invalid_input`` for a
+                malformed kinds list; ``external:db_unavailable`` for
+                a closed pool.
+        """
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+
+        # Resolve the requested kinds → view-name list.
+        if kinds is None:
+            target_kinds: list[str] = list(_REFRESHABLE_VIEWS.keys())
+        else:
+            # De-duplicate while preserving order so logs are deterministic.
+            seen: set[str] = set()
+            target_kinds = []
+            for k in kinds:
+                if k in seen:
+                    continue
+                seen.add(k)
+                target_kinds.append(k)
+            if not target_kinds:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message="`kinds` must be non-empty when provided.",
+                )
+            if len(target_kinds) > _MAX_REFRESH_KINDS:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message=(
+                        f"`kinds` exceeds the cap of {_MAX_REFRESH_KINDS} "
+                        f"distinct values ({len(target_kinds)} given)."
+                    ),
+                )
+            unknown = [k for k in target_kinds if k not in _REFRESHABLE_VIEWS]
+            if unknown:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message=(
+                        f"Unknown kinds {unknown!r}; valid kinds: "
+                        f"{sorted(_REFRESHABLE_VIEWS.keys())}."
+                    ),
+                )
+
+        pool = await get_pool()
+        results: list[dict[str, Any]] = []
+        t_total = time.perf_counter()
+        for kind in target_kinds:
+            view_name = _REFRESHABLE_VIEWS[kind]
+            results.append(await _refresh_one_view(pool, kind=kind, view=view_name))
+        total_ms = int((time.perf_counter() - t_total) * 1000)
+        return {
+            "refreshed": results,
+            "total_ms": total_ms,
+            "refreshed_at": _now_iso(),
+        }
+
     return mcp
+
+
+async def _refresh_one_view(
+    pool: Any,
+    *,
+    kind: str,
+    view: str,
+) -> dict[str, Any]:
+    """Refresh a single materialized view, isolating any per-view error.
+
+    Acquires its own connection (vs. sharing across all five) so a
+    failure on one doesn't poison the txn state of the next. Tries
+    ``REFRESH MATERIALIZED VIEW CONCURRENTLY`` first; falls back to the
+    blocking form when Postgres rejects the concurrent path because the
+    view lacks a unique index.
+
+    Returns one of:
+
+    - ``{kind, view, mode: "concurrent", status: "ok", duration_ms}``
+    - ``{kind, view, mode: "non_concurrent", status: "ok", duration_ms}``
+    - ``{kind, view, mode, status: "error", duration_ms, error: {...}}``
+
+    The function never raises — per-view failures are surfaced as the
+    ``status="error"`` row so the parent ``refresh_views`` tool can
+    still attempt the remaining views.
+    """
+    # Postgres only rejects ``REFRESH MATERIALIZED VIEW CONCURRENTLY``
+    # when the view has no unique index that covers every row. The
+    # error class is ``FeatureNotSupportedError`` (SQLSTATE 0A000) with
+    # a message that includes "CONCURRENTLY".
+    t0 = time.perf_counter()
+    mode = "concurrent"
+    try:
+        async with pool.acquire() as conn:
+            try:
+                # asyncpg requires bare statements for DDL — no params.
+                await conn.execute(f'REFRESH MATERIALIZED VIEW CONCURRENTLY "{view}"')
+            except asyncpg.exceptions.FeatureNotSupportedError as exc:
+                # Fall back to a blocking refresh. New connection so we
+                # don't reuse one that might be in a bad txn state.
+                if "CONCURRENTLY" not in str(exc).upper():
+                    raise
+                logger.info(
+                    "design_system_mcp.refresh.fallback_non_concurrent",
+                    view=view,
+                    kind=kind,
+                    reason=str(exc),
+                )
+                mode = "non_concurrent"
+                async with pool.acquire() as conn2:
+                    await conn2.execute(f'REFRESH MATERIALIZED VIEW "{view}"')
+    except Exception as exc:  # noqa: BLE001 — we record any failure
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        logger.warning(
+            "design_system_mcp.refresh.error",
+            view=view,
+            kind=kind,
+            mode=mode,
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
+        return {
+            "kind": kind,
+            "view": view,
+            "mode": mode,
+            "status": "error",
+            "duration_ms": duration_ms,
+            "error": {
+                "type": type(exc).__name__,
+                "message": str(exc),
+            },
+        }
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "kind": kind,
+        "view": view,
+        "mode": mode,
+        "status": "ok",
+        "duration_ms": duration_ms,
+    }
 
 
 def _stringify_uuids(row: dict[str, Any]) -> dict[str, Any]:
