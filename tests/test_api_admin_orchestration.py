@@ -819,7 +819,16 @@ class _FakePRClient:
 
     async def get_check_runs(self, owner: str, repo: str, sha: str) -> list[dict[str, Any]]:
         self.calls.append(("get_check_runs", (owner, repo, sha)))
+        if getattr(self, "_get_check_runs_raises", None) is not None:
+            raise self._get_check_runs_raises  # type: ignore[misc]
         return self.check_runs
+
+    def configure_get_check_runs(
+        self,
+        *,
+        raises: BaseException | None = None,
+    ) -> None:
+        self._get_check_runs_raises = raises
 
     async def get_review_threads(self, owner: str, repo: str, number: int) -> Any:
         self.calls.append(("get_review_threads", (owner, repo, number)))
@@ -1276,6 +1285,48 @@ def test_proxy_pr_checks_returns_502_when_pr_meta_has_no_head_sha() -> None:
         response = test_client.get("/api/proxy/prs/o/r/1/checks")
 
     assert response.status_code == 502
+
+
+def test_proxy_pr_checks_missing_app_permission_maps_to_403_with_hint() -> None:
+    """GitHub 403 'Resource not accessible by integration' surfaces as HTTP
+    403 with a remediation hint so the frontend toast points at App settings.
+
+    This is the NEURA-500 phase-10 finding F-3: previously the bare-raised
+    ``GitHubAPIError(403, ...)`` leaked as opaque ``500 Internal Server
+    Error`` and the frontend rendered a generic error toast.
+    """
+    from neura.github.client import GitHubAPIError
+
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head-sha-xyz"}})
+    fake.configure_get_check_runs(
+        raises=GitHubAPIError(403, "Resource not accessible by integration"),
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/1/checks")
+
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert "GitHub App is missing the permission" in detail
+
+
+def test_proxy_pr_checks_generic_403_bubbles_message() -> None:
+    """Non-permission GitHub 403s (rate limit, blocked endpoint) bubble as
+    HTTP 403 with GitHub's original message preserved."""
+    from neura.github.client import GitHubAPIError
+
+    fake = _FakePRClient(pr_meta={"head": {"sha": "head-sha-xyz"}})
+    fake.configure_get_check_runs(
+        raises=GitHubAPIError(403, "API rate limit exceeded"),
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/1/checks")
+
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert "API rate limit exceeded" in detail
+    assert "missing the permission" not in detail
 
 
 def test_proxy_pr_stack_returns_ordered_chain_with_is_current_and_position() -> None:

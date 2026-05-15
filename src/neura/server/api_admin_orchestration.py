@@ -527,10 +527,15 @@ async def get_proxy_pr_diff(
     request: Request,
 ) -> dict[str, Any]:
     """Return the unified diff plus head/base commit SHAs for a PR."""
+    from neura.github.client import GitHubAPIError
+
     _require_authenticated_user(request)
     client = await _resolve_github_client_or_503(owner)
-    async with client:
-        diff = await client.get_pr_diff_with_shas(owner, repo, number)
+    try:
+        async with client:
+            diff = await client.get_pr_diff_with_shas(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
     return {"diff": diff.diff, "head_sha": diff.head_sha, "base_sha": diff.base_sha}
 
 
@@ -542,10 +547,15 @@ async def get_proxy_pr_files(
     request: Request,
 ) -> dict[str, Any]:
     """Return the list of files changed in a PR with a pagination cap flag."""
+    from neura.github.client import GitHubAPIError
+
     _require_authenticated_user(request)
     client = await _resolve_github_client_or_503(owner)
-    async with client:
-        result = await client.list_pr_files_paginated(owner, repo, number)
+    try:
+        async with client:
+            result = await client.list_pr_files_paginated(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
     return {"files": result.items, "has_more": result.has_more}
 
 
@@ -567,12 +577,17 @@ async def get_proxy_pr_comments(
     from the same GraphQL round-trip. REST comments without a thread match
     keep the overlay fields as ``null``.
     """
+    from neura.github.client import GitHubAPIError
+
     _require_authenticated_user(request)
     client = await _resolve_github_client_or_503(owner)
-    async with client:
-        inline_result = await client.get_pr_review_comments(owner, repo, number)
-        conversation_result = await client.get_pr_issue_comments(owner, repo, number)
-        threads_result = await client.get_review_threads(owner, repo, number)
+    try:
+        async with client:
+            inline_result = await client.get_pr_review_comments(owner, repo, number)
+            conversation_result = await client.get_pr_issue_comments(owner, repo, number)
+            threads_result = await client.get_review_threads(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
 
     inline_state = _build_inline_state_lookup(threads_result.threads)
     conversation_state = _build_conversation_state_lookup(threads_result.issue_comments)
@@ -593,24 +608,43 @@ async def get_proxy_pr_comments(
 
 
 _STALE_SHA_MARKERS = ("commit_id is not a valid commit sha", "no commit found for sha")
+_MISSING_APP_PERMISSION_MARKER = "resource not accessible by integration"
 
 
 def _map_github_error_to_http(exc: Any) -> HTTPException:
     """Translate a :class:`GitHubAPIError` into the right ``HTTPException``.
 
-    The GitHub 422 with ``commit_id is not a valid commit SHA`` is the
-    well-known race where a new push lands between the server reading the
-    head SHA and POSTing the inline comment. We surface it as ``409`` with a
-    stable ``detail`` so the frontend can refetch + retry. All other 422s
-    bubble verbatim (e.g. "line is not part of the diff"). 4xx other than
-    404/422 pass through unchanged; 5xx collapses to ``502 Bad Gateway`` to
-    mark the upstream failure boundary clearly.
+    Used by every PR-companion GitHub-backed handler — ``/diff``, ``/files``,
+    ``GET /comments``, ``POST /comments``, ``/reviews``, ``/checks``, and
+    ``/stack`` — so the frontend receives a consistent error shape regardless
+    of which endpoint touched GitHub.
+
+    Mapping rules:
+
+    * **404** — bubbled verbatim (e.g. PR/repo not found).
+    * **403 "Resource not accessible by integration"** — surfaced as 403 with
+      a remediation hint so the frontend toast can point the operator at the
+      GitHub App install settings (missing permission scope).
+    * **Other 403** — surfaced as 403 with GitHub's message preserved
+      (e.g. rate limit, blocked endpoint).
+    * **422 stale SHA race** — collapsed to 409 with a stable retry detail
+      so the frontend can refetch the comments list and retry.
+    * **Other 422** — bubbled verbatim (e.g. "line is not part of the diff").
+    * **Other 4xx** — passed through unchanged.
+    * **5xx** — collapsed to 502 to mark the upstream failure boundary.
     """
     status_code = getattr(exc, "status_code", None)
     message = str(exc)
     lowered = message.lower()
     if status_code == 404:
         return HTTPException(status_code=404, detail=message)
+    if status_code == 403 and _MISSING_APP_PERMISSION_MARKER in lowered:
+        return HTTPException(
+            status_code=403,
+            detail=(f"GitHub App is missing the permission required for this operation: {message}"),
+        )
+    if status_code == 403:
+        return HTTPException(status_code=403, detail=message)
     if status_code == 422 and any(marker in lowered for marker in _STALE_SHA_MARKERS):
         return HTTPException(
             status_code=409,
@@ -709,11 +743,16 @@ async def get_proxy_pr_reviews(
     request: Request,
 ) -> dict[str, Any]:
     """Return PR reviews with their inline-comment ids grouped per review."""
+    from neura.github.client import GitHubAPIError
+
     _require_authenticated_user(request)
     client = await _resolve_github_client_or_503(owner)
-    async with client:
-        reviews_result = await client.list_pr_reviews_paginated(owner, repo, number)
-        inline_result = await client.get_pr_review_comments(owner, repo, number)
+    try:
+        async with client:
+            reviews_result = await client.list_pr_reviews_paginated(owner, repo, number)
+            inline_result = await client.get_pr_review_comments(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
 
     # Group inline comment ids by their parent review id so the UI can render
     # "12 inline comments" beside a review header without a second fetch.
@@ -742,19 +781,27 @@ async def get_proxy_pr_checks(
     """Return CI check-runs for a PR's head SHA.
 
     Looks up the PR's current head SHA via ``get_pr_status`` first so the
-    caller doesn't need to know which commit is at the tip.
+    caller doesn't need to know which commit is at the tip. ``GitHubAPIError``
+    is routed through :func:`_map_github_error_to_http` so a 403 from an
+    under-privileged GitHub App install (missing ``checks:read``) surfaces as
+    HTTP 403 with a remediation hint rather than an opaque 500.
     """
+    from neura.github.client import GitHubAPIError
+
     _require_authenticated_user(request)
     client = await _resolve_github_client_or_503(owner)
-    async with client:
-        pr_meta = await client.get_pr_status(owner, repo, number)
-        head_sha = (pr_meta.get("head") or {}).get("sha")
-        if not head_sha:
-            raise HTTPException(
-                status_code=502,
-                detail="GitHub returned no head SHA for PR",
-            )
-        runs = await client.get_check_runs(owner, repo, head_sha)
+    try:
+        async with client:
+            pr_meta = await client.get_pr_status(owner, repo, number)
+            head_sha = (pr_meta.get("head") or {}).get("sha")
+            if not head_sha:
+                raise HTTPException(
+                    status_code=502,
+                    detail="GitHub returned no head SHA for PR",
+                )
+            runs = await client.get_check_runs(owner, repo, head_sha)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
     return {"check_runs": runs, "head_sha": head_sha}
 
 
@@ -775,11 +822,15 @@ async def get_proxy_pr_stack(
     (multi-child branching, cycle guard, max-depth=25).
     """
     _require_authenticated_user(request)
+    from neura.github.client import GitHubAPIError
     from neura.github.stack import resolve_stack
 
     client = await _resolve_github_client_or_503(owner)
-    async with client:
-        resolution = await resolve_stack(client, owner, repo, number)
+    try:
+        async with client:
+            resolution = await resolve_stack(client, owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
     return {
         "default_branch": resolution.default_branch,
         "entries": [
