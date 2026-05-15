@@ -58,7 +58,7 @@ CREATE TYPE prototype_model AS ENUM (
     'claude_opus_4_7', 'dalle_3', 'figma_export', 'storybook_capture', 'other'
 );
 
-CREATE TYPE sequence_signal AS ENUM ('signal_1', 'signal_2', 'signal_3');
+CREATE TYPE signal_kind AS ENUM ('signal_1', 'signal_2', 'signal_3');
 
 CREATE TYPE action_kind AS ENUM (
     'click', 'submit', 'change', 'navigate', 'shortcut'
@@ -218,7 +218,7 @@ CREATE TABLE action_sequences (
     user_goal text NOT NULL,
     preconditions text,
     expected_outcome text,
-    emits_signals sequence_signal[] DEFAULT '{}',
+    emits_signals signal_kind[] DEFAULT '{}',
     canonical_prototype_id uuid,
     embedding bytea,
     status block_status NOT NULL DEFAULT 'draft',
@@ -240,7 +240,7 @@ CREATE TABLE sequence_steps (
     precondition_state_id uuid,
     postcondition_state_id uuid,
     branch_condition jsonb,
-    emits_signal sequence_signal,
+    emits_signal signal_kind,
     input_example jsonb,
     notes text,
     created_at timestamptz DEFAULT now()
