@@ -228,7 +228,7 @@ SELECT
      FROM section_components sc JOIN components c ON c.id = sc.component_id
      WHERE sc.section_id = s.id) AS components,
   (SELECT jsonb_agg(to_jsonb(child.*)) FROM sections child
-     WHERE child.parent_section_id = s.id) AS nested_sections,
+     WHERE child.parent_section_id = s.id) AS child_sections,
   (SELECT jsonb_agg(to_jsonb(bs.*)) FROM block_states bs
      WHERE bs.owner_kind = 'section' AND bs.owner_id = s.id) AS states,
   (SELECT jsonb_agg(to_jsonb(pt.*) ORDER BY pt.is_live_rendition DESC, pt.created_at DESC)
@@ -254,7 +254,9 @@ SELECT
   (SELECT jsonb_agg(jsonb_build_object(
             'position',        ss.position,
             'shell_area',      ss.shell_area,
+            'slot_name',       ss.slot_name,
             'config_override', ss.config_override,
+            'props_override',  ss.props_override,
             'section',         to_jsonb(sec.*))
           ORDER BY ss.position)
      FROM screen_sections ss JOIN sections sec ON sec.id = ss.section_id
