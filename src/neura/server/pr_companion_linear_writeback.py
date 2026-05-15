@@ -766,23 +766,10 @@ def _github_pr_link(pull_request: dict[str, Any]) -> str | None:
 
 
 def _companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
-    for key in ("companion_url", "neura_companion_url", "pr_companion_url"):
-        value = raw_event.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    metadata = raw_event.get("metadata")
-    if isinstance(metadata, dict):
-        for key in ("companion_url", "neura_companion_url", "pr_companion_url"):
-            value = metadata.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
+    """Delegate to the shared repo-aware companion-link builder."""
+    from neura.server.pr_companion_github_writeback import companion_link
 
-    from neura.config import get_settings
-
-    frontend_url = get_settings().FRONTEND_URL.strip().rstrip("/")
-    if not frontend_url:
-        return None
-    return f"{frontend_url}/pr/{number}"
+    return companion_link(raw_event, number=number)
 
 
 def _marker_source_id(pr_source_id: str, reference: LinearIssueReference) -> str:
