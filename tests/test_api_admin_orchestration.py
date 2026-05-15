@@ -772,6 +772,7 @@ class _FakePRClient:
         pr_meta: dict[str, Any] | None = None,
         check_runs: list[dict[str, Any]] | None = None,
         review_threads: Any = None,
+        open_prs_index: Any = None,
     ) -> None:
         self.diff = diff
         self.files = files
@@ -781,6 +782,7 @@ class _FakePRClient:
         self.pr_meta = pr_meta or {}
         self.check_runs = check_runs or []
         self.review_threads = review_threads
+        self.open_prs_index = open_prs_index
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
 
     async def __aenter__(self) -> _FakePRClient:
@@ -820,6 +822,10 @@ class _FakePRClient:
     async def get_review_threads(self, owner: str, repo: str, number: int) -> Any:
         self.calls.append(("get_review_threads", (owner, repo, number)))
         return self.review_threads
+
+    async def list_open_prs_index(self, owner: str, repo: str) -> Any:
+        self.calls.append(("list_open_prs_index", (owner, repo)))
+        return self.open_prs_index
 
 
 def _patch_github_resolver(client: _FakePRClient) -> Any:
@@ -1168,6 +1174,49 @@ def test_proxy_pr_checks_returns_502_when_pr_meta_has_no_head_sha() -> None:
         response = test_client.get("/api/proxy/prs/o/r/1/checks")
 
     assert response.status_code == 502
+
+
+def test_proxy_pr_stack_returns_ordered_chain_with_is_current_and_position() -> None:
+    """Three-PR Graphite stack — query the middle, get all three root→tip with
+    the queried PR flagged is_current and position increasing from the root."""
+    from neura.github.client import OpenPRsIndex
+
+    def _pr(num: int, head: str, base: str, title: str) -> dict[str, Any]:
+        return {
+            "number": num,
+            "title": title,
+            "state": "open",
+            "html_url": f"https://github.com/o/r/pull/{num}",
+            "user": {"login": "alice"},
+            "head": {"ref": head},
+            "base": {"ref": base, "repo": {"default_branch": "main"}},
+        }
+
+    root = _pr(100, "feat/foo-base", "main", "feat: foundation")
+    middle = _pr(101, "feat/foo-middle", "feat/foo-base", "feat: middle")
+    tip = _pr(102, "feat/foo-tip", "feat/foo-middle", "feat: tip")
+
+    open_index = OpenPRsIndex(
+        by_head_ref={"feat/foo-base": root, "feat/foo-middle": middle, "feat/foo-tip": tip},
+        by_base_ref={"main": [root], "feat/foo-base": [middle], "feat/foo-middle": [tip]},
+        has_more=False,
+    )
+    fake = _FakePRClient(pr_meta=middle, open_prs_index=open_index)
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/101/stack")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["default_branch"] == "main"
+    assert body["truncated_parents"] is False
+    assert body["truncated_children"] is False
+    assert [e["number"] for e in body["entries"]] == [100, 101, 102]
+    assert [e["position"] for e in body["entries"]] == [0, 1, 2]
+    assert [e["is_current"] for e in body["entries"]] == [False, True, False]
+    assert body["entries"][1]["author"] == {"login": "alice"}
+    assert body["entries"][1]["head_ref"] == "feat/foo-middle"
+    assert body["entries"][1]["base_ref"] == "feat/foo-base"
 
 
 def test_proxy_pr_diff_returns_503_when_no_installation_found() -> None:

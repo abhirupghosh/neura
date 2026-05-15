@@ -597,6 +597,49 @@ async def get_proxy_pr_checks(
     return {"check_runs": runs, "head_sha": head_sha}
 
 
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/stack")
+async def get_proxy_pr_stack(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return the Graphite-style stack chain for a PR (root → tip).
+
+    Walks ``base.ref`` upward and ``head.ref`` downward over the set of open
+    PRs in the repo. The queried PR is included with ``is_current=true``.
+    Lone PRs (base is the default branch, no children) return a single-entry
+    stack so the frontend doesn't need a special-case branch. See
+    :mod:`neura.github.stack` for the resolution algorithm and v1 caveats
+    (multi-child branching, cycle guard, max-depth=25).
+    """
+    _require_authenticated_user(request)
+    from neura.github.stack import resolve_stack
+
+    client = await _resolve_github_client_or_503(owner)
+    async with client:
+        resolution = await resolve_stack(client, owner, repo, number)
+    return {
+        "default_branch": resolution.default_branch,
+        "entries": [
+            {
+                "number": entry.number,
+                "title": entry.title,
+                "state": entry.state,
+                "head_ref": entry.head_ref,
+                "base_ref": entry.base_ref,
+                "author": {"login": entry.author_login},
+                "html_url": entry.html_url,
+                "is_current": entry.is_current,
+                "position": entry.position,
+            }
+            for entry in resolution.entries
+        ],
+        "truncated_parents": resolution.truncated_parents,
+        "truncated_children": resolution.truncated_children,
+    }
+
+
 @admin_orchestration_router.get("/proxy/prs/{number}", response_model=ProxyPayloadResponse)
 async def get_proxy_pr(
     number: int,

@@ -45,6 +45,27 @@ class PRDiff:
 
 
 @dataclass(frozen=True)
+class OpenPRsIndex:
+    """Open PRs indexed for stack-resolution lookups.
+
+    ``by_head_ref`` maps ``head.ref`` → PR record (single PR per head ref by
+    GitHub invariant: one open PR per head/base pair, head refs aren't shared
+    across open PRs in the same repo).
+
+    ``by_base_ref`` maps ``base.ref`` → list of PR records (multiple open PRs
+    can share a base ref — that's how the stack tip branches).
+
+    ``has_more`` is ``True`` when the underlying paginator hit its cap and
+    GitHub still advertised another page. Stack resolution beyond ~500 open
+    PRs is best-effort.
+    """
+
+    by_head_ref: dict[str, dict[str, Any]]
+    by_base_ref: dict[str, list[dict[str, Any]]]
+    has_more: bool
+
+
+@dataclass(frozen=True)
 class ReviewThreadsResult:
     """GraphQL review-thread state for a PR plus the conversation comment slice.
 
@@ -692,6 +713,52 @@ class GitHubClient:
             threads=threads,
             issue_comments=issue_comments,
             has_more=has_more,
+        )
+
+    async def list_open_prs_index(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> OpenPRsIndex:
+        """Return all open PRs in a repo indexed by ``head.ref`` and ``base.ref``.
+
+        GET /repos/{owner}/{repo}/pulls?state=open
+
+        Auto-paginates via Link headers up to ``page_cap`` × ``per_page``
+        records (default 500). Used by Graphite-style stack resolution where
+        each PR's ``base.ref`` points at another open PR's ``head.ref`` — the
+        two-way index makes parent + child lookups O(1) per step instead of
+        re-scanning the full list.
+
+        ``by_base_ref`` is a list-valued dict because multiple PRs can share
+        a base ref (branching tip in a non-linear stack); ``by_head_ref`` is
+        single-valued (GitHub enforces one open PR per head/base pair).
+        """
+        url = f"/repos/{owner}/{repo}/pulls"
+        result = await self._paginate(
+            url,
+            params={"state": "open"},
+            per_page=per_page,
+            page_cap=page_cap,
+        )
+        by_head_ref: dict[str, dict[str, Any]] = {}
+        by_base_ref: dict[str, list[dict[str, Any]]] = {}
+        for pr in result.items:
+            head = pr.get("head") or {}
+            base = pr.get("base") or {}
+            head_ref = head.get("ref")
+            base_ref = base.get("ref")
+            if isinstance(head_ref, str) and head_ref:
+                by_head_ref[head_ref] = pr
+            if isinstance(base_ref, str) and base_ref:
+                by_base_ref.setdefault(base_ref, []).append(pr)
+        return OpenPRsIndex(
+            by_head_ref=by_head_ref,
+            by_base_ref=by_base_ref,
+            has_more=result.has_more,
         )
 
     async def get_check_runs(

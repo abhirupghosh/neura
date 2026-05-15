@@ -760,3 +760,58 @@ class TestGetReviewThreads:
         with pytest.raises(GitHubAPIError) as excinfo:
             await github_client.get_review_threads(owner="o", repo="r", number=1)
         assert excinfo.value.status_code == 502
+
+
+class TestListOpenPRsIndex:
+    @respx.mock
+    async def test_indexes_open_prs_by_head_and_base_ref(self, github_client: GitHubClient) -> None:
+        page = [
+            {
+                "number": 1,
+                "head": {"ref": "feat/a"},
+                "base": {"ref": "main"},
+            },
+            {
+                "number": 2,
+                "head": {"ref": "feat/b"},
+                "base": {"ref": "feat/a"},  # stacked on 1
+            },
+            {
+                "number": 3,
+                "head": {"ref": "feat/c"},
+                "base": {"ref": "feat/a"},  # also stacked on 1 (sibling of 2)
+            },
+        ]
+        respx.get("https://api.github.com/repos/o/r/pulls").mock(
+            return_value=httpx.Response(200, json=page)
+        )
+        result = await github_client.list_open_prs_index(owner="o", repo="r")
+        assert set(result.by_head_ref.keys()) == {"feat/a", "feat/b", "feat/c"}
+        assert result.by_head_ref["feat/a"]["number"] == 1
+        # base "main" has one PR; base "feat/a" has two children.
+        assert [p["number"] for p in result.by_base_ref["main"]] == [1]
+        assert {p["number"] for p in result.by_base_ref["feat/a"]} == {2, 3}
+        assert result.has_more is False
+
+    @respx.mock
+    async def test_sends_state_open_query_param(self, github_client: GitHubClient) -> None:
+        route = respx.get("https://api.github.com/repos/o/r/pulls").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        await github_client.list_open_prs_index(owner="o", repo="r")
+        assert route.called
+        assert route.calls.last.request.url.params.get("state") == "open"
+
+    @respx.mock
+    async def test_skips_records_missing_refs(self, github_client: GitHubClient) -> None:
+        # Defensive: ignore malformed entries rather than raising.
+        page = [
+            {"number": 10, "head": {}, "base": {}},
+            {"number": 11, "head": {"ref": "good"}, "base": {"ref": "main"}},
+        ]
+        respx.get("https://api.github.com/repos/o/r/pulls").mock(
+            return_value=httpx.Response(200, json=page)
+        )
+        result = await github_client.list_open_prs_index(owner="o", repo="r")
+        assert list(result.by_head_ref.keys()) == ["good"]
+        assert list(result.by_base_ref.keys()) == ["main"]
