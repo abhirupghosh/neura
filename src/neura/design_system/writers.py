@@ -551,7 +551,7 @@ class SequencesWriter:
                         $1, $2, $3, $4,
                         $5::block_kind, $6, $7::block_kind, $8,
                         $9, $10, $11, $12,
-                        $13::sequence_signal[], 'draft'::block_status, 1, $14
+                        $13::signal_kind[], 'draft'::block_status, 1, $14
                     )
                     RETURNING id, slug, name, description, feature_area,
                               starts_on_kind, starts_on_id, ends_on_kind,
@@ -1125,7 +1125,7 @@ class SequenceStepWriter:
                 ) VALUES (
                     $1, $2, $3, $4, $5::block_kind,
                     $6, $7, $8,
-                    $9, $10::jsonb, $11::sequence_signal, $12::jsonb,
+                    $9, $10::jsonb, $11::signal_kind, $12::jsonb,
                     $13
                 )
                 RETURNING id, sequence_id, parent_step_id, branch_label,
