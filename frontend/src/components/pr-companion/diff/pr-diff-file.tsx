@@ -1,0 +1,181 @@
+"use client";
+
+import { forwardRef, memo, useMemo, useState } from "react";
+import { PatchDiff } from "@pierre/diffs/react";
+import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import type { PRFile, PRFileStatus } from "@/lib/api/pr-diff";
+
+export type DiffStyle = "split" | "unified";
+export type ThemeType = "system" | "light" | "dark";
+
+interface PrDiffFileProps {
+  fileId: string;
+  file: PRFile;
+  diffStyle: DiffStyle;
+  themeType: ThemeType;
+  expanded: boolean;
+}
+
+const STATUS_CLASS: Record<PRFileStatus, string> = {
+  added: "border-surface-success-border text-surface-success-foreground",
+  removed: "border-surface-error-border text-surface-error-foreground",
+  renamed: "border-surface-info-border text-surface-info-foreground",
+  copied: "border-surface-info-border text-surface-info-foreground",
+  modified: "",
+  changed: "",
+  unchanged: "",
+};
+
+const STATUS_LABEL: Record<PRFileStatus, string> = {
+  added: "Added",
+  removed: "Removed",
+  renamed: "Renamed",
+  copied: "Copied",
+  modified: "Modified",
+  changed: "Changed",
+  unchanged: "Unchanged",
+};
+
+/**
+ * GitHub's PR `/files` API returns only the hunk portion in `.patch`
+ * (no `diff --git` header). `@pierre/diffs` parses unified-diff syntax and
+ * requires a header so it can resolve the filename and status. We synthesize
+ * a minimal header that the parser accepts.
+ */
+function buildUnifiedPatch(file: PRFile): string | null {
+  if (!file.patch) return null;
+  const previous = file.previous_filename || file.filename;
+  const lines: string[] = [`diff --git a/${previous} b/${file.filename}`];
+  if (file.status === "added") {
+    lines.push("new file mode 100644");
+    lines.push("--- /dev/null");
+    lines.push(`+++ b/${file.filename}`);
+  } else if (file.status === "removed") {
+    lines.push("deleted file mode 100644");
+    lines.push(`--- a/${previous}`);
+    lines.push("+++ /dev/null");
+  } else if (file.status === "renamed") {
+    lines.push(`rename from ${previous}`);
+    lines.push(`rename to ${file.filename}`);
+    lines.push(`--- a/${previous}`);
+    lines.push(`+++ b/${file.filename}`);
+  } else {
+    lines.push(`--- a/${previous}`);
+    lines.push(`+++ b/${file.filename}`);
+  }
+  lines.push(file.patch);
+  return lines.join("\n");
+}
+
+function PrDiffFileImpl(
+  { fileId, file, diffStyle, themeType, expanded }: PrDiffFileProps,
+  ref: React.ForwardedRef<HTMLElement>
+) {
+  // Per-file collapse defaults to "open" but follows the global `expanded`
+  // toggle if the user clicks "Collapse all" / "Expand all".
+  const [open, setOpen] = useState(true);
+  const effectiveOpen = expanded && open;
+  const unifiedPatch = useMemo(() => buildUnifiedPatch(file), [file]);
+
+  return (
+    <section
+      ref={ref}
+      id={fileId}
+      data-testid={`pr-diff-file-${fileId}`}
+      className="scroll-mt-24 overflow-hidden rounded-md border bg-background"
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => setOpen((prev) => !prev)}
+            aria-expanded={effectiveOpen}
+            aria-controls={`${fileId}-body`}
+            className="-ml-1.5 size-7 p-0"
+          >
+            {effectiveOpen ? (
+              <ChevronDown className="size-4" aria-hidden />
+            ) : (
+              <ChevronRight className="size-4" aria-hidden />
+            )}
+            <span className="sr-only">
+              {effectiveOpen ? "Collapse file" : "Expand file"}
+            </span>
+          </Button>
+          <p className="truncate font-mono text-xs" title={file.filename}>
+            {file.previous_filename ? (
+              <span className="text-muted-foreground">
+                {file.previous_filename} →{" "}
+              </span>
+            ) : null}
+            <span className="font-medium">{file.filename}</span>
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge
+            variant="outline"
+            className={cn("text-[10px]", STATUS_CLASS[file.status])}
+          >
+            {STATUS_LABEL[file.status] || file.status}
+          </Badge>
+          <span className="text-[11px] tabular-nums text-muted-foreground">
+            <span className="text-surface-success-foreground">+{file.additions}</span>{" "}
+            <span className="text-surface-error-foreground">-{file.deletions}</span>
+          </span>
+          {file.blob_url ? (
+            <Button asChild variant="ghost" size="xs">
+              <a href={file.blob_url} target="_blank" rel="noreferrer">
+                GitHub
+                <ExternalLink className="size-3" aria-hidden />
+              </a>
+            </Button>
+          ) : null}
+        </div>
+      </header>
+      <div id={`${fileId}-body`} hidden={!effectiveOpen}>
+        {unifiedPatch ? (
+          <PatchDiff
+            patch={unifiedPatch}
+            disableWorkerPool
+            options={{
+              diffStyle,
+              themeType,
+              theme: { light: "pierre-light", dark: "pierre-dark" },
+              expandUnchanged: false,
+              hunkSeparators: "line-info",
+            }}
+          />
+        ) : (
+          <div className="flex items-start gap-2 px-3 py-4 text-sm text-muted-foreground">
+            <FileWarning className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <p>
+              No diff preview available (binary file or exceeds GitHub size limit).
+              {file.blob_url ? (
+                <>
+                  {" "}
+                  <a
+                    href={file.blob_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-primary underline"
+                  >
+                    View on GitHub
+                  </a>
+                </>
+              ) : null}
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export const PrDiffFile = memo(forwardRef(PrDiffFileImpl));
+PrDiffFile.displayName = "PrDiffFile";

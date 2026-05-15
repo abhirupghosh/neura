@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -33,6 +34,7 @@ import { SourcePillGroup } from "@/components/ui/source-pill-group";
 import type { SourceEvidence } from "@/components/ui/source-evidence";
 import { getPrCompanion } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
 import type {
   PrCompanion,
   PrCompanionAddendum,
@@ -47,6 +49,14 @@ import type {
 } from "@/lib/types";
 
 const SECTION_SHELL_CLASS = "rounded-lg border bg-card p-4 text-card-foreground";
+
+// `@pierre/diffs/react` is a Shadow-DOM client island. Lazy-load to keep the
+// initial PR Companion bundle slim and to avoid any SSR/hydration mismatch
+// from the diff library's internal worker setup.
+const PrDiffView = dynamic(
+  () => import("./diff/pr-diff-view").then((mod) => mod.PrDiffView),
+  { ssr: false, loading: () => <PrDiffLoading /> }
+);
 
 const statusStyles: Record<
   PrCompanionReadinessStatus,
@@ -137,6 +147,7 @@ export function PrCompanionSurface({
   const compiledSummary = ensureArray(companion.compiled_summary);
   const addenda = ensureArray(companion.per_asker_addenda);
   const rail = buildSourceRail(companion);
+  const diffTarget = resolveDiffTarget(companion);
 
   return (
     <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
@@ -237,6 +248,14 @@ export function PrCompanionSurface({
               </div>
             </div>
           </section>
+
+          {diffTarget ? (
+            <PrDiffView
+              owner={diffTarget.owner}
+              repo={diffTarget.repo}
+              prNumber={diffTarget.number}
+            />
+          ) : null}
 
           <section
             aria-labelledby="evidence-timeline-heading"
@@ -917,6 +936,39 @@ function EmptyState({ text }: { text: string }) {
 
 function getReadinessStyle(status: PrCompanionReadinessStatus) {
   return statusStyles[status] ?? statusStyles.not_ready;
+}
+
+/**
+ * Pull `owner` and `repo` from the companion payload so the diff view can hit
+ * the repo-aware `/api/prs/{owner}/{repo}/{number}/files` endpoint.
+ *
+ * Prefers the structured `repository` field (`owner/repo`), then falls back to
+ * parsing the canonical `github_url` of the form
+ * `https://github.com/{owner}/{repo}/pull/{number}`.
+ */
+function resolveDiffTarget(
+  companion: PrCompanion
+): { owner: string; repo: string; number: number } | null {
+  if (!Number.isFinite(companion.number) || companion.number <= 0) {
+    return null;
+  }
+  const fromRepository = companion.repository?.split("/").filter(Boolean) ?? [];
+  if (fromRepository.length >= 2) {
+    return {
+      owner: fromRepository[0],
+      repo: fromRepository[1],
+      number: companion.number,
+    };
+  }
+  if (companion.github_url) {
+    const match = companion.github_url.match(
+      /github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\//
+    );
+    if (match) {
+      return { owner: match[1], repo: match[2], number: companion.number };
+    }
+  }
+  return null;
 }
 
 function buildPendingReadiness(): PrCompanionReadiness {
