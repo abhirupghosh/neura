@@ -44,6 +44,24 @@ class PRDiff:
     base_sha: str
 
 
+@dataclass(frozen=True)
+class ReviewThreadsResult:
+    """GraphQL review-thread state for a PR plus the conversation comment slice.
+
+    ``threads`` are the raw GraphQL ``ReviewThread`` nodes (with their nested
+    ``comments.nodes`` carrying ``databaseId``/``isMinimized``/``minimizedReason``).
+    ``issue_comments`` are the PR-level (issue) comments with the same
+    GraphQL minimized state — fetched in the same round-trip so the caller
+    can merge both sides of the comments endpoint without a second request.
+    ``has_more`` mirrors the ``has_more`` flag used by the REST paginator so
+    the consuming UI can render a "load more" affordance consistently.
+    """
+
+    threads: list[dict[str, Any]]
+    issue_comments: list[dict[str, Any]]
+    has_more: bool
+
+
 def _next_page_url(link_header: str | None) -> str | None:
     """Extract the ``rel="next"`` URL from a GitHub ``Link`` header.
 
@@ -532,6 +550,149 @@ class GitHubClient:
         """
         url = f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
         return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    # -----------------------------------------------------------------
+    # PR Companion / review-page reads (NEURA-500 phase 2): GraphQL overlay
+    # -----------------------------------------------------------------
+
+    async def _graphql(
+        self,
+        query: str,
+        variables: dict[str, Any],
+    ) -> dict[str, Any]:
+        """POST a GraphQL query and return the ``data`` envelope.
+
+        Normalizes GraphQL rate-limit responses (HTTP 200 with
+        ``errors[0].type == "RATE_LIMITED"``) into the same
+        :class:`GitHubAPIError(403, ...)` shape the REST path produces so
+        callers don't need a second error-handling branch. Other GraphQL
+        errors raise :class:`GitHubAPIError(502, ...)` to flag a malformed
+        server response distinct from a rate-limit.
+        """
+        token = await self._resolve_token()
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+        }
+        response = await self._client.post(
+            "https://api.github.com/graphql",
+            json={"query": query, "variables": variables},
+            headers=headers,
+        )
+        if response.status_code >= 400:
+            raise GitHubAPIError(response.status_code, response.text)
+        payload = response.json()
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if isinstance(errors, list) and errors:
+            first = errors[0] if isinstance(errors[0], dict) else {}
+            error_type = first.get("type")
+            if error_type == "RATE_LIMITED":
+                logger.warning("github_graphql_rate_limited", message=first.get("message"))
+                raise GitHubAPIError(403, f"GraphQL rate limit: {first.get('message')}")
+            raise GitHubAPIError(502, f"GraphQL error: {errors}")
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    async def get_review_threads(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        *,
+        first: int = 100,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> ReviewThreadsResult:
+        """Fetch ``reviewThreads`` + PR-level ``comments`` minimized state via GraphQL.
+
+        Returns thread-level ``isResolved`` / ``isOutdated`` / ``isCollapsed``
+        / ``resolvedBy`` along with each thread's comment-level
+        ``isMinimized`` / ``minimizedReason``. Also returns the PR's
+        conversation-level (issue) comments' minimized state in the same
+        round-trip so the caller can merge both sides of the comments
+        endpoint without a second request.
+
+        Pagination is capped at ``page_cap`` pages of ``first`` threads. When
+        the cap is hit and GitHub reports more threads, ``has_more=True`` is
+        surfaced so the UI can degrade gracefully (same convention as
+        :meth:`list_pr_files_paginated`). The issue-comment slice is fetched
+        once on the first page only (PRs almost never need a second page of
+        conversation comments and the GraphQL field doesn't share the same
+        cursor as ``reviewThreads``).
+        """
+        query = """
+        query($owner: String!, $name: String!, $number: Int!, $first: Int!, $after: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              comments(first: 100) {
+                nodes {
+                  databaseId
+                  isMinimized
+                  minimizedReason
+                }
+              }
+              reviewThreads(first: $first, after: $after) {
+                pageInfo { endCursor hasNextPage }
+                nodes {
+                  id
+                  isResolved
+                  isCollapsed
+                  isOutdated
+                  path
+                  line
+                  startLine
+                  diffSide
+                  resolvedBy { login }
+                  comments(first: 50) {
+                    nodes {
+                      databaseId
+                      isMinimized
+                      minimizedReason
+                      replyTo { databaseId }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
+        variables: dict[str, Any] = {
+            "owner": owner,
+            "name": repo,
+            "number": number,
+            "first": first,
+            "after": None,
+        }
+        threads: list[dict[str, Any]] = []
+        issue_comments: list[dict[str, Any]] = []
+        pages_fetched = 0
+        has_next = True
+        cursor: str | None = None
+        while has_next and pages_fetched < page_cap:
+            variables["after"] = cursor
+            data = await self._graphql(query, variables)
+            pr_node = (data.get("repository") or {}).get("pullRequest") or {}
+            if pages_fetched == 0:
+                # Issue (PR-level) comments share the same query but a single
+                # page is enough for this UI; we only collect them once.
+                comments_node = pr_node.get("comments") or {}
+                nodes = comments_node.get("nodes") if isinstance(comments_node, dict) else None
+                if isinstance(nodes, list):
+                    issue_comments.extend(n for n in nodes if isinstance(n, dict))
+            review_threads_node = pr_node.get("reviewThreads") or {}
+            thread_nodes = review_threads_node.get("nodes")
+            if isinstance(thread_nodes, list):
+                threads.extend(n for n in thread_nodes if isinstance(n, dict))
+            page_info = review_threads_node.get("pageInfo") or {}
+            has_next = bool(page_info.get("hasNextPage"))
+            cursor = page_info.get("endCursor")
+            pages_fetched += 1
+        has_more = has_next and pages_fetched >= page_cap
+        return ReviewThreadsResult(
+            threads=threads,
+            issue_comments=issue_comments,
+            has_more=has_more,
+        )
 
     async def get_check_runs(
         self,

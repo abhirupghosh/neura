@@ -491,3 +491,272 @@ class TestGetCheckRuns:
         )
         runs = await github_client.get_check_runs(owner="o", repo="r", sha="abc")
         assert runs == []
+
+
+# -----------------------------------------------------------------
+# NEURA-500 phase 2: GraphQL reviewThreads overlay
+# -----------------------------------------------------------------
+
+
+class TestGetReviewThreads:
+    @respx.mock
+    async def test_single_page_returns_threads_and_issue_comments(
+        self, github_client: GitHubClient
+    ) -> None:
+        """Happy path: one page with a resolved thread, outdated thread, and
+        a minimized conversation comment. Issue comments come back in the
+        same round-trip via the ``pullRequest.comments`` slice."""
+        payload = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "comments": {
+                            "nodes": [
+                                {
+                                    "databaseId": 4447502996,
+                                    "isMinimized": False,
+                                    "minimizedReason": None,
+                                },
+                                {
+                                    "databaseId": 4447505579,
+                                    "isMinimized": True,
+                                    "minimizedReason": "SPAM",
+                                },
+                            ]
+                        },
+                        "reviewThreads": {
+                            "pageInfo": {"endCursor": "cur1", "hasNextPage": False},
+                            "nodes": [
+                                {
+                                    "id": "PRRT_a",
+                                    "isResolved": True,
+                                    "isCollapsed": True,
+                                    "isOutdated": False,
+                                    "resolvedBy": {"login": "octocat"},
+                                    "comments": {
+                                        "nodes": [
+                                            {
+                                                "databaseId": 1,
+                                                "isMinimized": False,
+                                                "minimizedReason": None,
+                                                "replyTo": None,
+                                            }
+                                        ]
+                                    },
+                                },
+                                {
+                                    "id": "PRRT_b",
+                                    "isResolved": False,
+                                    "isCollapsed": False,
+                                    "isOutdated": True,
+                                    "resolvedBy": None,
+                                    "comments": {
+                                        "nodes": [
+                                            {
+                                                "databaseId": 2,
+                                                "isMinimized": True,
+                                                "minimizedReason": "OUTDATED",
+                                                "replyTo": None,
+                                            }
+                                        ]
+                                    },
+                                },
+                            ],
+                        },
+                    }
+                }
+            }
+        }
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(200, json=payload)
+        )
+        result = await github_client.get_review_threads(owner="o", repo="r", number=1)
+        assert len(result.threads) == 2
+        assert result.threads[0]["isResolved"] is True
+        assert result.threads[0]["resolvedBy"] == {"login": "octocat"}
+        assert result.threads[1]["isOutdated"] is True
+        assert result.threads[1]["resolvedBy"] is None
+        assert len(result.issue_comments) == 2
+        assert result.issue_comments[1]["isMinimized"] is True
+        assert result.has_more is False
+
+    @respx.mock
+    async def test_rate_limit_maps_to_403_github_api_error(
+        self, github_client: GitHubClient
+    ) -> None:
+        """GraphQL returns HTTP 200 with errors[0].type=RATE_LIMITED.
+
+        The client maps that into the same :class:`GitHubAPIError(403, ...)`
+        the REST path raises after retries are exhausted, so callers handle
+        rate-limit identically across transports.
+        """
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "errors": [
+                        {
+                            "type": "RATE_LIMITED",
+                            "message": "API rate limit exceeded",
+                        }
+                    ]
+                },
+            )
+        )
+        with pytest.raises(GitHubAPIError) as excinfo:
+            await github_client.get_review_threads(owner="o", repo="r", number=1)
+        assert excinfo.value.status_code == 403
+        assert "rate limit" in str(excinfo.value).lower()
+
+    @respx.mock
+    async def test_paginates_via_end_cursor_and_merges_results(
+        self, github_client: GitHubClient
+    ) -> None:
+        """Three pages of threads merged into one result.
+
+        Validates the ``after`` cursor is threaded through and the issue
+        comments are only collected on the first page.
+        """
+        page1 = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "comments": {
+                            "nodes": [
+                                {"databaseId": 100, "isMinimized": False, "minimizedReason": None}
+                            ]
+                        },
+                        "reviewThreads": {
+                            "pageInfo": {"endCursor": "c1", "hasNextPage": True},
+                            "nodes": [
+                                {
+                                    "id": "PRRT_1",
+                                    "isResolved": False,
+                                    "isCollapsed": False,
+                                    "isOutdated": False,
+                                    "resolvedBy": None,
+                                    "comments": {
+                                        "nodes": [
+                                            {
+                                                "databaseId": 1,
+                                                "isMinimized": False,
+                                                "minimizedReason": None,
+                                            }
+                                        ]
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                }
+            }
+        }
+        page2 = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "comments": {
+                            "nodes": [
+                                # Should NOT be merged a second time — the
+                                # helper only collects issue_comments on page 1.
+                                {"databaseId": 999, "isMinimized": True, "minimizedReason": "SPAM"}
+                            ]
+                        },
+                        "reviewThreads": {
+                            "pageInfo": {"endCursor": "c2", "hasNextPage": True},
+                            "nodes": [
+                                {
+                                    "id": "PRRT_2",
+                                    "isResolved": True,
+                                    "isCollapsed": False,
+                                    "isOutdated": False,
+                                    "resolvedBy": {"login": "alice"},
+                                    "comments": {"nodes": []},
+                                }
+                            ],
+                        },
+                    }
+                }
+            }
+        }
+        page3 = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "comments": {"nodes": []},
+                        "reviewThreads": {
+                            "pageInfo": {"endCursor": "c3", "hasNextPage": False},
+                            "nodes": [
+                                {
+                                    "id": "PRRT_3",
+                                    "isResolved": False,
+                                    "isCollapsed": False,
+                                    "isOutdated": False,
+                                    "resolvedBy": None,
+                                    "comments": {"nodes": []},
+                                }
+                            ],
+                        },
+                    }
+                }
+            }
+        }
+        route = respx.post("https://api.github.com/graphql")
+        route.side_effect = [
+            httpx.Response(200, json=page1),
+            httpx.Response(200, json=page2),
+            httpx.Response(200, json=page3),
+        ]
+        result = await github_client.get_review_threads(owner="o", repo="r", number=1)
+        assert [t["id"] for t in result.threads] == ["PRRT_1", "PRRT_2", "PRRT_3"]
+        # Issue comments collected only once (from page 1) — id=999 stays out.
+        assert [c["databaseId"] for c in result.issue_comments] == [100]
+        assert result.has_more is False
+        assert route.call_count == 3
+
+    @respx.mock
+    async def test_cap_at_page_cap_surfaces_has_more(self, github_client: GitHubClient) -> None:
+        """When the cap is hit and GitHub still reports more, ``has_more`` is True."""
+        page = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "comments": {"nodes": []},
+                        "reviewThreads": {
+                            "pageInfo": {"endCursor": "c", "hasNextPage": True},
+                            "nodes": [
+                                {
+                                    "id": "PRRT_x",
+                                    "isResolved": False,
+                                    "isCollapsed": False,
+                                    "isOutdated": False,
+                                    "resolvedBy": None,
+                                    "comments": {"nodes": []},
+                                }
+                            ],
+                        },
+                    }
+                }
+            }
+        }
+        route = respx.post("https://api.github.com/graphql")
+        route.side_effect = [
+            httpx.Response(200, json=page),
+            httpx.Response(200, json=page),
+        ]
+        result = await github_client.get_review_threads(owner="o", repo="r", number=1, page_cap=2)
+        assert len(result.threads) == 2
+        assert result.has_more is True
+        assert route.call_count == 2
+
+    @respx.mock
+    async def test_non_rate_limit_errors_raise_502(self, github_client: GitHubClient) -> None:
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={"errors": [{"type": "NOT_FOUND", "message": "PR missing"}]},
+            )
+        )
+        with pytest.raises(GitHubAPIError) as excinfo:
+            await github_client.get_review_threads(owner="o", repo="r", number=1)
+        assert excinfo.value.status_code == 502

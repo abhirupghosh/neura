@@ -771,6 +771,7 @@ class _FakePRClient:
         reviews: Any = None,
         pr_meta: dict[str, Any] | None = None,
         check_runs: list[dict[str, Any]] | None = None,
+        review_threads: Any = None,
     ) -> None:
         self.diff = diff
         self.files = files
@@ -779,6 +780,7 @@ class _FakePRClient:
         self.reviews = reviews
         self.pr_meta = pr_meta or {}
         self.check_runs = check_runs or []
+        self.review_threads = review_threads
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
 
     async def __aenter__(self) -> _FakePRClient:
@@ -814,6 +816,10 @@ class _FakePRClient:
     async def get_check_runs(self, owner: str, repo: str, sha: str) -> list[dict[str, Any]]:
         self.calls.append(("get_check_runs", (owner, repo, sha)))
         return self.check_runs
+
+    async def get_review_threads(self, owner: str, repo: str, number: int) -> Any:
+        self.calls.append(("get_review_threads", (owner, repo, number)))
+        return self.review_threads
 
 
 def _patch_github_resolver(client: _FakePRClient) -> Any:
@@ -859,8 +865,9 @@ def test_proxy_pr_files_returns_files_and_has_more_flag() -> None:
 
 
 def test_proxy_pr_comments_returns_inline_and_conversation_with_placeholders() -> None:
-    """Inline shape: outdated comment (line=null) flows through, phase-2 fields null."""
-    from neura.github.client import PaginatedResult
+    """Inline shape: outdated comment (line=null) flows through. GraphQL overlay
+    fields stay ``null`` when no matching thread exists for the REST comment id."""
+    from neura.github.client import PaginatedResult, ReviewThreadsResult
 
     inline = PaginatedResult(
         items=[
@@ -905,14 +912,17 @@ def test_proxy_pr_comments_returns_inline_and_conversation_with_placeholders() -
         ],
         has_more=False,
     )
-    fake = _FakePRClient(inline_comments=inline, issue_comments=issue)
+    # No matching thread for inline comment id=1; no matching issue-comment
+    # state for id=2. Overlay fields must stay ``null``.
+    threads = ReviewThreadsResult(threads=[], issue_comments=[], has_more=False)
+    fake = _FakePRClient(inline_comments=inline, issue_comments=issue, review_threads=threads)
     test_client = _client(SimpleNamespace())
     with _patch_github_resolver(fake):
         response = test_client.get("/api/proxy/prs/o/r/1/comments")
 
     assert response.status_code == 200
     body = response.json()
-    # Inline shape: outdated line passed through, phase-2 keys present as null.
+    # Inline shape: outdated line passed through; overlay keys present as null.
     [inline_view] = body["inline"]
     assert inline_view["line"] is None
     assert inline_view["original_line"] == 539
@@ -922,12 +932,164 @@ def test_proxy_pr_comments_returns_inline_and_conversation_with_placeholders() -
     assert inline_view["resolved"] is None
     assert inline_view["minimized"] is None
     assert "_links" not in inline_view  # noisy passthrough fields excluded
-    # Conversation shape: minimized placeholders present.
+    # Conversation shape: minimized fields null when no GraphQL state matches.
     [conv_view] = body["conversation"]
     assert conv_view["body"] == "LGTM"
     assert conv_view["minimized"] is None
     assert conv_view["minimized_reason"] is None
-    assert body["pagination"] == {"inline_has_more": False, "conversation_has_more": False}
+    assert body["pagination"] == {
+        "inline_has_more": False,
+        "conversation_has_more": False,
+        "threads_has_more": False,
+    }
+
+
+def test_proxy_pr_comments_merges_graphql_thread_state_into_inline_and_conversation() -> None:
+    """REST + GraphQL merge: resolved/outdated/minimized fields land on the
+    right comments. Mirrors the shape observed against real PR #84."""
+    from neura.github.client import PaginatedResult, ReviewThreadsResult
+
+    inline = PaginatedResult(
+        items=[
+            # Resolved thread (the parent thread is resolved by octocat).
+            {
+                "id": 3239064362,
+                "pull_request_review_id": 100,
+                "path": "src/a.py",
+                "line": 10,
+                "user": {"login": "alice", "type": "User", "id": 42},
+            },
+            # Outdated thread (line is null in REST because the diff moved).
+            {
+                "id": 3239069112,
+                "pull_request_review_id": 100,
+                "path": "src/b.py",
+                "line": None,
+                "original_line": 539,
+                "user": {"login": "alice", "type": "User", "id": 42},
+            },
+            # No matching thread — overlay fields must stay null.
+            {
+                "id": 9999999999,
+                "pull_request_review_id": 100,
+                "path": "src/c.py",
+                "line": 1,
+                "user": {"login": "alice", "type": "User", "id": 42},
+            },
+        ],
+        has_more=False,
+    )
+    issue = PaginatedResult(
+        items=[
+            {
+                "id": 4447502996,
+                "body": "LGTM",
+                "user": {"login": "bob", "type": "User", "id": 7},
+            },
+            {
+                "id": 4447505579,
+                "body": "spam",
+                "user": {"login": "spammer", "type": "User", "id": 8},
+            },
+        ],
+        has_more=False,
+    )
+    review_threads = ReviewThreadsResult(
+        threads=[
+            {
+                "id": "PRRT_abc",
+                "isResolved": True,
+                "isOutdated": False,
+                "isCollapsed": True,
+                "resolvedBy": {"login": "octocat"},
+                "comments": {
+                    "nodes": [
+                        {
+                            "databaseId": 3239064362,
+                            "isMinimized": True,
+                            "minimizedReason": "OUTDATED",
+                            "replyTo": None,
+                        }
+                    ]
+                },
+            },
+            {
+                "id": "PRRT_def",
+                "isResolved": False,
+                "isOutdated": True,
+                "isCollapsed": False,
+                # Bot-resolved threads can have resolvedBy=null even when
+                # isResolved=true; we still pass it through.
+                "resolvedBy": None,
+                "comments": {
+                    "nodes": [
+                        {
+                            "databaseId": 3239069112,
+                            "isMinimized": False,
+                            "minimizedReason": None,
+                            "replyTo": None,
+                        }
+                    ]
+                },
+            },
+        ],
+        issue_comments=[
+            {"databaseId": 4447502996, "isMinimized": False, "minimizedReason": None},
+            {"databaseId": 4447505579, "isMinimized": True, "minimizedReason": "SPAM"},
+        ],
+        has_more=False,
+    )
+    fake = _FakePRClient(
+        inline_comments=inline,
+        issue_comments=issue,
+        review_threads=review_threads,
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/abhirupghosh/neura/84/comments")
+
+    assert response.status_code == 200
+    body = response.json()
+    inline_by_id = {c["id"]: c for c in body["inline"]}
+
+    # Resolved-by-human thread: thread_id + resolved=true + resolved_by=octocat,
+    # plus the per-comment isMinimized/minimizedReason.
+    resolved = inline_by_id[3239064362]
+    assert resolved["thread_id"] == "PRRT_abc"
+    assert resolved["resolved"] is True
+    assert resolved["outdated"] is False
+    assert resolved["collapsed"] is True
+    assert resolved["resolved_by"] == {"login": "octocat"}
+    assert resolved["minimized"] is True
+    assert resolved["minimized_reason"] == "OUTDATED"
+
+    # Outdated thread (no resolvedBy yet but isOutdated=true).
+    outdated = inline_by_id[3239069112]
+    assert outdated["thread_id"] == "PRRT_def"
+    assert outdated["resolved"] is False
+    assert outdated["outdated"] is True
+    assert outdated["resolved_by"] is None
+    assert outdated["minimized"] is False
+
+    # Inline comment with no matching thread keeps all overlay fields null.
+    orphan = inline_by_id[9999999999]
+    assert orphan["thread_id"] is None
+    assert orphan["resolved"] is None
+    assert orphan["outdated"] is None
+    assert orphan["resolved_by"] is None
+    assert orphan["minimized"] is None
+
+    # Conversation (issue) comments pick up minimized state from the same
+    # GraphQL round-trip.
+    conv_by_id = {c["id"]: c for c in body["conversation"]}
+    assert conv_by_id[4447502996]["minimized"] is False
+    assert conv_by_id[4447502996]["minimized_reason"] is None
+    assert conv_by_id[4447505579]["minimized"] is True
+    assert conv_by_id[4447505579]["minimized_reason"] == "SPAM"
+
+    # The GraphQL call was actually issued.
+    assert ("get_review_threads", ("abhirupghosh", "neura", 84)) in fake.calls
+    assert body["pagination"]["threads_has_more"] is False
 
 
 def test_proxy_pr_reviews_groups_inline_comment_ids_by_review() -> None:

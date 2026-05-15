@@ -295,13 +295,22 @@ def _slim_user(user: Any) -> dict[str, Any] | None:
     }
 
 
-def _inline_comment_view(comment: dict[str, Any]) -> dict[str, Any]:
-    """Project a REST inline comment into the Phase-1 response shape.
+def _inline_comment_view(
+    comment: dict[str, Any],
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Project a REST inline comment into the response shape.
 
-    Renames ``pull_request_review_id`` to ``review_id`` for UI affinity and
-    leaves the Phase-2 thread-state fields as explicit ``null`` placeholders
-    so the frontend can rely on the keys existing once GraphQL fills them.
+    Renames ``pull_request_review_id`` to ``review_id`` for UI affinity.
+    ``state`` carries GraphQL-derived thread state (``thread_id``,
+    ``resolved``, ``outdated``, ``collapsed``, ``resolved_by``,
+    ``minimized``, ``minimized_reason``); it is keyed by GraphQL
+    ``databaseId`` which equals the REST inline-comment ``id``. When
+    ``state`` is ``None`` (no GraphQL match for this comment), all overlay
+    fields stay as explicit ``null`` so the frontend can rely on the keys
+    existing.
     """
+    overlay = state or {}
     return {
         "id": comment.get("id"),
         "node_id": comment.get("node_id"),
@@ -323,20 +332,28 @@ def _inline_comment_view(comment: dict[str, Any]) -> dict[str, Any]:
         "updated_at": comment.get("updated_at"),
         "reactions": comment.get("reactions"),
         "html_url": comment.get("html_url"),
-        # Phase-2 (GraphQL) placeholders — keys exist so the frontend can
-        # rely on their presence; values land in PRD-2.
-        "thread_id": None,
-        "resolved": None,
-        "outdated": None,
-        "collapsed": None,
-        "minimized": None,
-        "minimized_reason": None,
-        "resolved_by": None,
+        # GraphQL overlay (filled from reviewThreads when a match exists).
+        "thread_id": overlay.get("thread_id"),
+        "resolved": overlay.get("resolved"),
+        "outdated": overlay.get("outdated"),
+        "collapsed": overlay.get("collapsed"),
+        "minimized": overlay.get("minimized"),
+        "minimized_reason": overlay.get("minimized_reason"),
+        "resolved_by": overlay.get("resolved_by"),
     }
 
 
-def _conversation_comment_view(comment: dict[str, Any]) -> dict[str, Any]:
-    """Project an issue (PR-level) comment into the Phase-1 response shape."""
+def _conversation_comment_view(
+    comment: dict[str, Any],
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Project an issue (PR-level) comment into the response shape.
+
+    ``state`` carries GraphQL-derived ``minimized`` / ``minimized_reason``
+    keyed by GraphQL ``databaseId`` (== REST issue-comment ``id``). When
+    no state exists for a comment, the overlay fields stay ``null``.
+    """
+    overlay = state or {}
     return {
         "id": comment.get("id"),
         "node_id": comment.get("node_id"),
@@ -346,10 +363,72 @@ def _conversation_comment_view(comment: dict[str, Any]) -> dict[str, Any]:
         "updated_at": comment.get("updated_at"),
         "reactions": comment.get("reactions"),
         "html_url": comment.get("html_url"),
-        # Phase-2 placeholders (GitHub minimizes spam/abuse via GraphQL).
-        "minimized": None,
-        "minimized_reason": None,
+        "minimized": overlay.get("minimized"),
+        "minimized_reason": overlay.get("minimized_reason"),
     }
+
+
+def _build_inline_state_lookup(threads: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Build a ``{REST inline-comment id -> GraphQL thread state}`` lookup.
+
+    Each comment carries the thread-level resolved/outdated/collapsed/resolved_by
+    flags from its parent thread plus its own ``isMinimized``/``minimizedReason``
+    (minimized is a per-comment property in GitHub's data model, the rest are
+    per-thread). The REST inline ``id`` equals the GraphQL ``databaseId`` —
+    that's the join key.
+    """
+    lookup: dict[int, dict[str, Any]] = {}
+    for thread in threads:
+        thread_id = thread.get("id")
+        resolved = thread.get("isResolved")
+        outdated = thread.get("isOutdated")
+        collapsed = thread.get("isCollapsed")
+        resolved_by_node = thread.get("resolvedBy")
+        # resolved_by stays null when a bot resolved the thread or it isn't
+        # resolved yet — pass it through verbatim rather than coercing.
+        resolved_by = (
+            {"login": resolved_by_node.get("login")}
+            if isinstance(resolved_by_node, dict) and resolved_by_node.get("login")
+            else None
+        )
+        comments_node = thread.get("comments") or {}
+        comment_nodes = comments_node.get("nodes") if isinstance(comments_node, dict) else None
+        if not isinstance(comment_nodes, list):
+            continue
+        for comment in comment_nodes:
+            if not isinstance(comment, dict):
+                continue
+            database_id = comment.get("databaseId")
+            if not isinstance(database_id, int):
+                continue
+            lookup[database_id] = {
+                "thread_id": thread_id,
+                "resolved": resolved,
+                "outdated": outdated,
+                "collapsed": collapsed,
+                "resolved_by": resolved_by,
+                "minimized": comment.get("isMinimized"),
+                "minimized_reason": comment.get("minimizedReason"),
+            }
+    return lookup
+
+
+def _build_conversation_state_lookup(
+    issue_comments: list[dict[str, Any]],
+) -> dict[int, dict[str, Any]]:
+    """Build a ``{REST issue-comment id -> minimized state}`` lookup."""
+    lookup: dict[int, dict[str, Any]] = {}
+    for comment in issue_comments:
+        if not isinstance(comment, dict):
+            continue
+        database_id = comment.get("databaseId")
+        if not isinstance(database_id, int):
+            continue
+        lookup[database_id] = {
+            "minimized": comment.get("isMinimized"),
+            "minimized_reason": comment.get("minimizedReason"),
+        }
+    return lookup
 
 
 def _review_view(
@@ -425,23 +504,38 @@ async def get_proxy_pr_comments(
     number: int,
     request: Request,
 ) -> dict[str, Any]:
-    """Return inline + conversation comments for a PR.
+    """Return inline + conversation comments for a PR with GraphQL state.
 
-    Phase-2 will add GraphQL-derived thread state (resolved/outdated/minimized)
-    by merging into the same response. For Phase 1 those fields are present as
-    ``null`` placeholders so the UI can already rely on their existence.
+    Layers GraphQL ``reviewThreads`` state on top of the REST inline/issue
+    comments. The cross-reference key is GraphQL ``databaseId`` == REST
+    ``id``. Inline comments receive ``thread_id`` / ``resolved`` /
+    ``outdated`` / ``collapsed`` / ``resolved_by`` from the parent thread
+    and ``minimized`` / ``minimized_reason`` from the comment node.
+    Conversation (issue) comments receive ``minimized`` / ``minimized_reason``
+    from the same GraphQL round-trip. REST comments without a thread match
+    keep the overlay fields as ``null``.
     """
     _require_authenticated_user(request)
     client = await _resolve_github_client_or_503(owner)
     async with client:
         inline_result = await client.get_pr_review_comments(owner, repo, number)
         conversation_result = await client.get_pr_issue_comments(owner, repo, number)
+        threads_result = await client.get_review_threads(owner, repo, number)
+
+    inline_state = _build_inline_state_lookup(threads_result.threads)
+    conversation_state = _build_conversation_state_lookup(threads_result.issue_comments)
     return {
-        "inline": [_inline_comment_view(c) for c in inline_result.items],
-        "conversation": [_conversation_comment_view(c) for c in conversation_result.items],
+        "inline": [
+            _inline_comment_view(c, inline_state.get(c.get("id"))) for c in inline_result.items
+        ],
+        "conversation": [
+            _conversation_comment_view(c, conversation_state.get(c.get("id")))
+            for c in conversation_result.items
+        ],
         "pagination": {
             "inline_has_more": inline_result.has_more,
             "conversation_has_more": conversation_result.has_more,
+            "threads_has_more": threads_result.has_more,
         },
     }
 
