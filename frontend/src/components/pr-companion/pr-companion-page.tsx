@@ -90,21 +90,31 @@ const statusStyles: Record<
 };
 
 export function PrCompanionPage() {
-  const { prNumber } = useParams<{ prNumber: string }>();
+  // The repo-aware route exposes `owner` and `repo` as path params; the
+  // legacy `/pr/[prNumber]` route only has `prNumber`. `useParams` returns
+  // strings or undefined depending on which route rendered us.
+  const params = useParams<{
+    prNumber: string;
+    owner?: string;
+    repo?: string;
+  }>();
+  const prNumber = params.prNumber;
+  const owner = params.owner ?? null;
+  const repo = params.repo ?? null;
   const {
     data,
     error,
     isLoading,
   } = useSWR<PrCompanion>(
-    prNumber ? ["pr-companion", prNumber] : null,
-    () => getPrCompanion(prNumber)
+    prNumber ? ["pr-companion", owner, repo, prNumber] : null,
+    () => getPrCompanion(prNumber, { owner, repo })
   );
 
   if (isLoading) {
     return <PrCompanionLoading prNumber={prNumber} />;
   }
 
-  const companion = data ?? buildEmptyCompanion(prNumber);
+  const companion = data ?? buildEmptyCompanion(prNumber, { owner, repo });
 
   return <PrCompanionSurface companion={companion} showBackendPendingBanner={Boolean(error)} />;
 }
@@ -922,13 +932,19 @@ function buildPendingReadiness(): PrCompanionReadiness {
   };
 }
 
-function buildEmptyCompanion(prNumber: string): PrCompanion {
+function buildEmptyCompanion(
+  prNumber: string,
+  options: { owner?: string | null; repo?: string | null } = {}
+): PrCompanion {
   const parsedNumber = Number.parseInt(prNumber, 10);
+  const owner = options.owner?.trim() || null;
+  const repo = options.repo?.trim() || null;
+  const repository = owner && repo ? `${owner}/${repo}` : null;
 
   return {
     number: Number.isFinite(parsedNumber) ? parsedNumber : 0,
     title: "PR Companion",
-    repository: null,
+    repository,
     author: null,
     state: "pending",
     base_branch: null,
