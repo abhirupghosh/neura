@@ -518,3 +518,86 @@ export async function fetchPRReviews(
     `/api/prs/${encodeSegment(owner)}/${encodeSegment(repo)}/${number}/reviews`
   );
 }
+
+// --- PR checks (Phase 8) -----------------------------------------------------
+
+/**
+ * GitHub Checks API run lifecycle states. ``queued``/``in_progress`` are
+ * "live" — UI should poll. ``completed`` is terminal; inspect ``conclusion``
+ * for verdict.
+ */
+export type CheckStatus = "queued" | "in_progress" | "completed";
+
+/**
+ * Verdict from GitHub once a check finishes. ``null`` while still running
+ * (status != "completed"). ``neutral``/``skipped`` are non-blocking;
+ * ``failure``/``timed_out``/``cancelled``/``action_required`` are blockers.
+ */
+export type CheckConclusion =
+  | "success"
+  | "failure"
+  | "neutral"
+  | "cancelled"
+  | "timed_out"
+  | "action_required"
+  | "stale"
+  | "skipped"
+  | null;
+
+/**
+ * Single check-run as returned (flattened) by the Phase 1 backend endpoint
+ * ``GET /api/prs/{owner}/{repo}/{number}/checks``. Shape mirrors GitHub's
+ * `check-runs` REST schema — we only project the fields the UI needs:
+ *
+ * - ``status`` + ``conclusion`` drive the status pill / row icon
+ * - ``started_at`` / ``completed_at`` are used for duration display
+ * - ``html_url`` is the GitHub Actions run page; ``details_url`` is the
+ *   check provider's deep link (often identical for actions, different
+ *   for third-party check apps like Greptile)
+ * - ``output.summary`` / ``output.text`` are the inline Markdown the
+ *   check writer publishes (e.g. via GitHub Actions ``$GITHUB_STEP_SUMMARY``);
+ *   ``output.annotations_count`` and ``output.annotations_url`` let us
+ *   surface "N annotations" with a link-out without fetching them inline.
+ *
+ * ``app`` may be null in rare cases (e.g. legacy commit statuses surfaced as
+ * checks); group key falls back through name → "unknown".
+ */
+export interface PRCheckRun {
+  id: number;
+  name: string;
+  status: CheckStatus;
+  conclusion: CheckConclusion;
+  started_at: string | null;
+  completed_at: string | null;
+  html_url: string;
+  details_url: string;
+  head_sha: string;
+  app: { name: string; slug: string } | null;
+  output: {
+    title: string | null;
+    summary: string | null;
+    text: string | null;
+    annotations_count: number;
+    annotations_url: string | null;
+  } | null;
+}
+
+/**
+ * Backend response envelope. ``head_sha`` is the resolved PR tip the
+ * endpoint queried — included so the UI can show "checks for abc1234"
+ * if the head moves between renders.
+ */
+export interface PRChecksResponse {
+  check_runs: PRCheckRun[];
+  head_sha?: string;
+}
+
+export async function fetchPRChecks(
+  owner: string,
+  repo: string,
+  number: number
+): Promise<PRChecksResponse> {
+  return fetchJson<PRChecksResponse>(
+    `/api/prs/${encodeSegment(owner)}/${encodeSegment(repo)}/${number}/checks`
+  );
+}

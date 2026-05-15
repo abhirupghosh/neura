@@ -69,6 +69,15 @@ const PrConversationPanel = dynamic(
   { ssr: false }
 );
 
+// CI checks panel (Phase 8) renders above the diff so a failing build is
+// the first signal a reviewer sees on the PR companion. Lazy-loaded for
+// the same reason as the diff/conversation islands — keep initial JS small.
+const PrChecksPanel = dynamic(
+  () =>
+    import("./checks/pr-checks-panel").then((mod) => mod.PrChecksPanel),
+  { ssr: false }
+);
+
 const statusStyles: Record<
   PrCompanionReadinessStatus,
   {
@@ -259,6 +268,14 @@ export function PrCompanionSurface({
               </div>
             </div>
           </section>
+
+          {diffTarget ? (
+            <PrChecksPanel
+              owner={diffTarget.owner}
+              repo={diffTarget.repo}
+              prNumber={diffTarget.number}
+            />
+          ) : null}
 
           {diffTarget ? (
             <PrDiffView
