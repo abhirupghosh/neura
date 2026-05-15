@@ -315,3 +315,179 @@ class TestFromInstallation:
                 await client.get_pr_files(owner="o", repo="r", pr_number=1)
 
         assert mock_get_token.await_count == 2
+
+
+# -----------------------------------------------------------------
+# NEURA-500 phase 1: PR Companion / review-page reads
+# -----------------------------------------------------------------
+
+
+class TestGetPrDiffWithShas:
+    @respx.mock
+    async def test_returns_diff_and_shas(self, github_client: GitHubClient) -> None:
+        meta = {"head": {"sha": "head-sha-abc"}, "base": {"sha": "base-sha-def"}}
+        # The two calls share the same URL but differ in Accept header. respx
+        # delivers responses in order, so we sequence them via side_effect.
+        route = respx.get("https://api.github.com/repos/owner/repo/pulls/1").mock(
+            side_effect=[
+                httpx.Response(200, json=meta),
+                httpx.Response(200, text="diff --git a/f b/f\n+x"),
+            ]
+        )
+        result = await github_client.get_pr_diff_with_shas(owner="owner", repo="repo", pr_number=1)
+        assert result.diff == "diff --git a/f b/f\n+x"
+        assert result.head_sha == "head-sha-abc"
+        assert result.base_sha == "base-sha-def"
+        assert route.call_count == 2
+        # Diff request asserts the GitHub diff media type.
+        diff_request = route.calls[1].request
+        assert diff_request.headers["accept"] == "application/vnd.github.diff"
+
+    @respx.mock
+    async def test_handles_missing_shas_gracefully(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/owner/repo/pulls/1").mock(
+            side_effect=[
+                httpx.Response(200, json={}),
+                httpx.Response(200, text=""),
+            ]
+        )
+        result = await github_client.get_pr_diff_with_shas(owner="owner", repo="repo", pr_number=1)
+        assert result.head_sha == ""
+        assert result.base_sha == ""
+        assert result.diff == ""
+
+
+class TestListPrFilesPaginated:
+    @respx.mock
+    async def test_single_page(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/o/r/pulls/1/files").mock(
+            return_value=httpx.Response(200, json=[{"filename": "a.py"}])
+        )
+        result = await github_client.list_pr_files_paginated(owner="o", repo="r", pr_number=1)
+        assert [f["filename"] for f in result.items] == ["a.py"]
+        assert result.has_more is False
+
+    @respx.mock
+    async def test_walks_link_next_until_done(self, github_client: GitHubClient) -> None:
+        """Three-page pagination: server stops emitting ``next`` on page 3.
+
+        respx matches by path (not query), so a single route with
+        ``side_effect`` is the canonical way to mock paginated GitHub calls.
+        """
+        page1 = httpx.Response(
+            200,
+            json=[{"filename": "a.py"}],
+            headers={
+                "Link": ('<https://api.github.com/repos/o/r/pulls/1/files?page=2>; rel="next"'),
+            },
+        )
+        page2 = httpx.Response(
+            200,
+            json=[{"filename": "b.py"}],
+            headers={
+                "Link": ('<https://api.github.com/repos/o/r/pulls/1/files?page=3>; rel="next"'),
+            },
+        )
+        page3 = httpx.Response(200, json=[{"filename": "c.py"}])
+        route = respx.get("https://api.github.com/repos/o/r/pulls/1/files")
+        route.side_effect = [page1, page2, page3]
+        result = await github_client.list_pr_files_paginated(owner="o", repo="r", pr_number=1)
+        assert [f["filename"] for f in result.items] == ["a.py", "b.py", "c.py"]
+        assert result.has_more is False
+        assert route.call_count == 3
+
+    @respx.mock
+    async def test_caps_at_page_cap_and_reports_has_more(self, github_client: GitHubClient) -> None:
+        """Beyond ``page_cap`` we stop walking and surface ``has_more=True``."""
+        first = httpx.Response(
+            200,
+            json=[{"filename": "x.py"}],
+            headers={
+                "Link": ('<https://api.github.com/repos/o/r/pulls/1/files?page=2>; rel="next"'),
+            },
+        )
+        second = httpx.Response(
+            200,
+            json=[{"filename": "y.py"}],
+            headers={
+                "Link": ('<https://api.github.com/repos/o/r/pulls/1/files?page=3>; rel="next"'),
+            },
+        )
+        route = respx.get("https://api.github.com/repos/o/r/pulls/1/files")
+        route.side_effect = [first, second]
+        result = await github_client.list_pr_files_paginated(
+            owner="o", repo="r", pr_number=1, page_cap=2
+        )
+        # 1 item from first page + 1 from the single follow-up page = 2.
+        assert len(result.items) == 2
+        assert result.has_more is True
+        assert route.call_count == 2
+
+
+class TestGetPrReviewComments:
+    @respx.mock
+    async def test_returns_paginated_inline_comments(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/o/r/pulls/9/comments").mock(
+            return_value=httpx.Response(
+                200,
+                json=[
+                    {"id": 1, "pull_request_review_id": 100, "line": 10},
+                    {"id": 2, "pull_request_review_id": 100, "line": None, "original_line": 539},
+                ],
+            )
+        )
+        result = await github_client.get_pr_review_comments(owner="o", repo="r", pr_number=9)
+        assert len(result.items) == 2
+        # Outdated inline comment (line=null) is passed through unchanged.
+        assert result.items[1]["line"] is None
+        assert result.items[1]["original_line"] == 539
+        assert result.has_more is False
+
+
+class TestGetPrIssueComments:
+    @respx.mock
+    async def test_returns_conversation_comments(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/o/r/issues/9/comments").mock(
+            return_value=httpx.Response(200, json=[{"id": 1, "body": "LGTM"}])
+        )
+        result = await github_client.get_pr_issue_comments(owner="o", repo="r", pr_number=9)
+        assert result.items == [{"id": 1, "body": "LGTM"}]
+
+
+class TestListPrReviewsPaginated:
+    @respx.mock
+    async def test_returns_review_list(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/o/r/pulls/9/reviews").mock(
+            return_value=httpx.Response(200, json=[{"id": 100, "state": "APPROVED"}])
+        )
+        result = await github_client.list_pr_reviews_paginated(owner="o", repo="r", pr_number=9)
+        assert result.items[0]["state"] == "APPROVED"
+
+
+class TestGetCheckRuns:
+    @respx.mock
+    async def test_flattens_envelope_to_list(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/o/r/commits/abc123/check-runs").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "total_count": 2,
+                    "check_runs": [
+                        {"id": 1, "name": "lint", "conclusion": "success"},
+                        {"id": 2, "name": "test", "conclusion": "failure"},
+                    ],
+                },
+            )
+        )
+        runs = await github_client.get_check_runs(owner="o", repo="r", sha="abc123")
+        assert [r["name"] for r in runs] == ["lint", "test"]
+
+    @respx.mock
+    async def test_returns_empty_list_when_envelope_malformed(
+        self, github_client: GitHubClient
+    ) -> None:
+        respx.get("https://api.github.com/repos/o/r/commits/abc/check-runs").mock(
+            return_value=httpx.Response(200, json={"total_count": 0})
+        )
+        runs = await github_client.get_check_runs(owner="o", repo="r", sha="abc")
+        assert runs == []

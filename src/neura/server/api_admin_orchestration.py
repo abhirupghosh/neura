@@ -270,6 +270,239 @@ async def get_proxy_pr_repo_aware(
     )
 
 
+# --------------------------------------------------------------------------
+# NEURA-500 phase 1: live GitHub passthrough endpoints for the PR review page.
+#
+# These complement the cached PR Companion projection above with on-demand
+# reads of the diff, files, comments, reviews, and CI checks. Phase 2 will
+# layer GraphQL-derived ``resolved``/``outdated``/``minimized`` state on top
+# of the same response shapes (the placeholder ``null`` fields below).
+# --------------------------------------------------------------------------
+
+
+def _slim_user(user: Any) -> dict[str, Any] | None:
+    """Reduce a GitHub user blob to the three fields the UI needs.
+
+    Returns ``None`` when the input isn't a dict (e.g. ghost users surface as
+    null from the REST API) so the response shape stays predictable.
+    """
+    if not isinstance(user, dict):
+        return None
+    return {
+        "login": user.get("login"),
+        "type": user.get("type"),
+        "id": user.get("id"),
+    }
+
+
+def _inline_comment_view(comment: dict[str, Any]) -> dict[str, Any]:
+    """Project a REST inline comment into the Phase-1 response shape.
+
+    Renames ``pull_request_review_id`` to ``review_id`` for UI affinity and
+    leaves the Phase-2 thread-state fields as explicit ``null`` placeholders
+    so the frontend can rely on the keys existing once GraphQL fills them.
+    """
+    return {
+        "id": comment.get("id"),
+        "node_id": comment.get("node_id"),
+        "review_id": comment.get("pull_request_review_id"),
+        "in_reply_to_id": comment.get("in_reply_to_id"),
+        "path": comment.get("path"),
+        "line": comment.get("line"),
+        "original_line": comment.get("original_line"),
+        "side": comment.get("side"),
+        "start_line": comment.get("start_line"),
+        "start_side": comment.get("start_side"),
+        "diff_hunk": comment.get("diff_hunk"),
+        "commit_id": comment.get("commit_id"),
+        "original_commit_id": comment.get("original_commit_id"),
+        "subject_type": comment.get("subject_type"),
+        "body": comment.get("body"),
+        "author": _slim_user(comment.get("user")),
+        "created_at": comment.get("created_at"),
+        "updated_at": comment.get("updated_at"),
+        "reactions": comment.get("reactions"),
+        "html_url": comment.get("html_url"),
+        # Phase-2 (GraphQL) placeholders — keys exist so the frontend can
+        # rely on their presence; values land in PRD-2.
+        "thread_id": None,
+        "resolved": None,
+        "outdated": None,
+        "collapsed": None,
+        "minimized": None,
+        "minimized_reason": None,
+        "resolved_by": None,
+    }
+
+
+def _conversation_comment_view(comment: dict[str, Any]) -> dict[str, Any]:
+    """Project an issue (PR-level) comment into the Phase-1 response shape."""
+    return {
+        "id": comment.get("id"),
+        "node_id": comment.get("node_id"),
+        "body": comment.get("body"),
+        "author": _slim_user(comment.get("user")),
+        "created_at": comment.get("created_at"),
+        "updated_at": comment.get("updated_at"),
+        "reactions": comment.get("reactions"),
+        "html_url": comment.get("html_url"),
+        # Phase-2 placeholders (GitHub minimizes spam/abuse via GraphQL).
+        "minimized": None,
+        "minimized_reason": None,
+    }
+
+
+def _review_view(
+    review: dict[str, Any],
+    *,
+    inline_comment_ids: list[Any],
+) -> dict[str, Any]:
+    """Project a review into the Phase-1 response shape.
+
+    ``inline_comment_ids`` is the list of inline-comment ids that belong to
+    this review (grouped from the comments fetch by ``pull_request_review_id``).
+    """
+    return {
+        "id": review.get("id"),
+        "node_id": review.get("node_id"),
+        "author": _slim_user(review.get("user")),
+        "state": review.get("state"),
+        "body": review.get("body"),
+        "commit_id": review.get("commit_id"),
+        "submitted_at": review.get("submitted_at"),
+        "html_url": review.get("html_url"),
+        "inline_comment_ids": inline_comment_ids,
+    }
+
+
+async def _resolve_github_client_or_503(owner: str) -> Any:
+    """Resolve a GitHubClient for an account login, raising 503 when missing."""
+    from neura.github.app_auth import resolve_github_client_for_repo
+
+    client = await resolve_github_client_for_repo(owner)
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"No GitHub App installation found for owner '{owner}'",
+        )
+    return client
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/diff")
+async def get_proxy_pr_diff(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return the unified diff plus head/base commit SHAs for a PR."""
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    async with client:
+        diff = await client.get_pr_diff_with_shas(owner, repo, number)
+    return {"diff": diff.diff, "head_sha": diff.head_sha, "base_sha": diff.base_sha}
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/files")
+async def get_proxy_pr_files(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return the list of files changed in a PR with a pagination cap flag."""
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    async with client:
+        result = await client.list_pr_files_paginated(owner, repo, number)
+    return {"files": result.items, "has_more": result.has_more}
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/comments")
+async def get_proxy_pr_comments(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return inline + conversation comments for a PR.
+
+    Phase-2 will add GraphQL-derived thread state (resolved/outdated/minimized)
+    by merging into the same response. For Phase 1 those fields are present as
+    ``null`` placeholders so the UI can already rely on their existence.
+    """
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    async with client:
+        inline_result = await client.get_pr_review_comments(owner, repo, number)
+        conversation_result = await client.get_pr_issue_comments(owner, repo, number)
+    return {
+        "inline": [_inline_comment_view(c) for c in inline_result.items],
+        "conversation": [_conversation_comment_view(c) for c in conversation_result.items],
+        "pagination": {
+            "inline_has_more": inline_result.has_more,
+            "conversation_has_more": conversation_result.has_more,
+        },
+    }
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/reviews")
+async def get_proxy_pr_reviews(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return PR reviews with their inline-comment ids grouped per review."""
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    async with client:
+        reviews_result = await client.list_pr_reviews_paginated(owner, repo, number)
+        inline_result = await client.get_pr_review_comments(owner, repo, number)
+
+    # Group inline comment ids by their parent review id so the UI can render
+    # "12 inline comments" beside a review header without a second fetch.
+    grouped: dict[Any, list[Any]] = {}
+    for comment in inline_result.items:
+        review_id = comment.get("pull_request_review_id")
+        if review_id is None:
+            continue
+        grouped.setdefault(review_id, []).append(comment.get("id"))
+
+    return {
+        "reviews": [
+            _review_view(review, inline_comment_ids=grouped.get(review.get("id"), []))
+            for review in reviews_result.items
+        ],
+    }
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/checks")
+async def get_proxy_pr_checks(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return CI check-runs for a PR's head SHA.
+
+    Looks up the PR's current head SHA via ``get_pr_status`` first so the
+    caller doesn't need to know which commit is at the tip.
+    """
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    async with client:
+        pr_meta = await client.get_pr_status(owner, repo, number)
+        head_sha = (pr_meta.get("head") or {}).get("sha")
+        if not head_sha:
+            raise HTTPException(
+                status_code=502,
+                detail="GitHub returned no head SHA for PR",
+            )
+        runs = await client.get_check_runs(owner, repo, head_sha)
+    return {"check_runs": runs, "head_sha": head_sha}
+
+
 @admin_orchestration_router.get("/proxy/prs/{number}", response_model=ProxyPayloadResponse)
 async def get_proxy_pr(
     number: int,

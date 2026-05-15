@@ -748,6 +748,291 @@ def test_missing_service_returns_503() -> None:
     assert response.json()["detail"] == "Cron orchestration service unavailable"
 
 
+# ---------------------------------------------------------------------------
+# NEURA-500 phase 1: PR review page passthrough endpoints
+# ---------------------------------------------------------------------------
+
+
+class _FakePRClient:
+    """Test double matching the slice of GitHubClient the PR routes use.
+
+    Acts as its own async context manager so the route code can keep using
+    ``async with client:`` without needing to know whether the underlying
+    client is real or stubbed.
+    """
+
+    def __init__(
+        self,
+        *,
+        diff: Any = None,
+        files: Any = None,
+        inline_comments: Any = None,
+        issue_comments: Any = None,
+        reviews: Any = None,
+        pr_meta: dict[str, Any] | None = None,
+        check_runs: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.diff = diff
+        self.files = files
+        self.inline_comments = inline_comments
+        self.issue_comments = issue_comments
+        self.reviews = reviews
+        self.pr_meta = pr_meta or {}
+        self.check_runs = check_runs or []
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def __aenter__(self) -> _FakePRClient:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:  # pragma: no cover - trivial
+        return None
+
+    async def get_pr_diff_with_shas(self, owner: str, repo: str, number: int) -> Any:
+        self.calls.append(("get_pr_diff_with_shas", (owner, repo, number)))
+        return self.diff
+
+    async def list_pr_files_paginated(self, owner: str, repo: str, number: int) -> Any:
+        self.calls.append(("list_pr_files_paginated", (owner, repo, number)))
+        return self.files
+
+    async def get_pr_review_comments(self, owner: str, repo: str, number: int) -> Any:
+        self.calls.append(("get_pr_review_comments", (owner, repo, number)))
+        return self.inline_comments
+
+    async def get_pr_issue_comments(self, owner: str, repo: str, number: int) -> Any:
+        self.calls.append(("get_pr_issue_comments", (owner, repo, number)))
+        return self.issue_comments
+
+    async def list_pr_reviews_paginated(self, owner: str, repo: str, number: int) -> Any:
+        self.calls.append(("list_pr_reviews_paginated", (owner, repo, number)))
+        return self.reviews
+
+    async def get_pr_status(self, owner: str, repo: str, number: int) -> dict[str, Any]:
+        self.calls.append(("get_pr_status", (owner, repo, number)))
+        return self.pr_meta
+
+    async def get_check_runs(self, owner: str, repo: str, sha: str) -> list[dict[str, Any]]:
+        self.calls.append(("get_check_runs", (owner, repo, sha)))
+        return self.check_runs
+
+
+def _patch_github_resolver(client: _FakePRClient) -> Any:
+    """Patch the resolver used by the PR routes to return our fake client."""
+    from unittest.mock import AsyncMock
+
+    return patch(
+        "neura.github.app_auth.resolve_github_client_for_repo",
+        new=AsyncMock(return_value=client),
+    )
+
+
+def test_proxy_pr_diff_returns_diff_and_shas() -> None:
+    from neura.github.client import PRDiff
+
+    fake = _FakePRClient(
+        diff=PRDiff(diff="diff --git a/f b/f\n+x", head_sha="head1", base_sha="base1")
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/abhirupghosh/neura/84/diff")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body == {"diff": "diff --git a/f b/f\n+x", "head_sha": "head1", "base_sha": "base1"}
+    assert fake.calls == [("get_pr_diff_with_shas", ("abhirupghosh", "neura", 84))]
+
+
+def test_proxy_pr_files_returns_files_and_has_more_flag() -> None:
+    from neura.github.client import PaginatedResult
+
+    fake = _FakePRClient(
+        files=PaginatedResult(items=[{"filename": "a.py"}, {"filename": "b.py"}], has_more=True)
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/1/files")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [f["filename"] for f in body["files"]] == ["a.py", "b.py"]
+    assert body["has_more"] is True
+
+
+def test_proxy_pr_comments_returns_inline_and_conversation_with_placeholders() -> None:
+    """Inline shape: outdated comment (line=null) flows through, phase-2 fields null."""
+    from neura.github.client import PaginatedResult
+
+    inline = PaginatedResult(
+        items=[
+            {
+                "id": 1,
+                "node_id": "PRRC_abc",
+                "pull_request_review_id": 100,
+                "in_reply_to_id": None,
+                "path": "src/a.py",
+                "line": None,
+                "original_line": 539,
+                "side": "RIGHT",
+                "start_line": None,
+                "start_side": None,
+                "diff_hunk": "@@ -1 +1 @@\n+x",
+                "commit_id": "head1",
+                "original_commit_id": "head0",
+                "subject_type": "line",
+                "body": "nit: rename",
+                "user": {"login": "alice", "type": "User", "id": 42},
+                "created_at": "2026-05-14T10:00:00Z",
+                "updated_at": "2026-05-14T10:01:00Z",
+                "reactions": {"total_count": 0},
+                "html_url": "https://github.com/o/r/pull/1#discussion_r1",
+                "_links": {"self": {"href": "..."}},  # noisy fields are dropped
+            }
+        ],
+        has_more=False,
+    )
+    issue = PaginatedResult(
+        items=[
+            {
+                "id": 2,
+                "node_id": "IC_def",
+                "body": "LGTM",
+                "user": {"login": "bob", "type": "User", "id": 7},
+                "created_at": "2026-05-14T11:00:00Z",
+                "updated_at": "2026-05-14T11:00:00Z",
+                "reactions": {"total_count": 1},
+                "html_url": "https://github.com/o/r/pull/1#issuecomment-2",
+            }
+        ],
+        has_more=False,
+    )
+    fake = _FakePRClient(inline_comments=inline, issue_comments=issue)
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/1/comments")
+
+    assert response.status_code == 200
+    body = response.json()
+    # Inline shape: outdated line passed through, phase-2 keys present as null.
+    [inline_view] = body["inline"]
+    assert inline_view["line"] is None
+    assert inline_view["original_line"] == 539
+    assert inline_view["review_id"] == 100  # renamed from pull_request_review_id
+    assert inline_view["author"] == {"login": "alice", "type": "User", "id": 42}
+    assert inline_view["thread_id"] is None
+    assert inline_view["resolved"] is None
+    assert inline_view["minimized"] is None
+    assert "_links" not in inline_view  # noisy passthrough fields excluded
+    # Conversation shape: minimized placeholders present.
+    [conv_view] = body["conversation"]
+    assert conv_view["body"] == "LGTM"
+    assert conv_view["minimized"] is None
+    assert conv_view["minimized_reason"] is None
+    assert body["pagination"] == {"inline_has_more": False, "conversation_has_more": False}
+
+
+def test_proxy_pr_reviews_groups_inline_comment_ids_by_review() -> None:
+    from neura.github.client import PaginatedResult
+
+    reviews = PaginatedResult(
+        items=[
+            {
+                "id": 100,
+                "node_id": "PRR_a",
+                "user": {"login": "alice", "type": "User", "id": 1},
+                "state": "CHANGES_REQUESTED",
+                "body": "Please address inline comments",
+                "commit_id": "head1",
+                "submitted_at": "2026-05-14T10:00:00Z",
+                "html_url": "https://github.com/o/r/pull/1#pullrequestreview-100",
+            },
+            {
+                "id": 200,
+                "node_id": "PRR_b",
+                "user": {"login": "bob", "type": "User", "id": 2},
+                "state": "APPROVED",
+                "body": "",
+                "commit_id": "head2",
+                "submitted_at": "2026-05-14T12:00:00Z",
+                "html_url": "https://github.com/o/r/pull/1#pullrequestreview-200",
+            },
+        ],
+        has_more=False,
+    )
+    inline = PaginatedResult(
+        items=[
+            {"id": 1001, "pull_request_review_id": 100},
+            {"id": 1002, "pull_request_review_id": 100},
+            {"id": 1003, "pull_request_review_id": 200},
+        ],
+        has_more=False,
+    )
+    fake = _FakePRClient(reviews=reviews, inline_comments=inline)
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/1/reviews")
+
+    assert response.status_code == 200
+    body = response.json()
+    by_id = {r["id"]: r for r in body["reviews"]}
+    assert by_id[100]["state"] == "CHANGES_REQUESTED"
+    assert by_id[100]["inline_comment_ids"] == [1001, 1002]
+    assert by_id[200]["inline_comment_ids"] == [1003]
+    assert by_id[100]["author"] == {"login": "alice", "type": "User", "id": 1}
+
+
+def test_proxy_pr_checks_uses_head_sha_from_pr_meta() -> None:
+    fake = _FakePRClient(
+        pr_meta={"head": {"sha": "head-sha-xyz"}},
+        check_runs=[
+            {"id": 1, "name": "lint", "conclusion": "success"},
+            {"id": 2, "name": "test", "conclusion": "failure"},
+        ],
+    )
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/1/checks")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["head_sha"] == "head-sha-xyz"
+    assert [run["name"] for run in body["check_runs"]] == ["lint", "test"]
+    assert ("get_check_runs", ("o", "r", "head-sha-xyz")) in fake.calls
+
+
+def test_proxy_pr_checks_returns_502_when_pr_meta_has_no_head_sha() -> None:
+    fake = _FakePRClient(pr_meta={"head": {}})
+    test_client = _client(SimpleNamespace())
+    with _patch_github_resolver(fake):
+        response = test_client.get("/api/proxy/prs/o/r/1/checks")
+
+    assert response.status_code == 502
+
+
+def test_proxy_pr_diff_returns_503_when_no_installation_found() -> None:
+    """Owner with no GitHub App installation surfaces as 503, not 500."""
+    from unittest.mock import AsyncMock
+
+    test_client = _client(SimpleNamespace())
+    with patch(
+        "neura.github.app_auth.resolve_github_client_for_repo",
+        new=AsyncMock(return_value=None),
+    ):
+        response = test_client.get("/api/proxy/prs/some-org/some-repo/1/diff")
+
+    assert response.status_code == 503
+    assert "installation" in response.json()["detail"].lower()
+
+
+def test_proxy_pr_endpoints_require_authentication() -> None:
+    """Unauthenticated callers get 401 before any GitHub client is resolved."""
+    app = FastAPI()
+    app.state.ctx = SimpleNamespace()
+    app.include_router(api_router)
+    unauth = TestClient(app, headers={"Authorization": "Bearer test-api-token"})
+    response = unauth.get("/api/proxy/prs/o/r/1/diff")
+    assert response.status_code == 401
+
+
 def test_orchestration_endpoints_are_rate_limited() -> None:
     limiter = get_rate_limiter()
     limiter.max_requests = 1

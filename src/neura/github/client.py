@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -15,6 +17,43 @@ _DEFAULT_BASE_URL = "https://api.github.com"
 _DEFAULT_TIMEOUT = 30.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = 1.0
+
+# Auto-pagination cap. 5 pages × 100 items = 500 items max per resource. Beyond
+# this we set ``has_more=True`` so callers can degrade gracefully instead of
+# blocking on an unbounded fetch loop.
+_DEFAULT_PAGE_CAP = 5
+_DEFAULT_PER_PAGE = 100
+
+_LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+
+@dataclass(frozen=True)
+class PaginatedResult:
+    """List of items plus a flag indicating whether more pages exist beyond the cap."""
+
+    items: list[dict[str, Any]]
+    has_more: bool
+
+
+@dataclass(frozen=True)
+class PRDiff:
+    """Unified-diff text for a PR along with the head/base commit SHAs."""
+
+    diff: str
+    head_sha: str
+    base_sha: str
+
+
+def _next_page_url(link_header: str | None) -> str | None:
+    """Extract the ``rel="next"`` URL from a GitHub ``Link`` header.
+
+    GitHub uses RFC 5988 link headers for pagination; we only consume ``next``
+    since we walk pages forward until the cap.
+    """
+    if not link_header:
+        return None
+    match = _LINK_NEXT_RE.search(link_header)
+    return match.group(1) if match else None
 
 
 class GitHubAPIError(Exception):
@@ -364,3 +403,149 @@ class GitHubClient:
         payload = {"body": body}
         response = await self._request("POST", url, json=payload)
         return response.json()
+
+    # -----------------------------------------------------------------
+    # PR Companion / review-page reads (NEURA-500 phase 1)
+    # -----------------------------------------------------------------
+
+    async def _paginate(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+        per_page: int = _DEFAULT_PER_PAGE,
+    ) -> PaginatedResult:
+        """Walk ``rel="next"`` Link headers up to ``page_cap`` pages.
+
+        Returns the accumulated items plus ``has_more=True`` when the cap is
+        reached and the server still advertises another page. The first request
+        targets ``url`` with ``params`` (auto-injecting ``per_page``); subsequent
+        requests follow the absolute ``next`` URL verbatim so server-emitted
+        cursors stay intact.
+        """
+        merged_params = {"per_page": per_page, **(params or {})}
+        items: list[dict[str, Any]] = []
+        # First page: relative URL + params.
+        response = await self._request("GET", url, params=merged_params)
+        page_items = response.json()
+        if isinstance(page_items, list):
+            items.extend(page_items)
+        next_url = _next_page_url(response.headers.get("link"))
+        pages_fetched = 1
+        while next_url and pages_fetched < page_cap:
+            # Follow next URLs verbatim; httpx accepts absolute URLs and
+            # ignores the AsyncClient ``base_url`` for them.
+            response = await self._request("GET", next_url)
+            page_items = response.json()
+            if isinstance(page_items, list):
+                items.extend(page_items)
+            next_url = _next_page_url(response.headers.get("link"))
+            pages_fetched += 1
+        has_more = bool(next_url) and pages_fetched >= page_cap
+        return PaginatedResult(items=items, has_more=has_more)
+
+    async def get_pr_diff_with_shas(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> PRDiff:
+        """Get a PR's unified diff plus the head + base commit SHAs.
+
+        Makes two requests: a JSON GET to surface ``head.sha``/``base.sha``,
+        then a follow-up GET with the ``application/vnd.github.diff`` Accept
+        header to retrieve the unified diff. Returning both in one call lets
+        the UI pin the diff to its commit pair without a second round-trip.
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}"
+        meta_response = await self._request("GET", url)
+        meta = meta_response.json()
+        head_sha = (meta.get("head") or {}).get("sha", "")
+        base_sha = (meta.get("base") or {}).get("sha", "")
+        diff_response = await self._request(
+            "GET",
+            url,
+            headers={"Accept": "application/vnd.github.diff"},
+        )
+        return PRDiff(diff=diff_response.text, head_sha=head_sha, base_sha=base_sha)
+
+    async def list_pr_files_paginated(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List PR-changed files with bounded auto-pagination."""
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/files"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    async def get_pr_review_comments(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List inline review comments (file/line-anchored) on a PR.
+
+        GET /repos/{owner}/{repo}/pulls/{pr_number}/comments
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    async def get_pr_issue_comments(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List PR-level (conversation) comments via the Issues API.
+
+        GET /repos/{owner}/{repo}/issues/{pr_number}/comments
+        """
+        url = f"/repos/{owner}/{repo}/issues/{pr_number}/comments"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    async def list_pr_reviews_paginated(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List PR reviews with bounded auto-pagination.
+
+        Returns the canonical paginated wrapper; the existing
+        ``get_pr_reviews`` method stays single-page for backward compatibility
+        with flows that only need a small handful.
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    async def get_check_runs(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+    ) -> list[dict[str, Any]]:
+        """List check-runs for a commit SHA, flattened from GitHub's envelope.
+
+        GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns
+        ``{"total_count": N, "check_runs": [...]}``. We return just the list.
+        """
+        url = f"/repos/{owner}/{repo}/commits/{sha}/check-runs"
+        response = await self._request("GET", url, params={"per_page": _DEFAULT_PER_PAGE})
+        payload = response.json()
+        runs = payload.get("check_runs") if isinstance(payload, dict) else None
+        return runs if isinstance(runs, list) else []
