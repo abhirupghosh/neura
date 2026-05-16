@@ -21,7 +21,11 @@ export function ChatSidebar({
   return (
     <aside
       className={cn(
-        "hidden w-72 shrink-0 border-r bg-muted md:block",
+        // Tablets at exactly 768px (iPad Mini) already eat 240+px of width
+        // for the global Neura rail; adding a 288px ChatSidebar leaves the
+        // chat column ~270px wide, which crushes the composer pickers.
+        // Keep the inline ChatSidebar for >=lg; tablet/phone use the Sheet.
+        "hidden w-72 shrink-0 border-r bg-muted lg:block",
         className
       )}
     >

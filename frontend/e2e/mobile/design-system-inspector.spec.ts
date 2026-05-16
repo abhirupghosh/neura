@@ -96,9 +96,16 @@ test.describe("design-system on mobile (NEURA-507)", () => {
     await page.goto("/design-system/inspector");
     await page.waitForLoadState("domcontentloaded");
 
-    // The first detail link in the list. The inspector list renders
-    // anchors with hrefs that match `/design-system/inspector/<slug>`.
-    const firstRow = page
+    // The first detail link in the list. The inspector index renders the
+    // ComponentList TWICE: a desktop `aside` (`hidden lg:flex`) and a
+    // tablet/phone container (`lg:hidden`, testid `inspector-index-mobile-list`).
+    // Scope `.first()` to the visible tablet/phone container so we don't
+    // grab the always-first hidden desktop instance on a 768px viewport.
+    const visibleListRoot =
+      width < TAILWIND_LG
+        ? page.getByTestId("inspector-index-mobile-list")
+        : page;
+    const firstRow = visibleListRoot
       .locator('a[href^="/design-system/inspector/"]')
       .first();
     await expect(firstRow).toBeVisible({ timeout: 20_000 });

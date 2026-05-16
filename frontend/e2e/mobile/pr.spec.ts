@@ -289,12 +289,13 @@ async function mockPrEndpoints(page: Page) {
 
 async function gotoPrPage(page: Page) {
   await mockPrEndpoints(page);
-  if (HAS_AUTH) {
-    // Real Better Auth cookie set during signup is preserved here too;
-    // we just don't seed the fixture cookie to avoid clobbering it.
-  } else {
-    await authenticateFixture(page);
-  }
+  // The PR companion specs mock every backend route they touch, so they
+  // don't actually need a live Better Auth session. Always seed the fixture
+  // cookie + intercept `/api/auth/**` so the page shell skips the login
+  // redirect. Phase 7 audit: previously this branched on HAS_AUTH and the
+  // "auth available" path expected a real cookie that no test ever planted,
+  // which sent every PR spec to /login when E2E_AUTH_AVAILABLE=1.
+  await authenticateFixture(page);
   await page.goto(`/pr/r/${OWNER}/${REPO}/${PR_NUMBER}`);
   await page.waitForLoadState("domcontentloaded");
   // Wait for the diff section to mount so subsequent assertions don't
