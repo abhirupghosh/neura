@@ -251,7 +251,10 @@ function PrCompanionSurfaceInner({
   diffTarget,
 }: PrCompanionSurfaceInnerProps) {
   return (
-    <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
+    // Phase 3 (NEURA-505): drop the 1480px clamp on `<lg` so PR Companion content
+    // bleeds to the viewport edges on phone/tablet — every saved horizontal
+    // pixel matters when the diff and Checks panel both stack vertically.
+    <div className="mx-auto flex w-full flex-col gap-5 lg:max-w-[1480px]">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -468,7 +471,7 @@ function PrCompanionSurfaceInner({
 
 export function PrCompanionLoading({ prNumber }: { prNumber: string }) {
   return (
-    <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
+    <div className="mx-auto flex w-full flex-col gap-5 lg:max-w-[1480px]">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden />
         Building your companion...

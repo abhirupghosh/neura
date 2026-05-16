@@ -25,10 +25,18 @@ import { MessageSquarePlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useMediaQuery } from "@/components/pr-companion/diff/use-media-query";
 import { cn } from "@/lib/utils";
 import { postPRComment, PRCommentWriteError } from "@/lib/api/pr-diff";
 import type { PRInlineComment } from "@/lib/api/pr-diff";
@@ -72,6 +80,11 @@ function nextSyntheticInlineId(): number {
 export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonProps) {
   const ctx = usePRWriteContext();
   const [open, setOpen] = useState(false);
+  // Phase 3 (NEURA-505): on phone-class viewports the 420px popover is wider
+  // than the screen and gets clipped. Swap to a vaul bottom Drawer that
+  // slides up over the keyboard. Tablet still uses the popover so the
+  // gutter anchor is preserved.
+  const isMobileViewport = useMediaQuery("(max-width: 767px)");
   // Snapshot of the hovered line captured at the moment the user clicked
   // the "+" — pointer keeps moving after the popover opens, so we freeze
   // it here to avoid posting a comment on whichever line the cursor
@@ -141,6 +154,77 @@ export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonP
     [ctx, handleClose, path, target],
   );
 
+  const triggerButton = (
+    <Button
+      type="button"
+      variant="default"
+      size="xs"
+      onClick={handleTriggerClick}
+      aria-label="Add comment on this line"
+      data-testid="pr-add-comment-trigger"
+      // Phase 3 (NEURA-505): mark which surface (popover vs drawer) the
+      // button is wired to so the mobile e2e suite can verify the
+      // branch selection without needing to drive Pierre's hover state.
+      data-surface={isMobileViewport ? "drawer" : "popover"}
+      className={cn(
+        "h-5 w-5 rounded-sm p-0 shadow-sm",
+        // Pierre gutter is a tight column; keep the button tiny so it
+        // doesn't push the gutter wider.
+      )}
+    >
+      <MessageSquarePlus className="size-3" aria-hidden />
+      <span className="sr-only">Add comment</span>
+    </Button>
+  );
+
+  const composerBody = target ? (
+    <div>
+      <p className="mb-2 text-xs text-muted-foreground">
+        Comment on{" "}
+        <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
+          {path}
+        </code>{" "}
+        line {target.line}
+        {target.side === "LEFT" ? " (deletion)" : ""}
+      </p>
+      <PRCommentComposer
+        autoFocus
+        compact
+        placeholder="Leave a review comment…"
+        submitLabel="Add comment"
+        onSubmit={handleSubmit}
+        onCancel={handleClose}
+        data-testid="pr-add-comment-composer"
+      />
+    </div>
+  ) : null;
+
+  if (isMobileViewport) {
+    return (
+      <Drawer
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) handleClose();
+          else setOpen(next);
+        }}
+      >
+        {triggerButton}
+        <DrawerContent
+          className="px-4 pb-6"
+          data-testid="pr-add-comment-drawer"
+        >
+          <DrawerHeader className="px-0 pt-2 text-left">
+            <DrawerTitle className="text-sm">Add a review comment</DrawerTitle>
+            <DrawerDescription className="text-xs">
+              Inline comment anchored to this line.
+            </DrawerDescription>
+          </DrawerHeader>
+          {composerBody}
+        </DrawerContent>
+      </Drawer>
+    );
+  }
+
   return (
     <Popover
       open={open}
@@ -149,24 +233,7 @@ export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonP
         else setOpen(next);
       }}
     >
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="default"
-          size="xs"
-          onClick={handleTriggerClick}
-          aria-label="Add comment on this line"
-          data-testid="pr-add-comment-trigger"
-          className={cn(
-            "h-5 w-5 rounded-sm p-0 shadow-sm",
-            // Pierre gutter is a tight column; keep the button tiny so it
-            // doesn't push the gutter wider.
-          )}
-        >
-          <MessageSquarePlus className="size-3" aria-hidden />
-          <span className="sr-only">Add comment</span>
-        </Button>
-      </PopoverTrigger>
+      <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
       <PopoverContent
         align="start"
         side="bottom"
@@ -186,27 +253,7 @@ export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonP
         }}
         data-testid="pr-add-comment-popover"
       >
-        {target ? (
-          <div>
-            <p className="mb-2 text-xs text-muted-foreground">
-              Comment on{" "}
-              <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
-                {path}
-              </code>{" "}
-              line {target.line}
-              {target.side === "LEFT" ? " (deletion)" : ""}
-            </p>
-            <PRCommentComposer
-              autoFocus
-              compact
-              placeholder="Leave a review comment…"
-              submitLabel="Add comment"
-              onSubmit={handleSubmit}
-              onCancel={handleClose}
-              data-testid="pr-add-comment-composer"
-            />
-          </div>
-        ) : null}
+        {composerBody}
       </PopoverContent>
     </Popover>
   );
