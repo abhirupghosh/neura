@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Eye, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Eye, Monitor, ShieldCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import { executeAdminPurge, previewAdminPurge } from "@/lib/api";
 import type {
   AdminPurgeExecuteResponse,
@@ -46,6 +47,33 @@ const IMPACT_ITEMS: Array<{ key: keyof AdminPurgeImpact; label: string }> = [
 ];
 
 export function AdminPurgePanel() {
+  const isMobile = useIsMobile();
+  if (isMobile) {
+    return (
+      <div
+        data-testid="admin-purge-mobile-block"
+        className="mx-auto flex w-full max-w-md flex-col gap-4 rounded-lg border border-border bg-muted/30 p-6 text-sm text-muted-foreground"
+      >
+        <div className="flex items-center gap-2 text-foreground">
+          <Monitor className="h-5 w-5" aria-hidden />
+          <h1 className="text-base font-semibold">Open on desktop</h1>
+        </div>
+        <p>
+          Admin purge is a destructive, audit-logged action that requires the full
+          preview-confirm-execute flow. To prevent mistakes from a phone, this surface
+          is desktop-only.
+        </p>
+        <p>
+          Re-open <span className="font-mono text-foreground">/admin/purge</span> on a
+          screen at least 768px wide.
+        </p>
+      </div>
+    );
+  }
+  return <AdminPurgePanelInner />;
+}
+
+function AdminPurgePanelInner() {
   const [userId, setUserId] = useState("");
   const [mode, setMode] = useState<AdminPurgeMode>("both");
   const [legalBasis, setLegalBasis] =

@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import type { BrowserTestCredential } from "@/lib/types";
 import { createCredential, deleteCredential } from "@/lib/api";
 
@@ -20,10 +21,34 @@ interface CredentialManagerProps {
   onRefresh: () => void;
 }
 
-export function CredentialManager({
+export function CredentialManager(props: CredentialManagerProps) {
+  const isMobile = useIsMobile();
+  // Browser-test credentials store passwords plaintext-then-encrypted at rest
+  // and pop a virtual keyboard on phones, which makes the form a finger-typing
+  // hazard. Lock down the trigger entirely on mobile and tell the user where
+  // to go. The Sheet content is desktop-only.
+  if (isMobile) {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled
+        title="Credential management is desktop-only — open on a screen >=768px wide"
+        data-testid="browser-test-credentials-mobile-block"
+      >
+        <KeyRound className="mr-2 h-4 w-4" />
+        Credentials (desktop)
+      </Button>
+    );
+  }
+  return <CredentialManagerInner {...props} />;
+}
+
+function CredentialManagerInner({
   credentials,
   onRefresh,
 }: CredentialManagerProps) {
+
   const [name, setName] = useState("");
   const [domain, setDomain] = useState("");
   const [username, setUsername] = useState("");

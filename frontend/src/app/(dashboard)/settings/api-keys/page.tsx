@@ -7,8 +7,10 @@ import {
   ExternalLink,
   KeyRound,
   Loader2,
+  Monitor,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
   Dialog,
   DialogContent,
@@ -471,8 +473,39 @@ function McpSetupCard({ tokenExists }: { tokenExists: boolean }) {
   );
 }
 
+function MobileTokenNotice({
+  kind,
+  testId,
+}: {
+  kind: "active" | "empty";
+  testId: string;
+}) {
+  // Token mint / rotate / revoke all reveal a one-shot secret. On a phone the
+  // copy-to-clipboard handoff is fragile (chip-narrow viewport, browser may
+  // background the tab) and the password manager flow is nonexistent. We keep
+  // status visible (read-only badge above this notice) but lock the mutation
+  // surface to desktop. Phase 7 mobile audit (NEURA-509).
+  return (
+    <div
+      data-testid={testId}
+      className="flex items-start gap-3 rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground"
+    >
+      <Monitor className="mt-0.5 size-4 shrink-0 text-foreground" aria-hidden />
+      <div className="space-y-1">
+        <p className="font-medium text-foreground">Open on desktop</p>
+        <p>
+          {kind === "active"
+            ? "Rotating or revoking your API token reveals a one-shot secret. To avoid losing it on a phone, manage tokens from a screen at least 768px wide."
+            : "Generating an API token reveals a one-shot secret you must copy into a config file. Use a screen at least 768px wide so you can paste it into your editor."}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export default function ApiKeysSettingsPage() {
   const { data, isLoading, error, mint, revoke } = useApiToken();
+  const isMobile = useIsMobile();
 
   const [toast, setToast] = useState<Toast | null>(null);
   const [minted, setMinted] = useState<MintedApiToken | null>(null);
@@ -587,26 +620,33 @@ export default function ApiKeysSettingsPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setConfirm("rotate")}
-                disabled={busyAction !== null}
-              >
-                Rotate
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={() => setConfirm("revoke")}
-                disabled={busyAction !== null}
-              >
-                Revoke
-              </Button>
-            </div>
+            {isMobile ? (
+              <MobileTokenNotice
+                kind="active"
+                testId="api-keys-mobile-notice-active"
+              />
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setConfirm("rotate")}
+                  disabled={busyAction !== null}
+                >
+                  Rotate
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => setConfirm("revoke")}
+                  disabled={busyAction !== null}
+                >
+                  Revoke
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-4" data-testid="empty-token-card">
@@ -625,19 +665,26 @@ export default function ApiKeysSettingsPage() {
                 </p>
               </div>
             </div>
-            <Button
-              type="button"
-              onClick={handleGenerate}
-              disabled={busyAction !== null}
-            >
-              {busyAction === "generate" ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" /> Generating…
-                </>
-              ) : (
-                "Generate token"
-              )}
-            </Button>
+            {isMobile ? (
+              <MobileTokenNotice
+                kind="empty"
+                testId="api-keys-mobile-notice-empty"
+              />
+            ) : (
+              <Button
+                type="button"
+                onClick={handleGenerate}
+                disabled={busyAction !== null}
+              >
+                {busyAction === "generate" ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" /> Generating…
+                  </>
+                ) : (
+                  "Generate token"
+                )}
+              </Button>
+            )}
           </div>
         )}
       </section>
