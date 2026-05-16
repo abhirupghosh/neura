@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -114,6 +114,58 @@ class MeetingBriefPreferenceResponse(BaseModel):
 
     meeting_id: str
     preferences: dict[str, Any] = Field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------
+# PR Companion / review-page write (NEURA-500 phase 7a)
+# --------------------------------------------------------------------------
+
+
+class CreateInlineCommentRequest(BaseModel):
+    """Request body for a line-anchored inline review comment.
+
+    The server resolves ``commit_id`` from the PR's current head SHA at
+    request time — clients do not (and cannot) supply it. A stale head SHA
+    is the dominant 422 from GitHub here; resolving server-side minimizes
+    the race window between read and write. See route docstring.
+    """
+
+    kind: Literal["inline"]
+    body: str = Field(..., min_length=1)
+    path: str = Field(..., min_length=1)
+    line: int = Field(..., ge=1)
+    side: Literal["LEFT", "RIGHT"]
+    start_line: int | None = Field(default=None, ge=1)
+    start_side: Literal["LEFT", "RIGHT"] | None = None
+
+    @model_validator(mode="after")
+    def _validate_multiline(self) -> CreateInlineCommentRequest:
+        if (self.start_line is None) != (self.start_side is None):
+            raise ValueError("start_line and start_side must both be set or both be null")
+        if self.start_line is not None and self.start_line > self.line:
+            raise ValueError("start_line must be <= line")
+        return self
+
+
+class CreateReplyCommentRequest(BaseModel):
+    """Reply to an existing inline review comment by its REST id."""
+
+    kind: Literal["reply"]
+    body: str = Field(..., min_length=1)
+    in_reply_to: int = Field(..., gt=0)
+
+
+class CreateConversationCommentRequest(BaseModel):
+    """Top-level PR conversation (issue-comment) post."""
+
+    kind: Literal["conversation"]
+    body: str = Field(..., min_length=1)
+
+
+CreateCommentRequest = Annotated[
+    CreateInlineCommentRequest | CreateReplyCommentRequest | CreateConversationCommentRequest,
+    Field(discriminator="kind"),
+]
 
 
 _DEFAULT_MEETING_ACTION_BODY = Body(default_factory=MeetingActionRequest)
@@ -268,6 +320,536 @@ async def get_proxy_pr_repo_aware(
         repo=repo,
         tenant_id=tenant_id,
     )
+
+
+# --------------------------------------------------------------------------
+# NEURA-500 phase 1: live GitHub passthrough endpoints for the PR review page.
+#
+# These complement the cached PR Companion projection above with on-demand
+# reads of the diff, files, comments, reviews, and CI checks. Phase 2 will
+# layer GraphQL-derived ``resolved``/``outdated``/``minimized`` state on top
+# of the same response shapes (the placeholder ``null`` fields below).
+# --------------------------------------------------------------------------
+
+
+def _slim_user(user: Any) -> dict[str, Any] | None:
+    """Reduce a GitHub user blob to the three fields the UI needs.
+
+    Returns ``None`` when the input isn't a dict (e.g. ghost users surface as
+    null from the REST API) so the response shape stays predictable.
+    """
+    if not isinstance(user, dict):
+        return None
+    return {
+        "login": user.get("login"),
+        "type": user.get("type"),
+        "id": user.get("id"),
+    }
+
+
+def _inline_comment_view(
+    comment: dict[str, Any],
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Project a REST inline comment into the response shape.
+
+    Renames ``pull_request_review_id`` to ``review_id`` for UI affinity.
+    ``state`` carries GraphQL-derived thread state (``thread_id``,
+    ``resolved``, ``outdated``, ``collapsed``, ``resolved_by``,
+    ``minimized``, ``minimized_reason``); it is keyed by GraphQL
+    ``databaseId`` which equals the REST inline-comment ``id``. When
+    ``state`` is ``None`` (no GraphQL match for this comment), all overlay
+    fields stay as explicit ``null`` so the frontend can rely on the keys
+    existing.
+    """
+    overlay = state or {}
+    return {
+        "id": comment.get("id"),
+        "node_id": comment.get("node_id"),
+        "review_id": comment.get("pull_request_review_id"),
+        "in_reply_to_id": comment.get("in_reply_to_id"),
+        "path": comment.get("path"),
+        "line": comment.get("line"),
+        "original_line": comment.get("original_line"),
+        "side": comment.get("side"),
+        "start_line": comment.get("start_line"),
+        "start_side": comment.get("start_side"),
+        "diff_hunk": comment.get("diff_hunk"),
+        "commit_id": comment.get("commit_id"),
+        "original_commit_id": comment.get("original_commit_id"),
+        "subject_type": comment.get("subject_type"),
+        "body": comment.get("body"),
+        "author": _slim_user(comment.get("user")),
+        "created_at": comment.get("created_at"),
+        "updated_at": comment.get("updated_at"),
+        "reactions": comment.get("reactions"),
+        "html_url": comment.get("html_url"),
+        # GraphQL overlay (filled from reviewThreads when a match exists).
+        "thread_id": overlay.get("thread_id"),
+        "resolved": overlay.get("resolved"),
+        "outdated": overlay.get("outdated"),
+        "collapsed": overlay.get("collapsed"),
+        "minimized": overlay.get("minimized"),
+        "minimized_reason": overlay.get("minimized_reason"),
+        "resolved_by": overlay.get("resolved_by"),
+    }
+
+
+def _conversation_comment_view(
+    comment: dict[str, Any],
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Project an issue (PR-level) comment into the response shape.
+
+    ``state`` carries GraphQL-derived ``minimized`` / ``minimized_reason``
+    keyed by GraphQL ``databaseId`` (== REST issue-comment ``id``). When
+    no state exists for a comment, the overlay fields stay ``null``.
+    """
+    overlay = state or {}
+    return {
+        "id": comment.get("id"),
+        "node_id": comment.get("node_id"),
+        "body": comment.get("body"),
+        "author": _slim_user(comment.get("user")),
+        "created_at": comment.get("created_at"),
+        "updated_at": comment.get("updated_at"),
+        "reactions": comment.get("reactions"),
+        "html_url": comment.get("html_url"),
+        "minimized": overlay.get("minimized"),
+        "minimized_reason": overlay.get("minimized_reason"),
+    }
+
+
+def _build_inline_state_lookup(threads: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Build a ``{REST inline-comment id -> GraphQL thread state}`` lookup.
+
+    Each comment carries the thread-level resolved/outdated/collapsed/resolved_by
+    flags from its parent thread plus its own ``isMinimized``/``minimizedReason``
+    (minimized is a per-comment property in GitHub's data model, the rest are
+    per-thread). The REST inline ``id`` equals the GraphQL ``databaseId`` —
+    that's the join key.
+    """
+    lookup: dict[int, dict[str, Any]] = {}
+    for thread in threads:
+        thread_id = thread.get("id")
+        resolved = thread.get("isResolved")
+        outdated = thread.get("isOutdated")
+        collapsed = thread.get("isCollapsed")
+        resolved_by_node = thread.get("resolvedBy")
+        # resolved_by stays null when a bot resolved the thread or it isn't
+        # resolved yet — pass it through verbatim rather than coercing.
+        resolved_by = (
+            {"login": resolved_by_node.get("login")}
+            if isinstance(resolved_by_node, dict) and resolved_by_node.get("login")
+            else None
+        )
+        comments_node = thread.get("comments") or {}
+        comment_nodes = comments_node.get("nodes") if isinstance(comments_node, dict) else None
+        if not isinstance(comment_nodes, list):
+            continue
+        for comment in comment_nodes:
+            if not isinstance(comment, dict):
+                continue
+            database_id = comment.get("databaseId")
+            if not isinstance(database_id, int):
+                continue
+            lookup[database_id] = {
+                "thread_id": thread_id,
+                "resolved": resolved,
+                "outdated": outdated,
+                "collapsed": collapsed,
+                "resolved_by": resolved_by,
+                "minimized": comment.get("isMinimized"),
+                "minimized_reason": comment.get("minimizedReason"),
+            }
+    return lookup
+
+
+def _build_conversation_state_lookup(
+    issue_comments: list[dict[str, Any]],
+) -> dict[int, dict[str, Any]]:
+    """Build a ``{REST issue-comment id -> minimized state}`` lookup."""
+    lookup: dict[int, dict[str, Any]] = {}
+    for comment in issue_comments:
+        if not isinstance(comment, dict):
+            continue
+        database_id = comment.get("databaseId")
+        if not isinstance(database_id, int):
+            continue
+        lookup[database_id] = {
+            "minimized": comment.get("isMinimized"),
+            "minimized_reason": comment.get("minimizedReason"),
+        }
+    return lookup
+
+
+def _review_view(
+    review: dict[str, Any],
+    *,
+    inline_comment_ids: list[Any],
+) -> dict[str, Any]:
+    """Project a review into the Phase-1 response shape.
+
+    ``inline_comment_ids`` is the list of inline-comment ids that belong to
+    this review (grouped from the comments fetch by ``pull_request_review_id``).
+    """
+    return {
+        "id": review.get("id"),
+        "node_id": review.get("node_id"),
+        "author": _slim_user(review.get("user")),
+        "state": review.get("state"),
+        "body": review.get("body"),
+        "commit_id": review.get("commit_id"),
+        "submitted_at": review.get("submitted_at"),
+        "html_url": review.get("html_url"),
+        "inline_comment_ids": inline_comment_ids,
+    }
+
+
+async def _resolve_github_client_or_503(owner: str) -> Any:
+    """Resolve a GitHubClient for an account login, raising 503 when missing."""
+    from neura.github.app_auth import resolve_github_client_for_repo
+
+    client = await resolve_github_client_for_repo(owner)
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"No GitHub App installation found for owner '{owner}'",
+        )
+    return client
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/diff")
+async def get_proxy_pr_diff(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return the unified diff plus head/base commit SHAs for a PR."""
+    from neura.github.client import GitHubAPIError
+
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            diff = await client.get_pr_diff_with_shas(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
+    return {"diff": diff.diff, "head_sha": diff.head_sha, "base_sha": diff.base_sha}
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/files")
+async def get_proxy_pr_files(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return the list of files changed in a PR with a pagination cap flag."""
+    from neura.github.client import GitHubAPIError
+
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            result = await client.list_pr_files_paginated(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
+    return {"files": result.items, "has_more": result.has_more}
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/comments")
+async def get_proxy_pr_comments(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return inline + conversation comments for a PR with GraphQL state.
+
+    Layers GraphQL ``reviewThreads`` state on top of the REST inline/issue
+    comments. The cross-reference key is GraphQL ``databaseId`` == REST
+    ``id``. Inline comments receive ``thread_id`` / ``resolved`` /
+    ``outdated`` / ``collapsed`` / ``resolved_by`` from the parent thread
+    and ``minimized`` / ``minimized_reason`` from the comment node.
+    Conversation (issue) comments receive ``minimized`` / ``minimized_reason``
+    from the same GraphQL round-trip. REST comments without a thread match
+    keep the overlay fields as ``null``.
+    """
+    from neura.github.client import GitHubAPIError
+
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            inline_result = await client.get_pr_review_comments(owner, repo, number)
+            conversation_result = await client.get_pr_issue_comments(owner, repo, number)
+            threads_result = await client.get_review_threads(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
+
+    inline_state = _build_inline_state_lookup(threads_result.threads)
+    conversation_state = _build_conversation_state_lookup(threads_result.issue_comments)
+    return {
+        "inline": [
+            _inline_comment_view(c, inline_state.get(c.get("id"))) for c in inline_result.items
+        ],
+        "conversation": [
+            _conversation_comment_view(c, conversation_state.get(c.get("id")))
+            for c in conversation_result.items
+        ],
+        "pagination": {
+            "inline_has_more": inline_result.has_more,
+            "conversation_has_more": conversation_result.has_more,
+            "threads_has_more": threads_result.has_more,
+        },
+    }
+
+
+_STALE_SHA_MARKERS = ("commit_id is not a valid commit sha", "no commit found for sha")
+_MISSING_APP_PERMISSION_MARKER = "resource not accessible by integration"
+
+
+def _map_github_error_to_http(exc: Any) -> HTTPException:
+    """Translate a :class:`GitHubAPIError` into the right ``HTTPException``.
+
+    Used by every PR-companion GitHub-backed handler — ``/diff``, ``/files``,
+    ``GET /comments``, ``POST /comments``, ``/reviews``, ``/checks``, and
+    ``/stack`` — so the frontend receives a consistent error shape regardless
+    of which endpoint touched GitHub.
+
+    Mapping rules:
+
+    * **404** — bubbled verbatim (e.g. PR/repo not found).
+    * **403 "Resource not accessible by integration"** — surfaced as 403 with
+      a remediation hint so the frontend toast can point the operator at the
+      GitHub App install settings (missing permission scope).
+    * **Other 403** — surfaced as 403 with GitHub's message preserved
+      (e.g. rate limit, blocked endpoint).
+    * **422 stale SHA race** — collapsed to 409 with a stable retry detail
+      so the frontend can refetch the comments list and retry.
+    * **Other 422** — bubbled verbatim (e.g. "line is not part of the diff").
+    * **Other 4xx** — passed through unchanged.
+    * **5xx** — collapsed to 502 to mark the upstream failure boundary.
+    """
+    status_code = getattr(exc, "status_code", None)
+    message = str(exc)
+    lowered = message.lower()
+    if status_code == 404:
+        return HTTPException(status_code=404, detail=message)
+    if status_code == 403 and _MISSING_APP_PERMISSION_MARKER in lowered:
+        return HTTPException(
+            status_code=403,
+            detail=(f"GitHub App is missing the permission required for this operation: {message}"),
+        )
+    if status_code == 403:
+        return HTTPException(status_code=403, detail=message)
+    if status_code == 422 and any(marker in lowered for marker in _STALE_SHA_MARKERS):
+        return HTTPException(
+            status_code=409,
+            detail="PR head moved during write — retry",
+        )
+    if status_code == 422:
+        return HTTPException(status_code=422, detail=message)
+    if isinstance(status_code, int) and 400 <= status_code < 500:
+        return HTTPException(status_code=status_code, detail=message)
+    return HTTPException(status_code=502, detail=message)
+
+
+@admin_orchestration_router.post(
+    "/proxy/prs/{owner}/{repo}/{number}/comments",
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_proxy_pr_comment(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+    payload: Annotated[CreateCommentRequest, Body()],
+) -> dict[str, Any]:
+    """Create a PR comment on GitHub: ``inline``, ``reply``, or ``conversation``.
+
+    The response shape matches a single item in the GET ``/comments``
+    response — ``_inline_comment_view`` for ``inline`` and ``reply``,
+    ``_conversation_comment_view`` for ``conversation`` — so the frontend
+    can insert directly into its local SWR cache without a transform.
+    GraphQL thread-state fields (``thread_id``, ``resolved``, ``outdated``,
+    ``collapsed``, ``minimized``, ``minimized_reason``, ``resolved_by``)
+    stay ``null``: a brand-new comment hasn't been threaded yet on the
+    GitHub side, and the next GET will fetch the real state.
+
+    For ``kind=inline``, the server fetches the PR head SHA via
+    ``get_pr_status`` at request time and uses it as ``commit_id``. Clients
+    cannot supply ``commit_id``; this minimizes the race window where a new
+    push lands between read and write. If a push still races us, GitHub
+    returns 422 ``commit_id is not a valid commit SHA`` and we surface 409
+    with ``detail="PR head moved during write — retry"`` so the frontend
+    can refetch the comments list and retry.
+    """
+    from neura.github.client import GitHubAPIError
+
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            if isinstance(payload, CreateInlineCommentRequest):
+                pr_meta = await client.get_pr_status(owner, repo, number)
+                head_sha = (pr_meta.get("head") or {}).get("sha")
+                if not head_sha:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="GitHub returned no head SHA for PR",
+                    )
+                comment = await client.post_review_comment(
+                    owner,
+                    repo,
+                    number,
+                    body=payload.body,
+                    commit_id=head_sha,
+                    path=payload.path,
+                    line=payload.line,
+                    side=payload.side,
+                    start_line=payload.start_line,
+                    start_side=payload.start_side,
+                )
+                return _inline_comment_view(comment)
+            if isinstance(payload, CreateReplyCommentRequest):
+                comment = await client.reply_to_review_comment(
+                    owner,
+                    repo,
+                    number,
+                    comment_id=payload.in_reply_to,
+                    body=payload.body,
+                )
+                return _inline_comment_view(comment)
+            # Conversation (issue) comment.
+            comment = await client.post_issue_comment(
+                owner,
+                repo,
+                number,
+                body=payload.body,
+            )
+            return _conversation_comment_view(comment)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/reviews")
+async def get_proxy_pr_reviews(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return PR reviews with their inline-comment ids grouped per review."""
+    from neura.github.client import GitHubAPIError
+
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            reviews_result = await client.list_pr_reviews_paginated(owner, repo, number)
+            inline_result = await client.get_pr_review_comments(owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
+
+    # Group inline comment ids by their parent review id so the UI can render
+    # "12 inline comments" beside a review header without a second fetch.
+    grouped: dict[Any, list[Any]] = {}
+    for comment in inline_result.items:
+        review_id = comment.get("pull_request_review_id")
+        if review_id is None:
+            continue
+        grouped.setdefault(review_id, []).append(comment.get("id"))
+
+    return {
+        "reviews": [
+            _review_view(review, inline_comment_ids=grouped.get(review.get("id"), []))
+            for review in reviews_result.items
+        ],
+    }
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/checks")
+async def get_proxy_pr_checks(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return CI check-runs for a PR's head SHA.
+
+    Looks up the PR's current head SHA via ``get_pr_status`` first so the
+    caller doesn't need to know which commit is at the tip. ``GitHubAPIError``
+    is routed through :func:`_map_github_error_to_http` so a 403 from an
+    under-privileged GitHub App install (missing ``checks:read``) surfaces as
+    HTTP 403 with a remediation hint rather than an opaque 500.
+    """
+    from neura.github.client import GitHubAPIError
+
+    _require_authenticated_user(request)
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            pr_meta = await client.get_pr_status(owner, repo, number)
+            head_sha = (pr_meta.get("head") or {}).get("sha")
+            if not head_sha:
+                raise HTTPException(
+                    status_code=502,
+                    detail="GitHub returned no head SHA for PR",
+                )
+            runs = await client.get_check_runs(owner, repo, head_sha)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
+    return {"check_runs": runs, "head_sha": head_sha}
+
+
+@admin_orchestration_router.get("/proxy/prs/{owner}/{repo}/{number}/stack")
+async def get_proxy_pr_stack(
+    owner: str,
+    repo: str,
+    number: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Return the Graphite-style stack chain for a PR (root → tip).
+
+    Walks ``base.ref`` upward and ``head.ref`` downward over the set of open
+    PRs in the repo. The queried PR is included with ``is_current=true``.
+    Lone PRs (base is the default branch, no children) return a single-entry
+    stack so the frontend doesn't need a special-case branch. See
+    :mod:`neura.github.stack` for the resolution algorithm and v1 caveats
+    (multi-child branching, cycle guard, max-depth=25).
+    """
+    _require_authenticated_user(request)
+    from neura.github.client import GitHubAPIError
+    from neura.github.stack import resolve_stack
+
+    client = await _resolve_github_client_or_503(owner)
+    try:
+        async with client:
+            resolution = await resolve_stack(client, owner, repo, number)
+    except GitHubAPIError as exc:
+        raise _map_github_error_to_http(exc) from exc
+    return {
+        "default_branch": resolution.default_branch,
+        "entries": [
+            {
+                "number": entry.number,
+                "title": entry.title,
+                "state": entry.state,
+                "head_ref": entry.head_ref,
+                "base_ref": entry.base_ref,
+                "author": {"login": entry.author_login},
+                "html_url": entry.html_url,
+                "is_current": entry.is_current,
+                "position": entry.position,
+            }
+            for entry in resolution.entries
+        ],
+        "truncated_parents": resolution.truncated_parents,
+        "truncated_children": resolution.truncated_children,
+    }
 
 
 @admin_orchestration_router.get("/proxy/prs/{number}", response_model=ProxyPayloadResponse)
