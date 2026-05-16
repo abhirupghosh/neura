@@ -147,6 +147,68 @@ jobs:
           CI: "true"
         run: bun run a11y
 
+  mobile-e2e:
+    name: Mobile E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Only run when frontend code or this workflow itself changes — mobile
+    # specs don't exercise pure backend churn.
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Filter frontend paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            frontend:
+              - 'frontend/**'
+              - '.github/workflows/ci.yml'
+              - 'docs/agent-e2e-testing.md'
+
+      - name: Set up Node.js
+        if: steps.filter.outputs.frontend == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Bun
+        if: steps.filter.outputs.frontend == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.18"
+
+      - name: Install frontend dependencies
+        if: steps.filter.outputs.frontend == 'true'
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        if: steps.filter.outputs.frontend == 'true'
+        working-directory: frontend
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run mobile E2E suite
+        if: steps.filter.outputs.frontend == 'true'
+        working-directory: frontend
+        env:
+          CI: "true"
+          E2E_MOBILE_OUTPUT_DIR: /tmp/neura-e2e/mobile
+        run: bun run e2e:mobile
+
+      - name: Upload mobile E2E artifacts
+        if: failure() && steps.filter.outputs.frontend == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-e2e-artifacts
+          path: /tmp/neura-e2e/
+          if-no-files-found: ignore
+          retention-days: 7
+
   gitnexus-impact:
     name: GitNexus Impact Analysis
     runs-on: ubuntu-latest

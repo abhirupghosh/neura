@@ -197,3 +197,122 @@ gh pr comment <PR_NUMBER_OR_URL> --body-file /tmp/neura-e2e/<run-id>/pr-comment.
 Use `https://neura.abhirupghosh.com` directly only when validating an already-deployed change. For branch PR testing, prefer the local frontend against production services so the video proves the PR code path.
 
 Do not connect real Linear, GitHub, or Slack integrations in routine smoke tests. Cover those only when the PR explicitly changes that integration, and state exactly what account/workspace/repo/channel was touched.
+
+## Mobile testing
+
+Phase 1 of the mobile-friendly initiative (NEURA-503) ships a dedicated Playwright config that emulates five real-world devices. Specs live under `frontend/e2e/mobile/` and are driven by per-project device presets, not by `page.setViewportSize`.
+
+### Device matrix
+
+| Project | Preset | Viewport (Playwright) | DPR | Why |
+|---------|--------|----------------------|-----|-----|
+| `iPhone SE` | `devices['iPhone SE']` | 320 x 568 | 2 | Smallest phone we support; catches text overflow and 1-col edge cases. |
+| `iPhone 14` | `devices['iPhone 14']` | 390 x 664 | 3 | Modal iPhone size; primary phone target. |
+| `Pixel 7` | `devices['Pixel 7']` | 412 x 839 | 2.625 | Modal Android size; Chrome Mobile UA. |
+| `iPad Mini` | `devices['iPad Mini']` | 768 x 1024 | 2 | Sits exactly on Tailwind `md` (768) — proves the rail renders without a separate tablet breakpoint. |
+| `iPad Pro 11` | `devices['iPad Pro 11']` | 834 x 1194 | 2 | Larger tablet — catches layouts that break only with extra width. |
+
+All five presets in the current `@playwright/test` package already ship `isMobile: true` and `hasTouch: true`, so the config takes them as-is. If a future Playwright pin drops touch from the iPad presets, override per-project with `hasTouch: true`.
+
+**Engine pin:** every project is forced to Chromium (overriding the default WebKit for iPhone / iPad presets). This keeps CI's `bunx playwright install --with-deps chromium` step honest and avoids pulling WebKit and its system deps for every PR. If you need Safari-only behavior (Safari-specific CSS bugs, iOS scroll quirks), add a separate `playwright.mobile.webkit.config.ts` rather than promoting this one.
+
+### How the mobile config differs from desktop
+
+| Concern | `playwright.config.ts` (desktop) | `playwright.mobile.config.ts` (mobile) |
+|---------|----------------------------------|----------------------------------------|
+| `testDir` | `./e2e` | `./e2e/mobile` |
+| Projects | 1 (Desktop Chrome 1440x950) | 5 device presets |
+| Viewport source | Explicit `viewport: { width, height }` | Driven by each project's `devices[...]` preset |
+| Touch | No | Yes (`hasTouch: true` on all projects) |
+| `video` | `on` (1440x950) | `on` (device-native size — no fixed override) |
+| `screenshot` | trace only | `only-on-failure` (avoid green-run bloat) |
+| `outputDir` | `/tmp/neura-e2e/playwright` | `/tmp/neura-e2e/mobile` |
+| `timeout` | 150s | 180s (SSE waits on smaller devices can be slower) |
+
+### Running locally
+
+The mobile config supports two run modes — pick one:
+
+**Mode A — Unauthed (default, no setup):**
+
+```bash
+cd frontend
+bun run e2e:mobile
+```
+
+Playwright spins up its own `bun run dev` over plain HTTP at `127.0.0.1:7894` and runs only the unauthed assertions (`login page stacks the form`, `no horizontal page scroll`). The authed sidebar test auto-skips because `E2E_AUTH_AVAILABLE` is unset. This is what CI runs — no secrets required.
+
+**Mode B — Authed against production (full coverage):**
+
+Spin the HTTPS frontend per "Start Local Frontend Against Production Services" above, then in another terminal:
+
+```bash
+cd frontend
+E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile
+```
+
+The `E2E_BASE_URL` env var tells the mobile config to **skip** the webServer block and use the URL you already brought up. `E2E_AUTH_AVAILABLE=1` enables the sidebar test (which creates an ephemeral Better Auth user).
+
+**Other flags:**
+
+```bash
+bun run e2e:mobile --project="iPhone 14"            # single device
+bun run e2e:mobile --project="iPad Mini" --grep "sidebar"
+```
+
+MP4 videos land in `/tmp/neura-e2e/mobile/<project>/<test>/video.webm` per Playwright defaults; convert to MP4 with the `ffmpeg` snippet in "Recording Video" above if you need to attach them. The per-run convention from desktop still applies — write any post-processed artifacts under `/tmp/neura-e2e/<run-id>/` and never commit them.
+
+### Touch / gesture handling
+
+Phone projects emulate touch — use the touchscreen API, not the mouse, when you need to assert tap or swipe behavior:
+
+```js
+// Tap a button by selector
+const btn = page.getByTestId("composer-send");
+const box = await btn.boundingBox();
+if (box) {
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+// Swipe-down (e.g. close a sheet) — synthesize a touch via CDP / dispatchEvent
+await page.evaluate(() => {
+  const el = document.querySelector('[data-testid="mobile-sidebar-content"]');
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  const startY = rect.top + 24;
+  const endY = rect.top + rect.height + 200;
+  const touch = (type: string, y: number) =>
+    el.dispatchEvent(
+      new TouchEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        touches: [
+          new Touch({ identifier: 0, target: el, clientX: rect.left + 32, clientY: y }),
+        ],
+      })
+    );
+  touch("touchstart", startY);
+  touch("touchmove", endY);
+  touch("touchend", endY);
+});
+
+// Drag-style gesture: tap-start, mouse.move (works in mobile contexts), tap-end
+await page.touchscreen.tap(100, 200);
+await page.mouse.move(100, 400, { steps: 12 });
+```
+
+Prefer `page.touchscreen.tap` over `locator.click()` whenever the assertion is specifically about touch dispatch. For everyday interactions, `locator.click()` works fine on mobile projects.
+
+### Linear evidence pattern
+
+For mobile-flagged PRs, post one MP4 per device per surface to the Linear ticket so reviewers can scrub through without spinning up the harness. Each upload is a three-step MCP flow:
+
+1. `mcp__claude_ai_Linear__prepare_attachment_upload` — request a signed URL for the MP4 (pass filename, MIME `video/mp4`, byte size).
+2. PUT the MP4 bytes to the signed URL with `curl -X PUT --data-binary @file.mp4 -H "Content-Type: video/mp4" "<signed-url>"`.
+3. `mcp__claude_ai_Linear__create_attachment_from_upload` — finalize, attaching to the Linear ticket (NEURA-xxx) with a title like `iPhone 14 – chat send`.
+
+Capture the per-device pass/fail summary in the same Linear comment, plus the CI run URL so the human reviewer can correlate the video to the workflow log.
+
+### CI
+
+The `mobile-e2e` GitHub Actions job in `.github/workflows/ci.yml` runs `bun run e2e:mobile` on every PR. Failure-only video uploads land as an `actions/upload-artifact@v4` artifact under `/tmp/neura-e2e/`. Not currently a required check; surface for Phase 7 ship gate.

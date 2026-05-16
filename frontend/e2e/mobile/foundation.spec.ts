@@ -1,25 +1,31 @@
 import { expect, test } from "@playwright/test";
 
 /**
- * Phase 0 mobile foundation spec (NEURA-502).
+ * Mobile foundation spec — re-homed under `playwright.mobile.config.ts`
+ * (NEURA-503, Phase 1).
  *
- * Runs through the existing Playwright harness using `page.setViewportSize`
- * — Phase 1 (NEURA-503) will ship a dedicated `playwright.mobile.config.ts`
- * with device emulation. Until then this spec is viewport-only.
+ * Phase 0 ran these viewport-only via `page.setViewportSize`. Phase 1 moves
+ * them to the device-emulated harness, so the project's `devices[...]` preset
+ * drives viewport / DPR / user agent / touch support — never call
+ * `page.setViewportSize` here.
  *
- * Harness: see `docs/agent-e2e-testing.md`. Defaults to a local HTTPS
- * frontend at https://localhost:7893 with production neura-auth / neura-api
- * and an ephemeral Better Auth user.
+ * Project matrix (see `frontend/playwright.mobile.config.ts`):
+ *   - iPhone SE     375x667    phone
+ *   - iPhone 14     390x844    phone
+ *   - Pixel 7       412x915    phone
+ *   - iPad Mini     768x1024   tablet (sits exactly on Tailwind `md`, rail renders)
+ *   - iPad Pro 11   834x1194   tablet
+ *
+ * Tailwind's `md` breakpoint is 768px. Anything <768 gets the mobile shell
+ * (Sheet trigger), anything >=768 gets the desktop rail.
+ *
+ * Harness: see `docs/agent-e2e-testing.md` -- local HTTPS frontend at
+ * https://localhost:7893 against production neura-auth / neura-api, with
+ * an ephemeral Better Auth user per run.
  */
 
-const MOBILE = { width: 390, height: 844 } as const; // iPhone 14
-// iPad Mini landscape (1133×744). Portrait 744×1133 falls below Tailwind's
-// `md` breakpoint (768) and intentionally shows the mobile shell — Phase 1
-// will revisit the tablet break point if product wants the rail at 744.
-const TABLET = { width: 1133, height: 744 } as const;
-const DESKTOP = { width: 1440, height: 950 } as const;
-
 const BASE_URL = process.env.E2E_BASE_URL || "https://localhost:7893";
+const TAILWIND_MD = 768;
 
 async function createEphemeralUser(
   page: import("@playwright/test").Page
@@ -55,74 +61,95 @@ async function createEphemeralUser(
   return { email, password };
 }
 
-test.describe("mobile foundation (NEURA-502)", () => {
-  test("sidebar Sheet is the only nav surface at 390x844", async ({ page }) => {
-    await page.setViewportSize(MOBILE);
-    await createEphemeralUser(page);
+// The sidebar test needs an authenticated session against neura-auth.
+// We gate it on E2E_AUTH_AVAILABLE so CI (which doesn't carry prod secrets
+// for security reasons) can still run the unauthed checks. Local runs
+// against the runbook harness (https://localhost:7893 -> production
+// neura-auth) should set E2E_AUTH_AVAILABLE=1 to enable the full suite.
+const HAS_AUTH = process.env.E2E_AUTH_AVAILABLE === "1";
 
+test.describe("mobile foundation (NEURA-503)", () => {
+  test("sidebar surface matches the device class", async ({ page, viewport }, testInfo) => {
+    test.skip(
+      !HAS_AUTH,
+      `[${testInfo.project.name}] sidebar test needs prod auth - set E2E_AUTH_AVAILABLE=1`
+    );
+    // `viewport` is set by the project's device preset. If it's null we're
+    // misconfigured -- fail loudly rather than silently degrading.
+    expect(viewport, "project must set viewport via device preset").not.toBeNull();
+    const width = viewport!.width;
+    const expectsRail = width >= TAILWIND_MD;
+
+    await createEphemeralUser(page);
     await page.goto("/memories");
     await page.waitForLoadState("domcontentloaded");
 
-    // Desktop rail must be hidden, mobile trigger must be visible.
     const rail = page.getByTestId("sidebar-rail");
     const trigger = page.getByTestId("mobile-nav-trigger");
 
-    await expect(rail).toBeHidden();
-    await expect(trigger).toBeVisible();
+    if (expectsRail) {
+      // Tablet path: desktop rail visible, mobile trigger hidden.
+      // iPad Mini (768x1024) sits exactly on `md` — rail must render.
+      await expect(
+        rail,
+        `[${testInfo.project.name}] rail must render at >=md`
+      ).toBeVisible();
+      await expect(
+        trigger,
+        `[${testInfo.project.name}] mobile trigger must be hidden at >=md`
+      ).toBeHidden();
+    } else {
+      // Phone path: rail hidden, Sheet trigger present and openable.
+      await expect(
+        rail,
+        `[${testInfo.project.name}] rail must be hidden at <md`
+      ).toBeHidden();
+      await expect(
+        trigger,
+        `[${testInfo.project.name}] mobile trigger must be visible at <md`
+      ).toBeVisible();
 
-    // Opening the Sheet reveals the same nav contents — project picker +
-    // the Personal Chat link confirm both sections rendered.
-    await trigger.click();
-    const sheet = page.getByTestId("mobile-sidebar-content");
-    await expect(sheet).toBeVisible();
-    await expect(sheet.getByRole("link", { name: /personal chat/i })).toBeVisible();
-    // The "Global" section header proves the second nav group rendered.
-    await expect(
-      sheet.getByText("Global", { exact: true })
-    ).toBeVisible();
+      await trigger.click();
+      const sheet = page.getByTestId("mobile-sidebar-content");
+      await expect(sheet).toBeVisible();
+      await expect(
+        sheet.getByRole("link", { name: /personal chat/i })
+      ).toBeVisible();
+      // "Global" section header proves the second nav group rendered.
+      await expect(sheet.getByText("Global", { exact: true })).toBeVisible();
+    }
   });
 
-  test("sidebar rail is visible at 1133x744 (iPad Mini landscape)", async ({ page }) => {
-    await page.setViewportSize(TABLET);
-    await createEphemeralUser(page);
+  test("login page stacks the form on phone viewports", async ({ page, viewport }, testInfo) => {
+    expect(viewport, "project must set viewport via device preset").not.toBeNull();
+    const width = viewport!.width;
 
-    await page.goto("/memories");
-    await page.waitForLoadState("domcontentloaded");
+    // The stacked-form assertion is only meaningful below Tailwind `sm` (640px).
+    // Tablets get the regular split-pane layout; skip them here to keep this
+    // test honest about what it proves.
+    test.skip(
+      width >= 640,
+      `[${testInfo.project.name}] stacked-form assertion is phone-only`
+    );
 
-    await expect(page.getByTestId("sidebar-rail")).toBeVisible();
-    await expect(page.getByTestId("mobile-nav-trigger")).toBeHidden();
-  });
-
-  test("desktop viewport hides the mobile trigger", async ({ page }) => {
-    await page.setViewportSize(DESKTOP);
-    await createEphemeralUser(page);
-
-    await page.goto("/memories");
-    await page.waitForLoadState("domcontentloaded");
-
-    await expect(page.getByTestId("sidebar-rail")).toBeVisible();
-    await expect(page.getByTestId("mobile-nav-trigger")).toBeHidden();
-  });
-
-  test("login page stacks the form on <sm viewports", async ({ page }) => {
-    await page.setViewportSize(MOBILE);
     await page.goto("/login");
     await page.waitForLoadState("domcontentloaded");
 
     const form = page.getByPlaceholder("you@abhirupghosh.com");
     await expect(form).toBeVisible();
 
-    // The form's bounding box should occupy roughly the full mobile width
+    // The input's bounding box should occupy roughly the full mobile width
     // (minus padding) — proves the BootLog split-pane is gone.
     const box = await form.boundingBox();
     expect(box, "login email input has a bounding box").not.toBeNull();
     if (box) {
-      expect(box.width).toBeGreaterThan(MOBILE.width * 0.55);
+      expect(box.width).toBeGreaterThan(width * 0.55);
     }
   });
 
-  test("no horizontal page scroll at 390x844", async ({ page }) => {
-    await page.setViewportSize(MOBILE);
+  test("no horizontal page scroll", async ({ page, viewport }, testInfo) => {
+    expect(viewport, "project must set viewport via device preset").not.toBeNull();
+
     await page.goto("/login");
     await page.waitForLoadState("domcontentloaded");
 
@@ -132,11 +159,16 @@ test.describe("mobile foundation (NEURA-502)", () => {
     }));
 
     // Allow 2px tolerance for sub-pixel rounding in Chromium.
-    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth + 2);
+    expect(
+      widths.scrollWidth,
+      `[${testInfo.project.name}] no horizontal overflow expected`
+    ).toBeLessThanOrEqual(widths.clientWidth + 2);
   });
 });
 
-// Surface the harness URL once for triage / log inspection.
-test.beforeAll(() => {
-  console.log(`[mobile/foundation] harness baseURL = ${BASE_URL}`);
+// Surface the harness URL once per project for triage / log inspection.
+test.beforeAll(({}, testInfo) => {
+  console.log(
+    `[mobile/foundation] project=${testInfo.project.name} harness baseURL=${BASE_URL}`
+  );
 });
