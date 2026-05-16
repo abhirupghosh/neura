@@ -41,7 +41,7 @@ export function MicButton({ onText }: { onText?: (text: string) => void }) {
       type="button"
       variant="ghost"
       size="icon"
-      className="h-8 w-8 shrink-0 md:h-8 md:w-8"
+      className="h-9 w-9 shrink-0 md:h-8 md:w-8"
       onClick={start}
       aria-label="Dictate message"
     >

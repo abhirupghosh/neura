@@ -13,7 +13,16 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerTitle,
+  DrawerTrigger,
+} from "@/components/ui/drawer";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 
 type ModelFamily = "anthropic" | "openai";
@@ -113,6 +122,7 @@ export function IntelligencePicker({
 }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"compact" | "full">("compact");
+  const isMobile = useIsMobile();
   const activeModel = model ? findModel(model) : null;
   const activeEffort = findEffort(reasoningEffort);
 
@@ -123,51 +133,81 @@ export function IntelligencePicker({
     }
   }
 
+  const trigger = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-8 min-w-0 shrink gap-1.5 truncate rounded-full px-2.5 text-xs font-medium text-foreground hover:bg-accent"
+      aria-label="Model and reasoning"
+    >
+      <span
+        className={cn(
+          "h-1.5 w-1.5 shrink-0 rounded-full",
+          activeModel ? FAMILY_DOT[activeModel.family] : "bg-muted-foreground/40"
+        )}
+        aria-hidden
+      />
+      <span className="truncate">{activeModel?.label || "Model"}</span>
+      <span className="hidden text-muted-foreground sm:inline" aria-hidden>
+        ·
+      </span>
+      <span className="hidden truncate text-muted-foreground sm:inline">
+        {activeEffort.label}
+      </span>
+      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+    </Button>
+  );
+
+  const body =
+    view === "compact" ? (
+      <CompactView
+        activeModelId={model}
+        activeEffort={activeEffort}
+        onPickModel={(id) => {
+          onModelChange(id);
+          setOpen(false);
+        }}
+        onConfigure={() => setView("full")}
+      />
+    ) : (
+      <FullView
+        activeModelId={model}
+        activeEffort={reasoningEffort}
+        onModelChange={onModelChange}
+        onEffortChange={onReasoningEffortChange}
+        onBack={() => setView("compact")}
+      />
+    );
+
+  if (isMobile) {
+    return (
+      <Drawer open={open} onOpenChange={handleOpenChange}>
+        <DrawerTrigger asChild>{trigger}</DrawerTrigger>
+        <DrawerContent
+          data-testid="intelligence-picker-drawer"
+          className="px-0 pb-2"
+        >
+          <DrawerHeader className="sr-only">
+            <DrawerTitle>Intelligence</DrawerTitle>
+            <DrawerDescription>Pick a model and reasoning effort.</DrawerDescription>
+          </DrawerHeader>
+          <div className="max-h-[80dvh] overflow-y-auto">{body}</div>
+        </DrawerContent>
+      </Drawer>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium text-foreground hover:bg-accent"
-          aria-label="Model and reasoning"
-        >
-          <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              activeModel ? FAMILY_DOT[activeModel.family] : "bg-muted-foreground/40"
-            )}
-            aria-hidden
-          />
-          <span>{activeModel?.label || "Model"}</span>
-          <span className="text-muted-foreground" aria-hidden>
-            ·
-          </span>
-          <span className="text-muted-foreground">{activeEffort.label}</span>
-          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-80 p-0" align="start" sideOffset={6}>
-        {view === "compact" ? (
-          <CompactView
-            activeModelId={model}
-            activeEffort={activeEffort}
-            onPickModel={(id) => {
-              onModelChange(id);
-              setOpen(false);
-            }}
-            onConfigure={() => setView("full")}
-          />
-        ) : (
-          <FullView
-            activeModelId={model}
-            activeEffort={reasoningEffort}
-            onModelChange={onModelChange}
-            onEffortChange={onReasoningEffortChange}
-            onBack={() => setView("compact")}
-          />
-        )}
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent
+        data-testid="intelligence-picker-popover"
+        className="w-80 p-0"
+        align="start"
+        sideOffset={6}
+      >
+        {body}
       </PopoverContent>
     </Popover>
   );

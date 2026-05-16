@@ -1,10 +1,20 @@
 "use client";
 
+import { useState } from "react";
 import useSWR from "swr";
 import { FileText, Library, Plus, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import { listArtifacts } from "@/lib/api";
 import type { Artifact } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -20,6 +30,8 @@ export function ArtifactPicker({
   onChange: (artifacts: Artifact[]) => void;
   disabled?: boolean;
 }) {
+  const [open, setOpen] = useState(false);
+  const isMobile = useIsMobile();
   const { data: userArtifacts = [] } = useSWR(["artifacts", "user"], () =>
     listArtifacts({ scope: "user" })
   );
@@ -38,74 +50,112 @@ export function ArtifactPicker({
     }
   }
 
+  const triggerButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      className="h-9 w-9 shrink-0 md:h-8 md:w-8"
+      aria-label="Attach artifact"
+      disabled={disabled}
+    >
+      <Plus className="h-4 w-4" />
+    </Button>
+  );
+
+  const list = (
+    <div className="max-h-[60dvh] overflow-auto md:max-h-72">
+      {artifacts.length === 0 ? (
+        <div className="px-2 py-8 text-center text-sm text-muted-foreground">
+          No files or prompts yet.
+        </div>
+      ) : (
+        artifacts.map((artifact) => (
+          <button
+            key={artifact.id}
+            type="button"
+            className={cn(
+              "flex w-full items-center gap-3 rounded-md px-2 py-2.5 text-left text-sm hover:bg-accent hover:text-accent-foreground md:py-2",
+              selectedIds.has(artifact.id) && "bg-accent text-accent-foreground"
+            )}
+            onClick={() => toggle(artifact)}
+          >
+            {artifact.kind === "file" ? (
+              <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <Library className="h-4 w-4 shrink-0 text-muted-foreground" />
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium text-foreground">
+                {artifact.name}
+              </span>
+              <span className="block text-xs capitalize text-muted-foreground">
+                {artifact.scope} {artifact.kind}
+              </span>
+            </span>
+            <Badge variant="outline" className="shrink-0 text-[10px] capitalize">
+              {artifact.kind}
+            </Badge>
+          </button>
+        ))
+      )}
+    </div>
+  );
+
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            aria-label="Attach artifact"
-            disabled={disabled}
+      {isMobile ? (
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetTrigger asChild>{triggerButton}</SheetTrigger>
+          <SheetContent
+            side="bottom"
+            data-testid="artifact-picker-sheet"
+            className="max-h-[85dvh] rounded-t-[10px] px-2 pb-safe"
           >
-            <Plus className="h-4 w-4" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-80 p-2">
-          <div className="px-2 pb-2 text-xs font-medium text-muted-foreground">Artifacts</div>
-          <div className="max-h-72 overflow-auto">
-            {artifacts.length === 0 ? (
-              <div className="px-2 py-8 text-center text-sm text-muted-foreground">
-                No files or prompts yet.
-              </div>
-            ) : (
-              artifacts.map((artifact) => (
-                <button
-                  key={artifact.id}
-                  type="button"
-                  className={cn(
-                    "flex w-full items-center gap-3 rounded-md px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground",
-                    selectedIds.has(artifact.id) && "bg-accent text-accent-foreground"
-                  )}
-                  onClick={() => toggle(artifact)}
-                >
-                  {artifact.kind === "file" ? (
-                    <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  ) : (
-                    <Library className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium text-foreground">
-                      {artifact.name}
-                    </span>
-                    <span className="block text-xs capitalize text-muted-foreground">
-                      {artifact.scope} {artifact.kind}
-                    </span>
-                  </span>
-                  <Badge variant="outline" className="shrink-0 text-[10px] capitalize">
-                    {artifact.kind}
-                  </Badge>
-                </button>
-              ))
-            )}
-          </div>
-        </PopoverContent>
-      </Popover>
+            <SheetHeader className="pb-2">
+              <SheetTitle className="text-base">Artifacts</SheetTitle>
+              <SheetDescription className="sr-only">
+                Attach files or prompts to your message.
+              </SheetDescription>
+            </SheetHeader>
+            {list}
+          </SheetContent>
+        </Sheet>
+      ) : (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
+          <PopoverContent
+            align="start"
+            data-testid="artifact-picker-popover"
+            className="w-80 p-2"
+          >
+            <div className="px-2 pb-2 text-xs font-medium text-muted-foreground">
+              Artifacts
+            </div>
+            {list}
+          </PopoverContent>
+        </Popover>
+      )}
       {selected.slice(0, 2).map((artifact) => (
         <button
           key={artifact.id}
           type="button"
-          className="flex max-w-32 items-center gap-1 rounded-full border px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+          className="hidden max-w-32 items-center gap-1 rounded-full border px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground sm:flex"
           onClick={() => toggle(artifact)}
         >
           <span className="truncate">{artifact.name}</span>
           <X className="h-3 w-3 shrink-0" />
         </button>
       ))}
+      {selected.length > 0 && (
+        <span className="text-xs text-muted-foreground sm:hidden">
+          {selected.length} attached
+        </span>
+      )}
       {selected.length > 2 && (
-        <span className="text-xs text-muted-foreground">+{selected.length - 2}</span>
+        <span className="hidden text-xs text-muted-foreground sm:inline">
+          +{selected.length - 2}
+        </span>
       )}
     </div>
   );
