@@ -20,7 +20,17 @@ export function KanbanCard({ issue, onClick }: KanbanCardProps) {
 
   return (
     <div
-      className="cursor-pointer rounded-md border bg-card p-3 shadow-sm transition-shadow hover:shadow-md"
+      className="min-h-[44px] cursor-pointer rounded-md border bg-card p-3 shadow-sm transition-shadow hover:shadow-md active:bg-accent/40"
+      role="button"
+      tabIndex={0}
+      data-testid="kanban-card"
+      data-issue-id={issue.id}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick?.();
+        }
+      }}
       onClick={onClick}
     >
       <div className="flex items-start gap-2">

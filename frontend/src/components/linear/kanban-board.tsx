@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getLinearBoard, moveLinearIssue, syncLinearProject } from "@/lib/api";
 import type { LinearBoardColumn, LinearBoardResponse, LinearIssue } from "@/lib/types";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import { KanbanColumn } from "./kanban-column";
 import { IssueDetailPanel } from "./issue-detail-panel";
 import { CreateIssueDialog } from "./create-issue-dialog";
@@ -19,6 +20,9 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<LinearIssue | null>(null);
+  const [activeColumnIndex, setActiveColumnIndex] = useState(0);
+  const isMobile = useIsMobile();
+  const scrollerRef = useRef<HTMLDivElement>(null);
 
   const fetchBoard = useCallback(async () => {
     try {
@@ -152,17 +156,28 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
         </div>
       </div>
 
-      <div className="flex gap-4 overflow-x-auto pb-4">
-        {board.columns.map((col: LinearBoardColumn) => (
-          <KanbanColumn
-            key={col.state.id}
-            state={col.state}
-            issues={col.issues}
-            onIssueClick={setSelectedIssue}
-            onDrop={handleDrop}
-          />
-        ))}
-      </div>
+      {isMobile ? (
+        <MobileKanbanCarousel
+          columns={board.columns}
+          activeIndex={activeColumnIndex}
+          onActiveIndexChange={setActiveColumnIndex}
+          onIssueClick={setSelectedIssue}
+          onDrop={handleDrop}
+          scrollerRef={scrollerRef}
+        />
+      ) : (
+        <div className="flex gap-4 overflow-x-auto pb-4">
+          {board.columns.map((col: LinearBoardColumn) => (
+            <KanbanColumn
+              key={col.state.id}
+              state={col.state}
+              issues={col.issues}
+              onIssueClick={setSelectedIssue}
+              onDrop={handleDrop}
+            />
+          ))}
+        </div>
+      )}
 
       {selectedIssue && (
         <IssueDetailPanel
@@ -172,6 +187,123 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
           onUpdate={() => fetchBoard()}
         />
       )}
+    </div>
+  );
+}
+
+interface MobileKanbanCarouselProps {
+  columns: LinearBoardColumn[];
+  activeIndex: number;
+  onActiveIndexChange: (index: number) => void;
+  onIssueClick: (issue: LinearIssue) => void;
+  onDrop: (issueId: string, stateId: string) => void;
+  scrollerRef: React.RefObject<HTMLDivElement | null>;
+}
+
+function MobileKanbanCarousel({
+  columns,
+  activeIndex,
+  onActiveIndexChange,
+  onIssueClick,
+  onDrop,
+  scrollerRef,
+}: MobileKanbanCarouselProps) {
+  // Track scroll position on the snap container and translate it into a
+  // discrete column index for the indicator pills. Using `scroll-snap-type:
+  // x mandatory` on the parent + `scroll-snap-align: center` on each column
+  // keeps the swipe gesture native (no JS touch handlers needed) while still
+  // giving us the active index for the indicator UI.
+  const handleScroll = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const width = el.clientWidth;
+    if (width <= 0) return;
+    const next = Math.round(el.scrollLeft / width);
+    if (next !== activeIndex && next >= 0 && next < columns.length) {
+      onActiveIndexChange(next);
+    }
+  }, [activeIndex, columns.length, onActiveIndexChange, scrollerRef]);
+
+  const goToColumn = useCallback(
+    (index: number) => {
+      const el = scrollerRef.current;
+      if (!el) return;
+      el.scrollTo({ left: index * el.clientWidth, behavior: "smooth" });
+      onActiveIndexChange(index);
+    },
+    [onActiveIndexChange, scrollerRef]
+  );
+
+  return (
+    <div className="space-y-3" data-testid="kanban-mobile-carousel">
+      {/* Column indicator pills */}
+      <div
+        className="flex flex-wrap items-center justify-center gap-2"
+        data-testid="kanban-column-indicators"
+      >
+        {columns.map((col, i) => {
+          const active = i === activeIndex;
+          return (
+            <button
+              key={col.state.id}
+              type="button"
+              onClick={() => goToColumn(i)}
+              aria-label={`Go to ${col.state.name} column (${i + 1} of ${columns.length})`}
+              aria-current={active ? "true" : undefined}
+              data-active={active ? "true" : "false"}
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                active
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-muted-foreground"
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                {col.state.color && (
+                  <span
+                    className="inline-block h-2 w-2 rounded-full"
+                    style={{ backgroundColor: col.state.color }}
+                  />
+                )}
+                <span>{col.state.name}</span>
+                <span className="opacity-70">({col.issues.length})</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Position label e.g. "2 of 5" */}
+      <p
+        className="text-center text-xs text-muted-foreground"
+        data-testid="kanban-column-position"
+      >
+        Column {Math.min(activeIndex + 1, columns.length)} of {columns.length}
+      </p>
+
+      {/* Scroll-snap carousel: ONE column visible at a time, swipe between */}
+      <div
+        ref={scrollerRef}
+        onScroll={handleScroll}
+        className="-mx-4 flex snap-x snap-mandatory overflow-x-auto pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        data-testid="kanban-mobile-scroller"
+      >
+        {columns.map((col) => (
+          <div
+            key={col.state.id}
+            className="w-full shrink-0 snap-center px-4"
+            data-testid="kanban-mobile-column"
+            data-column-id={col.state.id}
+          >
+            <KanbanColumn
+              state={col.state}
+              issues={col.issues}
+              onIssueClick={onIssueClick}
+              onDrop={onDrop}
+              fullWidth
+            />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

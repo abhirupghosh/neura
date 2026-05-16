@@ -8,6 +8,12 @@ interface KanbanColumnProps {
   issues: LinearIssue[];
   onIssueClick?: (issue: LinearIssue) => void;
   onDrop?: (issueId: string, stateId: string) => void;
+  /**
+   * When true the column expands to fill its parent (used by the mobile
+   * snap-carousel where each column owns one viewport-width slot). When
+   * false (default) it keeps its desktop fixed width of `w-72`.
+   */
+  fullWidth?: boolean;
 }
 
 export function KanbanColumn({
@@ -15,6 +21,7 @@ export function KanbanColumn({
   issues,
   onIssueClick,
   onDrop,
+  fullWidth = false,
 }: KanbanColumnProps) {
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -36,7 +43,11 @@ export function KanbanColumn({
 
   return (
     <div
-      className="flex w-72 shrink-0 flex-col rounded-lg border bg-muted/30 transition-colors"
+      className={`flex shrink-0 flex-col rounded-lg border bg-muted/30 transition-colors ${
+        fullWidth ? "w-full" : "w-72"
+      }`}
+      data-testid="kanban-column"
+      data-column-id={state.id}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}

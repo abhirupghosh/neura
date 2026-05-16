@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import { CLISessionStatusBadge } from "@/components/cli-session-status-badge";
 import { CLIOutputEventItem } from "@/components/cli-output-event";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
   getCLISession,
   connectCLISSE,
@@ -51,6 +52,7 @@ function formatDuration(ms: number | null): string {
 export default function CLISessionDetailPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const router = useRouter();
+  const isMobile = useIsMobile();
 
   const [events, setEvents] = useState<CLIOutputEvent[]>([]);
   const [resumeOpen, setResumeOpen] = useState(false);
@@ -189,7 +191,10 @@ export default function CLISessionDetailPage() {
         </div>
 
         {/* Stream output */}
-        <ScrollArea className="flex-1 rounded-lg border bg-muted/20">
+        <ScrollArea
+          className="flex-1 rounded-lg border bg-muted/20"
+          data-testid="cli-session-output"
+        >
           <div className="py-3">
             {events.length === 0 && !isActive ? (
               <p className="text-sm text-muted-foreground text-center py-8">
@@ -289,42 +294,53 @@ export default function CLISessionDetailPage() {
           </div>
         </div>
 
-        {/* Action buttons */}
-        <div className="space-y-2">
-          {isActive && (
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={handleStop}
-            >
-              <Square className="mr-2 h-4 w-4" />
-              Stop Session
-            </Button>
-          )}
-          {(session.status === "stopped" || session.status === "completed") && (
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() => {
-                setResumePrompt("");
-                setResumeOpen(true);
-              }}
-            >
-              <Play className="mr-2 h-4 w-4" />
-              Resume Session
-            </Button>
-          )}
-          {!isActive && (
-            <Button
-              variant="outline"
-              className="w-full text-destructive hover:text-destructive"
-              onClick={() => setConfirmDestroy(true)}
-            >
-              <Trash2 className="mr-2 h-4 w-4" />
-              Destroy Session
-            </Button>
-          )}
-        </div>
+        {/* Action buttons — hidden on phones (read-only mobile experience) */}
+        {!isMobile && (
+          <div className="space-y-2" data-testid="cli-session-actions">
+            {isActive && (
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={handleStop}
+              >
+                <Square className="mr-2 h-4 w-4" />
+                Stop Session
+              </Button>
+            )}
+            {(session.status === "stopped" || session.status === "completed") && (
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() => {
+                  setResumePrompt("");
+                  setResumeOpen(true);
+                }}
+              >
+                <Play className="mr-2 h-4 w-4" />
+                Resume Session
+              </Button>
+            )}
+            {!isActive && (
+              <Button
+                variant="outline"
+                className="w-full text-destructive hover:text-destructive"
+                onClick={() => setConfirmDestroy(true)}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Destroy Session
+              </Button>
+            )}
+          </div>
+        )}
+        {isMobile && (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="cli-session-readonly-notice"
+          >
+            Read-only on mobile. Open this session on a larger screen to stop,
+            resume, or destroy it.
+          </p>
+        )}
       </div>
 
       {/* Resume dialog */}
