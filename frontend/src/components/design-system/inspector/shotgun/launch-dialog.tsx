@@ -6,7 +6,7 @@
  */
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useSWRConfig } from "swr";
 import { Loader2, Sparkles } from "lucide-react";
 
@@ -67,20 +67,19 @@ export function LaunchDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Reset inputs whenever the dialog opens — the parent always tells us
-  // the new defaults to use.
-  const handleOpenChange = useCallback(
-    (next: boolean) => {
-      if (next) {
-        setCount(initialCount);
-        setFocusPrompt(initialFocusPrompt);
-        setImageSize("1024x1024");
-        setError(null);
-      }
-      onOpenChange(next);
-    },
-    [initialCount, initialFocusPrompt, onOpenChange],
-  );
+  // Reset inputs whenever the dialog opens — both parent-driven
+  // (``open`` flipped to true without a Radix close event) and
+  // user-driven opens go through this hook, so the form always starts
+  // from the parent-supplied defaults instead of carrying state across
+  // re-opens.
+  useEffect(() => {
+    if (open) {
+      setCount(initialCount);
+      setFocusPrompt(initialFocusPrompt);
+      setImageSize("1024x1024");
+      setError(null);
+    }
+  }, [open, initialCount, initialFocusPrompt]);
 
   const onSubmit = useCallback(async () => {
     const safeCount = Math.min(12, Math.max(1, Math.round(count)));
@@ -131,7 +130,7 @@ export function LaunchDialog({
   ]);
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-testid="shotgun-launch-dialog">
         <DialogHeader>
           <DialogTitle>

@@ -33,7 +33,8 @@ class ImageStorage(Protocol):
         variant_index: int,
         content: bytes,
         content_type: str,
-    ) -> tuple[str, str]: ...
+    ) -> tuple[str, str]:
+        pass
 
 
 class LocalFilesystemImageStorage:

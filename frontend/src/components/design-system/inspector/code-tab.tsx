@@ -574,7 +574,7 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
 function describeDetail(detail: unknown): string {
   if (!detail) return "";
   if (typeof detail === "string") return detail;
-  if (typeof detail === "object" && detail) {
+  if (typeof detail === "object") {
     const obj = detail as { message?: unknown; detail?: unknown };
     if (typeof obj.message === "string") return obj.message;
     if (typeof obj.detail === "string") return obj.detail;

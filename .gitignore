@@ -51,3 +51,6 @@ coverage.xml
 .mypy_cache/
 .gstack/
 .gitnexus
+
+# Prototype / shotgun local asset cache (e.g. LocalFilesystemImageStorage root).
+var/

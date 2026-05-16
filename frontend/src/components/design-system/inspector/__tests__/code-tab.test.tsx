@@ -78,9 +78,9 @@ vi.mock("@/lib/design-system/block-code", async () => {
   return {
     ...actual,
     useBlockCode: () => ({
-      data: mockListError ? undefined : mockCurrent,
+      data: mockListError !== null ? undefined : mockCurrent,
       isLoading: false,
-      error: mockListError ?? undefined,
+      error: mockListError || undefined,
       mutate: vi.fn(),
     }),
     useBlockCodeHistory: () => ({

@@ -155,6 +155,19 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
     });
   }, [flush, myComment, myRank, myVote]);
 
+  // Cancel any pending debounced comment save the moment the user changes
+  // their vote or rank. ``onCommentChange``'s setTimeout captures
+  // ``myVote`` / ``myRank`` at scheduling time — if it fires after a vote
+  // change it would clobber the fresh value with stale state. The
+  // immediate ``onVote`` / ``onRankBlur`` flush already includes the
+  // current comment, so dropping the pending timer is safe.
+  useEffect(() => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, [myVote, myRank]);
+
   useEffect(
     () => () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);

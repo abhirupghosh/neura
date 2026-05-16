@@ -7,7 +7,7 @@ the goal is to assert wiring, auth gating, and shape contracts.
 
 from __future__ import annotations
 
-import sys
+import importlib
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -17,11 +17,10 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-import neura.design_system.router  # noqa: F401 — populate sys.modules
 from neura.config import get_settings
 from neura.design_system.config import get_design_system_settings
 
-ds_router = sys.modules["neura.design_system.router"]
+ds_router = importlib.import_module("neura.design_system.router")
 
 
 @pytest.fixture(autouse=True)

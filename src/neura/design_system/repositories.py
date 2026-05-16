@@ -926,10 +926,10 @@ _BLOCK_CODE_COLUMNS = (
 )
 
 
-# Conceptual kinds the block_code table accepts. The DB enum (``block_kind``)
+# Conceptual kinds the block_code table accepts: the DB enum (``block_kind``)
 # is wider (it includes ``token`` / ``animation`` / ``sequence``), but only
-# the five hierarchy kinds carry implementation code in practice.
-_BLOCK_CODE_TARGET_KINDS = ("component", "section", "screen", "page", "flow")
+# the five hierarchy kinds (component, section, screen, page, flow) carry
+# implementation code in practice.
 
 
 class BlockCodeRepo:

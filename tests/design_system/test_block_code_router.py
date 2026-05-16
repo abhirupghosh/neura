@@ -11,7 +11,7 @@ Per-user gating for the PUT route is exercised by injecting a fake
 
 from __future__ import annotations
 
-import sys
+import importlib
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,10 +21,9 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-import neura.design_system.router  # noqa: F401 — populate sys.modules
 from neura.design_system.config import get_design_system_settings
 
-ds_router = sys.modules["neura.design_system.router"]
+ds_router = importlib.import_module("neura.design_system.router")
 
 
 # ---------------------------------------------------------------------------
