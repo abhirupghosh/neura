@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { useComponents } from "@/lib/design-system/hooks";
 import { cn } from "@/lib/utils";
 
+import { CreateComponentButton } from "@/components/design-system/create-component/create-component-button";
 import { ComponentGrid } from "./component-grid";
 import { FilterChipBar, FilterRail } from "./filter-rail";
 import {
@@ -81,20 +82,23 @@ export function CatalogLens() {
       <header className="flex flex-col gap-1">
         <div className="flex items-baseline justify-between gap-3">
           <h1 className="text-2xl font-semibold tracking-tight">Catalog</h1>
-          <div
-            className="text-xs text-muted-foreground"
-            data-testid="catalog-count"
-          >
-            {isLoading && !data ? (
-              <span>Loading…</span>
-            ) : (
-              <>
-                <span className="tabular-nums font-medium text-foreground">
-                  {showCount}
-                </span>{" "}
-                of <span className="tabular-nums">{total}</span> components
-              </>
-            )}
+          <div className="flex items-center gap-3">
+            <div
+              className="text-xs text-muted-foreground"
+              data-testid="catalog-count"
+            >
+              {isLoading && !data ? (
+                <span>Loading…</span>
+              ) : (
+                <>
+                  <span className="tabular-nums font-medium text-foreground">
+                    {showCount}
+                  </span>{" "}
+                  of <span className="tabular-nums">{total}</span> components
+                </>
+              )}
+            </div>
+            <CreateComponentButton />
           </div>
         </div>
         <p className="max-w-2xl text-sm text-muted-foreground">
