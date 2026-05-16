@@ -4,6 +4,7 @@ import {
   BookOpen,
   GitBranch,
   LayoutGrid,
+  Monitor,
   MousePointerClick,
   Palette,
   Table2,
@@ -61,6 +62,12 @@ const LENS_CARDS = [
     title: "Inspector",
     icon: MousePointerClick,
     blurb: "Drill into a single block: prose, prototypes, states, actions, animations, revisions.",
+  },
+  {
+    key: "screens",
+    title: "Screens",
+    icon: Monitor,
+    blurb: "Skeleton previews assembled 1:1 from screen_full → section_full → section_components.",
   },
   {
     key: "tokens",
