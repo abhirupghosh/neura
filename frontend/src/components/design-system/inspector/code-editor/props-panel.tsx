@@ -1,5 +1,5 @@
 /**
- * Structured props editor for the Inspector Code tab (Phase 7).
+ * Structured props editor for the Inspector Code tab (Phase 7 → extended in Phase 13).
  *
  * Reads ``props_schema`` / ``default_props`` off a Component row and
  * renders an inferred control per prop:
@@ -10,6 +10,16 @@
  *   - ``type: 'boolean'``        → checkbox.
  *   - ``type: 'color'`` OR name matches /color|background|bg|fill|.../i →
  *     token color picker (live tokens via ``useTokensByFamily``).
+ *   - ``type: 'spacing'`` OR name matches /spacing|gap|margin|padding|inset|offset/i →
+ *     token spacing picker.
+ *   - ``type: 'radius'`` OR name matches /radius|round|corner/i →
+ *     token radius picker.
+ *   - ``type: 'shadow'`` OR name matches /shadow|elevation/i →
+ *     token shadow picker.
+ *   - ``type: 'motion'`` OR name matches /duration|motion|transition|timing|easing/i →
+ *     token motion picker.
+ *   - ``type: 'typography'`` OR name matches /font|typography|text-?style|.../i →
+ *     token typography picker.
  *   - ``type: 'array' | 'object'`` (or anything unknown) → JSON textarea
  *     so the user can still set the value, just with no syntactic help.
  *
@@ -28,8 +38,26 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { TokenColorPicker } from "./token-color-picker";
+import { TokenMotionPicker } from "./token-motion-picker";
+import { TokenRadiusPicker } from "./token-radius-picker";
+import { TokenShadowPicker } from "./token-shadow-picker";
+import { TokenSpacingPicker } from "./token-spacing-picker";
+import { TokenTypographyPicker } from "./token-typography-picker";
 
-type PropType = "string" | "number" | "integer" | "boolean" | "color" | "array" | "object" | "unknown";
+type PropType =
+  | "string"
+  | "number"
+  | "integer"
+  | "boolean"
+  | "color"
+  | "typography"
+  | "spacing"
+  | "radius"
+  | "shadow"
+  | "motion"
+  | "array"
+  | "object"
+  | "unknown";
 
 interface PropSchema {
   type?: string;
@@ -50,24 +78,73 @@ interface PropsPanelProps {
   componentName?: string;
 }
 
+// Color is matched first; the other families are mutually exclusive so
+// the picker only ever has one obvious "best" inference per prop name.
+// We deliberately keep the regexes loose (single-word fragments)
+// because real-world props_schema entries name things like ``paddingX``
+// / ``cornerRadius`` / ``transitionDuration`` and the picker is more
+// useful when it errs toward fewer raw JSON textareas.
 const COLOR_NAME_PATTERN = /color|background|bg|fill|stroke|border/i;
+const SPACING_NAME_PATTERN = /spacing|gap|margin|padding|inset|offset/i;
+const RADIUS_NAME_PATTERN = /radius|round|corner/i;
+const SHADOW_NAME_PATTERN = /shadow|elevation/i;
+const MOTION_NAME_PATTERN = /duration|motion|transition|timing|easing/i;
+const TYPOGRAPHY_NAME_PATTERN =
+  /font|typography|text-?style|text-?variant|textstyle|textvariant/i;
 
 function isPropSchema(v: unknown): v is PropSchema {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function inferTokenFamilyFromName(name: string): PropType | null {
+  if (COLOR_NAME_PATTERN.test(name)) return "color";
+  if (SPACING_NAME_PATTERN.test(name)) return "spacing";
+  if (RADIUS_NAME_PATTERN.test(name)) return "radius";
+  if (SHADOW_NAME_PATTERN.test(name)) return "shadow";
+  if (MOTION_NAME_PATTERN.test(name)) return "motion";
+  if (TYPOGRAPHY_NAME_PATTERN.test(name)) return "typography";
+  return null;
+}
+
 function inferType(name: string, schema: PropSchema | undefined): PropType {
   const declared = schema?.type;
-  if (declared === "string") {
-    return COLOR_NAME_PATTERN.test(name) ? "color" : "string";
+  // Explicit ``type`` always wins — designers can override the heuristic
+  // by stamping ``{type: "color"}`` on the schema entry.
+  if (
+    declared === "color" ||
+    declared === "typography" ||
+    declared === "spacing" ||
+    declared === "radius" ||
+    declared === "shadow" ||
+    declared === "motion"
+  ) {
+    return declared;
   }
-  if (declared === "number") return "number";
-  if (declared === "integer") return "integer";
+  if (declared === "string") {
+    const inferred = inferTokenFamilyFromName(name);
+    return inferred ?? "string";
+  }
+  if (declared === "number" || declared === "integer") {
+    // Spacing / radius / motion are common as raw numbers in seed data
+    // (e.g. ``paddingX: 12``) — promote them to the picker so the user
+    // can swap in a token, but fall back to the number input.
+    const inferred = inferTokenFamilyFromName(name);
+    if (
+      inferred === "spacing" ||
+      inferred === "radius" ||
+      inferred === "motion"
+    ) {
+      return inferred;
+    }
+    return declared === "integer" ? "integer" : "number";
+  }
   if (declared === "boolean") return "boolean";
-  if (declared === "color") return "color";
   if (declared === "array") return "array";
   if (declared === "object") return "object";
-  if (!declared && COLOR_NAME_PATTERN.test(name)) return "color";
+  if (!declared) {
+    const inferred = inferTokenFamilyFromName(name);
+    if (inferred) return inferred;
+  }
   return "unknown";
 }
 
@@ -171,6 +248,29 @@ function SinglePropEditor({
         value={typeof value === "string" ? value : ""}
         onChange={(v) => onChange(v)}
       />
+    );
+  } else if (propType === "typography") {
+    control = (
+      <TokenTypographyPicker
+        value={value}
+        onChange={(v) => onChange(v)}
+      />
+    );
+  } else if (propType === "spacing") {
+    control = (
+      <TokenSpacingPicker value={value} onChange={(v) => onChange(v)} />
+    );
+  } else if (propType === "radius") {
+    control = (
+      <TokenRadiusPicker value={value} onChange={(v) => onChange(v)} />
+    );
+  } else if (propType === "shadow") {
+    control = (
+      <TokenShadowPicker value={value} onChange={(v) => onChange(v)} />
+    );
+  } else if (propType === "motion") {
+    control = (
+      <TokenMotionPicker value={value} onChange={(v) => onChange(v)} />
     );
   } else if (propType === "string") {
     control = (
