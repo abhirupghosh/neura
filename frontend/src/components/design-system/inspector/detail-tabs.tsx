@@ -9,17 +9,25 @@ import { useCallback, useState } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
+import { CodeTab } from "./code-tab";
 import { ProseTab } from "./prose-tab";
 import { TokensTab } from "./tokens-tab";
 import { RelationshipsTab } from "./relationships-tab";
 import { RevisionsTab } from "./revisions-tab";
 import { PrototypesTab } from "./prototypes-tab";
 
-type TabKey = "prose" | "tokens" | "relationships" | "revisions" | "prototypes";
+type TabKey =
+  | "prose"
+  | "tokens"
+  | "code"
+  | "relationships"
+  | "revisions"
+  | "prototypes";
 
 const TAB_KEYS: ReadonlyArray<TabKey> = [
   "prose",
   "tokens",
+  "code",
   "relationships",
   "revisions",
   "prototypes",
@@ -72,6 +80,9 @@ export function DetailTabs({
             <TabsTrigger value="tokens" data-testid="tab-tokens">
               Tokens
             </TabsTrigger>
+            <TabsTrigger value="code" data-testid="tab-code">
+              Code
+            </TabsTrigger>
             <TabsTrigger value="relationships" data-testid="tab-relationships">
               Refs
             </TabsTrigger>
@@ -95,6 +106,9 @@ export function DetailTabs({
           </TabsContent>
           <TabsContent value="tokens">
             <TokensTab component={component} />
+          </TabsContent>
+          <TabsContent value="code">
+            <CodeTab kind="component" slug={component.slug} />
           </TabsContent>
           <TabsContent value="relationships">
             <RelationshipsTab component={component} />

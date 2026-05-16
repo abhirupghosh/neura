@@ -208,6 +208,47 @@ export interface ActionSequenceWithSteps extends ActionSequence {
   steps: SequenceStep[];
 }
 
+// ---------- Block code (migration 007) ----------
+
+/**
+ * Languages the ``block_code`` table accepts. Mirrors the CHECK constraint
+ * on the Postgres side and the ``BlockCodeLanguage`` Literal in
+ * ``src/neura/design_system/models.py``.
+ */
+export type BlockCodeLanguage = "react_tsx" | "html" | "css" | "tailwind";
+
+export const BLOCK_CODE_LANGUAGES: ReadonlyArray<BlockCodeLanguage> = [
+  "react_tsx",
+  "html",
+  "css",
+  "tailwind",
+];
+
+/**
+ * Kinds that may carry source code (subset of ``BlockKind``). Tokens /
+ * animations / sequences are intentionally excluded — they only have
+ * metadata, no implementation.
+ */
+export type BlockCodeKind = "component" | "section" | "screen" | "page" | "flow";
+
+/**
+ * Versioned source code for a design-system block. Mirrors the
+ * ``BlockCode`` Pydantic model in ``src/neura/design_system/models.py``.
+ */
+export interface BlockCode {
+  id: string;
+  target_kind: BlockKind;
+  target_id: string;
+  language: BlockCodeLanguage;
+  source: string;
+  version: number;
+  is_current: boolean;
+  status: BlockStatus;
+  parent_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
 export interface Prototype {
   id: string;
   target_kind: BlockKind;
