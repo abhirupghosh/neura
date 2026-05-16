@@ -7,6 +7,7 @@ import asyncio
 import dotenv
 import structlog
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from neura.design_system import router as design_system_router
 from neura.design_system.mcp_server import register_design_system_mcp
@@ -92,6 +93,26 @@ def create_app() -> FastAPI:
     # Hosted MCP server exposing the design-system DB to remote agents.
     # Mounted at /mcp/design-system with bearer-auth middleware.
     register_design_system_mcp(application)
+
+    # Static mount for prototype-shotgun assets. Wrapped in try/except so
+    # a missing directory at startup (clean CI checkout, fresh deploy
+    # before the first run) doesn't crash the server — the directory is
+    # created lazily by the storage backend when the first variant
+    # lands.
+    try:
+        settings.prototype_asset_dir.mkdir(parents=True, exist_ok=True)
+        application.mount(
+            settings.prototype_asset_url_prefix,
+            StaticFiles(directory=settings.prototype_asset_dir, check_dir=False),
+            name="prototype_assets",
+        )
+    except Exception:  # noqa: BLE001 — startup-resilience
+        logger.warning(
+            "prototype_assets.mount_failed",
+            directory=str(settings.prototype_asset_dir),
+            url_prefix=settings.prototype_asset_url_prefix,
+            exc_info=True,
+        )
 
     # Bootstrap all services
     ctx = create_app_context(settings)

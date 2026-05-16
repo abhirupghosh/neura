@@ -208,6 +208,47 @@ export interface ActionSequenceWithSteps extends ActionSequence {
   steps: SequenceStep[];
 }
 
+// ---------- Block code (migration 007) ----------
+
+/**
+ * Languages the ``block_code`` table accepts. Mirrors the CHECK constraint
+ * on the Postgres side and the ``BlockCodeLanguage`` Literal in
+ * ``src/neura/design_system/models.py``.
+ */
+export type BlockCodeLanguage = "react_tsx" | "html" | "css" | "tailwind";
+
+export const BLOCK_CODE_LANGUAGES: ReadonlyArray<BlockCodeLanguage> = [
+  "react_tsx",
+  "html",
+  "css",
+  "tailwind",
+];
+
+/**
+ * Kinds that may carry source code (subset of ``BlockKind``). Tokens /
+ * animations / sequences are intentionally excluded — they only have
+ * metadata, no implementation.
+ */
+export type BlockCodeKind = "component" | "section" | "screen" | "page" | "flow";
+
+/**
+ * Versioned source code for a design-system block. Mirrors the
+ * ``BlockCode`` Pydantic model in ``src/neura/design_system/models.py``.
+ */
+export interface BlockCode {
+  id: string;
+  target_kind: BlockKind;
+  target_id: string;
+  language: BlockCodeLanguage;
+  source: string;
+  version: number;
+  is_current: boolean;
+  status: BlockStatus;
+  parent_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
 export interface Prototype {
   id: string;
   target_kind: BlockKind;
@@ -223,6 +264,65 @@ export interface Prototype {
   notes: string | null;
   created_by: string | null;
   created_at: string | null;
+  // Set when the prototype was generated as part of a shotgun run
+  // (migration 008). Optional so older rows still type-check.
+  run_id?: string | null;
+  variant_index?: number | null;
+}
+
+// ---------- Prototype shotgun (migration 008 / Phase 3) ----------
+
+export type PrototypeRunStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type PrototypeVote = "thumbs_up" | "thumbs_down";
+
+export type ShotgunImageSize =
+  | "1024x1024"
+  | "1024x1536"
+  | "1536x1024";
+
+export const SHOTGUN_IMAGE_SIZES: ReadonlyArray<ShotgunImageSize> = [
+  "1024x1024",
+  "1024x1536",
+  "1536x1024",
+];
+
+export interface PrototypeRun {
+  id: string;
+  target_kind: string;
+  target_id: string;
+  model: string;
+  count: number;
+  focus_prompt: string | null;
+  prompt_context: Record<string, unknown> | null;
+  status: PrototypeRunStatus;
+  parent_run_id: string | null;
+  error: string | null;
+  created_by: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface PrototypeFeedback {
+  id: string;
+  prototype_id: string;
+  user_id: string;
+  vote: PrototypeVote | null;
+  rank: number | null;
+  comment: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PrototypeRunWithVariants extends PrototypeRun {
+  variants: Prototype[];
+  feedback_by_prototype: Record<string, PrototypeFeedback[]>;
 }
 
 // ---------- Materialized views ----------

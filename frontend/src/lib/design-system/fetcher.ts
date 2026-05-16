@@ -62,6 +62,55 @@ export async function designSystemFetcher<T>(path: string): Promise<T> {
 }
 
 /**
+ * POST/PUT/DELETE through the same proxy. The proxy server-side attaches
+ * both the shared ``API_AUTH_TOKEN`` (Bearer) and per-user identity headers
+ * derived from the Better Auth session, so writes are attributed without
+ * the browser ever seeing a token.
+ */
+export async function designSystemMutate<T>(
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const url = path.startsWith("http")
+    ? path
+    : `${BASE}${path.startsWith("/") ? path : `/${path}`}`;
+
+  const res = await fetch(url, {
+    method,
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    credentials: "include",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    let detail: unknown = null;
+    try {
+      detail = await res.json();
+    } catch {
+      try {
+        detail = await res.text();
+      } catch {
+        detail = null;
+      }
+    }
+    throw new DesignSystemFetchError(
+      `Design-system ${method} failed: ${res.status} ${res.statusText}`,
+      res.status,
+      url,
+      detail,
+    );
+  }
+
+  // 204 No Content — return null cast as T (callers know when to expect it).
+  if (res.status === 204) return null as T;
+  return (await res.json()) as T;
+}
+
+/**
  * Build a path with sanitized query params. Skips empty / null / undefined.
  */
 export function buildPath(

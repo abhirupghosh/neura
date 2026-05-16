@@ -303,12 +303,14 @@ class TestDualUserMCPSession:
             assert body["id"] == 2
             tools = body["result"]["tools"]
             tool_names = [t["name"] for t in tools]
-            # 21 read + 13 write + 7 delete + 4 remove + 2 introspection +
-            # 1 refresh = 48 tools. The write / delete / remove / refresh
+            # 27 read + 16 write + 7 delete + 4 remove + 2 introspection +
+            # 1 refresh = 58 tools (migration 007 adds 4 block_code reads +
+            # 1 block_code write; migration 008 adds 3 shotgun reads +
+            # 2 shotgun writes). The write / delete / remove / refresh
             # tools are advertised here even though they require a per-user
             # token at call time; tool-listing is open to all authenticated
             # callers.
-            assert len(tools) == 48, f"expected 48 tools, got {len(tools)}: {tool_names}"
+            assert len(tools) == 58, f"expected 58 tools, got {len(tools)}: {tool_names}"
             # Spot-check a representative slice across the surface.
             assert {
                 "search_components",
@@ -352,9 +354,11 @@ class TestDualUserMCPSession:
             status, body = await _post(client, TOKEN_B, _list_tools_body(req_id=11))
             assert status == 200
             assert body["id"] == 11
-            # 21 read + 13 write + 7 delete + 4 remove + 2 introspection +
-            # 1 refresh = 48 tools advertised.
-            assert len(body["result"]["tools"]) == 48
+            # 27 read + 16 write + 7 delete + 4 remove + 2 introspection +
+            # 1 refresh = 58 tools advertised (migration 007 adds 4
+            # block_code reads + 1 block_code write; migration 008 adds
+            # 3 shotgun reads + 2 shotgun writes).
+            assert len(body["result"]["tools"]) == 58
 
         accepted_b = [e for e in recording_logger.auth_events() if e.get("user_id") == USER_B.id]
         assert accepted_b

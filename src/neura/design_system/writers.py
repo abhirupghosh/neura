@@ -52,6 +52,7 @@ import asyncpg
 
 from neura.design_system.inputs import (
     ActionCreate,
+    BlockCodeWriteInput,
     ComponentCreate,
     FlowCreate,
     FlowFlowAdd,
@@ -1247,13 +1248,383 @@ class SequenceStepWriter:
             )
 
 
+# ---------------------------------------------------------------------------
+# Block code writer (migration 007)
+# ---------------------------------------------------------------------------
+
+
+_BLOCK_CODE_RETURNING = (
+    "id, target_kind, target_id, language, source, version, is_current, "
+    "status, parent_id, created_by, created_at"
+)
+
+
+class BlockCodeWriter:
+    """Upsert a new version of (target_kind, target_id, language) code.
+
+    Semantics, all inside one transaction:
+
+    1. Look up the current row for (target, language). If it exists, flip
+       its ``is_current`` to FALSE and remember its id + version.
+    2. Insert a fresh row with ``version = prior_version + 1``,
+       ``is_current = TRUE``, ``parent_id`` pointing at the prior row.
+
+    The partial unique index
+    (``block_code_current_unique``) makes step 1+2 atomic: if step 1's
+    UPDATE hasn't committed, step 2's INSERT would collide. Running
+    both in a single transaction lets the writer rely on Postgres'
+    in-transaction visibility — the UPDATE's new ``is_current=false``
+    is visible to step 2 inside the same txn, so the partial index
+    accepts the new ``is_current=true`` row.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def upsert(
+        self,
+        *,
+        target_kind: str,
+        target_id: UUID,
+        language: str,
+        source: str,
+        status: str,
+        created_by: str,
+    ) -> dict[str, Any]:
+        """Insert a new current version of (target, language) code.
+
+        Returns the freshly-inserted row as a plain dict (UUIDs / datetimes
+        are kept as native types — the MCP layer's ``_stringify_uuids``
+        and the router's response_model handle conversion).
+        """
+        try:
+            async with self._conn.transaction():
+                prior = await self._conn.fetchrow(
+                    """
+                    SELECT id, version
+                    FROM block_code
+                    WHERE target_kind = $1::block_kind
+                      AND target_id = $2
+                      AND language = $3
+                      AND is_current = TRUE
+                    FOR UPDATE
+                    """,
+                    target_kind,
+                    target_id,
+                    language,
+                )
+                if prior is not None:
+                    parent_id: UUID | None = prior["id"]
+                    next_version = int(prior["version"]) + 1
+                    await self._conn.execute(
+                        "UPDATE block_code SET is_current = FALSE WHERE id = $1",
+                        parent_id,
+                    )
+                else:
+                    parent_id = None
+                    next_version = 1
+
+                row = await self._conn.fetchrow(
+                    f"""
+                    INSERT INTO block_code (
+                        target_kind, target_id, language, source,
+                        version, is_current, status, parent_id, created_by
+                    ) VALUES (
+                        $1::block_kind, $2, $3, $4,
+                        $5, TRUE, $6::block_status, $7, $8
+                    )
+                    RETURNING {_BLOCK_CODE_RETURNING}
+                    """,
+                    target_kind,
+                    target_id,
+                    language,
+                    source,
+                    next_version,
+                    status,
+                    parent_id,
+                    created_by,
+                )
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=(
+                    f"Unexpected DB error inserting block_code for "
+                    f"{target_kind}={target_id}, language={language!r}: {exc}"
+                ),
+            ) from exc
+        return dict(row)
+
+    async def upsert_from_input(
+        self,
+        *,
+        target_kind: str,
+        target_id: UUID,
+        language: str,
+        payload: BlockCodeWriteInput,
+        created_by: str,
+    ) -> dict[str, Any]:
+        """Convenience wrapper that unpacks a :class:`BlockCodeWriteInput`."""
+        return await self.upsert(
+            target_kind=target_kind,
+            target_id=target_id,
+            language=language,
+            source=payload.source,
+            status=payload.status,
+            created_by=created_by,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Prototype shotgun writers (migration 008)
+#
+# These mirror the engine's bespoke SQL but live on the public writer
+# surface so the router + MCP layer can mutate ``prototype_runs`` /
+# ``prototypes`` / ``prototype_feedback`` without duplicating
+# transaction logic.
+# ---------------------------------------------------------------------------
+
+
+_PROTOTYPE_RUN_RETURNING = (
+    "id, target_kind, target_id, model, count, focus_prompt, prompt_context, "
+    "status, parent_run_id, error, created_by, created_at, started_at, completed_at"
+)
+
+
+_PROTOTYPE_RETURNING = (
+    "id, target_kind, target_id, source, image_url, video_url, thumbnail_url, "
+    "is_live_rendition, prompt, model, parent_id, notes, created_by, created_at, "
+    "run_id, variant_index"
+)
+
+
+_PROTOTYPE_FEEDBACK_RETURNING = (
+    "id, prototype_id, user_id, vote, rank, comment, created_at, updated_at"
+)
+
+
+class PrototypeRunWriter:
+    """Insert + lifecycle transitions for one ``prototype_runs`` row.
+
+    The shotgun engine has its own bespoke statements for the same
+    table (see :mod:`neura.design_system.shotgun.engine`); this writer
+    is the canonical surface for callers OUTSIDE the engine (e.g. tests
+    that want to fabricate a run row, or future admin tooling that
+    cancels a stalled run).
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def insert(
+        self,
+        *,
+        target_kind: str,
+        target_id: UUID,
+        model: str,
+        count: int,
+        focus_prompt: str | None,
+        prompt_context: dict[str, Any] | None,
+        parent_run_id: UUID | None,
+        created_by: str,
+    ) -> dict[str, Any]:
+        """Persist a fresh run row in ``pending`` status."""
+        try:
+            row = await self._conn.fetchrow(
+                f"""
+                INSERT INTO prototype_runs (
+                    target_kind, target_id, model, count, focus_prompt,
+                    prompt_context, status, parent_run_id, created_by
+                ) VALUES (
+                    $1::block_kind, $2, $3, $4, $5,
+                    $6::jsonb, 'pending', $7, $8
+                )
+                RETURNING {_PROTOTYPE_RUN_RETURNING}
+                """,
+                target_kind,
+                target_id,
+                model,
+                count,
+                focus_prompt,
+                json.dumps(prompt_context) if prompt_context is not None else None,
+                parent_run_id,
+                created_by,
+            )
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"Unexpected DB error inserting prototype_run: {exc}",
+            ) from exc
+        return dict(row)
+
+    async def update_status(
+        self,
+        run_id: UUID,
+        status: str,
+        *,
+        error: str | None = None,
+        started_at: bool = False,
+        completed_at: bool = False,
+    ) -> None:
+        """Move a run row through its lifecycle.
+
+        ``started_at`` and ``completed_at`` are booleans rather than
+        timestamps so the caller doesn't have to fiddle with timezone
+        arithmetic — the writer stamps ``now()`` server-side when each
+        flag is true.
+        """
+        clauses = ["status = $2"]
+        params: list[Any] = [run_id, status]
+        if started_at:
+            clauses.append("started_at = now()")
+        if completed_at:
+            clauses.append("completed_at = now()")
+        if error is not None:
+            params.append(error)
+            clauses.append(f"error = ${len(params)}")
+        sql = f"UPDATE prototype_runs SET {', '.join(clauses)} WHERE id = $1"
+        try:
+            await self._conn.execute(sql, *params)
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"Unexpected DB error updating prototype_run status: {exc}",
+            ) from exc
+
+
+class PrototypeWriter:
+    """Insert one image variant row into ``prototypes``.
+
+    Separate from :class:`PrototypeRunWriter` because variant inserts
+    are emitted *during* a run's execution (the engine fans variant
+    inserts out under a semaphore), while the run row itself is
+    written once up-front.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def insert(
+        self,
+        *,
+        target_kind: str,
+        target_id: UUID,
+        source: str,
+        image_url: str,
+        thumbnail_url: str | None,
+        prompt: str | None,
+        model: str | None,
+        run_id: UUID | None,
+        variant_index: int | None,
+        created_by: str | None,
+    ) -> dict[str, Any]:
+        """Persist one ``prototypes`` row and return the inserted dict.
+
+        ``model`` here is the legacy ``prototype_model`` enum value
+        (``'other'`` for shotgun variants) — the canonical record of
+        which image model was used lives on ``prototype_runs.model``.
+        """
+        try:
+            row = await self._conn.fetchrow(
+                f"""
+                INSERT INTO prototypes (
+                    target_kind, target_id, source, image_url, thumbnail_url,
+                    prompt, model, run_id, variant_index, created_by
+                ) VALUES (
+                    $1::block_kind, $2, $3::prototype_source, $4, $5,
+                    $6, $7::prototype_model, $8, $9, $10
+                )
+                RETURNING {_PROTOTYPE_RETURNING}
+                """,
+                target_kind,
+                target_id,
+                source,
+                image_url,
+                thumbnail_url,
+                prompt,
+                model,
+                run_id,
+                variant_index,
+                created_by,
+            )
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"Unexpected DB error inserting prototype variant: {exc}",
+            ) from exc
+        return dict(row)
+
+
+class PrototypeFeedbackWriter:
+    """Upsert one ``prototype_feedback`` row.
+
+    The natural key is ``(prototype_id, user_id)`` so a re-vote
+    overwrites the prior row's vote / rank / comment in place. The
+    ``updated_at`` column is bumped server-side so the wire shape
+    remains the authoritative audit trail.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def upsert(
+        self,
+        *,
+        prototype_id: UUID,
+        user_id: str,
+        vote: str | None,
+        rank: int | None,
+        comment: str | None,
+    ) -> dict[str, Any]:
+        """Insert-or-update the active verdict for ``(prototype, user)``."""
+        try:
+            row = await self._conn.fetchrow(
+                f"""
+                INSERT INTO prototype_feedback (
+                    prototype_id, user_id, vote, rank, comment
+                ) VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (prototype_id, user_id) DO UPDATE
+                   SET vote = EXCLUDED.vote,
+                       rank = EXCLUDED.rank,
+                       comment = EXCLUDED.comment,
+                       updated_at = now()
+                RETURNING {_PROTOTYPE_FEEDBACK_RETURNING}
+                """,
+                prototype_id,
+                user_id,
+                vote,
+                rank,
+                comment,
+            )
+        except asyncpg.exceptions.ForeignKeyViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="foreign_key_not_found",
+                message=f"No prototype found for id={prototype_id!s}.",
+            ) from exc
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"Unexpected DB error upserting prototype_feedback: {exc}",
+            ) from exc
+        return dict(row)
+
+
 __all__ = [
     "ActionsWriter",
+    "BlockCodeWriter",
     "ComponentsWriter",
     "FlowFlowWriter",
     "FlowPageWriter",
     "FlowsWriter",
     "PagesWriter",
+    "PrototypeFeedbackWriter",
+    "PrototypeRunWriter",
+    "PrototypeWriter",
     "ScreenSectionWriter",
     "ScreensWriter",
     "SectionComponentWriter",

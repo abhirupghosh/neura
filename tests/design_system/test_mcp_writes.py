@@ -903,18 +903,23 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 21 read + 13 write + 7 delete + 4 remove + 2 introspection
-        + 1 refresh = 48 tools.
+        """Sanity: 27 read + 16 write + 7 delete + 4 remove + 2 introspection
+        + 1 refresh = 58 tools.
 
         The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
         two writes (``create_action``, ``add_flow_flow``). The deletes/removes
         cohort adds 7 delete + 4 remove tools. ``refresh_views`` is the lone
-        operational tool. If a new tool lands without updating this count,
-        the test fires.
+        operational tool. Migration 007 (block_code) adds four reads
+        (``get_block_code``, ``list_block_code``, ``list_block_code_history``,
+        ``get_block_code_by_id``) and one write (``set_block_code``).
+        Migration 008 (prototype shotgun) adds three reads
+        (``get_shotgun_run``, ``list_shotgun_runs``, ``list_prototype_feedback``)
+        and two writes (``trigger_shotgun``, ``submit_prototype_feedback``).
+        If a new tool lands without updating this count, the test fires.
         """
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == 48, [t.name for t in tools]
+        assert len(tools) == 58, [t.name for t in tools]
 
     def test_write_tools_carry_write_capability(self) -> None:
         mcp = mcp_module._build_mcp()
@@ -944,6 +949,8 @@ class TestRegistration:
             "remove_screen_section",
             "remove_flow_page",
             "remove_sequence_step",
+            "trigger_shotgun",
+            "submit_prototype_feedback",
         }
         for tool in tools:
             if tool.name in write_names:

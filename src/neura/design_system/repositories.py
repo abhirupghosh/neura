@@ -57,6 +57,31 @@ suite in ``tests/design_system/test_repositories_schema_parity.py``:
                     expected_outcome, emits_signals,
                     canonical_prototype_id, embedding, status, version,
                     created_by, created_at, updated_at
+    prototypes:     id, target_kind, target_id, source, image_url,
+                    video_url, thumbnail_url, is_live_rendition, prompt,
+                    model, parent_id, notes, created_by, created_at,
+                    run_id, variant_index
+                    (``run_id`` + ``variant_index`` added in migration
+                     008 to link shotgun variants back to their run;
+                     both nullable for legacy rows)
+    block_code:     id, target_kind, target_id, language, source,
+                    version, is_current, status, parent_id, created_by,
+                    created_at
+                    (migration 007 — versioned source-of-truth code for
+                     blocks; partial unique index enforces at most one
+                     ``is_current`` row per (target, language))
+    prototype_runs: id, target_kind, target_id, model, count,
+                    focus_prompt, prompt_context, status, parent_run_id,
+                    error, created_by, created_at, started_at,
+                    completed_at
+                    (migration 008 — one row per shotgun batch; ``model``
+                     is free-text so we can use ``gpt-image-1`` without
+                     widening the ``prototype_model`` enum)
+    prototype_feedback:
+                    id, prototype_id, user_id, vote, rank, comment,
+                    created_at, updated_at
+                    (migration 008 — UNIQUE (prototype_id, user_id) for
+                     upsert semantics)
 """
 
 from __future__ import annotations
@@ -72,6 +97,7 @@ import asyncpg
 from neura.design_system.models import (
     Action,
     ActionSequence,
+    BlockCode,
     Component,
     ComponentFull,
     Flow,
@@ -79,6 +105,9 @@ from neura.design_system.models import (
     Page,
     PageFull,
     Prototype,
+    PrototypeFeedback,
+    PrototypeRun,
+    PrototypeRunWithVariants,
     Screen,
     ScreenFull,
     Section,
@@ -847,7 +876,8 @@ class ActionsRepo:
 
 _PROTOTYPE_COLUMNS = (
     "id, target_kind, target_id, source, image_url, video_url, thumbnail_url, "
-    "is_live_rendition, prompt, model, parent_id, notes, created_by, created_at"
+    "is_live_rendition, prompt, model, parent_id, notes, created_by, created_at, "
+    "run_id, variant_index"
 )
 
 
@@ -883,6 +913,280 @@ class PrototypesRepo:
         finally:
             await _release(self._conn, conn, must_release)
         return Prototype.model_validate(dict(row)) if row else None
+
+
+# ---------------------------------------------------------------------------
+# Block code (migration 007)
+# ---------------------------------------------------------------------------
+
+
+_BLOCK_CODE_COLUMNS = (
+    "id, target_kind, target_id, language, source, version, is_current, "
+    "status, parent_id, created_by, created_at"
+)
+
+
+# Conceptual kinds the block_code table accepts: the DB enum (``block_kind``)
+# is wider (it includes ``token`` / ``animation`` / ``sequence``), but only
+# the five hierarchy kinds (component, section, screen, page, flow) carry
+# implementation code in practice.
+
+
+class BlockCodeRepo:
+    """Read access over the ``block_code`` table (migration 007).
+
+    The table stores versioned source code (TSX, HTML, CSS, Tailwind…)
+    for any block. The renderer cares about the ``is_current=true`` row;
+    older versions are kept via ``parent_id`` for diff / restore.
+
+    All reads go through this repo — the partial unique index
+    (``WHERE is_current``) means we never need to do client-side
+    de-duping on the ``current`` accessor.
+    """
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list_for(
+        self,
+        target_kind: str,
+        target_id: UUID,
+        language: str | None = None,
+    ) -> list[BlockCode]:
+        """All versions for a (block, [language]) pair, newest first.
+
+        Pass ``language`` to scope to one language; omit it to get every
+        version across every language for the block. Ordering is by
+        ``language ASC, version DESC`` so the caller can group on
+        language without re-sorting.
+        """
+        params: list[Any] = [target_kind, target_id]
+        sql = (
+            f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code "
+            "WHERE target_kind = $1::block_kind AND target_id = $2"
+        )
+        if language is not None:
+            params.append(language)
+            sql += f" AND language = ${len(params)}"
+        sql += " ORDER BY language ASC, version DESC, created_at DESC"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, BlockCode)
+
+    async def current(
+        self,
+        target_kind: str,
+        target_id: UUID,
+        language: str,
+    ) -> BlockCode | None:
+        """Return the ``is_current=true`` row for one (block, language), or None.
+
+        The partial unique index guarantees at most one match.
+        """
+        sql = (
+            f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code "
+            "WHERE target_kind = $1::block_kind "
+            "  AND target_id = $2 "
+            "  AND language = $3 "
+            "  AND is_current = TRUE "
+            "LIMIT 1"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, target_kind, target_id, language)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return BlockCode.model_validate(dict(row)) if row else None
+
+    async def get_by_id(self, code_id: UUID) -> BlockCode | None:
+        """Look up one block_code row by primary key."""
+        sql = f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code WHERE id = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, code_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return BlockCode.model_validate(dict(row)) if row else None
+
+    async def list_current_for_block(
+        self,
+        target_kind: str,
+        target_id: UUID,
+    ) -> list[BlockCode]:
+        """Every ``is_current`` row for a block, one per language.
+
+        Drives the "Code tab" in the inspector: a single block can carry
+        a current TSX and a current Tailwind row at the same time; this
+        method returns both in one query.
+        """
+        sql = (
+            f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code "
+            "WHERE target_kind = $1::block_kind "
+            "  AND target_id = $2 "
+            "  AND is_current = TRUE "
+            "ORDER BY language ASC"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, target_kind, target_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, BlockCode)
+
+
+# ---------------------------------------------------------------------------
+# Prototype runs + feedback (migration 008)
+# ---------------------------------------------------------------------------
+
+
+_PROTOTYPE_RUN_COLUMNS = (
+    "id, target_kind, target_id, model, count, focus_prompt, prompt_context, "
+    "status, parent_run_id, error, created_by, created_at, started_at, completed_at"
+)
+
+
+_PROTOTYPE_FEEDBACK_COLUMNS = (
+    "id, prototype_id, user_id, vote, rank, comment, created_at, updated_at"
+)
+
+
+class PrototypeRunsRepo:
+    """Read access over the ``prototype_runs`` table (migration 008)."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def get(self, run_id: UUID) -> PrototypeRun | None:
+        """Single run row by id, or ``None`` on miss."""
+        sql = f"SELECT {_PROTOTYPE_RUN_COLUMNS} FROM prototype_runs WHERE id = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, run_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return PrototypeRun.model_validate(dict(row)) if row else None
+
+    async def list_for_block(self, target_kind: str, target_id: UUID) -> list[PrototypeRun]:
+        """Every run targeting a block, newest first.
+
+        Drives the "Shotgun history" rail on the block inspector — the
+        UI groups runs by ``parent_run_id`` to show iteration lineage.
+        """
+        sql = (
+            f"SELECT {_PROTOTYPE_RUN_COLUMNS} FROM prototype_runs "
+            "WHERE target_kind = $1::block_kind AND target_id = $2 "
+            "ORDER BY created_at DESC"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, target_kind, target_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, PrototypeRun)
+
+    async def get_with_variants(self, run_id: UUID) -> PrototypeRunWithVariants | None:
+        """One run plus its variants + every reviewer's feedback per variant.
+
+        Three reads in one acquire so the caller gets a consistent
+        snapshot. We don't wrap in a transaction — these are simple
+        SELECTs and the cost of a transaction begin/commit isn't worth
+        the marginal isolation gain.
+        """
+        conn, must_release = await _acquire(self._conn)
+        try:
+            run_row = await conn.fetchrow(
+                f"SELECT {_PROTOTYPE_RUN_COLUMNS} FROM prototype_runs WHERE id = $1",
+                run_id,
+            )
+            if run_row is None:
+                return None
+            variant_rows = await conn.fetch(
+                f"SELECT {_PROTOTYPE_COLUMNS} FROM prototypes "
+                "WHERE run_id = $1 "
+                "ORDER BY variant_index ASC NULLS LAST, created_at ASC",
+                run_id,
+            )
+            # Join feedback to variants via prototype_id. We could JOIN
+            # in SQL but a separate fetch keeps the variant query
+            # narrower and the per-variant feedback list cleanly typed.
+            feedback_rows = await conn.fetch(
+                f"SELECT {_PROTOTYPE_FEEDBACK_COLUMNS} FROM prototype_feedback "
+                "WHERE prototype_id = ANY("
+                "  SELECT id FROM prototypes WHERE run_id = $1"
+                ") ORDER BY created_at ASC",
+                run_id,
+            )
+        finally:
+            await _release(self._conn, conn, must_release)
+
+        variants = _rows_to_models(variant_rows, Prototype)
+        feedback = _rows_to_models(feedback_rows, PrototypeFeedback)
+        feedback_by_prototype: dict[UUID, list[PrototypeFeedback]] = {}
+        for fb in feedback:
+            feedback_by_prototype.setdefault(fb.prototype_id, []).append(fb)
+        run = PrototypeRun.model_validate(dict(run_row))
+        return PrototypeRunWithVariants.model_validate(
+            {
+                **run.model_dump(),
+                "variants": [v.model_dump() for v in variants],
+                "feedback_by_prototype": {
+                    str(k): [fb.model_dump() for fb in v] for k, v in feedback_by_prototype.items()
+                },
+            }
+        )
+
+
+class PrototypeFeedbackRepo:
+    """Read access over the ``prototype_feedback`` table (migration 008)."""
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def get_for_prototype(self, prototype_id: UUID) -> list[PrototypeFeedback]:
+        """Every reviewer's verdict on one variant, oldest first."""
+        sql = (
+            f"SELECT {_PROTOTYPE_FEEDBACK_COLUMNS} FROM prototype_feedback "
+            "WHERE prototype_id = $1 ORDER BY created_at ASC"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, prototype_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, PrototypeFeedback)
+
+    async def get_for_user_and_prototype(
+        self, user_id: str, prototype_id: UUID
+    ) -> PrototypeFeedback | None:
+        """The active verdict for one reviewer on one variant, or ``None``."""
+        sql = (
+            f"SELECT {_PROTOTYPE_FEEDBACK_COLUMNS} FROM prototype_feedback "
+            "WHERE prototype_id = $1 AND user_id = $2 LIMIT 1"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, prototype_id, user_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return PrototypeFeedback.model_validate(dict(row)) if row else None
+
+    async def list_for_run(self, run_id: UUID) -> list[PrototypeFeedback]:
+        """Every feedback row that targets any variant of a run."""
+        sql = (
+            f"SELECT {_PROTOTYPE_FEEDBACK_COLUMNS} FROM prototype_feedback "
+            "WHERE prototype_id = ANY("
+            "  SELECT id FROM prototypes WHERE run_id = $1"
+            ") ORDER BY created_at ASC"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, run_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, PrototypeFeedback)
 
 
 # Tables we report counts for in the health endpoint. Ordered so the UI
