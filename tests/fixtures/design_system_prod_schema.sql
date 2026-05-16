@@ -279,15 +279,24 @@ CREATE TABLE block_code (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     target_kind block_kind NOT NULL,
     target_id uuid NOT NULL,
-    language text NOT NULL,
+    language text NOT NULL CHECK (
+        language IN ('react_tsx', 'html', 'css', 'tailwind')
+    ),
     source text NOT NULL,
     version integer NOT NULL DEFAULT 1,
     is_current boolean NOT NULL DEFAULT false,
     status block_status NOT NULL DEFAULT 'draft',
-    parent_id uuid,
+    parent_id uuid REFERENCES block_code(id) ON DELETE SET NULL,
     created_by text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS block_code_current_unique
+    ON block_code (target_kind, target_id, language)
+    WHERE is_current;
+
+CREATE INDEX IF NOT EXISTS block_code_target_idx
+    ON block_code (target_kind, target_id);
 
 -- ---------------------------------------------------------------------
 -- Prototype shotgun: runs + per-user feedback (migration 008).

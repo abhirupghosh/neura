@@ -670,3 +670,38 @@ class DesignSystemConfig(BaseModel):
     """Public config the frontend can fetch (no secrets, safe to ship)."""
 
     storybook_url: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Block code (migration 007) — versioned source of truth for blocks
+# ---------------------------------------------------------------------------
+
+
+BlockCodeLanguage = Literal["react_tsx", "html", "css", "tailwind"]
+"""Languages the block_code table accepts (mirrors the CHECK constraint
+in migration 007). Adding a new language requires both an enum widening
+here AND an ALTER TABLE … DROP/ADD CHECK in a follow-up migration."""
+
+
+class BlockCode(_ORMModel):
+    """Versioned source code for a design-system block.
+
+    Per migration 007: one row per (target_kind, target_id, language,
+    version). The ``is_current=true`` row is the renderer's source of
+    truth; older versions are retained via ``parent_id`` for diff +
+    restore. ``status`` reuses the standard block_status lifecycle so
+    code drafts can move through the same approval flow as the blocks
+    they implement.
+    """
+
+    id: UUID
+    target_kind: BlockKind
+    target_id: UUID
+    language: BlockCodeLanguage
+    source: str
+    version: int
+    is_current: bool
+    status: BlockStatus
+    parent_id: UUID | None = None
+    created_by: str | None = None
+    created_at: datetime

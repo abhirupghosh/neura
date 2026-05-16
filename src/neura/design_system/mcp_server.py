@@ -72,6 +72,7 @@ from neura.design_system.doc_registry import (
 from neura.design_system.inputs import (
     ALL_CREATE_INPUTS,
     ActionCreate,
+    BlockCodeWriteInput,
     ComponentCreate,
     FlowCreate,
     FlowFlowAdd,
@@ -92,6 +93,7 @@ from neura.design_system.pool import (
 )
 from neura.design_system.repositories import (
     ActionsRepo,
+    BlockCodeRepo,
     ComponentsRepo,
     FlowsRepo,
     PagesRepo,
@@ -103,6 +105,7 @@ from neura.design_system.repositories import (
 )
 from neura.design_system.writers import (
     ActionsWriter,
+    BlockCodeWriter,
     ComponentsWriter,
     FlowFlowWriter,
     FlowPageWriter,
@@ -1206,6 +1209,176 @@ def _build_mcp() -> FastMCP:
             "target_kind": target_kind,
             "target_id": str(target_id),
         }
+
+    # ------------------------------------------------------------------
+    # Block code (migration 007)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Fetch the current source code for a (block, language) pair. "
+            "Returns the is_current=true row or null. Use list_block_code "
+            "to discover which languages exist for a block."
+        ),
+        meta=_CAPS_META,
+    )
+    @_instrumented("get_block_code")
+    async def get_block_code(
+        target_kind: str,
+        slug: str,
+        language: str,
+    ) -> dict[str, Any] | None:
+        """Resolve the current code row for a (block, language).
+
+        Args:
+            target_kind: One of component/section/screen/page/flow.
+            slug: Slug of the block.
+            language: One of react_tsx, html, css, tailwind.
+
+        Returns:
+            The BlockCode row as a JSON-safe dict, or None when the block
+            is unknown / has no code in that language.
+        """
+        await _check_pool_breaker()
+        pool = await get_pool()
+        target_id = await _resolve_block_id(pool, target_kind, slug)
+        if target_id is None:
+            return None
+        row = await BlockCodeRepo(pool).current(target_kind, target_id, language)
+        return _dump(row)
+
+    @mcp.tool(
+        description=(
+            "List the current code rows (one per language) for a block. "
+            "Drives the inspector 'Code tab' — returns all is_current rows "
+            "for the block, sorted by language."
+        ),
+        meta=_CAPS_META,
+    )
+    @_instrumented("list_block_code")
+    async def list_block_code(
+        target_kind: str,
+        slug: str,
+    ) -> list[dict[str, Any]]:
+        """All current-version code rows for a block, one per language."""
+        await _check_pool_breaker()
+        pool = await get_pool()
+        target_id = await _resolve_block_id(pool, target_kind, slug)
+        if target_id is None:
+            return []
+        rows = await BlockCodeRepo(pool).list_current_for_block(target_kind, target_id)
+        return [_dump(r) for r in rows if _dump(r) is not None]
+
+    @mcp.tool(
+        description=(
+            "Full version history (across all languages, or one if scoped). "
+            "Newest first. Use to power diff / restore UI in the inspector."
+        ),
+        meta=_CAPS_META,
+    )
+    @_instrumented("list_block_code_history")
+    async def list_block_code_history(
+        target_kind: str,
+        slug: str,
+        language: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Every version for the block; optionally scoped to one language."""
+        await _check_pool_breaker()
+        pool = await get_pool()
+        target_id = await _resolve_block_id(pool, target_kind, slug)
+        if target_id is None:
+            return []
+        rows = await BlockCodeRepo(pool).list_for(target_kind, target_id, language)
+        return [_dump(r) for r in rows if _dump(r) is not None]
+
+    @mcp.tool(
+        description="Fetch a single block_code row by its uuid. Returns null on miss.",
+        meta=_CAPS_META,
+    )
+    @_instrumented("get_block_code_by_id")
+    async def get_block_code_by_id(code_id: str) -> dict[str, Any] | None:
+        """Look up a single block_code row by primary key.
+
+        Args:
+            code_id: UUID of the row.
+        """
+        await _check_pool_breaker()
+        pool = await get_pool()
+        try:
+            code_uuid = uuid.UUID(code_id)
+        except (TypeError, ValueError):
+            return None
+        row = await BlockCodeRepo(pool).get_by_id(code_uuid)
+        return _dump(row)
+
+    @mcp.tool(
+        description=(
+            "Upsert a new current version of (block, language) code. "
+            "Per-user token required. The prior current row is flipped "
+            "to is_current=false; the new row lands with parent_id set "
+            "to the prior version. status defaults to 'draft'."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("set_block_code")
+    async def set_block_code(
+        target_kind: str,
+        slug: str,
+        language: str,
+        source: str,
+        status: str = "draft",
+    ) -> dict[str, Any]:
+        """Insert a new current-version code row.
+
+        Args:
+            target_kind: One of component/section/screen/page/flow.
+            slug: Slug of the block.
+            language: One of react_tsx, html, css, tailwind.
+            source: Raw source code; non-empty, <= 200_000 chars.
+            status: BlockStatus lifecycle state; defaults to ``"draft"``.
+
+        Raises:
+            client/write_requires_user_token: shared-token caller.
+            client/not_found: block slug unknown.
+            client/invalid_input: language outside the allowed set or
+                source/status validation fails.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        target_id = await _resolve_block_id(pool, target_kind, slug)
+        if target_id is None:
+            raise _not_found(target_kind, slug)
+        # Validate language up front so the writer doesn't have to translate
+        # a raw PG CHECK violation into a friendly error.
+        if language not in ("react_tsx", "html", "css", "tailwind"):
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=(
+                    f"Unsupported language {language!r}. Allowed: react_tsx, html, css, tailwind."
+                ),
+            )
+        try:
+            payload = BlockCodeWriteInput(source=source, status=status)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001 — surface pydantic error cleanly
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=str(exc),
+            ) from exc
+        async with pool.acquire() as conn:
+            try:
+                row = await BlockCodeWriter(conn).upsert_from_input(
+                    target_kind=target_kind,
+                    target_id=target_id,
+                    language=language,
+                    payload=payload,
+                    created_by=ctx["email"],
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
 
     # ------------------------------------------------------------------
     # Schema docs search (offline, no DB) — degrade-not-die when JSON missing

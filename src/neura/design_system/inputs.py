@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from neura.design_system.models import (
     ActionKind,
     BlockKind,
+    BlockStatus,
     ComponentCategory,
     SequenceSignal,
     ShellArea,
@@ -431,6 +432,45 @@ class SequenceStepAdd(_InputBase):
 
 
 # ---------------------------------------------------------------------------
+# Block code (migration 007)
+# ---------------------------------------------------------------------------
+
+
+# 200_000 chars is enough for a multi-file React component or a full page
+# of templated HTML — comfortably above what designer agents emit today
+# (~20k chars) but bounded so a runaway paste can't blow up the row.
+BLOCK_CODE_MAX_LEN = 200_000
+
+
+class BlockCodeWriteInput(BaseModel):
+    """Body for ``PUT /design-system/{kind}/{slug}/code/{language}``.
+
+    Each PUT creates a new version of the (block, language) code: the
+    prior current row is flipped to ``is_current=false`` and a new row
+    lands with ``is_current=true``, ``parent_id`` pointing at the prior
+    version. ``status`` defaults to ``"draft"`` to match every other
+    write entry point — approval stays a human UI action.
+
+    The language is in the URL, not the body, so the route shape mirrors
+    the read side (``GET .../code/{language}``).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=False,  # source code keeps its leading/trailing whitespace
+        populate_by_name=True,
+    )
+
+    source: str = Field(
+        ...,
+        min_length=1,
+        max_length=BLOCK_CODE_MAX_LEN,
+        description="Raw source code — never empty.",
+    )
+    status: BlockStatus = "draft"
+
+
+# ---------------------------------------------------------------------------
 # Public registry — name → model class
 # ---------------------------------------------------------------------------
 
@@ -471,7 +511,9 @@ ALL_CREATE_INPUTS: dict[str, type[BaseModel]] = {
 __all__ = [
     "ALL_CREATE_INPUTS",
     "ActionCreate",
+    "BLOCK_CODE_MAX_LEN",
     "BLOCK_CREATE_INPUTS",
+    "BlockCodeWriteInput",
     "ComponentCreate",
     "FlowCreate",
     "FlowFlowAdd",

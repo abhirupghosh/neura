@@ -97,6 +97,7 @@ import asyncpg
 from neura.design_system.models import (
     Action,
     ActionSequence,
+    BlockCode,
     Component,
     ComponentFull,
     Flow,
@@ -908,6 +909,128 @@ class PrototypesRepo:
         finally:
             await _release(self._conn, conn, must_release)
         return Prototype.model_validate(dict(row)) if row else None
+
+
+# ---------------------------------------------------------------------------
+# Block code (migration 007)
+# ---------------------------------------------------------------------------
+
+
+_BLOCK_CODE_COLUMNS = (
+    "id, target_kind, target_id, language, source, version, is_current, "
+    "status, parent_id, created_by, created_at"
+)
+
+
+# Conceptual kinds the block_code table accepts. The DB enum (``block_kind``)
+# is wider (it includes ``token`` / ``animation`` / ``sequence``), but only
+# the five hierarchy kinds carry implementation code in practice.
+_BLOCK_CODE_TARGET_KINDS = ("component", "section", "screen", "page", "flow")
+
+
+class BlockCodeRepo:
+    """Read access over the ``block_code`` table (migration 007).
+
+    The table stores versioned source code (TSX, HTML, CSS, Tailwind…)
+    for any block. The renderer cares about the ``is_current=true`` row;
+    older versions are kept via ``parent_id`` for diff / restore.
+
+    All reads go through this repo — the partial unique index
+    (``WHERE is_current``) means we never need to do client-side
+    de-duping on the ``current`` accessor.
+    """
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list_for(
+        self,
+        target_kind: str,
+        target_id: UUID,
+        language: str | None = None,
+    ) -> list[BlockCode]:
+        """All versions for a (block, [language]) pair, newest first.
+
+        Pass ``language`` to scope to one language; omit it to get every
+        version across every language for the block. Ordering is by
+        ``language ASC, version DESC`` so the caller can group on
+        language without re-sorting.
+        """
+        params: list[Any] = [target_kind, target_id]
+        sql = (
+            f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code "
+            "WHERE target_kind = $1::block_kind AND target_id = $2"
+        )
+        if language is not None:
+            params.append(language)
+            sql += f" AND language = ${len(params)}"
+        sql += " ORDER BY language ASC, version DESC, created_at DESC"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, *params)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, BlockCode)
+
+    async def current(
+        self,
+        target_kind: str,
+        target_id: UUID,
+        language: str,
+    ) -> BlockCode | None:
+        """Return the ``is_current=true`` row for one (block, language), or None.
+
+        The partial unique index guarantees at most one match.
+        """
+        sql = (
+            f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code "
+            "WHERE target_kind = $1::block_kind "
+            "  AND target_id = $2 "
+            "  AND language = $3 "
+            "  AND is_current = TRUE "
+            "LIMIT 1"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, target_kind, target_id, language)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return BlockCode.model_validate(dict(row)) if row else None
+
+    async def get_by_id(self, code_id: UUID) -> BlockCode | None:
+        """Look up one block_code row by primary key."""
+        sql = f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code WHERE id = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, code_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return BlockCode.model_validate(dict(row)) if row else None
+
+    async def list_current_for_block(
+        self,
+        target_kind: str,
+        target_id: UUID,
+    ) -> list[BlockCode]:
+        """Every ``is_current`` row for a block, one per language.
+
+        Drives the "Code tab" in the inspector: a single block can carry
+        a current TSX and a current Tailwind row at the same time; this
+        method returns both in one query.
+        """
+        sql = (
+            f"SELECT {_BLOCK_CODE_COLUMNS} FROM block_code "
+            "WHERE target_kind = $1::block_kind "
+            "  AND target_id = $2 "
+            "  AND is_current = TRUE "
+            "ORDER BY language ASC"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, target_kind, target_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, BlockCode)
 
 
 # Tables we report counts for in the health endpoint. Ordered so the UI

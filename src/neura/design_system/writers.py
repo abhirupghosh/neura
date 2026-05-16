@@ -52,6 +52,7 @@ import asyncpg
 
 from neura.design_system.inputs import (
     ActionCreate,
+    BlockCodeWriteInput,
     ComponentCreate,
     FlowCreate,
     FlowFlowAdd,
@@ -1247,8 +1248,136 @@ class SequenceStepWriter:
             )
 
 
+# ---------------------------------------------------------------------------
+# Block code writer (migration 007)
+# ---------------------------------------------------------------------------
+
+
+_BLOCK_CODE_RETURNING = (
+    "id, target_kind, target_id, language, source, version, is_current, "
+    "status, parent_id, created_by, created_at"
+)
+
+
+class BlockCodeWriter:
+    """Upsert a new version of (target_kind, target_id, language) code.
+
+    Semantics, all inside one transaction:
+
+    1. Look up the current row for (target, language). If it exists, flip
+       its ``is_current`` to FALSE and remember its id + version.
+    2. Insert a fresh row with ``version = prior_version + 1``,
+       ``is_current = TRUE``, ``parent_id`` pointing at the prior row.
+
+    The partial unique index
+    (``block_code_current_unique``) makes step 1+2 atomic: if step 1's
+    UPDATE hasn't committed, step 2's INSERT would collide. Running
+    both in a single transaction lets the writer rely on Postgres'
+    in-transaction visibility — the UPDATE's new ``is_current=false``
+    is visible to step 2 inside the same txn, so the partial index
+    accepts the new ``is_current=true`` row.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def upsert(
+        self,
+        *,
+        target_kind: str,
+        target_id: UUID,
+        language: str,
+        source: str,
+        status: str,
+        created_by: str,
+    ) -> dict[str, Any]:
+        """Insert a new current version of (target, language) code.
+
+        Returns the freshly-inserted row as a plain dict (UUIDs / datetimes
+        are kept as native types — the MCP layer's ``_stringify_uuids``
+        and the router's response_model handle conversion).
+        """
+        try:
+            async with self._conn.transaction():
+                prior = await self._conn.fetchrow(
+                    """
+                    SELECT id, version
+                    FROM block_code
+                    WHERE target_kind = $1::block_kind
+                      AND target_id = $2
+                      AND language = $3
+                      AND is_current = TRUE
+                    FOR UPDATE
+                    """,
+                    target_kind,
+                    target_id,
+                    language,
+                )
+                if prior is not None:
+                    parent_id: UUID | None = prior["id"]
+                    next_version = int(prior["version"]) + 1
+                    await self._conn.execute(
+                        "UPDATE block_code SET is_current = FALSE WHERE id = $1",
+                        parent_id,
+                    )
+                else:
+                    parent_id = None
+                    next_version = 1
+
+                row = await self._conn.fetchrow(
+                    f"""
+                    INSERT INTO block_code (
+                        target_kind, target_id, language, source,
+                        version, is_current, status, parent_id, created_by
+                    ) VALUES (
+                        $1::block_kind, $2, $3, $4,
+                        $5, TRUE, $6::block_status, $7, $8
+                    )
+                    RETURNING {_BLOCK_CODE_RETURNING}
+                    """,
+                    target_kind,
+                    target_id,
+                    language,
+                    source,
+                    next_version,
+                    status,
+                    parent_id,
+                    created_by,
+                )
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=(
+                    f"Unexpected DB error inserting block_code for "
+                    f"{target_kind}={target_id}, language={language!r}: {exc}"
+                ),
+            ) from exc
+        return dict(row)
+
+    async def upsert_from_input(
+        self,
+        *,
+        target_kind: str,
+        target_id: UUID,
+        language: str,
+        payload: BlockCodeWriteInput,
+        created_by: str,
+    ) -> dict[str, Any]:
+        """Convenience wrapper that unpacks a :class:`BlockCodeWriteInput`."""
+        return await self.upsert(
+            target_kind=target_kind,
+            target_id=target_id,
+            language=language,
+            source=payload.source,
+            status=payload.status,
+            created_by=created_by,
+        )
+
+
 __all__ = [
     "ActionsWriter",
+    "BlockCodeWriter",
     "ComponentsWriter",
     "FlowFlowWriter",
     "FlowPageWriter",
