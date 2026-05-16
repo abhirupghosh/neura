@@ -60,9 +60,15 @@ export default function DesignSystemLayout({
   const live = !!health?.ok;
 
   return (
-    <div className="-m-6 flex h-[calc(100vh-0px)] min-h-0 flex-col">
-      {/* Topbar */}
-      <header className="flex items-center gap-4 border-b bg-background/95 px-6 py-3">
+    // Outer negative margin only kicks in at `>=md` so phone viewports
+    // don't bleed past the dashboard's `p-4` shell (which would cause
+    // horizontal overflow). At `<md` the design-system surface lives
+    // inside the dashboard padding and stretches naturally.
+    <div className="flex min-h-0 flex-col md:-m-6 md:h-[calc(100vh-0px)]">
+      {/* Topbar — wraps onto two lines at `<md` so search and status filter
+          stack below the brand. `flex-wrap` + the `w-full md:flex-1` on
+          the search input drive that layout. */}
+      <header className="flex flex-wrap items-center gap-3 border-b bg-background/95 px-4 py-3 md:flex-nowrap md:gap-4 md:px-6">
         <div className="flex items-baseline gap-3">
           <Link
             href="/design-system"
@@ -70,39 +76,12 @@ export default function DesignSystemLayout({
           >
             Design System
           </Link>
-          <span className="text-xs text-muted-foreground">
+          <span className="hidden text-xs text-muted-foreground sm:inline">
             Designer&apos;s IDE
           </span>
         </div>
 
-        <div className="ml-4 max-w-sm flex-1">
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search components, sections, screens, pages, flows…"
-            aria-label="Global design-system search"
-          />
-        </div>
-
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>Status</span>
-          <select
-            value={status}
-            onChange={(e) => setStatus(e.target.value as StatusFilter)}
-            className={cn(
-              "h-8 rounded-md border border-input bg-background px-2 text-xs",
-              "focus:outline-none focus:ring-2 focus:ring-ring",
-            )}
-          >
-            {STATUS_VALUES.map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-3 md:order-last md:ml-auto">
           <Badge
             variant={live ? "default" : "outline"}
             className={cn(
@@ -127,13 +106,77 @@ export default function DesignSystemLayout({
             {live ? `${componentCount} components` : "offline"}
           </Badge>
         </div>
+
+        <div className="order-3 w-full md:order-none md:ml-4 md:w-auto md:max-w-sm md:flex-1">
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search components, sections, screens, pages, flows…"
+            aria-label="Global design-system search"
+          />
+        </div>
+
+        <label className="order-4 flex items-center gap-2 text-xs text-muted-foreground md:order-none">
+          <span>Status</span>
+          <select
+            value={status}
+            onChange={(e) => setStatus(e.target.value as StatusFilter)}
+            className={cn(
+              "h-8 rounded-md border border-input bg-background px-2 text-xs",
+              "focus:outline-none focus:ring-2 focus:ring-ring",
+            )}
+          >
+            {STATUS_VALUES.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
       </header>
 
+      {/* Mobile lens tab-bar — scrollable horizontally so all 8 lenses
+          stay one tap away. Active lens is anchored visually with a
+          filled pill. Hidden on `>=md` where the desktop rail takes over. */}
+      <nav
+        aria-label="Design-system lenses (mobile)"
+        data-testid="design-system-lens-tabbar"
+        className={cn(
+          "flex shrink-0 items-center gap-1.5 border-b bg-muted/20 px-3 py-2 md:hidden",
+          "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        )}
+      >
+        {LENSES.map((lens) => {
+          const active =
+            pathname === lens.href || pathname.startsWith(`${lens.href}/`);
+          const Icon = lens.icon;
+          return (
+            <Link
+              key={lens.href}
+              href={lens.href}
+              data-testid={`lens-tab-${lens.label.toLowerCase()}`}
+              aria-current={active ? "page" : undefined}
+              className={cn(
+                // ≥36px tap target.
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors",
+                active
+                  ? "border-foreground bg-foreground text-background"
+                  : "border-input bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{lens.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+
       <div className="flex min-h-0 flex-1">
-        {/* Left rail */}
+        {/* Desktop left rail — unchanged at `>=md`. Hidden on phone where
+            the tab-bar above takes over. */}
         <nav
           aria-label="Design-system lenses"
-          className="w-[220px] shrink-0 border-r bg-muted/20 px-3 py-4"
+          className="hidden w-[220px] shrink-0 border-r bg-muted/20 px-3 py-4 md:block"
         >
           <ul className="flex flex-col gap-0.5">
             {LENSES.map((lens) => {
@@ -172,8 +215,11 @@ export default function DesignSystemLayout({
           </ul>
         </nav>
 
-        {/* Children container */}
-        <section className="min-w-0 flex-1 overflow-y-auto p-8">
+        {/* Children container — phone gets a comfortable `p-4`,
+            tablet+ gets the original `p-8`. Lens pages that need to
+            escape this padding (Tokens, Docs) do so via their own
+            `md:-m-…` classes scoped to `>=md`. */}
+        <section className="min-w-0 flex-1 p-4 md:overflow-y-auto md:p-8">
           {children}
         </section>
       </div>

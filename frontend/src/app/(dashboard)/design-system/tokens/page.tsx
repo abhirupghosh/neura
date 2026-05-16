@@ -81,11 +81,20 @@ function TokensLensInner() {
     );
   }, []);
 
+  // Layout decision tree:
+  //   - `<md` (phone) — flex column. The 240px family rail collapses to
+  //     a sticky top dropdown rendered by `TokenFamiliesRail` itself.
+  //     Heights stay intrinsic so the page can scroll naturally with the
+  //     dashboard's outer `p-4` shell.
+  //   - `>=md` (tablet+) — flex row, escapes the layout's `md:p-6` padding
+  //     via negative margin and full-bleed width so the rail can pin to the
+  //     viewport edge. `h-[calc(100vh-58px)]` accounts for the topbar; the
+  //     dashboard layout already owns `md:overflow-hidden`, so this matches.
   return (
     <TooltipProvider delayDuration={120}>
       <div
         data-testid="tokens-lens"
-        className="-m-8 flex h-[calc(100vh-58px)] min-h-0 w-[calc(100%+4rem)] overflow-hidden"
+        className="flex min-h-0 flex-col md:-m-8 md:h-[calc(100vh-58px)] md:w-[calc(100%+4rem)] md:flex-row md:overflow-hidden"
       >
         <TokenFamiliesRail
           active={activeFamily}
@@ -95,7 +104,7 @@ function TokensLensInner() {
           seeded={seeded}
           onSelect={handleSelect}
         />
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        <main className="min-w-0 flex-1 md:overflow-y-auto">
           <TokenFamilyPane
             key={activeFamily}
             meta={activeMeta}
