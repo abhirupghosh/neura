@@ -26,6 +26,7 @@ lookups (ticket -> discussions, ticket -> artifacts, etc.).
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from alembic import op
 
 revision = "032_edges_pr_linear_lookup_index"
@@ -35,13 +36,23 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.create_index(
-        "ix_edges_pr_linear_lookup",
-        "edges",
-        ["tenant_id", "edge_type", "to_entity_id"],
-        if_not_exists=True,
-    )
+    # MySQL doesn't support CREATE INDEX IF NOT EXISTS (Postgres-only); the
+    # original migration shipped that flag and failed in prod with error 1064.
+    # Reflect first and only create if missing — dialect-portable.
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    existing = {ix["name"] for ix in inspector.get_indexes("edges")}
+    if "ix_edges_pr_linear_lookup" not in existing:
+        op.create_index(
+            "ix_edges_pr_linear_lookup",
+            "edges",
+            ["tenant_id", "edge_type", "to_entity_id"],
+        )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_edges_pr_linear_lookup", table_name="edges", if_exists=True)
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    existing = {ix["name"] for ix in inspector.get_indexes("edges")}
+    if "ix_edges_pr_linear_lookup" in existing:
+        op.drop_index("ix_edges_pr_linear_lookup", table_name="edges")
