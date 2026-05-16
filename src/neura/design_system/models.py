@@ -442,6 +442,7 @@ class SequenceStep(_ORMModel):
 class FlowPage(_ORMModel):
     """flow_pages junction — order of pages within a flow."""
 
+    id: UUID | None = None
     flow_id: UUID
     page_id: UUID
     position: int

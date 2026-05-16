@@ -374,6 +374,12 @@ export interface FlowFull extends BlockFull {
   anti_patterns: string | null;
   feature_area: string | null;
   pages: Record<string, unknown>[];
+  /**
+   * ``flow_flows`` junction view — parent → child nesting, ordered by
+   * ``(branch_label NULLS FIRST, position)``. Added for the Phase-12
+   * composition editor. Optional so older typed reads still compile.
+   */
+  child_flows?: Record<string, unknown>[];
 }
 
 // ---------- Meta ----------

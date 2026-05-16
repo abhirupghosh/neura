@@ -12,7 +12,7 @@ import type { DSComponent, Prototype } from "@/lib/design-system/types";
 import { CodeTab } from "./code-tab";
 import { ProseTab } from "./prose-tab";
 import { TokensTab } from "./tokens-tab";
-import { RelationshipsTab } from "./relationships-tab";
+import { RelationshipsTabEdit } from "./relationships/relationships-tab-edit";
 import { RevisionsTab } from "./revisions-tab";
 import { PrototypesTab } from "./prototypes-tab";
 import { ShotgunTab } from "./shotgun/shotgun-tab";
@@ -126,7 +126,9 @@ export function DetailTabs({
             <ShotgunTab kind="component" slug={component.slug} />
           </TabsContent>
           <TabsContent value="relationships">
-            <RelationshipsTab component={component} />
+            <RelationshipsTabEdit
+              block={{ kind: "component", block: component }}
+            />
           </TabsContent>
           <TabsContent value="revisions">
             <RevisionsTab component={component} />

@@ -51,6 +51,16 @@ export interface SectionRow extends BaseRow {
  * don't collide with the component's base columns.
  */
 export interface SectionComponentRow {
+  /**
+   * Junction row id (``section_components.id``). Required for the
+   * Phase-12 composition editor — the read views were extended to surface
+   * this so the UI can issue ``PATCH /section-components/{junction_id}``
+   * / ``DELETE …`` / ``POST …/reorder`` without re-fetching.
+   *
+   * Optional in the type so older payloads that haven't been refreshed
+   * keep type-checking.
+   */
+  id?: string;
   position: number;
   slot_name: string | null;
   props_override: Record<string, unknown> | null;
@@ -65,6 +75,8 @@ export interface SectionComponentRow {
  * different shell area on this particular screen).
  */
 export interface ScreenSectionRow {
+  /** Junction row id (``screen_sections.id``). See {@link SectionComponentRow.id}. */
+  id?: string;
   position: number;
   slot_name: string | null;
   shell_area: ShellArea | null;

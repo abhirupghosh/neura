@@ -248,6 +248,7 @@ SELECT
   s.id, s.slug, s.name, s.shell_area, s.status, s.version,
   to_jsonb(s.*) AS section,
   (SELECT jsonb_agg(jsonb_build_object(
+            'id',             sc.id,
             'position',       sc.position,
             'slot_name',      sc.slot_name,
             'props_override', sc.props_override,
@@ -281,6 +282,7 @@ SELECT
   sc.status, sc.version,
   to_jsonb(sc.*) AS screen,
   (SELECT jsonb_agg(jsonb_build_object(
+            'id',              ss.id,
             'position',        ss.position,
             'shell_area',      ss.shell_area,
             'slot_name',       ss.slot_name,
@@ -347,6 +349,7 @@ SELECT
   f.id, f.slug, f.name, f.user_persona,
   to_jsonb(f.*) AS flow,
   (SELECT jsonb_agg(jsonb_build_object(
+            'id',        fp.id,
             'position',  fp.position,
             'is_entry',  fp.is_entry,
             'is_exit',   fp.is_exit,
@@ -355,6 +358,7 @@ SELECT
      FROM flow_pages fp JOIN pages p ON p.id = fp.page_id
      WHERE fp.flow_id = f.id) AS pages,
   (SELECT jsonb_agg(jsonb_build_object(
+            'id',           ff.id,
             'branch_label', ff.branch_label,
             'position',     ff.position,
             'child',        to_jsonb(c.*))
