@@ -15,12 +15,14 @@ export default function DashboardLayout({
   const isFullBleed = FULL_BLEED_PATTERNS.some((pattern) => pattern.test(pathname));
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="flex min-h-dvh flex-col md:h-dvh md:flex-row md:overflow-hidden">
       <Sidebar />
       <main
         className={cn(
           "flex min-w-0 flex-1 flex-col",
-          isFullBleed ? "overflow-hidden" : "overflow-y-auto p-6"
+          isFullBleed
+            ? "md:overflow-hidden"
+            : "p-4 md:overflow-y-auto md:p-6"
         )}
       >
         {children}

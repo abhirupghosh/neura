@@ -145,9 +145,11 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="h-screen w-full overflow-hidden bg-[#08090b] text-zinc-200 font-mono antialiased flex">
-      <BootLog focused={loading} />
-      <aside className="relative flex w-full max-w-[440px] shrink-0 flex-col border-l border-white/10">
+    <div className="min-h-dvh w-full overflow-hidden bg-[#08090b] text-zinc-200 font-mono antialiased flex flex-col sm:h-dvh sm:flex-row">
+      <div className="hidden min-w-0 flex-1 sm:flex">
+        <BootLog focused={loading} />
+      </div>
+      <aside className="relative flex w-full shrink-0 flex-col border-white/10 sm:max-w-[440px] sm:border-l">
         <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/40 to-transparent" />
         <header className="flex items-center justify-between px-6 pt-6 text-[11px] uppercase tracking-[0.18em] text-zinc-500">
           <span className="flex items-center gap-2">
