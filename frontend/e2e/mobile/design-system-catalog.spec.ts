@@ -17,6 +17,7 @@ import { expect, test } from "@playwright/test";
  */
 
 const TAILWIND_MD = 768;
+const TAILWIND_LG = 1024;
 const HAS_AUTH = process.env.E2E_AUTH_AVAILABLE === "1";
 
 async function createEphemeralUser(
@@ -285,7 +286,11 @@ test.describe("design-system mobile (NEURA-506)", () => {
   }, testInfo) => {
     expect(viewport, "project must set viewport via device preset").not.toBeNull();
     const width = viewport!.width;
-    const isPhone = width < TAILWIND_MD;
+    // Phase 7 audit (NEURA-509): the DS lens rail was demoted from `md:block`
+    // to `lg:block` because tablets at 768/834px would otherwise stack two
+    // sidebars (Neura rail + DS rail = ~460px of chrome) and crush the
+    // content column. The chip-bar now serves everything below `lg`.
+    const isBelowLg = width < TAILWIND_LG;
 
     await createEphemeralUser(page);
     await page.goto("/design-system/catalog");
@@ -293,20 +298,20 @@ test.describe("design-system mobile (NEURA-506)", () => {
 
     const tabbar = page.getByTestId("design-system-lens-tabbar");
 
-    if (isPhone) {
+    if (isBelowLg) {
       await expect(
         tabbar,
-        `[${testInfo.project.name}] phone shows lens tab-bar`,
+        `[${testInfo.project.name}] <lg shows lens tab-bar`,
       ).toBeVisible();
 
-      // Tabbing to the Tokens lens should navigate cleanly.
+      // Tapping the Tokens chip should navigate cleanly.
       await tabbar.getByTestId("lens-tab-tokens").click();
       await page.waitForURL("**/design-system/tokens**");
       await expect(page.getByTestId("tokens-lens")).toBeVisible();
     } else {
       await expect(
         tabbar,
-        `[${testInfo.project.name}] tablet hides mobile lens tab-bar`,
+        `[${testInfo.project.name}] >=lg hides mobile lens tab-bar`,
       ).toBeHidden();
     }
 

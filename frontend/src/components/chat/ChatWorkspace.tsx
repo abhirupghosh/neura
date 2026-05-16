@@ -274,7 +274,7 @@ export function ChatWorkspace({
           <div className="flex items-center gap-2">
             <Sheet>
               <SheetTrigger asChild>
-                <Button type="button" variant="ghost" size="icon" className="md:hidden">
+                <Button type="button" variant="ghost" size="icon" className="lg:hidden">
                   <Menu className="h-4 w-4" />
                 </Button>
               </SheetTrigger>

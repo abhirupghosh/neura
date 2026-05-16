@@ -142,7 +142,10 @@ export default function DesignSystemLayout({
         aria-label="Design-system lenses (mobile)"
         data-testid="design-system-lens-tabbar"
         className={cn(
-          "flex shrink-0 items-center gap-1.5 border-b bg-muted/20 px-3 py-2 md:hidden",
+          // Tablet (iPad Mini, 768px) needs the chip-bar too: the global
+          // Neura rail (~240px) + a 220px DS lens rail leaves the inspector
+          // list a sub-300px column. Promote the chip-bar to <lg.
+          "flex shrink-0 items-center gap-1.5 border-b bg-muted/20 px-3 py-2 lg:hidden",
           "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         )}
       >
@@ -176,7 +179,7 @@ export default function DesignSystemLayout({
             the tab-bar above takes over. */}
         <nav
           aria-label="Design-system lenses"
-          className="hidden w-[220px] shrink-0 border-r bg-muted/20 px-3 py-4 md:block"
+          className="hidden w-[220px] shrink-0 border-r bg-muted/20 px-3 py-4 lg:block"
         >
           <ul className="flex flex-col gap-0.5">
             {LENSES.map((lens) => {
