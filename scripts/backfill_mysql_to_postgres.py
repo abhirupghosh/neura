@@ -101,12 +101,33 @@ TABLE_ORDER: tuple[str, ...] = (
     "api_tokens",
     "conversations",
     "artifacts",
-    "llm_usage_events",
     "user_model_reasoning_prefs",
     "meeting_user_preferences",
     "meeting_brief_deliveries",
     # Phase D — depend on C.
     "conversation_messages",
+    # Phase E — depend on D (llm_usage_events.message_id FK to conversation_messages.id).
+    "llm_usage_events",
+    # Phase F — org-brain (Phase 0 schema, migrations 028/029). Independent of
+    # Phase A-E so order within F is what matters: entities first (referenced
+    # by most), then edges + audit/derivative tables, then queues/personal
+    # views. Most are empty in prod today, but `entities`/`edges`/
+    # `ingest_events` carry real rows.
+    "fact_schema",
+    "ingest_events",
+    "entities",
+    "entities_personal",
+    "edges",
+    "edges_personal",
+    "entity_audit_log",
+    "person_identifier",
+    "projection_dependency",
+    "ambiguous_reference",
+    "retrieval_audit_log",
+    "redactions",
+    "typed_facts",
+    "enrich_queue",
+    "source_acl_state",
 )
 
 
@@ -237,13 +258,29 @@ def coerce_row(
             continue
         if key in json_columns:
             if isinstance(value, (dict, list)):
-                out[key] = json.dumps(value)
-            else:
-                out[key] = value
+                value = json.dumps(value)
+            elif isinstance(value, bytes):
+                value = value.decode("utf-8", errors="replace")
+            # Strip both literal NUL bytes and JSON-encoded ``
+            # escapes — Postgres JSONB rejects both at cast time even
+            # though MySQL JSON happily stores them.
+            if isinstance(value, str) and ("\x00" in value or "\\u0000" in value):
+                value = value.replace("\x00", "").replace("\\u0000", "")
+            out[key] = value
             continue
         if key in bool_columns:
             out[key] = bool(value)
             continue
+        # Postgres TEXT/VARCHAR cannot store NUL bytes (\x00) — MySQL accepts
+        # them silently. Strip them so the row round-trips; if the original
+        # source needed binary nulls it should have used BYTEA already.
+        if isinstance(value, str) and "\x00" in value:
+            value = value.replace("\x00", "")
+        elif isinstance(value, bytes) and b"\x00" in value and key not in json_columns:
+            # JSON columns sometimes arrive as bytes from aiomysql; preserve
+            # NULs there (they're part of the literal text and JSONB will reject
+            # them on cast — but that's the source's problem, not ours).
+            pass
         out[key] = value
     return out
 
