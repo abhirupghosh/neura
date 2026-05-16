@@ -57,6 +57,31 @@ suite in ``tests/design_system/test_repositories_schema_parity.py``:
                     expected_outcome, emits_signals,
                     canonical_prototype_id, embedding, status, version,
                     created_by, created_at, updated_at
+    prototypes:     id, target_kind, target_id, source, image_url,
+                    video_url, thumbnail_url, is_live_rendition, prompt,
+                    model, parent_id, notes, created_by, created_at,
+                    run_id, variant_index
+                    (``run_id`` + ``variant_index`` added in migration
+                     008 to link shotgun variants back to their run;
+                     both nullable for legacy rows)
+    block_code:     id, target_kind, target_id, language, source,
+                    version, is_current, status, parent_id, created_by,
+                    created_at
+                    (migration 007 — versioned source-of-truth code for
+                     blocks; partial unique index enforces at most one
+                     ``is_current`` row per (target, language))
+    prototype_runs: id, target_kind, target_id, model, count,
+                    focus_prompt, prompt_context, status, parent_run_id,
+                    error, created_by, created_at, started_at,
+                    completed_at
+                    (migration 008 — one row per shotgun batch; ``model``
+                     is free-text so we can use ``gpt-image-1`` without
+                     widening the ``prototype_model`` enum)
+    prototype_feedback:
+                    id, prototype_id, user_id, vote, rank, comment,
+                    created_at, updated_at
+                    (migration 008 — UNIQUE (prototype_id, user_id) for
+                     upsert semantics)
 """
 
 from __future__ import annotations

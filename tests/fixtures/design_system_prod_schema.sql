@@ -264,7 +264,62 @@ CREATE TABLE prototypes (
     parent_id uuid,
     notes text,
     created_by text,
-    created_at timestamptz DEFAULT now()
+    created_at timestamptz DEFAULT now(),
+    -- Migration 008: link variants back to their shotgun run.
+    run_id uuid,
+    variant_index integer
+);
+
+-- ---------------------------------------------------------------------
+-- Block source code (migration 007). Versioned, append-only with an
+-- ``is_current`` pointer per (target_kind, target_id, language).
+-- ---------------------------------------------------------------------
+
+CREATE TABLE block_code (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    target_kind block_kind NOT NULL,
+    target_id uuid NOT NULL,
+    language text NOT NULL,
+    source text NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    is_current boolean NOT NULL DEFAULT false,
+    status block_status NOT NULL DEFAULT 'draft',
+    parent_id uuid,
+    created_by text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------
+-- Prototype shotgun: runs + per-user feedback (migration 008).
+-- ---------------------------------------------------------------------
+
+CREATE TABLE prototype_runs (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    target_kind block_kind NOT NULL,
+    target_id uuid NOT NULL,
+    model text NOT NULL,
+    count integer NOT NULL DEFAULT 5,
+    focus_prompt text,
+    prompt_context jsonb,
+    status text NOT NULL DEFAULT 'pending',
+    parent_run_id uuid,
+    error text,
+    created_by text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    started_at timestamptz,
+    completed_at timestamptz
+);
+
+CREATE TABLE prototype_feedback (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    prototype_id uuid NOT NULL REFERENCES prototypes(id) ON DELETE CASCADE,
+    user_id text NOT NULL,
+    vote text,
+    rank integer,
+    comment text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (prototype_id, user_id)
 );
 
 -- ---------------------------------------------------------------------
