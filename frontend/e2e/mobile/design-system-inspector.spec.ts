@@ -140,15 +140,21 @@ test.describe("design-system on mobile (NEURA-507)", () => {
       // Phone-only: switch the rendition hero to the "View live" tab and
       // assert (a) the cross-origin Storybook iframe is NOT in the DOM,
       // (b) the static fallback + "Open in Storybook" link IS rendered.
-      await page.getByTestId("hero-tab-live").click();
+      //
+      // RenditionHero renders TWICE in the detail page: once in the desktop
+      // `hidden lg:grid` column and once inside the mobile tabs. The
+      // hero-tab-live testid therefore matches two nodes. Scope to the
+      // visible mobile tabs container so `.click()` doesn't strict-mode-fail.
+      const mobileTabs = page.getByTestId("inspector-mobile-tabs");
+      await mobileTabs.getByTestId("hero-tab-live").click();
       await expect(
-        page.getByTestId("hero-storybook-mobile-fallback"),
+        mobileTabs.getByTestId("hero-storybook-mobile-fallback"),
       ).toBeVisible();
       await expect(
-        page.getByTestId("hero-storybook-open-link"),
+        mobileTabs.getByTestId("hero-storybook-open-link"),
       ).toBeVisible();
       await expect(
-        page.getByTestId("hero-storybook-iframe"),
+        mobileTabs.getByTestId("hero-storybook-iframe"),
         `[${testInfo.project.name}] Storybook iframe must NOT mount on phone`,
       ).toHaveCount(0);
       // Belt-and-braces: no iframe at all anywhere on the page.
