@@ -919,6 +919,68 @@ async def _get_proxy_pr_impl(
 
 
 @admin_orchestration_router.get(
+    "/proxy/linear/{identifier}/prs",
+    response_model=ProxyPayloadResponse,
+)
+async def get_proxy_prs_for_linear_issue(
+    identifier: str,
+    request: Request,
+    state: Literal["open", "closed", "merged", "all"] = Query(default="all"),
+    limit: int = Query(default=50, ge=1, le=100),
+    tenant_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """List open or historical PRs linked to a Linear issue (NEURA-500 reverse-link).
+
+    Complements the PR Companion Linear write-back (which walks PR -> Linear)
+    by exposing the inverse: given a ticket identifier like ``NEURA-500``,
+    return every PR entity the write-back path has connected to it.
+
+    The endpoint reads the marker edges materialized by
+    :mod:`neura.server.pr_companion_linear_writeback`; it does not query
+    GitHub or Linear directly, so cost is bounded by the in-DB edge count.
+    See :func:`neura.server.pr_linear_links.find_prs_for_linear_issue` for
+    the underlying helper.
+    """
+    user = _require_authenticated_user(request)
+    resolved_tenant_id = _tenant_id(request, tenant_id)
+    ctx = getattr(request.app.state, "ctx", None)
+    db_pool = getattr(ctx, "db_pool", None) if ctx else None
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PR linear-link service unavailable")
+
+    from neura.server.pr_linear_links import find_prs_for_linear_issue
+
+    try:
+        linked = await find_prs_for_linear_issue(
+            db_pool,
+            tenant_id=resolved_tenant_id,
+            linear_identifier=identifier,
+            state=state,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    _ = user  # auth check; user identity isn't needed for the projection.
+    return {
+        "identifier": identifier,
+        "prs": [
+            {
+                "pr_number": pr.pr_number,
+                "repo_owner": pr.repo_owner,
+                "repo_name": pr.repo_name,
+                "title": pr.title,
+                "state": pr.state,
+                "html_url": pr.html_url,
+                "author_login": pr.author_login,
+                "updated_at": pr.updated_at,
+            }
+            for pr in linked
+        ],
+    }
+
+
+@admin_orchestration_router.get(
     "/proxy/onboarding/{user_id}/state",
     response_model=ProxyPayloadResponse,
 )

@@ -1759,3 +1759,156 @@ def test_create_proxy_pr_comment_inline_502_when_head_sha_missing() -> None:
     assert response.status_code == 502
     # We bail before issuing the POST.
     assert not any(c[0] == "post_review_comment" for c in fake.calls)
+
+
+# --------------------------------------------------------------------------
+# /api/proxy/linear/{identifier}/prs — reverse-link endpoint (NEURA-500 polish)
+# --------------------------------------------------------------------------
+
+
+class _LinearLinksDb:
+    """db_pool double for the reverse-link endpoint tests."""
+
+    dialect = "mysql"
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        self.calls.append((query, args))
+        return list(self.rows)
+
+
+def _linked_pr_row(
+    *,
+    number: int,
+    owner: str = "abhirupghosh",
+    repo: str = "neura",
+    state: str = "open",
+    merged: bool = False,
+    updated_at: str = "2026-05-16T01:00:00Z",
+) -> dict[str, Any]:
+    import json as _json
+
+    return {
+        "id": f"pr-entity-{number}",
+        "tenant_id": "platform",
+        "display_name": f"{owner}/{repo} #{number}: hello",
+        "properties": _json.dumps(
+            {
+                "subtype": "github_pr",
+                "pr": {
+                    "number": number,
+                    "title": f"PR #{number}",
+                    "state": state,
+                    "merged": merged,
+                    "merged_at": "2026-05-15T00:00:00Z" if merged else None,
+                    "urls": {"html": f"https://github.com/{owner}/{repo}/pull/{number}"},
+                    "author": {"login": "abhirupghosh"},
+                    "updated_at": updated_at,
+                },
+                "repository": {"full_name": f"{owner}/{repo}"},
+            }
+        ),
+        "source_id": f"github-pr:{owner}/{repo}#{number}",
+        "source_ref": f"https://github.com/{owner}/{repo}/pull/{number}",
+        "updated_at": updated_at,
+    }
+
+
+def test_proxy_linear_prs_happy_path_returns_linked_prs() -> None:
+    db = _LinearLinksDb(rows=[_linked_pr_row(number=106)])
+    client = _client(SimpleNamespace(db_pool=db))
+
+    response = client.get("/api/proxy/linear/NEURA-500/prs")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["identifier"] == "NEURA-500"
+    assert len(payload["prs"]) == 1
+    pr = payload["prs"][0]
+    assert pr["pr_number"] == 106
+    assert pr["repo_owner"] == "abhirupghosh"
+    assert pr["repo_name"] == "neura"
+    assert pr["state"] == "open"
+    assert pr["html_url"] == "https://github.com/abhirupghosh/neura/pull/106"
+    assert pr["author_login"] == "abhirupghosh"
+    # And the helper queried the marker edge type.
+    assert db.calls
+    _, args = db.calls[0]
+    assert "PR_COMPANION_LINEAR_COMMENT_WRITEBACK" in args
+    assert "linear-issue:NEURA-500" in args
+
+
+def test_proxy_linear_prs_forwards_state_and_limit_query_params() -> None:
+    db = _LinearLinksDb(
+        rows=[
+            _linked_pr_row(number=10, state="open"),
+            _linked_pr_row(number=11, state="closed", merged=True),
+        ]
+    )
+    client = _client(SimpleNamespace(db_pool=db))
+
+    response = client.get("/api/proxy/linear/NEURA-500/prs?state=open&limit=25")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [pr["pr_number"] for pr in payload["prs"]] == [10]
+    # SQL LIMIT bind comes from `effective_limit * 2`.
+    _, args = db.calls[0]
+    assert args[-1] == 50
+
+
+def test_proxy_linear_prs_invalid_identifier_returns_400() -> None:
+    db = _LinearLinksDb(rows=[])
+    client = _client(SimpleNamespace(db_pool=db))
+
+    response = client.get("/api/proxy/linear/neura-500/prs")
+
+    assert response.status_code == 400
+    # No DB round-trip on validation failure.
+    assert db.calls == []
+
+
+def test_proxy_linear_prs_state_query_param_validated_by_fastapi() -> None:
+    """Invalid ``state`` values are rejected at the request boundary (422)."""
+    db = _LinearLinksDb(rows=[])
+    client = _client(SimpleNamespace(db_pool=db))
+
+    response = client.get("/api/proxy/linear/NEURA-500/prs?state=pending")
+
+    assert response.status_code == 422
+    assert db.calls == []
+
+
+def test_proxy_linear_prs_limit_bounds_enforced_at_request_boundary() -> None:
+    """``limit`` is constrained 1..100 by FastAPI Query(ge=1, le=100)."""
+    db = _LinearLinksDb(rows=[])
+    client = _client(SimpleNamespace(db_pool=db))
+
+    too_big = client.get("/api/proxy/linear/NEURA-500/prs?limit=10000")
+    too_small = client.get("/api/proxy/linear/NEURA-500/prs?limit=0")
+
+    assert too_big.status_code == 422
+    assert too_small.status_code == 422
+    assert db.calls == []
+
+
+def test_proxy_linear_prs_503_when_db_pool_unavailable() -> None:
+    client = _client(SimpleNamespace())  # no db_pool attr
+
+    response = client.get("/api/proxy/linear/NEURA-500/prs")
+
+    assert response.status_code == 503
+    assert "PR linear-link" in response.json()["detail"]
+
+
+def test_proxy_linear_prs_requires_authentication() -> None:
+    db = _LinearLinksDb(rows=[])
+    # role=None disables the InjectUserMiddleware so request.state.user is missing.
+    client = _client(SimpleNamespace(db_pool=db), role=None)
+
+    response = client.get("/api/proxy/linear/NEURA-500/prs")
+
+    assert response.status_code in {401, 403}

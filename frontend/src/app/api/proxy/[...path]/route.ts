@@ -32,7 +32,15 @@ async function handler(
 ): Promise<NextResponse> {
   const { path } = await params;
   const proxyPrefix = "/api/proxy";
-  const backendPrefix = BACKEND_PROXY_PATHS.has(path[0] ?? "") ? "/api/proxy" : "/api";
+  // The reverse-link helper `GET /api/proxy/linear/{identifier}/prs` lives on
+  // the admin-orchestration router (prefix `/api`), so it ends up at
+  // `/api/proxy/linear/.../prs` on the backend. Route it under the `/api/proxy`
+  // backend prefix WITHOUT promoting all of `linear` (that would clobber the
+  // many `/api/linear/...` non-proxy routes on `linear_router`).
+  const isLinearPRsLookup = path[0] === "linear" && path[2] === "prs";
+  const useProxyBackendPrefix =
+    BACKEND_PROXY_PATHS.has(path[0] ?? "") || isLinearPRsLookup;
+  const backendPrefix = useProxyBackendPrefix ? "/api/proxy" : "/api";
   let backendPath = `${backendPrefix}${req.nextUrl.pathname.slice(proxyPrefix.length)}`;
   if (req.method === "POST" && TRAILING_SLASH_POSTS.has(backendPath)) {
     backendPath = `${backendPath}/`;
