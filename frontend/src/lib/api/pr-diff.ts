@@ -601,3 +601,113 @@ export async function fetchPRChecks(
     `/api/prs/${encodeSegment(owner)}/${encodeSegment(repo)}/${number}/checks`
   );
 }
+
+// --- Linear -> related PRs (NEURA-500 reverse-link wiring) ---------------------
+
+/**
+ * A PR projection returned by the reverse-link helper
+ * `GET /api/proxy/linear/{identifier}/prs`. Each row is one PR entity that has
+ * been linked back to a Linear ticket via the PR Companion write-back path
+ * (see `neura.server.pr_companion_linear_writeback`).
+ *
+ * `state` is normalized server-side: `open` / `closed` / `merged`. The legacy
+ * GitHub "closed-without-merge" case maps to `closed`.
+ */
+export type RelatedPR = {
+  pr_number: number;
+  repo_owner: string;
+  repo_name: string;
+  title: string;
+  state: "open" | "closed" | "merged";
+  html_url: string;
+  author_login: string | null;
+  updated_at: string;
+};
+
+/**
+ * Envelope returned by `GET /api/proxy/linear/{identifier}/prs`.
+ * `identifier` echoes the URL parameter so the response is self-describing
+ * when merging multiple parallel fetches client-side.
+ */
+export type LinearPRsResponse = {
+  identifier: string;
+  prs: RelatedPR[];
+};
+
+/**
+ * Linear identifier shape Linear API + UI guarantees:
+ *   <TEAM_KEY>-<NUMBER>
+ * where TEAM_KEY is 2-16 uppercase alphanumerics (must start with a letter)
+ * and NUMBER is 1-7 digits. Validated client-side so we can short-circuit
+ * obviously-malformed inputs (e.g. raw issue UUIDs, free-form notes that
+ * happen to contain "-1") before paying the proxy round-trip.
+ */
+const LINEAR_IDENTIFIER_RE = /^[A-Z][A-Z0-9]{1,15}-\d{1,7}$/;
+
+export function isLinearIdentifier(value: string): boolean {
+  return LINEAR_IDENTIFIER_RE.test(value);
+}
+
+/**
+ * Fetch every PR that has been linked to a given Linear ticket.
+ *
+ * Throws synchronously (before the fetch) if `identifier` does not match the
+ * canonical `TEAM-123` shape — this keeps SWR caches free of obviously-bogus
+ * keys when the upstream payload carries a malformed string.
+ */
+export async function fetchPRsForLinearIssue(
+  identifier: string,
+  options?: {
+    state?: "open" | "closed" | "merged" | "all";
+    limit?: number;
+  }
+): Promise<LinearPRsResponse> {
+  if (!isLinearIdentifier(identifier)) {
+    throw new Error(`Invalid Linear identifier: ${identifier}`);
+  }
+  const params = new URLSearchParams();
+  if (options?.state) params.set("state", options.state);
+  if (typeof options?.limit === "number") params.set("limit", String(options.limit));
+  const qs = params.toString();
+  const suffix = qs ? `?${qs}` : "";
+  return fetchJson<LinearPRsResponse>(
+    `/api/linear/${encodeSegment(identifier)}/prs${suffix}`
+  );
+}
+
+/**
+ * Stable per-PR key used to dedupe across multiple Linear-identifier fetches
+ * (a PR may legitimately appear under two tickets if both are referenced in
+ * its description). Lowercased so case-skew in repo-owner doesn't leak
+ * duplicate rows.
+ */
+export function relatedPRKey(pr: Pick<RelatedPR, "repo_owner" | "repo_name" | "pr_number">): string {
+  return `${pr.repo_owner.toLowerCase()}/${pr.repo_name.toLowerCase()}#${pr.pr_number}`;
+}
+
+/**
+ * Pure helper: merge N `LinearPRsResponse` lists, dedupe by `relatedPRKey`,
+ * exclude the current PR, and sort by `updated_at` desc. Extracted as a pure
+ * function so the unit tests don't have to mock SWR.
+ */
+export function mergeRelatedPRs(
+  responses: ReadonlyArray<LinearPRsResponse | undefined>,
+  excludeKey: string
+): RelatedPR[] {
+  const seen = new Map<string, RelatedPR>();
+  for (const response of responses) {
+    if (!response) continue;
+    for (const pr of response.prs) {
+      const key = relatedPRKey(pr);
+      if (key === excludeKey) continue;
+      // First-write-wins: if the same PR appears under two tickets, the
+      // earlier identifier's payload anchors the row. Both share the same
+      // GitHub-sourced fields anyway, so this only matters if the backend
+      // ever serves divergent rows (it doesn't today, by construction).
+      if (!seen.has(key)) seen.set(key, pr);
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) =>
+    b.updated_at.localeCompare(a.updated_at)
+  );
+}

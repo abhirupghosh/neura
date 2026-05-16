@@ -35,6 +35,8 @@ import type { SourceEvidence } from "@/components/ui/source-evidence";
 import { getPrCompanion } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
+import { RelatedPRsRailSection } from "@/components/pr-companion/related-prs/related-prs-rail-section";
+import { extractLinearIdentifiers } from "@/components/pr-companion/related-prs/extract-linear-identifiers";
 import { PRStackProvider } from "@/components/pr-companion/stack/pr-stack-context";
 import type {
   PrCompanion,
@@ -600,6 +602,18 @@ interface SourceRailData {
   relatedLinearTickets: SourceRailItem[];
   contributors: SourceRailContributor[];
   sourceCount: number;
+  /**
+   * Linear identifiers (e.g. ["NEURA-500"]) extracted from `linked_work`.
+   * Drives the live "Related PRs" rail fetch — empty means the section
+   * hides itself entirely.
+   */
+  linkedLinearIdentifiers: string[];
+  /**
+   * Lowercased `${owner}/${repo}#${number}` key for the current PR,
+   * used to exclude self from the related-PRs result.
+   * Null when the companion payload lacks a resolvable owner/repo.
+   */
+  currentPRKey: string | null;
 }
 
 function PrCompanionSourceRail({ rail }: { rail: SourceRailData }) {
@@ -632,13 +646,24 @@ function PrCompanionSourceRail({ rail }: { rail: SourceRailData }) {
             items={rail.linkedArtifacts}
             emptyText="No linked artifacts yet."
           />
-          <SourceRailSection
-            id="source-rail-related-prs"
-            icon={GitPullRequest}
-            title="Related PRs"
-            items={rail.relatedPrs}
-            emptyText="No related PR evidence yet."
-          />
+          {rail.linkedLinearIdentifiers.length > 0 && rail.currentPRKey ? (
+            <RelatedPRsRailSection
+              linkedIdentifiers={rail.linkedLinearIdentifiers}
+              currentPRKey={rail.currentPRKey}
+            />
+          ) : (
+            // No Linear tickets linked -> fall back to the legacy evidence-
+            // derived list rather than hiding the slot entirely; reviewers
+            // still benefit from the PR-evidence rollup when Linear isn't
+            // wired up for this repo.
+            <SourceRailSection
+              id="source-rail-related-prs"
+              icon={GitPullRequest}
+              title="Related PRs"
+              items={rail.relatedPrs}
+              emptyText="No related PR evidence yet."
+            />
+          )}
           <SourceRailSection
             id="source-rail-linear"
             icon={Ticket}
@@ -1153,6 +1178,8 @@ function buildSourceRail(companion: PrCompanion): SourceRailData {
   ]);
   const contributors = buildContributorRail(companion);
   const sourceCount = uniqueSources(collectAllSources(companion)).length;
+  const linkedLinearIdentifiers = extractLinearIdentifiers(linkedWork);
+  const currentPRKey = buildCurrentPRKey(companion);
 
   return {
     linkedArtifacts,
@@ -1160,7 +1187,15 @@ function buildSourceRail(companion: PrCompanion): SourceRailData {
     relatedLinearTickets,
     contributors,
     sourceCount,
+    linkedLinearIdentifiers,
+    currentPRKey,
   };
+}
+
+function buildCurrentPRKey(companion: PrCompanion): string | null {
+  const target = resolveDiffTarget(companion);
+  if (!target) return null;
+  return `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}#${target.number}`;
 }
 
 function linkedItemToRailItem(item: PrCompanionLinkedItem): SourceRailItem {
