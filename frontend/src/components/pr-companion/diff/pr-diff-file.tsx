@@ -44,6 +44,13 @@ export type ThemeType = "system" | "light" | "dark";
  *
  * Wrapped in `@layer unsafe` by Pierre's `wrapUnsafeCSS`, so it overrides
  * the library's own `@layer theme` rules.
+ *
+ * Phase 3 (NEURA-505) appends a `@media (max-width: 767px)` block that
+ * tightens line-number gutter widths, drops code font-size to 11px, and
+ * forces wrapping on long lines so 5-inch viewports don't horizontally
+ * scroll the whole page. Tailwind utilities can't reach inside Pierre's
+ * Shadow DOM — `unsafeCSS` is the only injection channel — so all
+ * mobile-responsive diff-cell rules MUST live here.
  */
 const PIERRE_ANNOTATION_CELL_RESET_CSS = `
 [data-line-annotation],
@@ -51,6 +58,40 @@ const PIERRE_ANNOTATION_CELL_RESET_CSS = `
   background-color: transparent !important;
   --diffs-annotation-bg: transparent !important;
   --diffs-line-bg: transparent !important;
+}
+
+@media (max-width: 767px) {
+  /*
+   * Phone-class viewports. Shrink the monospace cell font so a typical
+   * 80-char line clears the viewport without horizontal scroll, drop
+   * line-number gutter padding to its tightest tolerance, and force
+   * long unbroken lines (URLs, base64 blobs) to wrap. Pierre's gutter
+   * width is driven by --diffs-line-number-padding-x — clamping that
+   * is enough to reclaim ~30px on a 375px viewport.
+   */
+  [data-diffs-root],
+  [data-diffs-root] * {
+    --diffs-font-size: 11px !important;
+    --diffs-line-number-padding-x: 4px !important;
+    --diffs-line-padding-x: 6px !important;
+  }
+  [data-diffs-root] {
+    font-size: 11px !important;
+  }
+  [data-line-content],
+  [data-line-content] code,
+  [data-line-content] pre,
+  [data-line-content] span {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+  }
+  [data-line-number] {
+    min-width: 1.75rem !important;
+    padding-left: 4px !important;
+    padding-right: 4px !important;
+    font-size: 10px !important;
+  }
 }
 `;
 

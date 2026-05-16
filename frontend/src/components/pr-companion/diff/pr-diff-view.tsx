@@ -5,6 +5,7 @@ import useSWR, { useSWRConfig } from "swr";
 import {
   Columns2,
   FileText,
+  ListTree,
   Maximize2,
   Minimize2,
   Moon,
@@ -15,6 +16,14 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import {
   fetchPRComments,
@@ -102,11 +111,20 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
   const [showResolved, setShowResolved] = useState(true);
 
   // Auto-switch to unified below 900px. The user toggle still wins when set
-  // explicitly via the buttons.
+  // explicitly via the buttons — EXCEPT on phone-class viewports (<768px,
+  // Tailwind `md`), where split-mode is unreadable on a 5-inch screen and
+  // we hard-lock unified regardless of the override (Phase 3, NEURA-505).
   const isNarrow = useMediaQuery("(max-width: 899px)");
+  const isPhone = useMediaQuery("(max-width: 767px)");
+  // `<lg` (1023px and below) is where the file tree column collapses into a
+  // bottom Sheet so the diff body can claim full viewport width on tablets
+  // and phones. Mirrors the `lg:grid-cols-[260px_1fr]` gate on the layout.
+  const isCompactLayout = useMediaQuery("(max-width: 1023px)");
   const [diffStyleOverride, setDiffStyleOverride] = useState<DiffStyle | null>(null);
-  const effectiveDiffStyle: DiffStyle =
-    diffStyleOverride ?? (isNarrow ? "unified" : "split");
+  const effectiveDiffStyle: DiffStyle = isPhone
+    ? "unified"
+    : (diffStyleOverride ?? (isNarrow ? "unified" : "split"));
+  const [fileTreeSheetOpen, setFileTreeSheetOpen] = useState(false);
 
   // App is dark-only (`<html class="dark">` in layout.tsx). Default Pierre to
   // "dark" so its Shadow-DOM `light-dark()` color-scheme resolves to the dark
@@ -121,6 +139,10 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
 
   const handleSelect = useCallback((fileId: string) => {
     setActiveFileId(fileId);
+    // Always close the mobile file-tree Sheet after a selection. Cheap on
+    // desktop (the Sheet isn't mounted) and prevents the overlay from
+    // covering the diff the user just navigated to on phone/tablet.
+    setFileTreeSheetOpen(false);
     const target =
       fileRefs.current.get(fileId) ??
       (typeof document !== "undefined" ? document.getElementById(fileId) : null);
@@ -257,6 +279,9 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
         <DiffToolbar
           diffStyle={effectiveDiffStyle}
           setDiffStyle={setDiffStyleOverride}
+          // Phase 3: lock the diff-style toggle on phone widths so users
+          // can't flip back to a split view that won't render legibly.
+          diffStyleLocked={isPhone}
           themeType={themeType}
           setThemeType={setThemeType}
           expanded={expanded}
@@ -267,8 +292,69 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
         />
       </header>
 
+      {/*
+        Mobile file-tree trigger. Pinned to the top of the diff scroll
+        column on `<lg`, hidden on desktop. Tapping opens a side Sheet
+        from the right with the same `<PrFileTree>` content; selecting a
+        file closes the Sheet (see `handleSelect` above) and scrolls the
+        target file into view.
+      */}
+      {isCompactLayout ? (
+        <Sheet open={fileTreeSheetOpen} onOpenChange={setFileTreeSheetOpen}>
+          <div className="mt-3 flex items-center justify-between gap-2 lg:hidden">
+            <SheetTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="pr-diff-file-tree-trigger"
+                aria-label={`Browse ${files.length} changed file${files.length === 1 ? "" : "s"}`}
+              >
+                <ListTree className="size-3.5" aria-hidden />
+                Files
+                <Badge
+                  variant="secondary"
+                  className="ml-1 h-4 px-1.5 text-[10px] tabular-nums"
+                >
+                  {files.length}
+                </Badge>
+              </Button>
+            </SheetTrigger>
+            {activeFileId ? (
+              <span
+                className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+                data-testid="pr-diff-active-file-label"
+              >
+                {files[parseInt(activeFileId.replace("file-", ""), 10)]?.filename}
+              </span>
+            ) : null}
+          </div>
+          <SheetContent
+            side="right"
+            className="w-[85vw] max-w-[360px] gap-0 p-0"
+            data-testid="pr-diff-file-tree-sheet"
+          >
+            <SheetHeader className="border-b">
+              <SheetTitle>Changed files</SheetTitle>
+              <SheetDescription>
+                Tap a file to jump to it in the diff.
+              </SheetDescription>
+            </SheetHeader>
+            <div className="min-h-0 flex-1 overflow-hidden p-2">
+              <PrFileTree
+                files={files}
+                activeFileId={activeFileId}
+                onSelect={handleSelect}
+                originatingPRByFile={originatingPRByFile}
+              />
+            </div>
+          </SheetContent>
+        </Sheet>
+      ) : null}
+
       <div className="mt-4 grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <aside className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-6rem)]">
+        {/* Desktop sidebar — hidden under `lg` so the diff body owns full width */}
+        <aside className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-6rem)]">
           <PrFileTree
             files={files}
             activeFileId={activeFileId}
@@ -303,6 +389,8 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
 interface DiffToolbarProps {
   diffStyle: DiffStyle;
   setDiffStyle: (style: DiffStyle | null) => void;
+  /** When true, both Split/Unified buttons are disabled (phone hard-lock). */
+  diffStyleLocked?: boolean;
   themeType: ThemeType;
   setThemeType: (theme: ThemeType) => void;
   expanded: boolean;
@@ -315,6 +403,7 @@ interface DiffToolbarProps {
 function DiffToolbar({
   diffStyle,
   setDiffStyle,
+  diffStyleLocked = false,
   themeType,
   setThemeType,
   expanded,
@@ -331,9 +420,13 @@ function DiffToolbar({
           data-testid="diff-style-split"
           onClick={() => setDiffStyle("split")}
           aria-pressed={diffStyle === "split"}
+          disabled={diffStyleLocked}
+          aria-disabled={diffStyleLocked || undefined}
+          title={diffStyleLocked ? "Split view is unavailable on phone-class viewports" : "Split"}
           className={cn(
             "inline-flex items-center gap-1 px-2 py-1 text-xs hover:bg-muted",
-            diffStyle === "split" && "bg-muted font-medium"
+            diffStyle === "split" && "bg-muted font-medium",
+            diffStyleLocked && "cursor-not-allowed opacity-50 hover:bg-transparent"
           )}
         >
           <Columns2 className="size-3.5" aria-hidden />
@@ -344,9 +437,12 @@ function DiffToolbar({
           data-testid="diff-style-unified"
           onClick={() => setDiffStyle("unified")}
           aria-pressed={diffStyle === "unified"}
+          disabled={diffStyleLocked}
+          aria-disabled={diffStyleLocked || undefined}
           className={cn(
             "inline-flex items-center gap-1 border-l px-2 py-1 text-xs hover:bg-muted",
-            diffStyle === "unified" && "bg-muted font-medium"
+            diffStyle === "unified" && "bg-muted font-medium",
+            diffStyleLocked && "cursor-not-allowed opacity-80 hover:bg-muted"
           )}
         >
           <Rows3 className="size-3.5" aria-hidden />

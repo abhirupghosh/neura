@@ -13,9 +13,10 @@
  */
 
 import { useRouter } from "next/navigation";
-import { CheckCircle2, GitMerge, Layers, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, GitMerge, Layers, XCircle } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { useMediaQuery } from "@/components/pr-companion/diff/use-media-query";
 import { cn } from "@/lib/utils";
 import { pathForStackEntry, type PRStackEntry } from "@/lib/pr-stack";
 import { usePRStack } from "./pr-stack-context";
@@ -23,6 +24,11 @@ import { usePRStack } from "./pr-stack-context";
 export function PRStackSidebar() {
   const { owner, repo, stack, isLoading, hasStack } = usePRStack();
   const router = useRouter();
+  // Phase 3 (NEURA-505): on `<lg` viewports the right rail collapses into the
+  // main column and a long stack list pushes the diff offscreen. Render as
+  // a collapsible accordion (closed by default) so the section header stays
+  // visible but the list stays opt-in. Desktop keeps the always-open layout.
+  const isCompactLayout = useMediaQuery("(max-width: 1023px)");
 
   // Don't render the heading + frame while we're loading the first
   // response — we don't yet know if this PR is part of a stack.
@@ -34,59 +40,100 @@ export function PRStackSidebar() {
   // ("PR on top of PR on top of PR").
   const ordered = [...stack.entries].sort((a, b) => b.position - a.position);
 
+  const headerInner = (
+    <div className="flex items-center justify-between gap-2 border-b pb-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <h3
+          id="pr-stack-sidebar-heading"
+          className="truncate text-sm font-semibold"
+        >
+          PR stack
+        </h3>
+      </div>
+      <span className="shrink-0 text-xs text-muted-foreground">
+        {stack.entries.length}
+      </span>
+    </div>
+  );
+
+  const stackList = (
+    <ol className="relative mt-3 space-y-2 pl-4">
+      {/* connecting guide line */}
+      <span
+        aria-hidden
+        className="absolute top-2 bottom-2 left-[7px] w-px bg-border"
+      />
+
+      {stack.truncated_children ? (
+        <TruncationStub label="… more children above" />
+      ) : null}
+
+      {ordered.map((entry, idx) => {
+        const isTip = idx === 0 && !stack.truncated_children;
+        const isRoot =
+          idx === ordered.length - 1 && !stack.truncated_parents;
+        return (
+          <li key={entry.number}>
+            <StackEntryRow
+              entry={entry}
+              onClick={() =>
+                router.push(pathForStackEntry(owner, repo, entry))
+              }
+              positionTag={isTip ? "Tip" : isRoot ? "Root" : null}
+            />
+          </li>
+        );
+      })}
+
+      {stack.truncated_parents ? (
+        <TruncationStub label="… more parents below" />
+      ) : null}
+    </ol>
+  );
+
+  if (isCompactLayout) {
+    return (
+      <details
+        data-testid="pr-stack-sidebar"
+        data-collapsible="true"
+        className="group min-w-0 rounded-md border bg-card p-3 text-card-foreground [&>summary]:list-none [&>summary::-webkit-details-marker]:hidden"
+        aria-labelledby="pr-stack-sidebar-heading"
+      >
+        <summary
+          data-testid="pr-stack-sidebar-toggle"
+          className="flex cursor-pointer items-center justify-between gap-2 border-b pb-2"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <h3
+              id="pr-stack-sidebar-heading"
+              className="truncate text-sm font-semibold"
+            >
+              PR stack
+            </h3>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              ({stack.entries.length})
+            </span>
+          </div>
+          <ChevronDown
+            className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+            aria-hidden
+          />
+        </summary>
+        {stackList}
+      </details>
+    );
+  }
+
   return (
     <section
       aria-labelledby="pr-stack-sidebar-heading"
       data-testid="pr-stack-sidebar"
       className="min-w-0 rounded-md border bg-card p-3 text-card-foreground"
     >
-      <div className="flex items-center justify-between gap-2 border-b pb-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-          <h3
-            id="pr-stack-sidebar-heading"
-            className="truncate text-sm font-semibold"
-          >
-            PR stack
-          </h3>
-        </div>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {stack.entries.length}
-        </span>
-      </div>
-
-      <ol className="relative mt-3 space-y-2 pl-4">
-        {/* connecting guide line */}
-        <span
-          aria-hidden
-          className="absolute top-2 bottom-2 left-[7px] w-px bg-border"
-        />
-
-        {stack.truncated_children ? (
-          <TruncationStub label="… more children above" />
-        ) : null}
-
-        {ordered.map((entry, idx) => {
-          const isTip = idx === 0 && !stack.truncated_children;
-          const isRoot =
-            idx === ordered.length - 1 && !stack.truncated_parents;
-          return (
-            <li key={entry.number}>
-              <StackEntryRow
-                entry={entry}
-                onClick={() =>
-                  router.push(pathForStackEntry(owner, repo, entry))
-                }
-                positionTag={isTip ? "Tip" : isRoot ? "Root" : null}
-              />
-            </li>
-          );
-        })}
-
-        {stack.truncated_parents ? (
-          <TruncationStub label="… more parents below" />
-        ) : null}
-      </ol>
+      {headerInner}
+      {stackList}
     </section>
   );
 }
