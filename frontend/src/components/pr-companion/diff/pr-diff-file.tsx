@@ -25,6 +25,35 @@ import { PROriginatingPill } from "../stack/pr-originating-pill";
 export type DiffStyle = "split" | "unified";
 export type ThemeType = "system" | "light" | "dark";
 
+/**
+ * CSS injected into Pierre's Shadow DOM via `options.unsafeCSS`.
+ *
+ * Pierre paints `[data-line-annotation]` and `[data-gutter-buffer=annotation]`
+ * cells with `background-color: var(--diffs-line-bg, var(--diffs-bg))` and
+ * sets `--diffs-line-bg` from `--diffs-annotation-bg` (= `--diffs-bg-context`,
+ * a mix derived from `--diffs-bg` via `light-dark()`). The `light-dark()`
+ * branch is chosen by `color-scheme`, which is set by `themeType`.
+ *
+ * The host Neura app is dark-only (`.dark` always on `<html>`), but
+ * `themeType` defaults to `"system"` so the OS preference (often light on
+ * CI / headless / many devs) wins, and a light-gray panel bleeds through
+ * the seams of every comment thread we slot in. Forcing the annotation
+ * cell to `transparent` defers to the slotted comment surface (`bg-card`
+ * on `PrCommentThread`) which inherits the app's dark `--card` correctly
+ * via the light DOM.
+ *
+ * Wrapped in `@layer unsafe` by Pierre's `wrapUnsafeCSS`, so it overrides
+ * the library's own `@layer theme` rules.
+ */
+const PIERRE_ANNOTATION_CELL_RESET_CSS = `
+[data-line-annotation],
+[data-gutter-buffer="annotation"] {
+  background-color: transparent !important;
+  --diffs-annotation-bg: transparent !important;
+  --diffs-line-bg: transparent !important;
+}
+`;
+
 interface PrDiffFileProps {
   fileId: string;
   file: PRFile;
@@ -128,10 +157,15 @@ function PrDiffFileImpl(
     return { anchoredThreads: anchored, outdatedThreads: outdated };
   }, [threads, rightLines]);
 
-  // Map anchored threads onto `@pierre/diffs` annotation slots. The library
-  // mounts our `renderAnnotation` outside the Shadow DOM, so Tailwind reaches
-  // the child component. GitHub's `side` enum maps directly to pierre's
-  // `additions` / `deletions` axes.
+  // Map anchored threads onto `@pierre/diffs` annotation slots. The slotted
+  // child is technically light-DOM, so Tailwind utilities reach it — but
+  // Pierre still paints the annotation *cell* inside the Shadow DOM with
+  // `--diffs-annotation-bg` (resolved via `light-dark()` against the OS
+  // preference, not our `.dark` class). On a dark-only host that bleeds a
+  // ~RGB(165,165,165) panel through the seams of the comment surface.
+  // The `unsafeCSS` injection below neutralises that cell background; see
+  // PatchDiff `options` further down. GitHub's `side` enum maps directly to
+  // pierre's `additions` / `deletions` axes.
   const annotations = useMemo<DiffLineAnnotation<PRCommentThread>[]>(() => {
     const out: DiffLineAnnotation<PRCommentThread>[] = [];
     for (const t of anchoredThreads) {
@@ -240,6 +274,7 @@ function PrDiffFileImpl(
               theme: { light: "pierre-light", dark: "pierre-dark" },
               expandUnchanged: false,
               hunkSeparators: "line-info",
+              unsafeCSS: PIERRE_ANNOTATION_CELL_RESET_CSS,
             }}
             lineAnnotations={annotations}
             renderAnnotation={renderAnnotation}
