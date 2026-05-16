@@ -108,7 +108,11 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
   const effectiveDiffStyle: DiffStyle =
     diffStyleOverride ?? (isNarrow ? "unified" : "split");
 
-  const [themeType, setThemeType] = useState<ThemeType>("system");
+  // App is dark-only (`<html class="dark">` in layout.tsx). Default Pierre to
+  // "dark" so its Shadow-DOM `light-dark()` color-scheme resolves to the dark
+  // branch — otherwise the diff host renders white on headless Chromium where
+  // OS preference is unset. User can still flip via the toolbar.
+  const [themeType, setThemeType] = useState<ThemeType>("dark");
   const [expanded, setExpanded] = useState(true);
   const [activeFileId, setActiveFileId] = useState<string | undefined>();
 
