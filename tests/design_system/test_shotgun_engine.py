@@ -56,6 +56,11 @@ class _RecordingConn:
             self.variant_inserts += 1
         return "OK"
 
+    async def set_type_codec(self, *args: Any, **kwargs: Any) -> None:
+        # No-op: the engine registers a JSONB codec on every acquire to
+        # round-trip dict ↔ jsonb; in-memory mocks store dicts directly.
+        return None
+
     async def fetchrow(self, sql: str, *params: Any) -> Any:
         self.calls.append((sql, params))
         if "FROM components WHERE slug" in sql:
