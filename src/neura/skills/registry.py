@@ -6,6 +6,7 @@ from pathlib import Path
 
 import structlog
 
+from neura.db.sql_dialect import upsert_sql
 from neura.skills.loader import SkillDefinition, SkillLoader
 
 logger = structlog.get_logger(__name__)
@@ -117,7 +118,7 @@ class SkillRegistry:
         return len(skills)
 
     # ------------------------------------------------------------------
-    # Persistence helpers (MySQL)
+    # Persistence helpers (dialect-portable: MySQL + Postgres)
     # ------------------------------------------------------------------
 
     async def save_to_db(self, db: object) -> int:
@@ -125,11 +126,45 @@ class SkillRegistry:
 
         Args:
             db: An async database connection or pool that supports
-                ``execute(query, params)`` (e.g. ``aiomysql.Pool``).
+                ``execute(query, params)``. If the object exposes a
+                ``dialect`` attribute (as ``DatabasePool`` does) it is used
+                to render the right upsert syntax for MySQL vs Postgres;
+                otherwise MySQL syntax is emitted for backwards compat.
 
         Returns:
             Number of skills saved.
         """
+        # Phase 1 Postgres cutover: route through ``sql_dialect.upsert_sql``
+        # so the same call works against MySQL (ON DUPLICATE KEY UPDATE) and
+        # Postgres (ON CONFLICT (name) DO UPDATE SET …). The check on
+        # ``isinstance(dialect, str)`` guards against duck-typed test doubles
+        # (e.g. ``AsyncMock``) that auto-vivify a non-string ``dialect``
+        # attribute — falling back to MySQL is the historical default.
+        raw_dialect = getattr(db, "dialect", "mysql")
+        dialect = raw_dialect if raw_dialect in {"mysql", "postgres"} else "mysql"
+        sql = upsert_sql(
+            table="skills",
+            insert_columns=[
+                "name",
+                "description",
+                "version",
+                "triggers",
+                "tools",
+                "prompt",
+                "refs",
+            ],
+            conflict_columns=["name"],
+            update_columns=[
+                "description",
+                "version",
+                "triggers",
+                "tools",
+                "prompt",
+                "refs",
+            ],
+            dialect=dialect,
+        )
+
         count = 0
         for skill in self._skills.values():
             import json
@@ -138,19 +173,8 @@ class SkillRegistry:
             tools_json = json.dumps(skill.tools)
             references_json = json.dumps(skill.references)
 
-            query = """
-                INSERT INTO skills (name, description, version, triggers, tools, prompt, refs)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    description = VALUES(description),
-                    version = VALUES(version),
-                    triggers = VALUES(triggers),
-                    tools = VALUES(tools),
-                    prompt = VALUES(prompt),
-                    refs = VALUES(refs)
-            """
             await db.execute(  # type: ignore[union-attr]
-                query,
+                sql,
                 (
                     skill.name,
                     skill.description,
