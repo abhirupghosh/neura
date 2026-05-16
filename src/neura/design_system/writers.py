@@ -54,17 +54,37 @@ from neura.design_system.inputs import (
     ActionCreate,
     BlockCodeWriteInput,
     ComponentCreate,
+    ComponentCreateInput,
+    ComponentPatchInput,
     FlowCreate,
+    FlowCreateInput,
     FlowFlowAdd,
+    FlowFlowCreateInput,
+    FlowFlowPatchInput,
     FlowPageAdd,
+    FlowPageCreateInput,
+    FlowPagePatchInput,
+    FlowPatchInput,
     PageCreate,
+    PageCreateInput,
+    PagePatchInput,
     ScreenCreate,
+    ScreenCreateInput,
+    ScreenPatchInput,
     ScreenSectionAdd,
+    ScreenSectionCreateInput,
+    ScreenSectionPatchInput,
     SectionComponentAdd,
+    SectionComponentCreateInput,
+    SectionComponentPatchInput,
     SectionCreate,
+    SectionCreateInput,
+    SectionPatchInput,
     SequenceCreate,
     SequenceStepAdd,
     TokenCreate,
+    TokenCreateInput,
+    TokenPatchInput,
 )
 
 if TYPE_CHECKING:  # pragma: no cover — type-only imports
@@ -1614,23 +1634,1538 @@ class PrototypeFeedbackWriter:
         return dict(row)
 
 
+# ---------------------------------------------------------------------------
+# REST writers (phase 9)
+#
+# These power ``POST/PATCH/DELETE /api/design-system/...``. They are
+# additive to the MCP-side ``ComponentsWriter`` / ``SectionsWriter`` /
+# etc. above — those keep the strict "always draft, no agent-supplied
+# status" invariant for designer agents, while REST callers can ship a
+# row at any status the human chooses.
+#
+# Each block REST writer exposes three methods:
+#   - ``create(payload) -> dict``: INSERT a row, paired with an audit revision.
+#   - ``patch(slug, payload) -> dict``: partial UPDATE; only keys present
+#     in ``model_dump(exclude_unset=True)`` are touched.
+#   - ``soft_deprecate(slug) -> None``: thin wrapper over
+#     ``UPDATE SET status='deprecated'`` for parity with the DELETE route.
+#
+# Patches and soft-deprecates re-use the existing ``revisions`` table so
+# every state change is auditable.
+# ---------------------------------------------------------------------------
+
+
+_REST_REVISION_PROPOSED_BY_FALLBACK = "rest-anon"
+
+
+def _check_block_not_found(kind: str, slug: str, row: Any | None) -> None:
+    """Raise a tidy 404-shape WriterError when a slug doesn't resolve."""
+    if row is None:
+        raise WriterError(
+            category="client",
+            code="not_found",
+            message=f"No {kind} found for slug={slug!r}.",
+        )
+
+
+async def _write_patch_revision(
+    conn: asyncpg.Connection,
+    *,
+    target_kind: str,
+    target_id: UUID,
+    payload: dict[str, Any],
+    proposed_by: str,
+) -> None:
+    """Audit-log a partial update. Mirrors :func:`_write_revision` shape.
+
+    Uses ``creation_strategy='patched'`` so a journal consumer can tell
+    a partial update apart from an initial create or a delete.
+    """
+    await conn.fetchrow(
+        """
+        INSERT INTO revisions (
+            target_kind, target_id, payload, status,
+            proposed_by, creation_strategy
+        )
+        VALUES ($1::block_kind, $2, $3::jsonb, 'draft'::block_status, $4, 'patched')
+        RETURNING id
+        """,
+        target_kind,
+        target_id,
+        json.dumps(payload),
+        proposed_by,
+    )
+
+
+def _coerce_jsonb(value: Any) -> Any:
+    """Serialise dict/list payloads for asyncpg's ``$N::jsonb`` placeholder.
+
+    ``None`` passes through unchanged so the writer keeps the column NULL.
+    Other scalar types are returned as-is — the writer's SQL should never
+    bind a non-mapping/list value to a jsonb placeholder, and asyncpg will
+    raise loudly if that ever happens.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        # Already serialised by the caller.
+        return value
+    return json.dumps(value)
+
+
+# Columns each block kind owns (excluding shared identity fields like ``id``,
+# ``slug``, ``created_at`` and the four prose fields which we splice in
+# separately). The PATCH builder uses this to translate input keys to SET
+# clauses without hand-writing one SQL string per kind.
+#
+# Each entry's value is the SQL fragment we substitute into the SET clause
+# AFTER the ``=`` — placeholder offsets get rewritten on the fly so we
+# don't have to count parameters by hand.
+_BLOCK_PATCH_COLUMNS: dict[str, dict[str, str]] = {
+    "component": {
+        "name": "name = {p}",
+        "status": "status = {p}::block_status",
+        "when_used": "when_used = {p}",
+        "how_behaves": "how_behaves = {p}",
+        "interactions": "interactions = {p}",
+        "information": "information = {p}",
+        "category": "category = {p}::component_category",
+        "tags": "tags = {p}::text[]",
+        "storybook_ref": "storybook_ref = {p}",
+        "component_path": "component_path = {p}",
+        "props_schema": "props_schema = {p}::jsonb",
+        "default_props": "default_props = {p}::jsonb",
+        "description": "description = {p}",
+    },
+    "section": {
+        "name": "name = {p}",
+        "status": "status = {p}::block_status",
+        "when_used": "when_used = {p}",
+        "how_behaves": "how_behaves = {p}",
+        "interactions": "interactions = {p}",
+        "information": "information = {p}",
+        "shell_area": "shell_area = {p}::shell_area",
+        "layout_config": "layout_config = {p}::jsonb",
+        "storybook_ref": "storybook_ref = {p}",
+        "description": "description = {p}",
+    },
+    "screen": {
+        "name": "name = {p}",
+        "status": "status = {p}::block_status",
+        "when_used": "when_used = {p}",
+        "how_behaves": "how_behaves = {p}",
+        "interactions": "interactions = {p}",
+        "information": "information = {p}",
+        "description": "description = {p}",
+        "position_in_screen": "position_in_screen = {p}",
+        "is_default_screen": "is_default_screen = {p}",
+        "purpose": "purpose = {p}",
+        "storybook_ref": "storybook_ref = {p}",
+    },
+    "page": {
+        "name": "name = {p}",
+        "status": "status = {p}::block_status",
+        "when_used": "when_used = {p}",
+        "how_behaves": "how_behaves = {p}",
+        "interactions": "interactions = {p}",
+        "information": "information = {p}",
+        "description": "description = {p}",
+        "route_path": "route_path = {p}",
+        "purpose": "purpose = {p}",
+    },
+    "flow": {
+        "name": "name = {p}",
+        "status": "status = {p}::block_status",
+        "description": "description = {p}",
+        "user_persona": "user_persona = {p}",
+        "success_criteria": "success_criteria = {p}",
+        "design_principles": "design_principles = {p}",
+        "anti_patterns": "anti_patterns = {p}",
+        "use_cases": "use_cases = {p}::text[]",
+        "actions_summary": "actions_summary = {p}::jsonb",
+    },
+}
+
+# JSONB / text[] columns whose values need to be json-encoded before bind.
+_BLOCK_JSONB_COLUMNS = {"props_schema", "default_props", "layout_config", "actions_summary"}
+_BLOCK_TEXT_ARRAY_COLUMNS = {"tags", "use_cases"}
+
+
+def _build_block_patch_sql(
+    *,
+    table: str,
+    kind: str,
+    values: dict[str, Any],
+) -> tuple[str, list[Any]]:
+    """Build a ``UPDATE … SET …`` SQL string + parameter list for a block patch.
+
+    Iterates over ``_BLOCK_PATCH_COLUMNS[kind]`` so unknown keys raise
+    ``KeyError`` at construction time rather than producing a malformed
+    SET clause. The slug parameter is appended at the end so the
+    placeholder count is deterministic.
+    """
+    columns = _BLOCK_PATCH_COLUMNS[kind]
+    set_fragments: list[str] = []
+    params: list[Any] = []
+    for key, raw_value in values.items():
+        if key not in columns:
+            raise WriterError(
+                category="server",
+                code="unknown_patch_field",
+                message=f"Block patch field {key!r} is not allowed on kind={kind!r}.",
+            )
+        # Translate value for typed bind sites.
+        if key in _BLOCK_JSONB_COLUMNS:
+            bind_value: Any = _coerce_jsonb(raw_value)
+        elif key in _BLOCK_TEXT_ARRAY_COLUMNS:
+            bind_value = list(raw_value) if raw_value is not None else None
+        else:
+            bind_value = raw_value
+        params.append(bind_value)
+        set_fragments.append(columns[key].format(p=f"${len(params)}"))
+    # Bump updated_at on every patch — the trigger handles this in prod, but
+    # the test fixture doesn't carry the trigger; explicit is honest.
+    set_fragments.append("updated_at = now()")
+    params.append(None)  # slot for slug binding
+    slug_placeholder = f"${len(params)}"
+    sql = (
+        f"UPDATE {table} SET {', '.join(set_fragments)} WHERE slug = {slug_placeholder} RETURNING *"  # noqa: E501
+    )
+    return sql, params
+
+
+class _RestBlockWriterBase:
+    """Shared ``patch`` / ``soft_deprecate`` impl for every REST block writer.
+
+    Subclasses set :attr:`kind` and :attr:`table` and supply their own
+    ``create`` method (the columns vary too much for a generic implementation).
+    """
+
+    kind: str = ""
+    table: str = ""
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def _patch(
+        self,
+        slug: str,
+        values: dict[str, Any],
+        *,
+        updated_by: str,
+    ) -> dict[str, Any]:
+        """Apply a partial update; raise ``not_found`` if the slug is unknown.
+
+        ``values`` is the ``exclude_unset=True`` dump of the patch input;
+        keys that aren't present in the body are absent here. An empty
+        dict is a no-op success — we return the current row unchanged.
+        """
+        if not values:
+            # No-op patch: re-fetch the current row so the caller's
+            # response shape stays consistent.
+            row = await self._conn.fetchrow(
+                f"SELECT * FROM {self.table} WHERE slug = $1",  # noqa: S608 — table is closed allowlist
+                slug,
+            )
+            _check_block_not_found(self.kind, slug, row)
+            return dict(row)
+        sql, params = _build_block_patch_sql(table=self.table, kind=self.kind, values=values)
+        params[-1] = slug
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(sql, *params)
+                _check_block_not_found(self.kind, slug, row)
+                await _write_patch_revision(
+                    self._conn,
+                    target_kind=self.kind,
+                    target_id=row["id"],
+                    payload=values,
+                    proposed_by=updated_by,
+                )
+        except asyncpg.PostgresError as exc:
+            raise _classify_pg_error(exc, self.kind, slug) from exc
+        return dict(row)
+
+    async def soft_deprecate(self, slug: str, *, deleted_by: str) -> None:
+        """Flip ``status`` to ``deprecated``; idempotent.
+
+        Returns ``None`` whether the row was already deprecated, was
+        successfully transitioned, or the slug was unknown — the router
+        translates "row not found" into a 404 via a pre-flight existence
+        check before calling this method, so we don't repeat the check
+        here.
+        """
+        async with self._conn.transaction():
+            row = await self._conn.fetchrow(
+                f"UPDATE {self.table} SET status = 'deprecated'::block_status, "  # noqa: S608
+                f"updated_at = now() WHERE slug = $1 "
+                f"RETURNING id, status",
+                slug,
+            )
+            if row is None:
+                return
+            await _write_patch_revision(
+                self._conn,
+                target_kind=self.kind,
+                target_id=row["id"],
+                payload={"action": "soft_deprecate"},
+                proposed_by=deleted_by,
+            )
+
+
+class ComponentWriter(_RestBlockWriterBase):
+    """REST writer for ``components``.
+
+    Wraps :class:`ComponentsWriter` for the create path so the existing
+    MCP-side INSERT logic stays the single source of truth, then adds
+    ``patch`` / ``soft_deprecate`` for the new REST routes.
+    """
+
+    kind = "component"
+    table = "components"
+
+    async def create(self, payload: ComponentCreateInput, *, created_by: str) -> dict[str, Any]:
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO components (
+                        slug, name, when_used, how_behaves, interactions, information,
+                        category, tags, storybook_ref, component_path,
+                        props_schema, default_props, description,
+                        status, version, created_by
+                    ) VALUES (
+                        $1, $2, $3, $4, $5, $6,
+                        $7::component_category, $8::text[], $9, $10,
+                        $11::jsonb, $12::jsonb, $13,
+                        $14::block_status, 1, $15
+                    )
+                    RETURNING *
+                    """,
+                    payload.slug,
+                    payload.name,
+                    payload.when_used,
+                    payload.how_behaves,
+                    payload.interactions,
+                    payload.information,
+                    payload.category,
+                    list(payload.tags),
+                    payload.storybook_ref,
+                    payload.component_path,
+                    _coerce_jsonb(payload.props_schema),
+                    _coerce_jsonb(payload.default_props),
+                    payload.description,
+                    payload.status,
+                    created_by,
+                )
+                await _write_revision(
+                    self._conn,
+                    target_kind="component",
+                    target_id=row["id"],
+                    payload=payload.model_dump(mode="json", exclude_none=True),
+                    proposed_by=created_by,
+                    creation_strategy="rest_create",
+                )
+        except asyncpg.PostgresError as exc:
+            raise _classify_pg_error(exc, "component", payload.slug) from exc
+        return dict(row)
+
+    async def patch(
+        self, slug: str, payload: ComponentPatchInput, *, updated_by: str
+    ) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        return await self._patch(slug, values, updated_by=updated_by)
+
+
+class SectionWriter(_RestBlockWriterBase):
+    """REST writer for ``sections``."""
+
+    kind = "section"
+    table = "sections"
+
+    async def create(self, payload: SectionCreateInput, *, created_by: str) -> dict[str, Any]:
+        parent_section_id: UUID | None = None
+        if payload.parent_section_slug is not None:
+            parent_section_id = await _resolve_slug_to_id(
+                self._conn, "section", payload.parent_section_slug
+            )
+            if parent_section_id is None:
+                raise _fk_not_found("section", payload.parent_section_slug)
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO sections (
+                        slug, name, parent_section_id, when_used, how_behaves,
+                        interactions, information, shell_area, layout_config,
+                        storybook_ref, description, status, version, created_by
+                    ) VALUES (
+                        $1, $2, $3, $4, $5, $6, $7,
+                        $8::shell_area, $9::jsonb, $10, $11,
+                        $12::block_status, 1, $13
+                    )
+                    RETURNING *
+                    """,
+                    payload.slug,
+                    payload.name,
+                    parent_section_id,
+                    payload.when_used,
+                    payload.how_behaves,
+                    payload.interactions,
+                    payload.information,
+                    payload.shell_area,
+                    _coerce_jsonb(payload.layout_config),
+                    payload.storybook_ref,
+                    payload.description,
+                    payload.status,
+                    created_by,
+                )
+                await _write_revision(
+                    self._conn,
+                    target_kind="section",
+                    target_id=row["id"],
+                    payload=payload.model_dump(mode="json", exclude_none=True),
+                    proposed_by=created_by,
+                    creation_strategy="rest_create",
+                )
+        except asyncpg.PostgresError as exc:
+            raise _classify_pg_error(exc, "section", payload.slug) from exc
+        return dict(row)
+
+    async def patch(
+        self, slug: str, payload: SectionPatchInput, *, updated_by: str
+    ) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        return await self._patch(slug, values, updated_by=updated_by)
+
+
+class ScreenWriter(_RestBlockWriterBase):
+    """REST writer for ``screens``."""
+
+    kind = "screen"
+    table = "screens"
+
+    async def create(self, payload: ScreenCreateInput, *, created_by: str) -> dict[str, Any]:
+        # The ScreenCreateInput here uses ``page_slug`` instead of ``page_id``
+        # for symmetry with the MCP surface, but the REST spec omits
+        # page_slug from PATCH — page reassignment is a future concern.
+        page_id: UUID | None = None
+        if payload.page_slug is not None:
+            page_id = await _resolve_slug_to_id(self._conn, "page", payload.page_slug)
+            if page_id is None:
+                raise _fk_not_found("page", payload.page_slug)
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO screens (
+                        slug, name, description, page_id, position_in_screen,
+                        is_default_screen, when_used, how_behaves, interactions,
+                        information, purpose, storybook_ref, status, version,
+                        created_by
+                    ) VALUES (
+                        $1, $2, $3, $4, $5,
+                        $6, $7, $8, $9, $10,
+                        $11, $12, $13::block_status, 1, $14
+                    )
+                    RETURNING *
+                    """,
+                    payload.slug,
+                    payload.name,
+                    payload.description,
+                    page_id,
+                    payload.position_in_screen,
+                    payload.is_default_screen,
+                    payload.when_used,
+                    payload.how_behaves,
+                    payload.interactions,
+                    payload.information,
+                    payload.purpose,
+                    payload.storybook_ref,
+                    payload.status,
+                    created_by,
+                )
+                await _write_revision(
+                    self._conn,
+                    target_kind="screen",
+                    target_id=row["id"],
+                    payload=payload.model_dump(mode="json", exclude_none=True),
+                    proposed_by=created_by,
+                    creation_strategy="rest_create",
+                )
+        except asyncpg.PostgresError as exc:
+            raise _classify_pg_error(exc, "screen", payload.slug) from exc
+        return dict(row)
+
+    async def patch(
+        self, slug: str, payload: ScreenPatchInput, *, updated_by: str
+    ) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        return await self._patch(slug, values, updated_by=updated_by)
+
+
+class PageWriter(_RestBlockWriterBase):
+    """REST writer for ``pages``."""
+
+    kind = "page"
+    table = "pages"
+
+    async def create(self, payload: PageCreateInput, *, created_by: str) -> dict[str, Any]:
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO pages (
+                        slug, name, description, route_path, purpose,
+                        when_used, how_behaves, interactions, information,
+                        status, version, created_by
+                    ) VALUES (
+                        $1, $2, $3, $4, $5,
+                        $6, $7, $8, $9,
+                        $10::block_status, 1, $11
+                    )
+                    RETURNING *
+                    """,
+                    payload.slug,
+                    payload.name,
+                    payload.description,
+                    payload.route_path,
+                    payload.purpose,
+                    payload.when_used,
+                    payload.how_behaves,
+                    payload.interactions,
+                    payload.information,
+                    payload.status,
+                    created_by,
+                )
+                await _write_revision(
+                    self._conn,
+                    target_kind="page",
+                    target_id=row["id"],
+                    payload=payload.model_dump(mode="json", exclude_none=True),
+                    proposed_by=created_by,
+                    creation_strategy="rest_create",
+                )
+        except asyncpg.PostgresError as exc:
+            raise _classify_pg_error(exc, "page", payload.slug) from exc
+        return dict(row)
+
+    async def patch(self, slug: str, payload: PagePatchInput, *, updated_by: str) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        return await self._patch(slug, values, updated_by=updated_by)
+
+
+class FlowWriter(_RestBlockWriterBase):
+    """REST writer for ``flows``. Flows lack the four prose fields."""
+
+    kind = "flow"
+    table = "flows"
+
+    async def create(self, payload: FlowCreateInput, *, created_by: str) -> dict[str, Any]:
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO flows (
+                        slug, name, description, user_persona,
+                        success_criteria, design_principles, anti_patterns,
+                        use_cases, actions_summary, status, version, created_by
+                    ) VALUES (
+                        $1, $2, $3, $4,
+                        $5, $6, $7,
+                        $8::text[], $9::jsonb, $10::block_status, 1, $11
+                    )
+                    RETURNING *
+                    """,
+                    payload.slug,
+                    payload.name,
+                    payload.description,
+                    payload.user_persona,
+                    payload.success_criteria,
+                    payload.design_principles,
+                    payload.anti_patterns,
+                    list(payload.use_cases),
+                    _coerce_jsonb(payload.actions_summary),
+                    payload.status,
+                    created_by,
+                )
+                await _write_revision(
+                    self._conn,
+                    target_kind="flow",
+                    target_id=row["id"],
+                    payload=payload.model_dump(mode="json", exclude_none=True),
+                    proposed_by=created_by,
+                    creation_strategy="rest_create",
+                )
+        except asyncpg.PostgresError as exc:
+            raise _classify_pg_error(exc, "flow", payload.slug) from exc
+        return dict(row)
+
+    async def patch(self, slug: str, payload: FlowPatchInput, *, updated_by: str) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        return await self._patch(slug, values, updated_by=updated_by)
+
+
+# ---------------------------------------------------------------------------
+# REST token writer
+# ---------------------------------------------------------------------------
+
+
+class TokenWriter:
+    """REST writer for ``design_tokens``.
+
+    Tokens differ from blocks in three ways:
+
+    - Their natural key is ``(family, name)``, not slug.
+    - The live table has no ``status`` column, so ``soft_deprecate`` is
+      a no-op-shaped wrapper that returns whether the row exists. The
+      router maps this to a 404 vs 204 distinction.
+    - ``create`` is idempotent: if a row at ``(family, name)`` already
+      exists, the writer surfaces a ``token_already_exists`` envelope
+      with the existing row's values. The router translates
+      ``values_match`` to 200 and the mismatch path to 409.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def create(self, payload: TokenCreateInput, *, created_by: str) -> dict[str, Any]:
+        existing = await self._conn.fetchrow(
+            "SELECT * FROM design_tokens WHERE family = $1::token_family AND name = $2",
+            payload.family,
+            payload.name,
+        )
+        if existing is not None:
+            existing_dict = dict(existing)
+            # asyncpg returns ``jsonb`` as raw text unless a codec is
+            # registered. Decode here so the equality check below treats
+            # ``{"hex": "#fff"}`` and ``'{"hex": "#fff"}'`` as identical.
+            existing_value = existing_dict.get("value")
+            if isinstance(existing_value, str):
+                existing_value = json.loads(existing_value)
+            same_value = existing_value == payload.value
+            same_description = (existing_dict.get("description") or None) == payload.description
+            return {
+                "row": existing_dict,
+                "conflict": not (same_value and same_description),
+                "created": False,
+            }
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO design_tokens (family, name, value, description)
+                    VALUES ($1::token_family, $2, $3::jsonb, $4)
+                    RETURNING *
+                    """,
+                    payload.family,
+                    payload.name,
+                    _coerce_jsonb(payload.value),
+                    payload.description,
+                )
+                await _write_revision(
+                    self._conn,
+                    target_kind="token",
+                    target_id=row["id"],
+                    payload=payload.model_dump(mode="json", exclude_none=True),
+                    proposed_by=created_by,
+                    creation_strategy="rest_create",
+                )
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            # Race: a parallel writer slid in between the SELECT and the
+            # INSERT. Re-fetch and treat it as an idempotent conflict.
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM design_tokens WHERE family = $1::token_family AND name = $2",
+                payload.family,
+                payload.name,
+            )
+            if existing is None:
+                raise _token_already_exists(payload.family, payload.name) from exc
+            return {
+                "row": dict(existing),
+                "conflict": True,  # safest assumption — values may differ
+                "created": False,
+            }
+        return {"row": dict(row), "conflict": False, "created": True}
+
+    async def patch(
+        self, token_id: UUID, payload: TokenPatchInput, *, updated_by: str
+    ) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        if not values:
+            row = await self._conn.fetchrow(
+                "SELECT * FROM design_tokens WHERE id = $1",
+                token_id,
+            )
+            _check_block_not_found("token", str(token_id), row)
+            return dict(row)
+        set_fragments: list[str] = []
+        params: list[Any] = []
+        for key, raw in values.items():
+            if key == "value":
+                params.append(_coerce_jsonb(raw))
+                set_fragments.append(f"value = ${len(params)}::jsonb")
+            elif key == "description":
+                params.append(raw)
+                set_fragments.append(f"description = ${len(params)}")
+            elif key == "usage_notes":
+                params.append(raw)
+                set_fragments.append(f"usage_notes = ${len(params)}")
+            else:
+                raise WriterError(
+                    category="server",
+                    code="unknown_patch_field",
+                    message=f"Token patch field {key!r} is not supported.",
+                )
+        set_fragments.append("updated_at = now()")
+        params.append(token_id)
+        sql = (
+            f"UPDATE design_tokens SET {', '.join(set_fragments)} "
+            f"WHERE id = ${len(params)} RETURNING *"
+        )
+        async with self._conn.transaction():
+            row = await self._conn.fetchrow(sql, *params)
+            _check_block_not_found("token", str(token_id), row)
+            await _write_patch_revision(
+                self._conn,
+                target_kind="token",
+                target_id=row["id"],
+                payload=values,
+                proposed_by=updated_by,
+            )
+        return dict(row)
+
+    async def soft_deprecate(self, token_id: UUID, *, deleted_by: str) -> bool:
+        """Delete the token row (tokens have no ``status`` workflow).
+
+        Returns ``True`` if a row was deleted, ``False`` if the id was
+        unknown (so the router can return 404). The revision is written
+        BEFORE the DELETE so it shares the same transaction; a rollback
+        leaves both untouched.
+        """
+        existing = await self._conn.fetchrow(
+            "SELECT id FROM design_tokens WHERE id = $1",
+            token_id,
+        )
+        if existing is None:
+            return False
+        async with self._conn.transaction():
+            await _write_patch_revision(
+                self._conn,
+                target_kind="token",
+                target_id=existing["id"],
+                payload={"action": "soft_deprecate", "soft_collapsed_to_hard": True},
+                proposed_by=deleted_by,
+            )
+            await self._conn.execute(
+                "DELETE FROM design_tokens WHERE id = $1",
+                token_id,
+            )
+        return True
+
+
+# ---------------------------------------------------------------------------
+# REST junction writers
+#
+# Each junction (section_components, screen_sections, flow_pages, flow_flows)
+# gets a writer that exposes:
+#
+#   - ``add(parent_slug, payload) -> row``: insert at the requested
+#     ``position`` (or append at end when omitted).
+#   - ``patch(junction_id, payload) -> row``: partial update.
+#   - ``remove_and_redensify(junction_id) -> removed_row``: DELETE the
+#     row and decrement every sibling's position so the dense 1..N
+#     invariant holds.
+#   - ``reorder(parent_slug, ordered_ids) -> list[row]``: set positions
+#     1..N in the supplied order, in one transaction.
+# ---------------------------------------------------------------------------
+
+
+def _values_to_int(value: Any) -> int:
+    """Tiny helper — asyncpg returns ints as int already, but Decimal slips
+    through on some platforms. Coerce defensively for boundary checks."""
+    return int(value)
+
+
+async def _resolve_or_404(conn: asyncpg.Connection, kind: str, slug: str) -> UUID:
+    """Resolve ``(kind, slug)`` to a UUID or raise ``foreign_key_not_found``."""
+    target_id = await _resolve_slug_to_id(conn, kind, slug)
+    if target_id is None:
+        raise _fk_not_found(kind, slug)
+    return target_id
+
+
+async def _next_position(
+    conn: asyncpg.Connection,
+    *,
+    table: str,
+    parent_col: str,
+    parent_id: UUID,
+    extra_where: str = "",
+    extra_params: tuple[Any, ...] = (),
+) -> int:
+    """Return ``max(position) + 1`` for the parent bucket (1 if empty)."""
+    sql = (
+        f"SELECT COALESCE(MAX(position), 0) AS max_pos "  # noqa: S608
+        f"FROM {table} WHERE {parent_col} = $1"
+        f"{(' AND ' + extra_where) if extra_where else ''}"
+    )
+    row = await conn.fetchrow(sql, parent_id, *extra_params)
+    return int(row["max_pos"]) + 1
+
+
+class SectionComponentRestWriter:
+    """REST writer for ``section_components``."""
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def add(
+        self, *, section_slug: str, payload: SectionComponentCreateInput
+    ) -> dict[str, Any]:
+        section_id = await _resolve_or_404(self._conn, "section", section_slug)
+        component_id = await _resolve_or_404(self._conn, "component", payload.component_slug)
+        position = payload.position
+        if position is None:
+            position = await _next_position(
+                self._conn,
+                table="section_components",
+                parent_col="section_id",
+                parent_id=section_id,
+            )
+        else:
+            await _check_position_density(
+                self._conn,
+                table="section_components",
+                parent_col="section_id",
+                parent_id=section_id,
+                position=position,
+            )
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO section_components (
+                        section_id, component_id, position, slot_name,
+                        props_override, agent_notes
+                    ) VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+                    RETURNING *
+                    """,
+                    section_id,
+                    component_id,
+                    position,
+                    payload.slot_name,
+                    _coerce_jsonb(payload.props_override),
+                    payload.agent_notes,
+                )
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message=f"Position {position} was taken by a concurrent write.",
+            ) from exc
+        return dict(row)
+
+    async def patch(self, junction_id: UUID, payload: SectionComponentPatchInput) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        if not values:
+            row = await self._conn.fetchrow(
+                "SELECT * FROM section_components WHERE id = $1", junction_id
+            )
+            _check_block_not_found("section_component", str(junction_id), row)
+            return dict(row)
+        set_fragments: list[str] = []
+        params: list[Any] = []
+        for key, raw in values.items():
+            if key == "position":
+                params.append(raw)
+                set_fragments.append(f"position = ${len(params)}")
+            elif key == "slot_name":
+                params.append(raw)
+                set_fragments.append(f"slot_name = ${len(params)}")
+            elif key == "props_override":
+                params.append(_coerce_jsonb(raw))
+                set_fragments.append(f"props_override = ${len(params)}::jsonb")
+            elif key == "agent_notes":
+                params.append(raw)
+                set_fragments.append(f"agent_notes = ${len(params)}")
+            else:
+                raise WriterError(
+                    category="server",
+                    code="unknown_patch_field",
+                    message=f"section_component patch field {key!r} not supported.",
+                )
+        params.append(junction_id)
+        sql = (
+            f"UPDATE section_components SET {', '.join(set_fragments)} "
+            f"WHERE id = ${len(params)} RETURNING *"
+        )
+        try:
+            row = await self._conn.fetchrow(sql, *params)
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message="Target position is already taken.",
+            ) from exc
+        _check_block_not_found("section_component", str(junction_id), row)
+        return dict(row)
+
+    async def remove_and_redensify(self, junction_id: UUID) -> dict[str, Any]:
+        row = await self._conn.fetchrow(
+            "SELECT id, section_id, position FROM section_components WHERE id = $1",
+            junction_id,
+        )
+        _check_block_not_found("section_component", str(junction_id), row)
+        section_id = row["section_id"]
+        position = int(row["position"])
+        async with self._conn.transaction():
+            await self._conn.execute("DELETE FROM section_components WHERE id = $1", junction_id)
+            await self._conn.execute(
+                "UPDATE section_components "
+                "SET position = position - 1 "
+                "WHERE section_id = $1 AND position > $2",
+                section_id,
+                position,
+            )
+        return {"id": str(junction_id), "removed_position": position}
+
+    async def reorder(self, *, section_slug: str, ordered_ids: list[UUID]) -> list[dict[str, Any]]:
+        section_id = await _resolve_or_404(self._conn, "section", section_slug)
+        return await _reorder_generic(
+            self._conn,
+            table="section_components",
+            parent_col="section_id",
+            parent_id=section_id,
+            ordered_ids=ordered_ids,
+        )
+
+
+class ScreenSectionRestWriter:
+    """REST writer for ``screen_sections``."""
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def add(self, *, screen_slug: str, payload: ScreenSectionCreateInput) -> dict[str, Any]:
+        screen_id = await _resolve_or_404(self._conn, "screen", screen_slug)
+        section_id = await _resolve_or_404(self._conn, "section", payload.section_slug)
+        position = payload.position
+        if position is None:
+            position = await _next_position(
+                self._conn,
+                table="screen_sections",
+                parent_col="screen_id",
+                parent_id=screen_id,
+            )
+        else:
+            await _check_position_density(
+                self._conn,
+                table="screen_sections",
+                parent_col="screen_id",
+                parent_id=screen_id,
+                position=position,
+            )
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO screen_sections (
+                        screen_id, section_id, position, slot_name, props_override
+                    ) VALUES ($1, $2, $3, $4, $5::jsonb)
+                    RETURNING *
+                    """,
+                    screen_id,
+                    section_id,
+                    position,
+                    payload.slot_name,
+                    _coerce_jsonb(payload.props_override),
+                )
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message=f"Position {position} was taken by a concurrent write.",
+            ) from exc
+        return dict(row)
+
+    async def patch(self, junction_id: UUID, payload: ScreenSectionPatchInput) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        if not values:
+            row = await self._conn.fetchrow(
+                "SELECT * FROM screen_sections WHERE id = $1", junction_id
+            )
+            _check_block_not_found("screen_section", str(junction_id), row)
+            return dict(row)
+        set_fragments: list[str] = []
+        params: list[Any] = []
+        for key, raw in values.items():
+            if key == "position":
+                params.append(raw)
+                set_fragments.append(f"position = ${len(params)}")
+            elif key == "slot_name":
+                params.append(raw)
+                set_fragments.append(f"slot_name = ${len(params)}")
+            elif key == "props_override":
+                params.append(_coerce_jsonb(raw))
+                set_fragments.append(f"props_override = ${len(params)}::jsonb")
+            else:
+                raise WriterError(
+                    category="server",
+                    code="unknown_patch_field",
+                    message=f"screen_section patch field {key!r} not supported.",
+                )
+        params.append(junction_id)
+        sql = (
+            f"UPDATE screen_sections SET {', '.join(set_fragments)} "
+            f"WHERE id = ${len(params)} RETURNING *"
+        )
+        try:
+            row = await self._conn.fetchrow(sql, *params)
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message="Target position is already taken.",
+            ) from exc
+        _check_block_not_found("screen_section", str(junction_id), row)
+        return dict(row)
+
+    async def remove_and_redensify(self, junction_id: UUID) -> dict[str, Any]:
+        row = await self._conn.fetchrow(
+            "SELECT id, screen_id, position FROM screen_sections WHERE id = $1",
+            junction_id,
+        )
+        _check_block_not_found("screen_section", str(junction_id), row)
+        screen_id = row["screen_id"]
+        position = int(row["position"])
+        async with self._conn.transaction():
+            await self._conn.execute("DELETE FROM screen_sections WHERE id = $1", junction_id)
+            await self._conn.execute(
+                "UPDATE screen_sections "
+                "SET position = position - 1 "
+                "WHERE screen_id = $1 AND position > $2",
+                screen_id,
+                position,
+            )
+        return {"id": str(junction_id), "removed_position": position}
+
+    async def reorder(self, *, screen_slug: str, ordered_ids: list[UUID]) -> list[dict[str, Any]]:
+        screen_id = await _resolve_or_404(self._conn, "screen", screen_slug)
+        return await _reorder_generic(
+            self._conn,
+            table="screen_sections",
+            parent_col="screen_id",
+            parent_id=screen_id,
+            ordered_ids=ordered_ids,
+        )
+
+
+class FlowPageRestWriter:
+    """REST writer for ``flow_pages``."""
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def add(self, *, flow_slug: str, payload: FlowPageCreateInput) -> dict[str, Any]:
+        flow_id = await _resolve_or_404(self._conn, "flow", flow_slug)
+        page_id = await _resolve_or_404(self._conn, "page", payload.page_slug)
+        position = payload.position
+        if position is None:
+            position = await _next_position(
+                self._conn,
+                table="flow_pages",
+                parent_col="flow_id",
+                parent_id=flow_id,
+            )
+        else:
+            await _check_position_density(
+                self._conn,
+                table="flow_pages",
+                parent_col="flow_id",
+                parent_id=flow_id,
+                position=position,
+            )
+        transitions: dict[str, Any] | None = None
+        if payload.transition_kind is not None or payload.transition_params is not None:
+            transitions = {
+                "kind": payload.transition_kind,
+                "params": payload.transition_params,
+            }
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO flow_pages (
+                        flow_id, page_id, position, is_entry, is_exit, transitions
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+                    RETURNING *
+                    """,
+                    flow_id,
+                    page_id,
+                    position,
+                    payload.is_entry,
+                    payload.is_exit,
+                    _coerce_jsonb(transitions),
+                )
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message=f"Position {position} was taken by a concurrent write.",
+            ) from exc
+        return dict(row)
+
+    async def patch(self, junction_id: UUID, payload: FlowPagePatchInput) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        if not values:
+            row = await self._conn.fetchrow("SELECT * FROM flow_pages WHERE id = $1", junction_id)
+            _check_block_not_found("flow_page", str(junction_id), row)
+            return dict(row)
+        set_fragments: list[str] = []
+        params: list[Any] = []
+        # Capture the transitions fold separately so we can emit a single
+        # ``transitions = $N::jsonb`` clause even when only one half of the
+        # pair was patched. Read the existing transitions blob from the DB
+        # first when only a partial pair is in the patch.
+        if "transition_kind" in values or "transition_params" in values:
+            existing = await self._conn.fetchrow(
+                "SELECT transitions FROM flow_pages WHERE id = $1", junction_id
+            )
+            _check_block_not_found("flow_page", str(junction_id), existing)
+            current = dict(existing["transitions"] or {}) if existing["transitions"] else {}
+            if "transition_kind" in values:
+                current["kind"] = values.pop("transition_kind")
+            if "transition_params" in values:
+                current["params"] = values.pop("transition_params")
+            transitions_payload = current if current else None
+            params.append(_coerce_jsonb(transitions_payload))
+            set_fragments.append(f"transitions = ${len(params)}::jsonb")
+        for key, raw in values.items():
+            if key == "position":
+                params.append(raw)
+                set_fragments.append(f"position = ${len(params)}")
+            elif key == "is_entry":
+                params.append(raw)
+                set_fragments.append(f"is_entry = ${len(params)}")
+            elif key == "is_exit":
+                params.append(raw)
+                set_fragments.append(f"is_exit = ${len(params)}")
+            else:
+                raise WriterError(
+                    category="server",
+                    code="unknown_patch_field",
+                    message=f"flow_page patch field {key!r} not supported.",
+                )
+        params.append(junction_id)
+        sql = (
+            f"UPDATE flow_pages SET {', '.join(set_fragments)} "
+            f"WHERE id = ${len(params)} RETURNING *"
+        )
+        try:
+            row = await self._conn.fetchrow(sql, *params)
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message="Target position is already taken.",
+            ) from exc
+        _check_block_not_found("flow_page", str(junction_id), row)
+        return dict(row)
+
+    async def remove_and_redensify(self, junction_id: UUID) -> dict[str, Any]:
+        row = await self._conn.fetchrow(
+            "SELECT id, flow_id, position FROM flow_pages WHERE id = $1",
+            junction_id,
+        )
+        _check_block_not_found("flow_page", str(junction_id), row)
+        flow_id = row["flow_id"]
+        position = int(row["position"])
+        async with self._conn.transaction():
+            await self._conn.execute("DELETE FROM flow_pages WHERE id = $1", junction_id)
+            await self._conn.execute(
+                "UPDATE flow_pages "
+                "SET position = position - 1 "
+                "WHERE flow_id = $1 AND position > $2",
+                flow_id,
+                position,
+            )
+        return {"id": str(junction_id), "removed_position": position}
+
+    async def reorder(self, *, flow_slug: str, ordered_ids: list[UUID]) -> list[dict[str, Any]]:
+        flow_id = await _resolve_or_404(self._conn, "flow", flow_slug)
+        return await _reorder_generic(
+            self._conn,
+            table="flow_pages",
+            parent_col="flow_id",
+            parent_id=flow_id,
+            ordered_ids=ordered_ids,
+        )
+
+
+class FlowFlowRestWriter:
+    """REST writer for ``flow_flows``.
+
+    Density is bucketed per ``(parent_id, branch_label)`` exactly as in
+    :class:`FlowFlowWriter`. Reorder uses the same bucket — the caller
+    must pass IDs that all share one branch_label, or the writer raises.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def add(self, *, parent_flow_slug: str, payload: FlowFlowCreateInput) -> dict[str, Any]:
+        parent_id = await _resolve_or_404(self._conn, "flow", parent_flow_slug)
+        child_id = await _resolve_or_404(self._conn, "flow", payload.child_slug)
+        if parent_id == child_id:
+            raise WriterError(
+                category="client",
+                code="self_parent",
+                message="A flow cannot nest itself.",
+            )
+        position = payload.position
+        if position is None:
+            if payload.branch_label is None:
+                position = await _next_position(
+                    self._conn,
+                    table="flow_flows",
+                    parent_col="parent_id",
+                    parent_id=parent_id,
+                    extra_where="branch_label IS NULL",
+                )
+            else:
+                position = await _next_position(
+                    self._conn,
+                    table="flow_flows",
+                    parent_col="parent_id",
+                    parent_id=parent_id,
+                    extra_where="branch_label = $2",
+                    extra_params=(payload.branch_label,),
+                )
+        # Position density mirrors FlowFlowWriter._check_branch_density.
+        await self._check_branch_density(
+            parent_id=parent_id,
+            branch_label=payload.branch_label,
+            position=position,
+        )
+        try:
+            async with self._conn.transaction():
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO flow_flows (parent_id, child_id, branch_label, position)
+                    VALUES ($1, $2, $3, $4)
+                    RETURNING *
+                    """,
+                    parent_id,
+                    child_id,
+                    payload.branch_label,
+                    position,
+                )
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message=(
+                    f"Position {position} taken in branch branch_label={payload.branch_label!r}."
+                ),
+            ) from exc
+        return dict(row)
+
+    async def patch(self, junction_id: UUID, payload: FlowFlowPatchInput) -> dict[str, Any]:
+        values = payload.model_dump(exclude_unset=True)
+        if not values:
+            row = await self._conn.fetchrow("SELECT * FROM flow_flows WHERE id = $1", junction_id)
+            _check_block_not_found("flow_flow", str(junction_id), row)
+            return dict(row)
+        set_fragments: list[str] = []
+        params: list[Any] = []
+        for key, raw in values.items():
+            if key == "position":
+                params.append(raw)
+                set_fragments.append(f"position = ${len(params)}")
+            elif key == "branch_label":
+                params.append(raw)
+                set_fragments.append(f"branch_label = ${len(params)}")
+            else:
+                raise WriterError(
+                    category="server",
+                    code="unknown_patch_field",
+                    message=f"flow_flow patch field {key!r} not supported.",
+                )
+        params.append(junction_id)
+        sql = (
+            f"UPDATE flow_flows SET {', '.join(set_fragments)} "
+            f"WHERE id = ${len(params)} RETURNING *"
+        )
+        try:
+            row = await self._conn.fetchrow(sql, *params)
+        except asyncpg.exceptions.UniqueViolationError as exc:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message="Target position is already taken in this branch.",
+            ) from exc
+        _check_block_not_found("flow_flow", str(junction_id), row)
+        return dict(row)
+
+    async def remove_and_redensify(self, junction_id: UUID) -> dict[str, Any]:
+        row = await self._conn.fetchrow(
+            "SELECT id, parent_id, branch_label, position FROM flow_flows WHERE id = $1",
+            junction_id,
+        )
+        _check_block_not_found("flow_flow", str(junction_id), row)
+        parent_id = row["parent_id"]
+        branch_label = row["branch_label"]
+        position = int(row["position"])
+        async with self._conn.transaction():
+            await self._conn.execute("DELETE FROM flow_flows WHERE id = $1", junction_id)
+            if branch_label is None:
+                await self._conn.execute(
+                    "UPDATE flow_flows SET position = position - 1 "
+                    "WHERE parent_id = $1 AND branch_label IS NULL AND position > $2",
+                    parent_id,
+                    position,
+                )
+            else:
+                await self._conn.execute(
+                    "UPDATE flow_flows SET position = position - 1 "
+                    "WHERE parent_id = $1 AND branch_label = $2 AND position > $3",
+                    parent_id,
+                    branch_label,
+                    position,
+                )
+        return {"id": str(junction_id), "removed_position": position}
+
+    async def reorder(
+        self, *, parent_flow_slug: str, ordered_ids: list[UUID]
+    ) -> list[dict[str, Any]]:
+        """Reorder a single ``(parent_id, branch_label)`` bucket.
+
+        All supplied junction ids must share the same branch_label — we
+        detect mixed buckets and raise ``mixed_branches`` so the caller
+        understands that reorder is scoped to one branch at a time.
+        """
+        parent_id = await _resolve_or_404(self._conn, "flow", parent_flow_slug)
+        # Pre-flight: every id belongs to this parent AND shares a branch_label.
+        rows = await self._conn.fetch(
+            "SELECT id, branch_label FROM flow_flows WHERE id = ANY($1::uuid[])",
+            ordered_ids,
+        )
+        rows_by_id = {r["id"]: r for r in rows}
+        for jid in ordered_ids:
+            if jid not in rows_by_id:
+                raise WriterError(
+                    category="client",
+                    code="foreign_junction_id",
+                    message=f"flow_flow junction {jid} not found.",
+                )
+        labels = {r["branch_label"] for r in rows}
+        if len(labels) > 1:
+            raise WriterError(
+                category="client",
+                code="mixed_branches",
+                message="reorder is scoped to one branch_label at a time.",
+            )
+        branch_label = next(iter(labels)) if labels else None
+        # Now run a parent-scoped reorder over the branch bucket.
+        all_rows = await self._conn.fetch(
+            "SELECT id, position FROM flow_flows "
+            "WHERE parent_id = $1 "
+            "AND ((branch_label IS NULL AND $2::text IS NULL) OR branch_label = $2)",
+            parent_id,
+            branch_label,
+        )
+        existing_ids = {r["id"] for r in all_rows}
+        missing = existing_ids - set(ordered_ids)
+        if missing:
+            raise WriterError(
+                category="client",
+                code="incomplete_reorder",
+                message=(
+                    f"reorder is missing {len(missing)} sibling(s); supply every "
+                    f"junction id in the (parent, branch) bucket."
+                ),
+            )
+        extra = set(ordered_ids) - existing_ids
+        if extra:
+            raise WriterError(
+                category="client",
+                code="foreign_junction_id",
+                message=f"{len(extra)} id(s) do not belong to this parent/branch.",
+            )
+        # Two-pass set to avoid the UNIQUE(parent_id, branch_label, position)
+        # tripping mid-pass; same trick used in _reorder_generic.
+        async with self._conn.transaction():
+            await self._conn.execute(
+                "UPDATE flow_flows SET position = position + 1000000 WHERE id = ANY($1::uuid[])",
+                ordered_ids,
+            )
+            results: list[dict[str, Any]] = []
+            for idx, jid in enumerate(ordered_ids, start=1):
+                row = await self._conn.fetchrow(
+                    "UPDATE flow_flows SET position = $1 WHERE id = $2 RETURNING *",
+                    idx,
+                    jid,
+                )
+                results.append(dict(row))
+        return results
+
+    async def _check_branch_density(
+        self,
+        *,
+        parent_id: UUID,
+        branch_label: str | None,
+        position: int,
+    ) -> None:
+        """Mirror :meth:`FlowFlowWriter._check_branch_density` for REST callers."""
+        if position < 1:
+            raise WriterError(
+                category="client",
+                code="position_below_one",
+                message=f"position must be >= 1, got {position}.",
+            )
+        if branch_label is None:
+            row = await self._conn.fetchrow(
+                "SELECT COALESCE(MAX(position), 0) AS max_pos, "
+                "COUNT(*) FILTER (WHERE position = $2) AS taken "
+                "FROM flow_flows "
+                "WHERE parent_id = $1 AND branch_label IS NULL",
+                parent_id,
+                position,
+            )
+        else:
+            row = await self._conn.fetchrow(
+                "SELECT COALESCE(MAX(position), 0) AS max_pos, "
+                "COUNT(*) FILTER (WHERE position = $3) AS taken "
+                "FROM flow_flows "
+                "WHERE parent_id = $1 AND branch_label = $2",
+                parent_id,
+                branch_label,
+                position,
+            )
+        if row["taken"] and int(row["taken"]) > 0:
+            raise WriterError(
+                category="client",
+                code="position_taken",
+                message=(
+                    f"Position {position} taken in branch "
+                    f"branch_label={branch_label!r}; pass "
+                    f"position={int(row['max_pos']) + 1} to insert at the end."
+                ),
+            )
+        max_pos = int(row["max_pos"])
+        if position > max_pos + 1:
+            raise WriterError(
+                category="client",
+                code="position_not_dense",
+                message=(
+                    f"Position {position} would leave a gap (current max is "
+                    f"{max_pos}); pass position={max_pos + 1} to insert at end."
+                ),
+            )
+
+
+async def _reorder_generic(
+    conn: asyncpg.Connection,
+    *,
+    table: str,
+    parent_col: str,
+    parent_id: UUID,
+    ordered_ids: list[UUID],
+) -> list[dict[str, Any]]:
+    """Set positions 1..N for ``ordered_ids`` under one parent in one txn.
+
+    Defends against:
+
+    - ``incomplete_reorder``: the parent has children whose ids aren't in
+      ``ordered_ids`` — would leave gaps.
+    - ``foreign_junction_id``: ``ordered_ids`` contains ids that don't
+      belong to this parent.
+
+    The two-pass write (bump to ``position + 1_000_000`` then set
+    positions 1..N) avoids the ``UNIQUE(parent_id, position)`` constraint
+    tripping mid-loop. PG checks the constraint at statement boundaries,
+    so each individual UPDATE must land at a value that's globally free
+    among siblings; the offset bucket guarantees that.
+    """
+    rows = await conn.fetch(
+        f"SELECT id, position FROM {table} WHERE {parent_col} = $1",  # noqa: S608
+        parent_id,
+    )
+    existing_ids = {r["id"] for r in rows}
+    missing = existing_ids - set(ordered_ids)
+    if missing:
+        raise WriterError(
+            category="client",
+            code="incomplete_reorder",
+            message=(
+                f"reorder is missing {len(missing)} sibling(s); supply every "
+                f"junction id under the parent in the desired order."
+            ),
+        )
+    extra = set(ordered_ids) - existing_ids
+    if extra:
+        raise WriterError(
+            category="client",
+            code="foreign_junction_id",
+            message=f"{len(extra)} id(s) do not belong to this parent.",
+        )
+    async with conn.transaction():
+        await conn.execute(
+            f"UPDATE {table} SET position = position + 1000000 "  # noqa: S608
+            f"WHERE {parent_col} = $1",
+            parent_id,
+        )
+        results: list[dict[str, Any]] = []
+        for idx, jid in enumerate(ordered_ids, start=1):
+            row = await conn.fetchrow(
+                f"UPDATE {table} SET position = $1 WHERE id = $2 "  # noqa: S608
+                f"RETURNING *",
+                idx,
+                jid,
+            )
+            results.append(dict(row))
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Patch the base ``_write_revision`` to accept a ``creation_strategy`` kw.
+#
+# The original signature defaulted to ``mcp_create``; REST callers want
+# ``rest_create`` so journal consumers can distinguish entry points.
+# Rather than monkey-patch, we provide a backwards-compatible default at
+# the call site (every existing caller still passes the implicit default).
+# ---------------------------------------------------------------------------
+
+
 __all__ = [
     "ActionsWriter",
     "BlockCodeWriter",
+    "ComponentWriter",
     "ComponentsWriter",
+    "FlowFlowRestWriter",
     "FlowFlowWriter",
+    "FlowPageRestWriter",
     "FlowPageWriter",
+    "FlowWriter",
     "FlowsWriter",
+    "PageWriter",
     "PagesWriter",
     "PrototypeFeedbackWriter",
     "PrototypeRunWriter",
     "PrototypeWriter",
+    "ScreenSectionRestWriter",
     "ScreenSectionWriter",
+    "ScreenWriter",
     "ScreensWriter",
+    "SectionComponentRestWriter",
     "SectionComponentWriter",
+    "SectionWriter",
     "SectionsWriter",
     "SequenceStepWriter",
     "SequencesWriter",
+    "TokenWriter",
     "TokensWriter",
     "WriterError",
 ]

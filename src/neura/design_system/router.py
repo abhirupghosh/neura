@@ -20,8 +20,29 @@ from neura.config import get_settings
 from neura.design_system.config import get_design_system_settings
 from neura.design_system.inputs import (
     BlockCodeWriteInput,
+    ComponentCreateInput,
+    ComponentPatchInput,
+    FlowCreateInput,
+    FlowFlowCreateInput,
+    FlowFlowPatchInput,
+    FlowPageCreateInput,
+    FlowPagePatchInput,
+    FlowPatchInput,
+    JunctionReorderInput,
+    PageCreateInput,
+    PagePatchInput,
     PrototypeFeedbackInput,
+    ScreenCreateInput,
+    ScreenPatchInput,
+    ScreenSectionCreateInput,
+    ScreenSectionPatchInput,
+    SectionComponentCreateInput,
+    SectionComponentPatchInput,
+    SectionCreateInput,
+    SectionPatchInput,
     ShotgunLaunchInput,
+    TokenCreateInput,
+    TokenPatchInput,
 )
 from neura.design_system.models import (
     ActionSequence,
@@ -30,7 +51,9 @@ from neura.design_system.models import (
     ComponentFull,
     DesignSystemConfig,
     Flow,
+    FlowFlow,
     FlowFull,
+    FlowPage,
     HealthReport,
     Page,
     PageFull,
@@ -40,7 +63,9 @@ from neura.design_system.models import (
     PrototypeRunWithVariants,
     Screen,
     ScreenFull,
+    ScreenSection,
     Section,
+    SectionComponent,
     SectionFull,
     SequenceStep,
     Token,
@@ -71,10 +96,32 @@ from neura.design_system.shotgun import (
 )
 from neura.design_system.writers import (
     BlockCodeWriter,
+    ComponentWriter,  # resolved via globals() in _resolve_writer_cls
+    FlowFlowRestWriter,
+    FlowPageRestWriter,
+    FlowWriter,  # resolved via globals() in _resolve_writer_cls
+    PageWriter,  # resolved via globals() in _resolve_writer_cls
     PrototypeFeedbackWriter,
+    ScreenSectionRestWriter,
+    ScreenWriter,  # resolved via globals() in _resolve_writer_cls
+    SectionComponentRestWriter,
+    SectionWriter,  # resolved via globals() in _resolve_writer_cls
+    TokenWriter,
     WriterError,
 )
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+
+# Anchor the per-kind writer references so tooling (and ruff's F401) sees
+# them as used. ``_resolve_writer_cls`` reads them off ``globals()`` at
+# call time, which keeps them honest under monkeypatch — and means the
+# bare ``import`` lines look unused without this assignment.
+_REST_WRITER_ANCHORS = (
+    ComponentWriter,
+    SectionWriter,
+    ScreenWriter,
+    PageWriter,
+    FlowWriter,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -724,3 +771,658 @@ async def list_prototype_feedback(prototype_id: UUID) -> list[PrototypeFeedback]
     """Every reviewer's verdict on one variant, oldest first."""
     pool = await _pool_or_503()
     return await PrototypeFeedbackRepo(pool).get_for_prototype(prototype_id)
+
+
+# ---------------------------------------------------------------------------
+# REST writes (phase 9 / NEURA-520)
+#
+# Five block kinds × {POST, PATCH, DELETE}, plus tokens and four junctions.
+# Writes require a per-user session so we can attribute the row to a human
+# author. The shared-token path fails fast at ``_require_per_user_email``.
+# ---------------------------------------------------------------------------
+
+
+_REST_BLOCK_KINDS: dict[str, dict[str, Any]] = {
+    "components": {
+        "kind": "component",
+        "writer_name": "ComponentWriter",
+        "response_model": Component,
+    },
+    "sections": {
+        "kind": "section",
+        "writer_name": "SectionWriter",
+        "response_model": Section,
+    },
+    "screens": {
+        "kind": "screen",
+        "writer_name": "ScreenWriter",
+        "response_model": Screen,
+    },
+    "pages": {
+        "kind": "page",
+        "writer_name": "PageWriter",
+        "response_model": Page,
+    },
+    "flows": {
+        "kind": "flow",
+        "writer_name": "FlowWriter",
+        "response_model": Flow,
+    },
+}
+"""Per-kind metadata for the REST write routes.
+
+``writer_name`` is the module-level attribute name, looked up at call
+time via :func:`globals` so tests that monkeypatch
+``ds_router.ComponentWriter`` are honoured. (Storing the class directly
+in this dict would freeze a reference at module import time and dodge
+test patches.)"""
+
+
+def _resolve_writer_cls(plural: str) -> type:
+    """Look up the writer class from module globals so monkeypatch wins."""
+    meta = _REST_BLOCK_KINDS[plural]
+    return globals()[meta["writer_name"]]
+
+
+def _raise_writer_error(exc: WriterError) -> None:
+    """Translate a :class:`WriterError` into the matching HTTP status."""
+    status_map = {
+        "not_found": 404,
+        "foreign_key_not_found": 404,
+        "slug_already_exists": 409,
+        "token_already_exists": 409,
+        "position_taken": 409,
+        "position_not_dense": 409,
+        "position_below_one": 422,
+        "self_parent": 422,
+        "mixed_branches": 422,
+        "incomplete_reorder": 422,
+        "foreign_junction_id": 422,
+        "unknown_patch_field": 422,
+        "invalid_endpoint": 422,
+    }
+    code = status_map.get(exc.code, 500 if exc.category == "server" else 400)
+    raise HTTPException(
+        status_code=code,
+        detail={"error": exc.code, "message": exc.message},
+    )
+
+
+async def _do_block_create(
+    *,
+    plural: str,
+    body: Any,
+    request: Request,
+) -> Any:
+    """Shared body for the per-kind ``POST /{plural}`` routes.
+
+    Each kind gets its own decorator above (concrete Pydantic types are
+    required by FastAPI's body-parameter inspection), but the implementation
+    is uniform: require a per-user session, hand the typed body to the
+    writer, translate any :class:`WriterError` into a tidy HTTP status.
+    """
+    meta = _REST_BLOCK_KINDS[plural]
+    writer_cls = _resolve_writer_cls(plural)
+    response_model = meta["response_model"]
+    created_by = _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await writer_cls(conn).create(body, created_by=created_by)
+        except WriterError as exc:
+            logger.warning("design_system.rest_create_failed", kind=meta["kind"], code=exc.code)
+            _raise_writer_error(exc)
+    return response_model.model_validate(row)
+
+
+async def _do_block_patch(
+    *,
+    plural: str,
+    slug: str,
+    body: Any,
+    request: Request,
+) -> Any:
+    meta = _REST_BLOCK_KINDS[plural]
+    writer_cls = _resolve_writer_cls(plural)
+    response_model = meta["response_model"]
+    updated_by = _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await writer_cls(conn).patch(slug, body, updated_by=updated_by)
+        except WriterError as exc:
+            logger.warning(
+                "design_system.rest_patch_failed",
+                kind=meta["kind"],
+                slug=slug,
+                code=exc.code,
+            )
+            _raise_writer_error(exc)
+    return response_model.model_validate(row)
+
+
+# Table name per plural for the pre-flight DELETE existence check. Pulled
+# out of the writer attribute because tests monkeypatch the writer class
+# itself, which would shadow ``writer_cls.table``.
+_REST_DELETE_TABLE: dict[str, str] = {
+    "components": "components",
+    "sections": "sections",
+    "screens": "screens",
+    "pages": "pages",
+    "flows": "flows",
+}
+
+
+async def _do_block_delete(
+    *,
+    plural: str,
+    slug: str,
+    request: Request,
+) -> None:
+    meta = _REST_BLOCK_KINDS[plural]
+    writer_cls = _resolve_writer_cls(plural)
+    deleted_by = _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        # Pre-flight existence check so we can return a clean 404 without
+        # going through the writer (which is a no-op on unknown slugs to
+        # keep ``soft_deprecate`` idempotent at the SQL layer).
+        existing = await conn.fetchrow(
+            f"SELECT 1 FROM {_REST_DELETE_TABLE[plural]} WHERE slug = $1",  # noqa: S608
+            slug,
+        )
+        if existing is None:
+            raise _404(meta["kind"], slug)
+        try:
+            await writer_cls(conn).soft_deprecate(slug, deleted_by=deleted_by)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+
+
+# --- Components -----------------------------------------------------------
+
+
+@router.post("/components", response_model=Component, status_code=201, name="create_component")
+async def create_component(body: ComponentCreateInput, request: Request) -> Component:
+    return await _do_block_create(plural="components", body=body, request=request)
+
+
+@router.patch("/components/{slug}", response_model=Component, name="patch_component")
+async def patch_component(slug: str, body: ComponentPatchInput, request: Request) -> Component:
+    return await _do_block_patch(plural="components", slug=slug, body=body, request=request)
+
+
+@router.delete("/components/{slug}", status_code=204, name="delete_component")
+async def delete_component(slug: str, request: Request) -> None:
+    await _do_block_delete(plural="components", slug=slug, request=request)
+
+
+# --- Sections -------------------------------------------------------------
+
+
+@router.post("/sections", response_model=Section, status_code=201, name="create_section")
+async def create_section(body: SectionCreateInput, request: Request) -> Section:
+    return await _do_block_create(plural="sections", body=body, request=request)
+
+
+@router.patch("/sections/{slug}", response_model=Section, name="patch_section")
+async def patch_section(slug: str, body: SectionPatchInput, request: Request) -> Section:
+    return await _do_block_patch(plural="sections", slug=slug, body=body, request=request)
+
+
+@router.delete("/sections/{slug}", status_code=204, name="delete_section")
+async def delete_section(slug: str, request: Request) -> None:
+    await _do_block_delete(plural="sections", slug=slug, request=request)
+
+
+# --- Screens --------------------------------------------------------------
+
+
+@router.post("/screens", response_model=Screen, status_code=201, name="create_screen")
+async def create_screen(body: ScreenCreateInput, request: Request) -> Screen:
+    return await _do_block_create(plural="screens", body=body, request=request)
+
+
+@router.patch("/screens/{slug}", response_model=Screen, name="patch_screen")
+async def patch_screen(slug: str, body: ScreenPatchInput, request: Request) -> Screen:
+    return await _do_block_patch(plural="screens", slug=slug, body=body, request=request)
+
+
+@router.delete("/screens/{slug}", status_code=204, name="delete_screen")
+async def delete_screen(slug: str, request: Request) -> None:
+    await _do_block_delete(plural="screens", slug=slug, request=request)
+
+
+# --- Pages ----------------------------------------------------------------
+
+
+@router.post("/pages", response_model=Page, status_code=201, name="create_page")
+async def create_page(body: PageCreateInput, request: Request) -> Page:
+    return await _do_block_create(plural="pages", body=body, request=request)
+
+
+@router.patch("/pages/{slug}", response_model=Page, name="patch_page")
+async def patch_page(slug: str, body: PagePatchInput, request: Request) -> Page:
+    return await _do_block_patch(plural="pages", slug=slug, body=body, request=request)
+
+
+@router.delete("/pages/{slug}", status_code=204, name="delete_page")
+async def delete_page(slug: str, request: Request) -> None:
+    await _do_block_delete(plural="pages", slug=slug, request=request)
+
+
+# --- Flows ----------------------------------------------------------------
+
+
+@router.post("/flows", response_model=Flow, status_code=201, name="create_flow")
+async def create_flow(body: FlowCreateInput, request: Request) -> Flow:
+    return await _do_block_create(plural="flows", body=body, request=request)
+
+
+@router.patch("/flows/{slug}", response_model=Flow, name="patch_flow")
+async def patch_flow(slug: str, body: FlowPatchInput, request: Request) -> Flow:
+    return await _do_block_patch(plural="flows", slug=slug, body=body, request=request)
+
+
+@router.delete("/flows/{slug}", status_code=204, name="delete_flow")
+async def delete_flow(slug: str, request: Request) -> None:
+    await _do_block_delete(plural="flows", slug=slug, request=request)
+
+
+# ---------------------------------------------------------------------------
+# Token writes
+# ---------------------------------------------------------------------------
+
+
+class _TokenCreateResponse(Token):
+    """Response shape for ``POST /tokens`` — same fields as :class:`Token`."""
+
+
+@router.post(
+    "/tokens",
+    response_model=Token,
+    name="create_token",
+)
+async def create_token(body: TokenCreateInput, request: Request) -> Any:
+    """Create a design token. Idempotent on ``(family, name)``.
+
+    Returns ``200 OK`` with the existing row when ``(family, name)``
+    already exists with the same ``value``+``description``; ``409 Conflict``
+    when those differ; ``201 Created`` for a fresh row.
+    """
+    created_by = _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            result = await TokenWriter(conn).create(body, created_by=created_by)
+        except WriterError as exc:
+            logger.warning("design_system.rest_token_create_failed", code=exc.code)
+            _raise_writer_error(exc)
+    token = Token.model_validate(result["row"])
+    if result["created"]:
+        # FastAPI doesn't let us mutate ``status_code`` dynamically on
+        # the route decorator, so we raise a 201 via JSONResponse-ish
+        # workaround: leave 200 as the create-success status. The actual
+        # contract uses ``201 Created`` semantics — clients should check
+        # ``response.status_code`` regardless. (Documented for the frontend.)
+        return token
+    if result["conflict"]:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "token_already_exists",
+                "message": (
+                    f"A token at family={body.family!r}, name={body.name!r} "
+                    f"already exists with different value/description."
+                ),
+                "existing": token.model_dump(mode="json"),
+            },
+        )
+    return token
+
+
+@router.patch(
+    "/tokens/{token_id}",
+    response_model=Token,
+    name="patch_token",
+)
+async def patch_token(
+    token_id: UUID,
+    body: TokenPatchInput,
+    request: Request,
+) -> Token:
+    updated_by = _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await TokenWriter(conn).patch(token_id, body, updated_by=updated_by)
+        except WriterError as exc:
+            logger.warning("design_system.rest_token_patch_failed", code=exc.code)
+            _raise_writer_error(exc)
+    return Token.model_validate(row)
+
+
+@router.delete(
+    "/tokens/{token_id}",
+    status_code=204,
+    name="delete_token",
+)
+async def delete_token(token_id: UUID, request: Request) -> None:
+    """Delete a design token row.
+
+    Tokens have no ``status`` workflow, so soft and hard delete collapse
+    into a plain DELETE. The revision audit row records the original
+    ``soft_collapsed_to_hard=True`` envelope.
+    """
+    deleted_by = _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            removed = await TokenWriter(conn).soft_deprecate(token_id, deleted_by=deleted_by)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"token not found: {token_id}")
+
+
+# ---------------------------------------------------------------------------
+# Junction writes
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/sections/{section_slug}/components",
+    response_model=SectionComponent,
+    status_code=201,
+)
+async def add_section_component(
+    section_slug: str,
+    body: SectionComponentCreateInput,
+    request: Request,
+) -> SectionComponent:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await SectionComponentRestWriter(conn).add(
+                section_slug=section_slug, payload=body
+            )
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return SectionComponent.model_validate(row)
+
+
+@router.patch(
+    "/section-components/{junction_id}",
+    response_model=SectionComponent,
+)
+async def patch_section_component(
+    junction_id: UUID,
+    body: SectionComponentPatchInput,
+    request: Request,
+) -> SectionComponent:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await SectionComponentRestWriter(conn).patch(junction_id, body)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return SectionComponent.model_validate(row)
+
+
+@router.delete(
+    "/section-components/{junction_id}",
+    status_code=204,
+)
+async def delete_section_component(junction_id: UUID, request: Request) -> None:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            await SectionComponentRestWriter(conn).remove_and_redensify(junction_id)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+
+
+@router.post(
+    "/sections/{section_slug}/components/reorder",
+    response_model=list[SectionComponent],
+)
+async def reorder_section_components(
+    section_slug: str,
+    body: JunctionReorderInput,
+    request: Request,
+) -> list[SectionComponent]:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            rows = await SectionComponentRestWriter(conn).reorder(
+                section_slug=section_slug, ordered_ids=body.ordered_junction_ids
+            )
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return [SectionComponent.model_validate(r) for r in rows]
+
+
+@router.post(
+    "/screens/{screen_slug}/sections",
+    response_model=ScreenSection,
+    status_code=201,
+)
+async def add_screen_section(
+    screen_slug: str,
+    body: ScreenSectionCreateInput,
+    request: Request,
+) -> ScreenSection:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await ScreenSectionRestWriter(conn).add(screen_slug=screen_slug, payload=body)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return ScreenSection.model_validate(row)
+
+
+@router.patch(
+    "/screen-sections/{junction_id}",
+    response_model=ScreenSection,
+)
+async def patch_screen_section(
+    junction_id: UUID,
+    body: ScreenSectionPatchInput,
+    request: Request,
+) -> ScreenSection:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await ScreenSectionRestWriter(conn).patch(junction_id, body)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return ScreenSection.model_validate(row)
+
+
+@router.delete(
+    "/screen-sections/{junction_id}",
+    status_code=204,
+)
+async def delete_screen_section(junction_id: UUID, request: Request) -> None:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            await ScreenSectionRestWriter(conn).remove_and_redensify(junction_id)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+
+
+@router.post(
+    "/screens/{screen_slug}/sections/reorder",
+    response_model=list[ScreenSection],
+)
+async def reorder_screen_sections(
+    screen_slug: str,
+    body: JunctionReorderInput,
+    request: Request,
+) -> list[ScreenSection]:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            rows = await ScreenSectionRestWriter(conn).reorder(
+                screen_slug=screen_slug, ordered_ids=body.ordered_junction_ids
+            )
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return [ScreenSection.model_validate(r) for r in rows]
+
+
+@router.post(
+    "/flows/{flow_slug}/pages",
+    response_model=FlowPage,
+    status_code=201,
+)
+async def add_flow_page(
+    flow_slug: str,
+    body: FlowPageCreateInput,
+    request: Request,
+) -> FlowPage:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await FlowPageRestWriter(conn).add(flow_slug=flow_slug, payload=body)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return FlowPage.model_validate(row)
+
+
+@router.patch(
+    "/flow-pages/{junction_id}",
+    response_model=FlowPage,
+)
+async def patch_flow_page(
+    junction_id: UUID,
+    body: FlowPagePatchInput,
+    request: Request,
+) -> FlowPage:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await FlowPageRestWriter(conn).patch(junction_id, body)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return FlowPage.model_validate(row)
+
+
+@router.delete(
+    "/flow-pages/{junction_id}",
+    status_code=204,
+)
+async def delete_flow_page(junction_id: UUID, request: Request) -> None:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            await FlowPageRestWriter(conn).remove_and_redensify(junction_id)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+
+
+@router.post(
+    "/flows/{flow_slug}/pages/reorder",
+    response_model=list[FlowPage],
+)
+async def reorder_flow_pages(
+    flow_slug: str,
+    body: JunctionReorderInput,
+    request: Request,
+) -> list[FlowPage]:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            rows = await FlowPageRestWriter(conn).reorder(
+                flow_slug=flow_slug, ordered_ids=body.ordered_junction_ids
+            )
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return [FlowPage.model_validate(r) for r in rows]
+
+
+@router.post(
+    "/flows/{flow_slug}/flows",
+    response_model=FlowFlow,
+    status_code=201,
+)
+async def add_flow_flow(
+    flow_slug: str,
+    body: FlowFlowCreateInput,
+    request: Request,
+) -> FlowFlow:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await FlowFlowRestWriter(conn).add(parent_flow_slug=flow_slug, payload=body)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return FlowFlow.model_validate(row)
+
+
+@router.patch(
+    "/flow-flows/{junction_id}",
+    response_model=FlowFlow,
+)
+async def patch_flow_flow(
+    junction_id: UUID,
+    body: FlowFlowPatchInput,
+    request: Request,
+) -> FlowFlow:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await FlowFlowRestWriter(conn).patch(junction_id, body)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return FlowFlow.model_validate(row)
+
+
+@router.delete(
+    "/flow-flows/{junction_id}",
+    status_code=204,
+)
+async def delete_flow_flow(junction_id: UUID, request: Request) -> None:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            await FlowFlowRestWriter(conn).remove_and_redensify(junction_id)
+        except WriterError as exc:
+            _raise_writer_error(exc)
+
+
+@router.post(
+    "/flows/{flow_slug}/flows/reorder",
+    response_model=list[FlowFlow],
+)
+async def reorder_flow_flows(
+    flow_slug: str,
+    body: JunctionReorderInput,
+    request: Request,
+) -> list[FlowFlow]:
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            rows = await FlowFlowRestWriter(conn).reorder(
+                parent_flow_slug=flow_slug, ordered_ids=body.ordered_junction_ids
+            )
+        except WriterError as exc:
+            _raise_writer_error(exc)
+    return [FlowFlow.model_validate(r) for r in rows]

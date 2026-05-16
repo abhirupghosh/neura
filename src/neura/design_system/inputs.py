@@ -564,6 +564,355 @@ ALL_CREATE_INPUTS: dict[str, type[BaseModel]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# REST write inputs (phase 9)
+#
+# These are the bodies used by ``POST/PATCH/DELETE /api/design-system/...``
+# and stand in addition to the MCP-side ``*Create`` / ``*Add`` models above.
+#
+# Why a separate hierarchy:
+#
+# - REST creates accept ``status`` so a designer agent can ship a row at
+#   ``proposed`` immediately (the MCP surface deliberately omits the field
+#   to force ``draft``).
+# - REST creates accept ``description`` and the four prose fields by name
+#   (mirroring the schema columns 1:1) so the frontend can post the same
+#   shape the read API returns.
+# - PATCH inputs make every field optional and use ``model_dump(exclude_unset=True)``
+#   in the writer so only the keys present in the body get touched.
+# ---------------------------------------------------------------------------
+
+
+class _RestBlockCreateBase(_SlugMixin):
+    """Shared base for REST block creates.
+
+    All five kinds (component/section/screen/page/flow) carry ``slug``,
+    ``name``, and an optional ``status``. The four prose fields and any
+    kind-specific columns live on the per-kind subclass below.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200)
+    status: BlockStatus = "draft"
+
+
+class _RestProseMixin(BaseModel):
+    """The four prose fields, required for component/section/screen/page.
+
+    Same min/max bounds as :class:`_ProseMixin` so the REST and MCP
+    surfaces share validation rules — a value that passes one passes
+    the other.
+    """
+
+    when_used: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    how_behaves: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    interactions: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    information: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+
+    @field_validator("when_used", "how_behaves", "interactions", "information")
+    @classmethod
+    def _trim_rest_prose(cls, v: str) -> str:
+        return _strip(v)
+
+
+class ComponentCreateInput(_RestBlockCreateBase, _RestProseMixin):
+    """Body for ``POST /api/design-system/components``."""
+
+    category: ComponentCategory | None = None
+    tags: list[str] = Field(default_factory=list, max_length=50)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    component_path: str | None = Field(default=None, max_length=512)
+    props_schema: dict[str, Any] | None = None
+    default_props: dict[str, Any] | None = None
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class SectionCreateInput(_RestBlockCreateBase, _RestProseMixin):
+    """Body for ``POST /api/design-system/sections``."""
+
+    shell_area: ShellArea | None = None
+    layout_config: dict[str, Any] | None = None
+    parent_section_slug: str | None = Field(
+        default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
+    )
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class ScreenCreateInput(_RestBlockCreateBase, _RestProseMixin):
+    """Body for ``POST /api/design-system/screens``."""
+
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    page_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position_in_screen: str | None = Field(default=None, max_length=64)
+    is_default_screen: bool = False
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+
+
+class PageCreateInput(_RestBlockCreateBase, _RestProseMixin):
+    """Body for ``POST /api/design-system/pages``."""
+
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    route_path: str | None = Field(default=None, max_length=512)
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class FlowCreateInput(_RestBlockCreateBase):
+    """Body for ``POST /api/design-system/flows``.
+
+    Flows do not carry the four prose fields. ``user_persona`` is NOT-NULL
+    in the live schema, so it's required here too.
+    """
+
+    description: str = Field(..., min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    user_persona: str = Field(..., min_length=1, max_length=PROSE_MAX_LEN)
+    success_criteria: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    design_principles: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    anti_patterns: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    use_cases: list[str] = Field(default_factory=list, max_length=50)
+    actions_summary: dict[str, Any] | None = None
+
+
+# --- PATCH inputs ---------------------------------------------------------
+#
+# Every field is optional; the writer uses ``model_dump(exclude_unset=True)``
+# to build a SET clause that touches only the keys present in the body.
+# ``model_config = ConfigDict(extra="forbid")`` (inherited from
+# :class:`_InputBase`) catches typos at the wire boundary.
+
+
+class _RestProsePatchMixin(BaseModel):
+    """Optional prose fields for PATCH — same bounds as the create mixin."""
+
+    when_used: str | None = Field(default=None, min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN)
+    how_behaves: str | None = Field(
+        default=None, min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN
+    )
+    interactions: str | None = Field(
+        default=None, min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN
+    )
+    information: str | None = Field(
+        default=None, min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN
+    )
+
+    @field_validator("when_used", "how_behaves", "interactions", "information")
+    @classmethod
+    def _trim_rest_prose_patch(cls, v: str | None) -> str | None:
+        return _strip(v) if v is not None else None
+
+
+class _RestBlockPatchBase(_InputBase):
+    """Shared optional fields across every PATCH variant."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    status: BlockStatus | None = None
+
+
+class ComponentPatchInput(_RestBlockPatchBase, _RestProsePatchMixin):
+    """Body for ``PATCH /api/design-system/components/{slug}``."""
+
+    category: ComponentCategory | None = None
+    tags: list[str] | None = Field(default=None, max_length=50)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    component_path: str | None = Field(default=None, max_length=512)
+    props_schema: dict[str, Any] | None = None
+    default_props: dict[str, Any] | None = None
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class SectionPatchInput(_RestBlockPatchBase, _RestProsePatchMixin):
+    """Body for ``PATCH /api/design-system/sections/{slug}``."""
+
+    shell_area: ShellArea | None = None
+    layout_config: dict[str, Any] | None = None
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class ScreenPatchInput(_RestBlockPatchBase, _RestProsePatchMixin):
+    """Body for ``PATCH /api/design-system/screens/{slug}``."""
+
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    position_in_screen: str | None = Field(default=None, max_length=64)
+    is_default_screen: bool | None = None
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+
+
+class PagePatchInput(_RestBlockPatchBase, _RestProsePatchMixin):
+    """Body for ``PATCH /api/design-system/pages/{slug}``."""
+
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    route_path: str | None = Field(default=None, max_length=512)
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class FlowPatchInput(_RestBlockPatchBase):
+    """Body for ``PATCH /api/design-system/flows/{slug}``.
+
+    Flows lack the four prose fields, so :class:`_RestProsePatchMixin` is
+    not mixed in — fields here mirror :class:`FlowCreateInput` instead.
+    """
+
+    description: str | None = Field(
+        default=None, min_length=PROSE_MIN_LEN, max_length=PROSE_MAX_LEN
+    )
+    user_persona: str | None = Field(default=None, min_length=1, max_length=PROSE_MAX_LEN)
+    success_criteria: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    design_principles: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    anti_patterns: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    use_cases: list[str] | None = Field(default=None, max_length=50)
+    actions_summary: dict[str, Any] | None = None
+
+
+# --- Tokens ---------------------------------------------------------------
+
+
+class TokenCreateInput(_InputBase):
+    """Body for ``POST /api/design-system/tokens``."""
+
+    family: TokenFamily
+    name: str = Field(..., min_length=1, max_length=200)
+    value: dict[str, Any] = Field(..., description="Family-specific JSONB value.")
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class TokenPatchInput(_InputBase):
+    """Body for ``PATCH /api/design-system/tokens/{token_id}``.
+
+    Tokens lack a ``status`` workflow in the live schema (per AGENT_DB_GUIDE
+    §14 they're an append-only registry); patch is restricted to mutable
+    metadata only.
+    """
+
+    value: dict[str, Any] | None = None
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    usage_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+# --- Junction inputs ------------------------------------------------------
+
+
+class SectionComponentCreateInput(_InputBase):
+    """Body for ``POST /api/design-system/sections/{section_slug}/components``.
+
+    ``position`` is optional — when omitted the writer appends at the end
+    (``max(position) + 1`` for the parent). This matches the REST spec's
+    "no position → end of list" idiom while keeping MCP's stricter
+    :class:`SectionComponentAdd` (position required) unchanged.
+    """
+
+    component_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position: int | None = Field(default=None, ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+    agent_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class SectionComponentPatchInput(_InputBase):
+    """Body for ``PATCH /api/design-system/section-components/{junction_id}``.
+
+    The writer rewrites every field present in ``model_dump(exclude_unset=True)``.
+    Moving a junction's ``position`` runs the density check against the
+    *new* slot the same way :class:`SectionComponentWriter.create` does.
+    """
+
+    position: int | None = Field(default=None, ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+    agent_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class ScreenSectionCreateInput(_InputBase):
+    """Body for ``POST /api/design-system/screens/{screen_slug}/sections``."""
+
+    section_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position: int | None = Field(default=None, ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+
+
+class ScreenSectionPatchInput(_InputBase):
+    """Body for ``PATCH /api/design-system/screen-sections/{junction_id}``."""
+
+    position: int | None = Field(default=None, ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+
+
+class FlowPageCreateInput(_InputBase):
+    """Body for ``POST /api/design-system/flows/{flow_slug}/pages``."""
+
+    page_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position: int | None = Field(default=None, ge=1)
+    is_entry: bool = False
+    is_exit: bool = False
+    transition_kind: str | None = Field(default=None, max_length=200)
+    transition_params: dict[str, Any] | None = None
+
+
+class FlowPagePatchInput(_InputBase):
+    """Body for ``PATCH /api/design-system/flow-pages/{junction_id}``."""
+
+    position: int | None = Field(default=None, ge=1)
+    is_entry: bool | None = None
+    is_exit: bool | None = None
+    transition_kind: str | None = Field(default=None, max_length=200)
+    transition_params: dict[str, Any] | None = None
+
+
+class FlowFlowCreateInput(_InputBase):
+    """Body for ``POST /api/design-system/flows/{flow_slug}/flows``.
+
+    ``flow_slug`` in the URL is the **parent** slug; ``child_slug`` is in
+    the body. ``branch_label`` distinguishes parallel branches so density
+    is per ``(parent, branch_label)`` rather than per parent.
+    """
+
+    child_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    branch_label: str | None = Field(default=None, max_length=200)
+    position: int | None = Field(default=None, ge=1)
+
+
+class FlowFlowPatchInput(_InputBase):
+    """Body for ``PATCH /api/design-system/flow-flows/{junction_id}``."""
+
+    position: int | None = Field(default=None, ge=1)
+    branch_label: str | None = Field(default=None, max_length=200)
+
+
+class JunctionReorderInput(_InputBase):
+    """Body for the ``/reorder`` batch endpoint on every junction.
+
+    ``ordered_junction_ids`` is the new top-to-bottom order; the writer
+    sets each row's ``position`` to its index in the list (1-based) in a
+    single transaction. Missing IDs (rows that exist for this parent but
+    aren't in the list) are rejected with ``incomplete_reorder``; extra
+    IDs (rows that don't belong to this parent) are rejected with
+    ``foreign_junction_id``.
+    """
+
+    ordered_junction_ids: list[UUID] = Field(..., min_length=1)
+
+
+# Re-exported for the writer / router so callers can import from one place.
+REST_BLOCK_CREATE_INPUTS: dict[str, type[BaseModel]] = {
+    "components": ComponentCreateInput,
+    "sections": SectionCreateInput,
+    "screens": ScreenCreateInput,
+    "pages": PageCreateInput,
+    "flows": FlowCreateInput,
+}
+
+REST_BLOCK_PATCH_INPUTS: dict[str, type[BaseModel]] = {
+    "components": ComponentPatchInput,
+    "sections": SectionPatchInput,
+    "screens": ScreenPatchInput,
+    "pages": PagePatchInput,
+    "flows": FlowPatchInput,
+}
+
+
 __all__ = [
     "ALL_CREATE_INPUTS",
     "ActionCreate",
@@ -571,22 +920,45 @@ __all__ = [
     "BLOCK_CREATE_INPUTS",
     "BlockCodeWriteInput",
     "ComponentCreate",
+    "ComponentCreateInput",
+    "ComponentPatchInput",
     "FlowCreate",
+    "FlowCreateInput",
     "FlowFlowAdd",
+    "FlowFlowCreateInput",
+    "FlowFlowPatchInput",
     "FlowPageAdd",
+    "FlowPageCreateInput",
+    "FlowPagePatchInput",
+    "FlowPatchInput",
+    "JunctionReorderInput",
     "LINK_CREATE_INPUTS",
     "PROSE_MAX_LEN",
     "PROSE_MIN_LEN",
     "PageCreate",
+    "PageCreateInput",
+    "PagePatchInput",
     "PrototypeFeedbackInput",
+    "REST_BLOCK_CREATE_INPUTS",
+    "REST_BLOCK_PATCH_INPUTS",
     "ScreenCreate",
+    "ScreenCreateInput",
+    "ScreenPatchInput",
     "ScreenSectionAdd",
+    "ScreenSectionCreateInput",
+    "ScreenSectionPatchInput",
     "ShotgunLaunchInput",
     "SLUG_MAX_LEN",
     "SLUG_PATTERN",
     "SectionComponentAdd",
+    "SectionComponentCreateInput",
+    "SectionComponentPatchInput",
     "SectionCreate",
+    "SectionCreateInput",
+    "SectionPatchInput",
     "SequenceCreate",
     "SequenceStepAdd",
     "TokenCreate",
+    "TokenCreateInput",
+    "TokenPatchInput",
 ]
