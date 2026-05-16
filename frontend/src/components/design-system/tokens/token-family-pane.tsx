@@ -74,7 +74,7 @@ export function TokenFamilyPane({
   }, [tokens]);
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6 px-8 py-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-4 md:px-8 md:py-6">
       <TokenFamilyHeader
         meta={meta}
         count={tokens.length}

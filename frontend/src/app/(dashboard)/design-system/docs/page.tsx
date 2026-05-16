@@ -195,9 +195,11 @@ export default function DocsLensPage() {
 
   // Negative margin yanks the page flush with the dashboard topbar so
   // the TOC can sit sticky right under it. Mirrors the layout shell
-  // wrapping pattern used elsewhere in this surface.
+  // wrapping pattern used elsewhere in this surface. Scoped to `>=md`
+  // so the phone path doesn't bleed past the dashboard's `p-4` padding
+  // (which would create horizontal scroll).
   return (
-    <div className="-m-8 flex min-h-[calc(100vh-57px)] flex-col md:flex-row">
+    <div className="-m-4 flex min-h-[calc(100vh-57px)] flex-col md:-m-8 md:flex-row">
       <TocSidebar
         entries={tocEntries}
         rowCounts={health?.row_counts}
@@ -206,7 +208,7 @@ export default function DocsLensPage() {
       />
 
       <main className="min-w-0 flex-1 overflow-x-hidden">
-        <div className="mx-auto max-w-[760px] px-6 py-8 md:px-10 md:py-10">
+        <div className="mx-auto max-w-[760px] px-4 py-6 md:px-10 md:py-10">
           <PageHeader
             schemaVersion={docs.schema_version}
             generatedAt={docs.generated_at}

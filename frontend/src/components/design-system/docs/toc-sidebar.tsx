@@ -214,29 +214,102 @@ export function TocSidebar({
         </div>
       </aside>
 
-      {/* Mobile dropdown (<md) */}
-      <div className="border-b bg-background px-4 py-2 md:hidden">
-        <label htmlFor="docs-toc-mobile" className="sr-only">
-          Jump to section
-        </label>
-        <select
-          id="docs-toc-mobile"
-          value={activeAnchor ?? entries[0]?.anchorId ?? ""}
-          onChange={(e) => onJump(e.target.value)}
-          className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          {entries.map((entry) => {
-            const count = rowCounts?.[ENTITY_HEALTH_KEY[entry.tableName]];
-            return (
-              <option key={entry.anchorId} value={entry.anchorId}>
-                {entry.sectionNumber}. {entry.display}
-                {typeof count === "number" ? ` (${count})` : ""}
-              </option>
-            );
-          })}
-        </select>
-      </div>
+      {/* Mobile chip-select (<md) — sticky horizontal scroller. Each chip
+          reveals one section; tapping it triggers the same `onJump`
+          smooth-scroll the desktop sidebar uses. The active chip
+          auto-scrolls itself into view so the user never loses sight of
+          where they are in the table-of-contents while reading. */}
+      <MobileTocChipBar
+        entries={entries}
+        rowCounts={rowCounts}
+        activeAnchor={activeAnchor}
+        onJump={onJump}
+      />
     </>
+  );
+}
+
+interface MobileTocChipBarProps {
+  entries: TocEntry[];
+  rowCounts: Record<string, number> | undefined;
+  activeAnchor: string | null;
+  onJump: (anchorId: string) => void;
+}
+
+function MobileTocChipBar({
+  entries,
+  rowCounts,
+  activeAnchor,
+  onJump,
+}: MobileTocChipBarProps) {
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+
+  // Keep the active chip visible as the user scroll-spies through
+  // sections. We use `scrollIntoView({ inline: "center" })` rather than
+  // mutating `scrollLeft` directly so the browser respects user-defined
+  // smooth-scroll preferences (`prefers-reduced-motion`).
+  React.useEffect(() => {
+    if (!activeAnchor || !containerRef.current) return;
+    const el = containerRef.current.querySelector<HTMLElement>(
+      `[data-anchor="${activeAnchor}"]`,
+    );
+    if (!el) return;
+    el.scrollIntoView({
+      behavior: "smooth",
+      inline: "center",
+      block: "nearest",
+    });
+  }, [activeAnchor]);
+
+  return (
+    <nav
+      aria-label="Schema doc sections (mobile)"
+      data-testid="docs-toc-mobile"
+      ref={containerRef}
+      className={cn(
+        "sticky top-0 z-10 flex shrink-0 items-center gap-1.5 border-b bg-background/95 px-3 py-2 backdrop-blur md:hidden",
+        "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+      )}
+    >
+      {entries.map((entry) => {
+        const count = rowCounts?.[ENTITY_HEALTH_KEY[entry.tableName]];
+        const active = entry.anchorId === activeAnchor;
+        return (
+          <button
+            key={entry.anchorId}
+            type="button"
+            data-anchor={entry.anchorId}
+            data-testid={`toc-chip-${entry.tableName}`}
+            aria-current={active ? "true" : undefined}
+            onClick={() => onJump(entry.anchorId)}
+            className={cn(
+              // ≥36px tap height.
+              "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors",
+              active
+                ? "border-foreground bg-foreground text-background"
+                : "border-input bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+            )}
+          >
+            <span className="font-mono text-[10px] opacity-70">
+              {entry.sectionNumber}
+            </span>
+            <span>{entry.display}</span>
+            {typeof count === "number" ? (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.5 text-[10px] tabular-nums",
+                  active
+                    ? "bg-background/20 text-background"
+                    : "bg-muted text-muted-foreground",
+                )}
+              >
+                {count}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 

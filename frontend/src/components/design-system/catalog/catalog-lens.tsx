@@ -21,7 +21,7 @@ import { useComponents } from "@/lib/design-system/hooks";
 import { cn } from "@/lib/utils";
 
 import { ComponentGrid } from "./component-grid";
-import { FilterRail } from "./filter-rail";
+import { FilterChipBar, FilterRail } from "./filter-rail";
 import {
   applyFilters,
   useCatalogState,
@@ -139,6 +139,16 @@ export function CatalogLens() {
           </select>
         </label>
       </div>
+
+      {/* Mobile-only chip bar — replaces the 224px desktop rail at <md.
+          Sits above the grid so the entire facet vocabulary stays one tap
+          away without consuming horizontal space. */}
+      <FilterChipBar
+        state={state}
+        dispatch={dispatch}
+        isFiltered={isFiltered}
+        facetCounts={facetCounts}
+      />
 
       <div className="flex min-h-0 flex-1 gap-6">
         <FilterRail

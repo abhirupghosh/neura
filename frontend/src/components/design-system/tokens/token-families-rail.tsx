@@ -5,7 +5,7 @@ import { ArrowUpRight } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
-import { FAMILIES } from "./family-constants";
+import { FAMILIES, FAMILY_BY_KEY, getFamilyMeta } from "./family-constants";
 
 interface TokenFamiliesRailProps {
   /** Currently selected family slug. */
@@ -19,13 +19,18 @@ interface TokenFamiliesRailProps {
 }
 
 /**
- * Left-rail family picker. Renders all 10 canonical families even when
- * the backend reports zero tokens — the lens is a schema-and-empty-state
- * view today, so the rail is the designer's table-of-contents into the
- * token system.
+ * Family picker — responsive shell.
  *
- * The rail is sticky inside its scrolling parent: the family list never
- * scrolls out of view while the right pane is being explored.
+ * - `>=md` — the original 240px sticky aside with descriptive rows.
+ * - `<md`  — collapses to a sticky top selector bar (`<select>` plus
+ *   the active-family icon + label preview) so the family list doesn't
+ *   eat phone real estate. We use a native `<select>` rather than a
+ *   bottom Sheet because there are only 10 entries and a native picker
+ *   gives users their OS-default accessibility behavior for free.
+ *
+ * Both surfaces are kept in lockstep via the same `active` / `onSelect`
+ * props, so the URL `?family=` param is the single source of truth and
+ * deep-links keep working on every viewport.
  */
 export function TokenFamiliesRail({
   active,
@@ -33,11 +38,64 @@ export function TokenFamiliesRail({
   seeded,
   onSelect,
 }: TokenFamiliesRailProps) {
+  const activeMeta = FAMILY_BY_KEY[active] ?? getFamilyMeta(null);
+  const ActiveIcon = activeMeta.icon;
+  const activeCount = counts[active];
+  const activeSeeded = seeded.has(active);
+
   return (
-    <aside
-      aria-label="Token families"
-      className="sticky top-0 flex h-full w-[240px] shrink-0 flex-col border-r bg-background/60"
-    >
+    <>
+      {/* Mobile selector — sticky beneath the lens tabbar. Hidden at >=md. */}
+      <div
+        data-testid="token-families-mobile-select"
+        className="sticky top-0 z-10 flex shrink-0 items-center gap-2 border-b bg-background px-4 py-2 md:hidden"
+      >
+        <span
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-foreground text-background"
+          aria-hidden
+        >
+          <ActiveIcon className="h-3.5 w-3.5" />
+        </span>
+        <label htmlFor="token-family-mobile" className="sr-only">
+          Pick a token family
+        </label>
+        <select
+          id="token-family-mobile"
+          value={active}
+          onChange={(e) => onSelect(e.target.value)}
+          data-testid="token-family-mobile-select"
+          className={cn(
+            "h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm font-medium",
+            "focus:outline-none focus:ring-2 focus:ring-ring",
+          )}
+        >
+          {FAMILIES.map((meta) => {
+            const c = counts[meta.family];
+            return (
+              <option key={meta.family} value={meta.family}>
+                {meta.label}
+                {typeof c === "number" ? ` (${c})` : ""}
+              </option>
+            );
+          })}
+        </select>
+        <Badge
+          variant="outline"
+          className={cn(
+            "h-7 shrink-0 px-2 font-mono text-[11px] tabular-nums",
+            activeSeeded
+              ? "border-emerald-500/40 text-emerald-600"
+              : "border-muted-foreground/20 text-muted-foreground/60",
+          )}
+        >
+          {activeCount ?? 0}
+        </Badge>
+      </div>
+
+      <aside
+        aria-label="Token families"
+        className="sticky top-0 hidden h-full w-[240px] shrink-0 flex-col border-r bg-background/60 md:flex"
+      >
       <header className="border-b px-4 pt-5 pb-3">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           Families
@@ -119,6 +177,7 @@ export function TokenFamiliesRail({
           <code className="font-mono">/api/design-system/tokens</code>.
         </p>
       </footer>
-    </aside>
+      </aside>
+    </>
   );
 }
