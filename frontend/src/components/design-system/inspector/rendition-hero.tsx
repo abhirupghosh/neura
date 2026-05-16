@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
 import {
@@ -98,6 +99,7 @@ export function RenditionHero({
 
   const storyId = useMemo(() => resolveStoryId(component), [component]);
   const iframeUrl = buildStorybookIframeUrl(storybookUrl, storyId);
+  const isMobile = useIsMobile();
 
   return (
     <div className="flex h-full min-h-0 flex-col rounded-lg border bg-card">
@@ -150,8 +152,11 @@ export function RenditionHero({
               storybookUrl={storybookUrl}
               storyId={storyId}
               iframeUrl={iframeUrl}
+              storybookRef={component.storybook_ref}
               isActive={tab === "live"}
+              isMobile={isMobile}
               componentName={component.name}
+              fallbackPrototype={canonical}
             />
           </TabsContent>
 
@@ -267,14 +272,20 @@ function LivePane({
   storybookUrl,
   storyId,
   iframeUrl,
+  storybookRef,
   isActive,
+  isMobile,
   componentName,
+  fallbackPrototype,
 }: {
   storybookUrl: string | null | undefined;
   storyId: string | null;
   iframeUrl: string | null;
+  storybookRef: string | null | undefined;
   isActive: boolean;
+  isMobile: boolean;
   componentName: string;
+  fallbackPrototype: Prototype | null;
 }) {
   const [errored, setErrored] = useState(false);
 
@@ -295,6 +306,69 @@ function LivePane({
         <code className="font-mono">?path=/story/&lt;id&gt;</code> on the
         component row.
       </Notice>
+    );
+  }
+
+  // Phone (<md): never mount the Storybook iframe. Cross-origin iframes
+  // are heavy, often impossible to interact with on touch, and bust
+  // viewport zoom. Fall back to the canonical prototype image plus an
+  // explicit "Open in Storybook" link.
+  if (isMobile) {
+    const externalHref = storybookRef ?? iframeUrl ?? "#";
+    return (
+      <div
+        data-testid="hero-storybook-mobile-fallback"
+        className="flex flex-col gap-2"
+      >
+        {fallbackPrototype && fallbackPrototype.image_url ? (
+          <div
+            className={cn(
+              "relative w-full overflow-hidden rounded-md border",
+              CHECKER_BG,
+            )}
+          >
+            <div className="relative aspect-[16/9] w-full">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={fallbackPrototype.image_url}
+                alt={`${componentName} canonical prototype`}
+                className="absolute inset-0 h-full w-full object-contain"
+                loading="lazy"
+              />
+            </div>
+          </div>
+        ) : (
+          <div
+            className={cn(
+              "flex aspect-[16/9] w-full items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground",
+              CHECKER_BG,
+            )}
+          >
+            <div className="flex flex-col items-center gap-2 rounded-md bg-background/80 px-4 py-3 text-center backdrop-blur">
+              <ImageOff className="h-5 w-5" />
+              <p>No canonical prototype to preview.</p>
+            </div>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+          <Badge variant="outline" className="font-mono text-[10px]">
+            story · {storyId}
+          </Badge>
+          <span className="ml-auto">
+            Live preview is desktop-only. Open the story directly:
+          </span>
+        </div>
+        <a
+          href={externalHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="hero-storybook-open-link"
+          className="inline-flex w-fit items-center gap-1 self-end rounded-md border bg-background px-2.5 py-1 text-[12px] font-medium hover:bg-muted"
+        >
+          Open in Storybook
+          <ExternalLink className="h-3.5 w-3.5" />
+        </a>
+      </div>
     );
   }
 

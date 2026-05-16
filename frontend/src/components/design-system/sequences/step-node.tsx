@@ -49,6 +49,9 @@ export function StepNode({ step, index, selected, onSelect }: StepNodeProps) {
       onClick={() => onSelect?.(step)}
       data-testid={`step-node-${step.id}`}
       data-step-id={step.id}
+      // scroll-snap-align lets the parent timeline scroll container snap
+      // each step to the start of the viewport on touch swipes.
+      style={{ scrollSnapAlign: "start" }}
       className={cn(
         "group relative flex w-[260px] flex-col gap-2 rounded-lg border bg-card p-3 text-left shadow-sm transition-all",
         "hover:border-primary/40 hover:shadow-md",
