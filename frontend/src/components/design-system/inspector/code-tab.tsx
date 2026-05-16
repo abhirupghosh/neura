@@ -10,10 +10,17 @@
  * version (which the backend stamps as ``status='draft'`` and tags
  * with the per-user email via the proxy).
  *
- * No Monaco dependency: a monospace ``<textarea>`` keeps the bundle
- * lean and matches the rest of the Inspector's "honest stub" tone.
- * A future PR can swap to ``@monaco-editor/react`` without touching
- * the data layer.
+ * Phase 7 upgrades the editing surface:
+ *   - Real CodeMirror editor (syntax highlighting, line numbers,
+ *     bracket matching) replaces the styled ``<Textarea>``.
+ *   - Sandpack-based live preview pane renders ``react_tsx`` (and a
+ *     sandboxed iframe handles ``html``).
+ *   - Components with a ``props_schema`` expose a structured props
+ *     panel; prop edits flow straight into the preview and a
+ *     "Copy as JSX" action mints the current prop set.
+ *
+ * The contract consumed by ``detail-tabs.tsx`` (`<CodeTab kind, slug />`)
+ * is intentionally unchanged.
  */
 "use client";
 
@@ -23,8 +30,6 @@ import { Save, History, FileCode2, Loader2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
 import {
   blockCodeKey,
   saveBlockCode,
@@ -32,6 +37,7 @@ import {
   useBlockCodeHistory,
 } from "@/lib/design-system/block-code";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
+import { useComponent } from "@/lib/design-system/hooks";
 import { BLOCK_CODE_LANGUAGES } from "@/lib/design-system/types";
 import type {
   BlockCode,
@@ -40,6 +46,9 @@ import type {
   BlockStatus,
 } from "@/lib/design-system/types";
 import { useInspectorToast } from "./toast";
+import { CodeMirrorEditor } from "./code-editor/code-mirror-editor";
+import { LivePreview } from "./code-editor/live-preview";
+import { PropsPanel } from "./code-editor/props-panel";
 
 const LANGUAGE_LABEL: Record<BlockCodeLanguage, string> = {
   react_tsx: "React (.tsx)",
@@ -80,7 +89,6 @@ function formatStamp(iso: string | null | undefined): string {
 
 function pickInitialLanguage(rows: BlockCode[] | undefined): BlockCodeLanguage {
   if (!rows || rows.length === 0) return "react_tsx";
-  // Prefer react_tsx if present, otherwise first language with a row.
   const has = (lang: BlockCodeLanguage) =>
     rows.some((r) => r.language === lang && r.is_current);
   if (has("react_tsx")) return "react_tsx";
@@ -92,10 +100,14 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
   const { showToast } = useInspectorToast();
 
   const { data: currentRows, isLoading, error } = useBlockCode(kind, slug);
+  // For components, pull the full row so we can expose ``props_schema`` +
+  // ``default_props`` to the structured props panel. Other kinds get
+  // ``undefined`` and the panel renders its empty state.
+  const { data: componentRow } = useComponent(
+    kind === "component" ? slug : null,
+  );
 
   const [language, setLanguage] = useState<BlockCodeLanguage>("react_tsx");
-  // Once data lands, lock the language to whatever the block actually has
-  // (only on the first load — user picks take precedence after that).
   const [languageInitialised, setLanguageInitialised] = useState(false);
   useEffect(() => {
     if (!languageInitialised && currentRows) {
@@ -106,9 +118,6 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
 
   const { data: historyRows } = useBlockCodeHistory(kind, slug, language);
 
-  // Active row = the version currently displayed. Defaults to the
-  // ``is_current`` row for the selected language; the version dropdown
-  // can point it at an older row.
   const currentForLanguage = useMemo<BlockCode | undefined>(
     () =>
       (currentRows ?? []).find(
@@ -120,8 +129,6 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(
     null,
   );
-  // When language flips, snap back to "current" so the editor doesn't
-  // show stale history from the previous language.
   useEffect(() => {
     setSelectedVersionId(null);
     setEditing(false);
@@ -141,13 +148,22 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
       selectedVersionId !== currentForLanguage.id,
   );
 
-  // Edit / save state. Restoring an older version flips into edit mode
-  // with the historic source pre-filled.
   const [editing, setEditing] = useState(false);
   const [draftSource, setDraftSource] = useState<string>("");
   const [draftStatus, setDraftStatus] = useState<BlockStatus>("draft");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Props panel state. Seeded with ``default_props`` and re-seeded when
+  // the underlying component flips.
+  const [propsValue, setPropsValue] = useState<Record<string, unknown>>({});
+  useEffect(() => {
+    if (componentRow?.default_props) {
+      setPropsValue({ ...(componentRow.default_props as Record<string, unknown>) });
+    } else {
+      setPropsValue({});
+    }
+  }, [componentRow?.id, componentRow?.default_props]);
 
   const beginEdit = useCallback(
     (seedSource: string, seedStatus: BlockStatus = "draft") => {
@@ -177,13 +193,9 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
         source: draftSource,
         status: draftStatus,
       });
-      // Revalidate both caches so the new version becomes ``is_current``
-      // and the history list picks up the new row.
       await Promise.all([
         mutate(blockCodeKey.list(kind, slug)),
         mutate(blockCodeKey.history(kind, slug, language)),
-        // Also blow away the "all languages" history cache if anyone
-        // queried it without a language filter.
         mutate(blockCodeKey.history(kind, slug)),
       ]);
       setEditing(false);
@@ -222,7 +234,6 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
     showToast,
   ]);
 
-  // Cmd/Ctrl-S to save while editing.
   useEffect(() => {
     if (!editing) return;
     function onKey(e: KeyboardEvent) {
@@ -266,6 +277,10 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
   const languagesWithCode = new Set(
     (currentRows ?? []).filter((r) => r.is_current).map((r) => r.language),
   );
+
+  const previewSource = editing ? draftSource : activeRow?.source ?? "";
+  const showPropsPanel =
+    kind === "component" && Boolean(componentRow?.props_schema);
 
   return (
     <div
@@ -374,7 +389,7 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
         </div>
       </div>
 
-      {/* History banner — only when viewing an older version. */}
+      {/* History banner. */}
       {viewingHistory && activeRow ? (
         <div
           className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
@@ -438,55 +453,98 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
         </div>
       ) : null}
 
-      {/* Editor (edit mode) or read-only viewer. */}
-      {editing ? (
-        <div className="flex flex-col gap-2">
-          <Textarea
-            value={draftSource}
-            onChange={(e) => setDraftSource(e.target.value)}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            data-testid="code-editor"
-            className={cn(
-              "min-h-[280px] w-full font-mono text-[12px] leading-relaxed",
-              "whitespace-pre",
-            )}
-            placeholder={`Paste ${language} source here…`}
-          />
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-            <label className="flex items-center gap-1.5">
-              <span className="uppercase tracking-wider">Status</span>
-              <select
-                value={draftStatus}
-                onChange={(e) =>
-                  setDraftStatus(e.target.value as BlockStatus)
-                }
-                className="h-7 rounded-md border border-input bg-background px-1.5 text-xs font-mono uppercase"
-                data-testid="code-status-select"
-              >
-                {STATUS_OPTIONS.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span className="ml-auto">
-              <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[10px]">
-                ⌘S
-              </kbd>{" "}
-              saves a new version
-            </span>
-          </div>
-        </div>
-      ) : activeRow ? (
-        <pre
-          className="min-h-[280px] w-full overflow-auto rounded-md border bg-muted/20 p-3 font-mono text-[12px] leading-relaxed"
-          data-testid="code-viewer"
+      {/* Three-column editor surface — Editor / Preview / Props. Stacks
+          vertically below 1200px via the responsive grid template. */}
+      {editing || activeRow ? (
+        <div
+          className="grid gap-3"
+          style={{
+            gridTemplateColumns: showPropsPanel
+              ? "minmax(0, 1fr) minmax(0, 1fr) minmax(220px, 0.6fr)"
+              : "minmax(0, 1fr) minmax(0, 1fr)",
+          }}
+          data-testid="code-tab-grid"
         >
-          {activeRow.source}
-        </pre>
+          {/* Column 1 — Editor */}
+          <div className="flex min-w-0 flex-col gap-2">
+            {editing ? (
+              <CodeMirrorEditor
+                value={draftSource}
+                onChange={setDraftSource}
+                language={language}
+                data-testid="code-editor"
+              />
+            ) : activeRow ? (
+              <CodeMirrorEditor
+                value={activeRow.source}
+                language={language}
+                readOnly
+                data-testid="code-viewer"
+              />
+            ) : null}
+
+            {editing ? (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                <label className="flex items-center gap-1.5">
+                  <span className="uppercase tracking-wider">Status</span>
+                  <select
+                    value={draftStatus}
+                    onChange={(e) =>
+                      setDraftStatus(e.target.value as BlockStatus)
+                    }
+                    className="h-7 rounded-md border border-input bg-background px-1.5 text-xs font-mono uppercase"
+                    data-testid="code-status-select"
+                  >
+                    {STATUS_OPTIONS.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="ml-auto">
+                  <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    ⌘S
+                  </kbd>{" "}
+                  saves a new version
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Column 2 — Live preview */}
+          <div className="flex min-w-0 flex-col gap-2">
+            <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Preview
+            </h4>
+            <LivePreview
+              code={previewSource}
+              language={language}
+              props={propsValue}
+            />
+          </div>
+
+          {/* Column 3 — Props panel (components only). */}
+          {showPropsPanel ? (
+            <div className="flex min-w-0 flex-col gap-2">
+              <PropsPanel
+                propsSchema={
+                  componentRow?.props_schema as
+                    | Record<string, unknown>
+                    | null
+                    | undefined
+                }
+                defaultProps={
+                  (componentRow?.default_props as Record<string, unknown>) ??
+                  null
+                }
+                value={propsValue}
+                onChange={setPropsValue}
+                componentName={componentRow?.name ?? "Component"}
+              />
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       {/* Footer meta. */}
