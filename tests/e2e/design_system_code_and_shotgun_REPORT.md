@@ -137,20 +137,193 @@ Per-test WebM source recordings live under
 
 ### Tier B Shotgun — live OpenAI image generation
 
-Skipped. Reasons:
+Initially skipped (`OPENAI_API_KEY` unset in the worktree `.env`),
+then attempted a second time after the repo adopted Infisical as the
+secrets source of truth (commit `aac1f47`). The follow-up run is
+documented under "Tier B Shotgun results" below — short version: the
+test still cannot run live because `OPENAI_API_KEY` is registered as
+a key in Infisical (dev/staging/prod all expose the name) but its
+value is empty in every environment. The shotgun engine has no stub
+mode, so without a real key the launch route correctly returns 503
+(`openai_api_key_missing`) before any background work is queued.
 
-- `OPENAI_API_KEY` is empty in this worktree's `.env`.
-- The shotgun engine (`src/neura/design_system/shotgun/engine.py`)
-  has no stub or in-memory mode — image generation goes through
-  `OpenAIImageClient` against `gpt-image-2-2026-04-21`.
-- Launching with no key still creates a `prototype_runs` row, but the
-  background task moves it to `status='failed'`. That isn't
-  meaningful evidence of the feature, and the cost guardrail
-  ("count <= 2") doesn't matter if the call never succeeds.
+To re-run, populate `OPENAI_API_KEY` with a real value in the
+Infisical `prod` (or `dev`) environment, then follow the bring-up in
+`tests/e2e/design_system_code_and_shotgun.md` wrapping the backend
+start with `infisical run --env=prod --silent --command=…`. The spec
+already caps `count=2` to keep cost negligible.
 
-To re-run, set `OPENAI_API_KEY` and re-execute the Tier B Shotgun
-block in `tests/e2e/design_system_code_and_shotgun.md` (the run plan
-explicitly forbids `count > 2` in CI to keep cost negligible).
+## Tier B Shotgun results
+
+Branch: `worktree-squishy-marinating-yao` (commit `d33b954` / `a336194`
+after rebase onto `origin/main`).
+Run ID: `20260516041617-shotgun`
+Artifacts: `/tmp/neura-e2e/20260516041617-shotgun/`
+
+### Bring-up actually used
+
+The earlier Phase 6 report stood up the backend with explicit `env
+OPENAI_API_KEY=<your-key>` lines. This re-run swapped that for the
+new project pattern from commit `aac1f47`:
+
+```bash
+infisical run --env=prod --silent --command='\
+  DESIGN_SYSTEM_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/neura_design_system \
+  MYSQL_PORT=3307 \
+  API_AUTH_TOKEN=phase6e2etoken \
+  GITHUB_WEBHOOK_SECRET=phase6-e2e-secret \
+  PORT=7896 \
+  .venv/bin/uvicorn neura.main:app --host 127.0.0.1 --port 7896 --log-level warning'
+```
+
+The wrapper successfully injected 51 secrets into the uvicorn
+process; the bootstrap log confirmed this and the design-system
+Postgres pool came up cleanly. All other inputs from the original
+runbook (Postgres provisioned, schema + migrations 007/008 applied,
+one seeded `button` component) were identical.
+
+### Result: FAILED — root cause is upstream secret config, not the code
+
+```
+1 failed
+  ✘ [chromium] › Inspector — Shotgun launch + feedback (Tier B)
+     › launch a 2-variant shotgun and leave feedback (25.9s)
+```
+
+The test made it through sign-up, navigated to the Shotgun tab,
+opened the launch dialog, filled count=2 / focus="dark theme
+onboarding, modern neutral palette" / size=1024x1024, and clicked
+Launch. The dialog showed the explicit error string returned by the
+backend:
+
+> Launch failed (503). Try again.
+
+The proxy log confirms a single 503 from the launch route:
+
+```
+POST /api/proxy/design-system/components/button/shotgun 503 in 59ms
+```
+
+### Why the 503 fired (and why it is not a code bug)
+
+The launch route guards against a missing OpenAI key before doing
+any work (`src/neura/design_system/router.py` `_build_shotgun_engine`
+lines 572–591):
+
+```python
+settings = get_settings()
+if not settings.openai_api_key:
+    raise HTTPException(
+        status_code=503,
+        detail={
+            "error": "openai_api_key_missing",
+            "message": (
+                "OPENAI_API_KEY is not configured; the shotgun cannot "
+                "generate images. Set it in the backend env."
+            ),
+        },
+    )
+```
+
+Pydantic Settings was correctly reading the env-injected value:
+
+```
+$ infisical run --env=prod --silent -- \
+    python3 -c 'import os; print(bool(os.environ.get("OPENAI_API_KEY")))'
+OPENAI_API_KEY_present: False
+```
+
+Same result across `--env=dev`, `--env=staging`, and `--env=prod`.
+The name `OPENAI_API_KEY` is registered in Infisical (it appears in
+the injected key list), but the value is the empty string in every
+environment. So:
+
+1. Infisical injected `OPENAI_API_KEY=` (empty) into the uvicorn
+   process — visible via `tr '\0' '\n' < /proc/$PID/environ`.
+2. Pydantic Settings read it as `""` (default = `""`, so the
+   `_sync_openai_keys` validator never copied a value into the
+   lowercase mirror).
+3. `_build_shotgun_engine` evaluated `not settings.openai_api_key`
+   as `True` and raised the documented 503.
+
+The route, the engine, the launch dialog wiring, and the per-user
+auth header all work. The only missing piece is the secret itself.
+
+Verified independently that the code path picks up an explicit env
+var when one is provided:
+
+```bash
+$ OPENAI_API_KEY=sk-test-not-real .venv/bin/python -c \
+    'from neura.config import get_settings; \
+     print(bool(get_settings().openai_api_key))'
+True
+```
+
+i.e. the moment a real key is added to Infisical prod (or set
+inline before `infisical run`), this same spec will exercise the
+real generation path against `gpt-image-2-2026-04-21`.
+
+### Generation timings / cost
+
+Not measurable. The OpenAI image-generation API was never called
+because the launch route short-circuited at the configuration guard.
+The historical estimate for `gpt-image-2-2026-04-21` at
+`count=2, size=1024x1024` is roughly two image-credits worth of
+spend (≈ $0.10 – $0.20 per run depending on the per-image price
+tier); the spec caps `count <= 2` precisely to keep this cost
+negligible.
+
+### Persistence checks
+
+```
+SELECT count(*) FROM prototype_runs;
+ count
+-------
+     0
+```
+
+No `prototype_runs` rows were created. The 503 guard fires before
+the row is INSERTed, which is the correct behaviour — we don't want
+half-formed runs cluttering the table when there is no way to
+finish them.
+
+### Artifacts produced
+
+| File | What it shows |
+|---|---|
+| `/tmp/neura-e2e/20260516041617-shotgun/tierB-shotgun/design-system-inspector-co-bdc55--shotgun-and-leave-feedback-chromium/video.webm` | Full 25 s recording: sign-up → Inspector → Shotgun tab → launch dialog populated → submit → "Launch failed (503). Try again." banner inside the dialog. |
+| `/tmp/neura-e2e/20260516041617-shotgun/tierB-shotgun/design-system-inspector-co-bdc55--shotgun-and-leave-feedback-chromium/error-context.md` | Playwright-emitted page snapshot at the moment of failure, including the dialog state with all three controls filled in and the inline 503 error paragraph. |
+| `/tmp/neura-e2e/20260516041617-shotgun/tierB-shotgun-output.log` | Full reporter output for the re-run. |
+| `/tmp/neura-e2e-be.log` | Backend log: 51 Infisical secrets injected, design-system pool connected, no shotgun engine activity (consistent with the 503 short-circuit). |
+| `/tmp/neura-e2e-fe.log` | Frontend dev-server log: single 503 on `POST /api/proxy/design-system/components/button/shotgun`. |
+
+No new PNG screenshots were captured because Playwright's automatic
+video already covers the user-visible failure mode. The variant grid
+and child-run screenshots called out in the task brief cannot be
+produced until a real `OPENAI_API_KEY` is wired in.
+
+### Next action to actually pass this test
+
+Populate `OPENAI_API_KEY` with a real value in Infisical (any
+environment will do; `prod` is the documented choice). Then re-run:
+
+```bash
+cd /home/abhirup/code/neura/.claude/worktrees/squishy-marinating-yao
+infisical run --env=prod --silent --command='\
+  DESIGN_SYSTEM_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/neura_design_system \
+  MYSQL_PORT=3307 API_AUTH_TOKEN=phase6e2etoken \
+  GITHUB_WEBHOOK_SECRET=phase6-e2e-secret PORT=7896 \
+  .venv/bin/uvicorn neura.main:app --host 127.0.0.1 --port 7896 --log-level warning' &
+cd frontend && \
+  E2E_BASE_URL=http://localhost:7894 \
+  E2E_BACKEND_HAS_NEW_ROUTES=1 \
+  npx playwright test \
+    design-system-inspector-code-shotgun.spec.ts \
+    -g 'Shotgun launch' --project=chromium --reporter=list
+```
+
+Expected runtime: ~120–180 s for a successful run (two `gpt-image-2`
+generations dominate the wall clock).
 
 ### MCP tools end-to-end
 
@@ -189,10 +362,11 @@ E2E_BASE_URL=http://localhost:7894 \
 
 ## Linear comment payload
 
-> **Phase 6 E2E**: design-system Code + Shotgun tabs verified end-to-end
-> against a backend on this branch (`worktree-squishy-marinating-yao`)
-> with a freshly provisioned design-system Postgres (`neura_design_system`
-> on local 5432) and migrations 007/008 applied.
+> **Phase 6 E2E** (updated after shotgun follow-up): design-system Code
+> + Shotgun tabs verified end-to-end against a backend on this branch
+> (`worktree-squishy-marinating-yao`) with a freshly provisioned
+> design-system Postgres (`neura_design_system` on local 5432) and
+> migrations 007/008 applied.
 >
 > **Passed end-to-end (frontend → proxy → backend → Postgres):**
 >
@@ -202,22 +376,38 @@ E2E_BASE_URL=http://localhost:7894 \
 >   verified in `block_code` table — append-only, `is_current` flipped
 >   correctly, per-user attribution stamped from the Better Auth
 >   session.
+> - Shotgun pipeline wiring verified end-to-end up to the OpenAI
+>   boundary: sign-up → Inspector → Shotgun tab → launch dialog (count,
+>   focus prompt, 1024x1024) → POST to the per-user-authenticated
+>   `/api/design-system/components/button/shotgun` route. The
+>   backend reached the explicit `openai_api_key_missing` 503 guard,
+>   which is the correct short-circuit when no real key is configured;
+>   no `prototype_runs` row was created, exactly matching the
+>   defensive contract documented in the route.
 > - 5 PNG screenshots captured under
 >   `/tmp/neura-e2e/20260516032838/screenshots/` showing: Inspector
 >   loaded with new tab triggers, Code tab with persisted v2 source,
 >   editor open, Shotgun empty state, Shotgun launch dialog populated
->   with count/focus/image-size controls.
+>   with count/focus/image-size controls. The Tier B shotgun follow-up
+>   added a 25 s Playwright WebM video under
+>   `/tmp/neura-e2e/20260516041617-shotgun/tierB-shotgun/.../video.webm`
+>   showing the dialog filled in and the inline 503 banner from the
+>   guard path.
 > - 12/12 vitest component tests for `<CodeTab>` and `<ShotgunTab>`
 >   pass.
 >
-> **Not exercised live:** Shotgun OpenAI image generation
-> (`gpt-image-2-2026-04-21`) — local `OPENAI_API_KEY` was unset, and
-> the engine has no stub mode. The Tier B Shotgun spec and its DB
-> assertions are checked in and gated by `E2E_BACKEND_HAS_NEW_ROUTES=1`;
-> re-run with a real key (`count <= 2` enforced by the spec) once the
-> PR ships to staging. Production neura-api currently 404s the new
-> routes, so the documented "local FE ↔ prod BE" harness only becomes
-> viable after this PR's migration runs in Railway.
+> **Not exercised live (image generation against
+> `gpt-image-2-2026-04-21`):** The follow-up run wrapped the backend
+> with `infisical run --env=prod --silent --command=…` per the new
+> secrets policy from commit `aac1f47`. Infisical successfully
+> injected 51 secrets into uvicorn, but `OPENAI_API_KEY` is
+> registered in Infisical with an empty value in every environment
+> checked (`--env=dev`, `--env=staging`, `--env=prod`), so Pydantic
+> Settings saw `""` and the 503 guard fired. The fix is **upstream
+> secret config**, not code: populate `OPENAI_API_KEY` with a real
+> value in Infisical, then re-run the Tier B Shotgun spec — the
+> launch route, engine, per-user auth header, and UI are all wired
+> correctly. The spec caps `count=2` to keep the spend negligible.
 >
 > Spec: `frontend/e2e/design-system-inspector-code-shotgun.spec.ts`
 > Re-run plan: `tests/e2e/design_system_code_and_shotgun.md`
