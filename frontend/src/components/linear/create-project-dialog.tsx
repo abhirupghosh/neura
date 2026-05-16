@@ -222,7 +222,10 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           New Project
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent
+        className="max-md:!fixed max-md:!inset-0 max-md:!top-0 max-md:!left-0 max-md:!translate-x-0 max-md:!translate-y-0 max-md:!h-[100dvh] max-md:!max-h-[100dvh] max-md:!w-screen max-md:!max-w-none max-md:!rounded-none max-md:!border-0 max-md:overflow-y-auto sm:max-w-2xl"
+        data-testid="create-project-dialog"
+      >
         <DialogHeader>
           <DialogTitle>Create project</DialogTitle>
           <DialogDescription>

@@ -32,6 +32,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { CLISessionStatusBadge } from "@/components/cli-session-status-badge";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
   listCLISessions,
   createCLISession,
@@ -67,6 +68,7 @@ function formatCost(usd: number | null): string {
 
 export default function CLISessionsPage() {
   const router = useRouter();
+  const isMobile = useIsMobile();
   const [toolFilter, setToolFilter] = useState<CLISessionTool | "">("");
   const [statusFilter, setStatusFilter] = useState<CLISessionStatus | "">("");
   const [newOpen, setNewOpen] = useState(false);
@@ -166,12 +168,14 @@ export default function CLISessionsPage() {
           </p>
         </div>
         <Dialog open={newOpen} onOpenChange={setNewOpen}>
-          <DialogTrigger asChild>
-            <Button>
-              <Plus className="mr-2 h-4 w-4" />
-              New Session
-            </Button>
-          </DialogTrigger>
+          {!isMobile && (
+            <DialogTrigger asChild>
+              <Button data-testid="cli-session-new">
+                <Plus className="mr-2 h-4 w-4" />
+                New Session
+              </Button>
+            </DialogTrigger>
+          )}
           <DialogContent>
             <DialogHeader>
               <DialogTitle>New CLI Session</DialogTitle>
@@ -292,6 +296,7 @@ export default function CLISessionsPage() {
                 }}
                 onDestroy={() => setConfirmDestroyId(s.session_id)}
                 isActive={isActive(s.status)}
+                isMobile={isMobile}
               />
             ))}
           </div>
@@ -362,6 +367,7 @@ function SessionRow({
   onResume,
   onDestroy,
   isActive,
+  isMobile,
 }: {
   session: CLISessionResponse;
   onRowClick: () => void;
@@ -369,10 +375,12 @@ function SessionRow({
   onResume: () => void;
   onDestroy: () => void;
   isActive: boolean;
+  isMobile: boolean;
 }) {
   return (
     <div
-      className="flex items-center gap-4 rounded-lg border p-3 hover:bg-accent/50 transition-colors cursor-pointer"
+      className="flex min-h-[44px] items-center gap-4 rounded-lg border p-3 hover:bg-accent/50 transition-colors cursor-pointer"
+      data-testid="cli-session-row"
       onClick={onRowClick}
     >
       <div className="flex-1 min-w-0">
@@ -393,41 +401,44 @@ function SessionRow({
         </div>
       </div>
 
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 shrink-0"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <MoreHorizontal className="h-4 w-4" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-          {isActive && (
-            <DropdownMenuItem onClick={onStop}>
-              <Square className="mr-2 h-4 w-4" />
-              Stop
-            </DropdownMenuItem>
-          )}
-          {(s.status === "stopped" || s.status === "completed") && (
-            <DropdownMenuItem onClick={onResume}>
-              <Play className="mr-2 h-4 w-4" />
-              Resume
-            </DropdownMenuItem>
-          )}
-          {!isActive && (
-            <DropdownMenuItem
-              className="text-destructive focus:text-destructive"
-              onClick={onDestroy}
+      {!isMobile && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 shrink-0"
+              onClick={(e) => e.stopPropagation()}
+              data-testid="cli-session-row-actions"
             >
-              <Trash2 className="mr-2 h-4 w-4" />
-              Destroy
-            </DropdownMenuItem>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+            {isActive && (
+              <DropdownMenuItem onClick={onStop}>
+                <Square className="mr-2 h-4 w-4" />
+                Stop
+              </DropdownMenuItem>
+            )}
+            {(s.status === "stopped" || s.status === "completed") && (
+              <DropdownMenuItem onClick={onResume}>
+                <Play className="mr-2 h-4 w-4" />
+                Resume
+              </DropdownMenuItem>
+            )}
+            {!isActive && (
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onClick={onDestroy}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Destroy
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   );
 }
