@@ -39,7 +39,15 @@ class _FakeTable:
     columns: list[str]
     column_types: dict[str, str]
     rows: list[dict[str, Any]] = field(default_factory=list)
-    pk: str = "id"
+    pk: str | tuple[str, ...] = "id"
+
+    @property
+    def pk_columns(self) -> tuple[str, ...]:
+        return (self.pk,) if isinstance(self.pk, str) else self.pk
+
+
+def _pk_key(row: Mapping[str, Any], pk_columns: Sequence[str]) -> tuple[Any, ...]:
+    return tuple(row.get(c) for c in pk_columns)
 
 
 class FakeMysqlSource:
@@ -54,18 +62,31 @@ class FakeMysqlSource:
     async def column_types(self, table: str) -> dict[str, str]:
         return dict(self._tables[table].column_types)
 
+    async def primary_key_columns(self, table: str) -> list[str]:
+        if table not in self._tables:
+            return []
+        return list(self._tables[table].pk_columns)
+
     async def fetch_batch(
-        self, table: str, columns: Sequence[str], after_id: int | None, limit: int
+        self,
+        table: str,
+        columns: Sequence[str],
+        pk_columns: Sequence[str],
+        after_pk: Any | None,
+        limit: int,
     ) -> list[dict[str, Any]]:
         t = self._tables[table]
-        rows = sorted(t.rows, key=lambda r: r[t.pk])
-        if after_id is not None:
-            rows = [r for r in rows if isinstance(r[t.pk], int) and r[t.pk] > after_id]
-        batch = rows[:limit]
-        # Optional crash injection for resume tests: once the threshold is
-        # crossed, raise on every subsequent call. The orchestrator must
-        # have *some* batches succeed first (so a checkpoint is written),
-        # so we only raise once at least one batch has streamed.
+        rows = sorted(t.rows, key=lambda r: _pk_key(r, pk_columns))
+        if len(pk_columns) == 1 and after_pk is not None:
+            pk = pk_columns[0]
+            if isinstance(after_pk, int):
+                rows = [r for r in rows if isinstance(r[pk], int) and r[pk] > after_pk]
+            else:
+                rows = [r for r in rows if r[pk] > after_pk]
+        # Composite-PK tables stream in a single LIMIT-less fetch — mirror
+        # the live MySQL adapter, which does ``SELECT ... ORDER BY <pk_cols>``
+        # without a LIMIT for these (tiny) tables.
+        batch = list(rows) if len(pk_columns) > 1 else rows[:limit]
         if self.crash_after_rows is not None and self._rows_streamed >= self.crash_after_rows:
             raise RuntimeError("injected crash")
         self._rows_streamed += len(batch)
@@ -84,6 +105,9 @@ class FakePostgresTarget:
     def __init__(self, tables: dict[str, _FakeTable]) -> None:
         self._tables = tables
         self.sequence_resets: dict[str, int] = {}
+        # Last ON CONFLICT target captured per table — tests inspect this to
+        # confirm composite-PK insert SQL is shaped correctly.
+        self.last_conflict_target: dict[str, tuple[str, ...]] = {}
 
     async def table_exists(self, table: str) -> bool:
         return table in self._tables
@@ -94,13 +118,14 @@ class FakePostgresTarget:
         columns: Sequence[str],
         rows: Sequence[dict[str, Any]],
         json_columns: set[str],
-        pk: str,
+        pk_columns: Sequence[str],
     ) -> None:
         t = self._tables[table]
-        existing = {r[pk] for r in t.rows}
+        self.last_conflict_target[table] = tuple(pk_columns)
+        existing = {_pk_key(r, pk_columns) for r in t.rows}
         for row in rows:
-            pk_value = row.get(pk)
-            if pk_value in existing:
+            key = _pk_key(row, pk_columns)
+            if key in existing:
                 continue  # ON CONFLICT DO NOTHING.
             decoded = {}
             for col, value in row.items():
@@ -112,7 +137,7 @@ class FakePostgresTarget:
                 else:
                     decoded[col] = value
             t.rows.append(decoded)
-            existing.add(pk_value)
+            existing.add(key)
 
     async def reset_sequence(self, table: str, pk: str) -> None:
         rows = self._tables[table].rows
@@ -133,8 +158,9 @@ class FakePostgresTarget:
     def insert_local(self, table: str, row: dict[str, Any]) -> int:
         """Stand-in for an INSERT that uses the bigserial — assigns max_id+1."""
         t = self._tables[table]
+        pk = t.pk_columns[0]
         next_id = self.sequence_resets.get(table, 0) + 1
-        row = {**row, t.pk: next_id}
+        row = {**row, pk: next_id}
         t.rows.append(row)
         self.sequence_resets[table] = next_id
         return next_id
@@ -332,7 +358,7 @@ async def test_verify_detects_count_mismatch() -> None:
     tgt._tables["agent_sessions"].rows = tgt._tables[  # type: ignore[attr-defined]
         "agent_sessions"
     ].rows[:0]
-    errs = await backfill.verify_table("agent_sessions", src, tgt, sample_size=5, pk_column="id")
+    errs = await backfill.verify_table("agent_sessions", src, tgt, sample_size=5)
     assert errs and "mysql=10" in errs[0]
 
 
@@ -342,8 +368,144 @@ async def test_verify_passes_after_full_backfill(tmp_path: Path) -> None:
     await backfill.run_backfill(
         src, tgt, ["agent_sessions"], backfill.BackfillOptions(batch_size=4), None
     )
-    errs = await backfill.verify_table("agent_sessions", src, tgt, sample_size=5, pk_column="id")
+    errs = await backfill.verify_table("agent_sessions", src, tgt, sample_size=5)
     assert errs == []
+
+
+# ---------------------------------------------------------------------------
+# PK reflection tests — exercise the per-table dispatch added in the
+# Phase 5 follow-up.  Source PKs vary across the real production schema:
+#   - integer id          (most tables)
+#   - string PK           (projects.project_id, github_app_installations.installation_id)
+#   - composite PK        (project_members, meeting_user_preferences, ...)
+#   - no PK at all        (should be skipped with a warning)
+# ---------------------------------------------------------------------------
+
+
+def _projects_table(rows: list[Mapping[str, Any]] | None = None) -> _FakeTable:
+    return _FakeTable(
+        columns=["project_id", "name"],
+        column_types={"project_id": "varchar(36)", "name": "varchar(100)"},
+        rows=[dict(r) for r in (rows or [])],
+        pk="project_id",
+    )
+
+
+def _project_members_table(rows: list[Mapping[str, Any]] | None = None) -> _FakeTable:
+    return _FakeTable(
+        columns=["project_id", "user_id", "role"],
+        column_types={
+            "project_id": "varchar(36)",
+            "user_id": "bigint",
+            "role": "varchar(50)",
+        },
+        rows=[dict(r) for r in (rows or [])],
+        pk=("project_id", "user_id"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_string_pk_table_backfills_full_scan() -> None:
+    """projects.project_id (UUID-string PK) — keyset paginates by string."""
+    rows = [{"project_id": f"p-{i:03d}", "name": f"proj-{i}"} for i in range(5)]
+    src = FakeMysqlSource({"projects": _projects_table(rows)})
+    tgt = FakePostgresTarget({"projects": _projects_table()})
+    await backfill.run_backfill(
+        src, tgt, ["projects"], backfill.BackfillOptions(batch_size=2), None
+    )
+    assert await tgt.count("projects") == 5
+    assert tgt.last_conflict_target["projects"] == ("project_id",)
+
+
+@pytest.mark.asyncio
+async def test_composite_pk_table_uses_full_scan_and_compound_conflict() -> None:
+    """project_members (project_id, user_id) — composite PK in ON CONFLICT."""
+    rows = [
+        {"project_id": "p-1", "user_id": 1, "role": "admin"},
+        {"project_id": "p-1", "user_id": 2, "role": "member"},
+        {"project_id": "p-2", "user_id": 1, "role": "owner"},
+    ]
+    src = FakeMysqlSource({"project_members": _project_members_table(rows)})
+    tgt = FakePostgresTarget({"project_members": _project_members_table()})
+    await backfill.run_backfill(
+        src, tgt, ["project_members"], backfill.BackfillOptions(batch_size=2), None
+    )
+    assert await tgt.count("project_members") == 3
+    assert tgt.last_conflict_target["project_members"] == ("project_id", "user_id")
+    # Composite-PK tables never reset a serial sequence.
+    assert "project_members" not in tgt.sequence_resets
+
+
+@pytest.mark.asyncio
+async def test_composite_pk_table_is_idempotent() -> None:
+    """Re-running the backfill against composite PK must not duplicate."""
+    rows = [
+        {"project_id": "p-1", "user_id": 1, "role": "admin"},
+        {"project_id": "p-1", "user_id": 2, "role": "member"},
+    ]
+    src = FakeMysqlSource({"project_members": _project_members_table(rows)})
+    tgt = FakePostgresTarget({"project_members": _project_members_table()})
+    opts = backfill.BackfillOptions(batch_size=10)
+    await backfill.run_backfill(src, tgt, ["project_members"], opts, None)
+    await backfill.run_backfill(src, tgt, ["project_members"], opts, None)
+    assert await tgt.count("project_members") == 2
+
+
+@pytest.mark.asyncio
+async def test_table_with_no_pk_is_skipped_with_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A table that exists on both sides but has no PK must be skipped cleanly."""
+    no_pk = _FakeTable(
+        columns=["a", "b"],
+        column_types={"a": "int", "b": "varchar(10)"},
+        rows=[{"a": 1, "b": "x"}],
+        pk=(),  # empty tuple → primary_key_columns returns []
+    )
+    src = FakeMysqlSource({"weird_view": no_pk})
+    tgt = FakePostgresTarget({"weird_view": _FakeTable(columns=["a", "b"], column_types={}, pk=())})
+    with caplog.at_level("WARNING"):
+        await backfill.run_backfill(
+            src, tgt, ["weird_view"], backfill.BackfillOptions(batch_size=10), None
+        )
+    assert any("no primary key" in r.message for r in caplog.records)
+    # Nothing should have been written.
+    assert await tgt.count("weird_view") == 0
+
+
+@pytest.mark.asyncio
+async def test_table_missing_on_source_is_skipped() -> None:
+    """api_tokens is in TABLE_ORDER but doesn't exist in either DB."""
+    src = FakeMysqlSource({})  # no tables
+    tgt = FakePostgresTarget({})
+    progress = await backfill.run_backfill(
+        src, tgt, ["api_tokens"], backfill.BackfillOptions(batch_size=10), None
+    )
+    # No error, no rows written.
+    assert progress.tables["api_tokens"].row_count == 0
+    assert progress.tables["api_tokens"].errors == []
+
+
+@pytest.mark.asyncio
+async def test_table_missing_on_target_is_skipped() -> None:
+    """Present on MySQL, absent on Postgres — skip cleanly."""
+    src = FakeMysqlSource({"orphan": _agent_sessions_table([{"id": 1}])})
+    tgt = FakePostgresTarget({})
+    await backfill.run_backfill(src, tgt, ["orphan"], backfill.BackfillOptions(batch_size=10), None)
+    # No write attempted — target has no such table.
+    assert tgt._tables == {}  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_string_pk_idempotent() -> None:
+    """Second pass over a UUID-PK table must not duplicate rows."""
+    rows = [{"project_id": f"p-{i}", "name": f"proj-{i}"} for i in range(3)]
+    src = FakeMysqlSource({"projects": _projects_table(rows)})
+    tgt = FakePostgresTarget({"projects": _projects_table()})
+    opts = backfill.BackfillOptions(batch_size=10)
+    await backfill.run_backfill(src, tgt, ["projects"], opts, None)
+    await backfill.run_backfill(src, tgt, ["projects"], opts, None)
+    assert await tgt.count("projects") == 3
 
 
 @pytest.mark.asyncio
