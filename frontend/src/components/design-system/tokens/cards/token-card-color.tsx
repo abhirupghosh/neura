@@ -1,0 +1,135 @@
+"use client";
+
+/**
+ * Editable color token card. The live data uses `{l, c, h, a, hex_fallback}`
+ * (OKLCH primary) while the spec example uses `{hex, rgb, value}` — we accept
+ * both shapes. On blur of the hex input we PATCH `{value: {...prev, hex}}`
+ * (and update `hex_fallback` if it was present in the original payload so
+ * the OKLCH renderer keeps working).
+ */
+
+import { useCallback, useMemo, useState } from "react";
+
+import { Input } from "@/components/ui/input";
+import type { Token } from "@/lib/design-system/types";
+
+import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+
+interface Props {
+  token: Token;
+  onMutate: () => void;
+}
+
+function pickHex(value: Record<string, unknown>): string {
+  const candidate =
+    (value.hex_fallback as string | undefined) ??
+    (value.hex as string | undefined) ??
+    (typeof value.value === "string" ? (value.value as string) : undefined) ??
+    "";
+  return candidate.trim();
+}
+
+function normaliseHex(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const withHash = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  return /^#[0-9a-fA-F]{3,8}$/.test(withHash) ? withHash : null;
+}
+
+export function TokenCardColor({ token, onMutate }: Props) {
+  const initialValue = useMemo(
+    () => (token.value ?? {}) as Record<string, unknown>,
+    [token.value],
+  );
+  const [hex, setHex] = useState<string>(() => pickHex(initialValue));
+  const [syncedValue, setSyncedValue] = useState(token.value);
+  // Re-derive local state when the upstream `value` snapshot changes — the
+  // "Adjusting state when a prop changes" idiom from the React docs. Avoids
+  // an effect (which would trigger a cascading render).
+  if (syncedValue !== token.value) {
+    setSyncedValue(token.value);
+    setHex(pickHex((token.value ?? {}) as Record<string, unknown>));
+  }
+  const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
+
+  const persist = useCallback(
+    async (next: string) => {
+      const norm = normaliseHex(next);
+      if (!norm) return;
+      if (norm.toLowerCase() === (pickHex(initialValue) ?? "").toLowerCase()) {
+        return;
+      }
+      const nextValue: Record<string, unknown> = { ...initialValue, hex: norm };
+      // Maintain `hex_fallback` for the existing OKLCH renderer when the
+      // server originally stored that shape.
+      if ("hex_fallback" in initialValue) {
+        nextValue.hex_fallback = norm;
+      }
+      await save(nextValue);
+    },
+    [initialValue, save],
+  );
+
+  return (
+    <TokenCardShell token={token} onMutate={onMutate}>
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-3">
+          <div
+            className="h-14 w-14 shrink-0 rounded-md border shadow-inner"
+            style={{ backgroundColor: normaliseHex(hex) ?? "transparent" }}
+            aria-label={`Swatch ${hex}`}
+            data-testid={`token-card-${token.name}-swatch`}
+          />
+          <div className="flex flex-1 flex-col gap-1">
+            <label
+              htmlFor={`hex-${token.id}`}
+              className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+            >
+              Hex
+            </label>
+            <Input
+              id={`hex-${token.id}`}
+              type="text"
+              value={hex}
+              onChange={(e) => setHex(e.target.value)}
+              onBlur={() => persist(hex)}
+              placeholder="#7c3aed"
+              spellCheck={false}
+              autoComplete="off"
+              className="h-8 font-mono text-xs"
+              data-testid={`token-card-${token.name}-hex-input`}
+            />
+          </div>
+          <div className="flex flex-col items-center gap-1">
+            <label
+              htmlFor={`picker-${token.id}`}
+              className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+            >
+              Pick
+            </label>
+            <input
+              id={`picker-${token.id}`}
+              type="color"
+              value={normaliseHex(hex) ?? "#000000"}
+              onChange={(e) => setHex(e.target.value)}
+              onBlur={() => persist(hex)}
+              className="h-8 w-10 cursor-pointer rounded-md border bg-background"
+              data-testid={`token-card-${token.name}-picker`}
+            />
+          </div>
+        </div>
+        {saving ? (
+          <span className="text-[10px] text-muted-foreground">Saving…</span>
+        ) : null}
+        {writeError ? (
+          <div
+            role="alert"
+            className="rounded border border-rose-500/30 bg-rose-500/5 px-2 py-1 text-[11px] text-rose-600"
+          >
+            {writeError}
+          </div>
+        ) : null}
+      </div>
+    </TokenCardShell>
+  );
+}

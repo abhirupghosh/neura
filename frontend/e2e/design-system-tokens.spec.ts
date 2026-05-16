@@ -1,10 +1,10 @@
 /**
  * E2E spec for Lens 3 — Tokens.
  *
- * The lens is a schema-and-empty-state view (the `design_tokens` table
- * is empty in production). The spec verifies the scaffolding, family
- * navigation, and tooltip interaction — the load-bearing UX even before
- * any row lands.
+ * Phase 11 (NEURA-522) converted the lens from a read-only schema view
+ * into an editable Token Library — the tests below verify the new
+ * scaffolding: the 10-family sidebar, the URL-synced family selection,
+ * the per-family empty-state CTA, and the "Create token" entry point.
  *
  * Run with:
  *   E2E_BASE_URL=http://127.0.0.1:3003 \
@@ -96,8 +96,6 @@ async function stubDesignSystem(page: Page) {
         body: JSON.stringify([]),
       }),
   );
-  // Health probe (read by the dashboard layout topbar) — return offline so
-  // we don't have to mock the rest of the API surface.
   await page.route("**/api/proxy/design-system/health", (route) =>
     route.fulfill({
       status: 200,
@@ -125,69 +123,58 @@ test.describe("design-system tokens lens", () => {
     await stubDesignSystem(page);
   });
 
-  test("family rail lists all 10 families", async ({ page }) => {
+  test("sidebar lists all 10 families", async ({ page }) => {
     await page.goto("/design-system/tokens");
-    await expect(page.getByTestId("tokens-lens")).toBeVisible();
+    await expect(page.getByTestId("tokens-page")).toBeVisible();
     for (const family of FAMILIES) {
-      await expect(page.getByTestId(`family-rail-${family}`)).toBeVisible();
+      await expect(page.getByTestId(`family-tab-${family}`)).toBeVisible();
     }
   });
 
-  test("clicking a family updates the URL and pane content", async ({
+  test("clicking a family updates the URL and re-renders the right pane", async ({
     page,
   }) => {
     await page.goto("/design-system/tokens");
-    // Default lands on color.
+
+    // Default lands on color: empty state CTA visible.
     await expect(
       page.getByTestId("family-pane-color-empty"),
     ).toBeVisible();
 
-    await page.getByTestId("family-rail-typography").click();
+    await page.getByTestId("family-tab-typography").click();
     await expect(page).toHaveURL(/family=typography/);
     await expect(
       page.getByTestId("family-pane-typography-empty"),
     ).toBeVisible();
-    await expect(page.getByTestId("json-shape-typography")).toContainText(
-      "size_px",
-    );
 
-    await page.getByTestId("family-rail-spacing").click();
+    await page.getByTestId("family-tab-spacing").click();
     await expect(page).toHaveURL(/family=spacing/);
     await expect(
       page.getByTestId("family-pane-spacing-empty"),
     ).toBeVisible();
-    await expect(page.getByTestId("json-shape-spacing")).toContainText("px");
   });
 
-  test("empty-state placeholder is visible for every family", async ({
-    page,
-  }) => {
+  test("empty-state CTA is visible for every family", async ({ page }) => {
     await page.goto("/design-system/tokens");
     for (const family of FAMILIES) {
-      await page.getByTestId(`family-rail-${family}`).click();
-      const emptyPane = page.getByTestId(`family-pane-${family}-empty`);
-      await expect(emptyPane).toBeVisible();
-      // At least one empty-state card per pane.
+      await page.getByTestId(`family-tab-${family}`).click();
       await expect(
-        emptyPane.getByTestId(`empty-state-${family}`).first(),
+        page.getByTestId(`family-pane-${family}-empty`),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId(`create-token-empty-cta-${family}`),
       ).toBeVisible();
     }
   });
 
-  test("info-icon tooltip is reachable", async ({ page }) => {
-    await page.goto("/design-system/tokens");
-    // The header card carries one tooltip per JSON-shape field plus the
-    // top-level "what is JSON value shape" tooltip. Hovering the first
-    // should reveal a tooltip.
-    const firstTooltip = page
-      .getByLabel("What the JSON value shape means")
-      .first();
-    await expect(firstTooltip).toBeVisible();
-    await firstTooltip.hover();
-    // Tooltip content is rendered via Radix portal; wait for at least one
-    // tooltip-content element to materialise.
-    const tooltipContent = page.locator('[data-slot="tooltip-content"]');
-    await expect(tooltipContent.first()).toBeVisible();
+  test("opening the create-token dialog targets the active family", async ({
+    page,
+  }) => {
+    await page.goto("/design-system/tokens?family=spacing");
+    await page.getByTestId("create-token-cta-spacing").click();
+    await expect(page.getByTestId("create-token-name")).toBeVisible();
+    await expect(page.getByTestId("create-token-value")).toBeVisible();
+    await expect(page.getByTestId("create-token-submit")).toBeVisible();
   });
 
   /**
@@ -198,80 +185,21 @@ test.describe("design-system tokens lens", () => {
    */
   test("screenshot sweep", async ({ page }) => {
     await page.goto("/design-system/tokens");
-    await expect(page.getByTestId("tokens-lens")).toBeVisible();
+    await expect(page.getByTestId("tokens-page")).toBeVisible();
     await page.waitForTimeout(300);
     await page.screenshot({
       path: `${screenshotDir}/01-overview.png`,
       fullPage: false,
     });
 
-    await page.getByTestId("family-rail-color").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/02-family-color.png`,
-      fullPage: false,
-    });
-
-    await page.getByTestId("family-rail-typography").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/03-family-typography.png`,
-      fullPage: false,
-    });
-
-    await page.getByTestId("family-rail-spacing").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/04-family-spacing.png`,
-      fullPage: false,
-    });
-
-    await page.getByTestId("family-rail-shadow").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/05-family-rail-active.png`,
-      fullPage: false,
-    });
-
-    await page.getByTestId("family-rail-motion").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/06-family-motion.png`,
-      fullPage: false,
-    });
-
-    await page.getByTestId("family-rail-radius").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/07-family-radius.png`,
-      fullPage: false,
-    });
-
-    await page.getByTestId("family-rail-breakpoint").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/08-family-breakpoint.png`,
-      fullPage: false,
-    });
-
-    await page.getByTestId("family-rail-icon").click();
-    await page.waitForTimeout(150);
-    await page.screenshot({
-      path: `${screenshotDir}/09-family-icon.png`,
-      fullPage: false,
-    });
-
-    // Tooltip-visible variant of the header.
-    await page.getByTestId("family-rail-color").click();
-    await page.waitForTimeout(150);
-    const firstTooltip = page
-      .getByLabel("What the JSON value shape means")
-      .first();
-    await firstTooltip.hover();
-    await page.waitForTimeout(300);
-    await page.screenshot({
-      path: `${screenshotDir}/10-tooltip-hover.png`,
-      fullPage: false,
-    });
+    for (const [idx, family] of FAMILIES.entries()) {
+      await page.getByTestId(`family-tab-${family}`).click();
+      await page.waitForTimeout(150);
+      const num = String(idx + 2).padStart(2, "0");
+      await page.screenshot({
+        path: `${screenshotDir}/${num}-family-${family}.png`,
+        fullPage: false,
+      });
+    }
   });
 });
