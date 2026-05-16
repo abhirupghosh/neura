@@ -73,6 +73,25 @@ Minimum chat/project UI coverage:
 
 For frontend changes, leave a PR comment with the environment, test user email prefix, covered flow, assertion, and MP4 video artifact location.
 
+### Mobile testing
+
+The mobile-friendly initiative (NEURA-501 epic, Phases 0-7) ships a dedicated Playwright config that emulates five real devices: iPhone SE (320), iPhone 14 (390), Pixel 7 (412), iPad Mini (768 — sits exactly on Tailwind `md`), and iPad Pro 11 (834). Specs live under `frontend/e2e/mobile/`.
+
+```bash
+cd frontend && bun run e2e:mobile                              # all 5 devices
+cd frontend && bun run e2e:mobile --project="iPhone 14"        # one device
+```
+
+Two run modes:
+- **CI / unauthed (default):** spins a local `bun run dev` over HTTP at `127.0.0.1:7894`; auth-gated tests auto-skip via `test.skip(!HAS_AUTH, ...)`.
+- **Local against prod:** spin the HTTPS frontend at `https://localhost:7893` per the runbook, then `E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile`.
+
+Per-device WebM videos + failure screenshots land in `/tmp/neura-e2e/mobile/` (or `$E2E_MOBILE_OUTPUT_DIR`). Convert WebM → MP4 with the ffmpeg snippet in the runbook, then attach to the relevant NEURA-### ticket via the Linear MCP three-step upload flow. **Do not commit videos or screenshots to the repo.**
+
+When backfilling evidence for an auth-gated spec that previously skipped: see `docs/agent-e2e-testing.md` → "Lessons from wave 2" → item 6.
+
+CI runs the `mobile-e2e` job in `.github/workflows/ci.yml` on every PR. Promote to a required check via GitHub branch protection once the suite has been green for ~10 PRs (`gh api repos/abhirupghosh/neura/branches/main/protection`).
+
 ## Linting
 
 - **ruff** — configured in `pyproject.toml` under `[tool.ruff]`

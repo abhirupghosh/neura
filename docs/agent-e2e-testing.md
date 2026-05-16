@@ -315,4 +315,26 @@ Capture the per-device pass/fail summary in the same Linear comment, plus the CI
 
 ### CI
 
-The `mobile-e2e` GitHub Actions job in `.github/workflows/ci.yml` runs `bun run e2e:mobile` on every PR. Failure-only video uploads land as an `actions/upload-artifact@v4` artifact under `/tmp/neura-e2e/`. Not currently a required check; surface for Phase 7 ship gate.
+The `mobile-e2e` GitHub Actions job in `.github/workflows/ci.yml` runs `bun run e2e:mobile` on every PR. Failure-only video uploads land as an `actions/upload-artifact@v4` artifact under `/tmp/neura-e2e/`. Phase 7 (NEURA-509) wires this as a soft gate; promote to a required check via GitHub branch protection settings (see PR for the `gh api` snippet) once the suite has run green for ~10 PRs in a row.
+
+### Lessons from wave 2 (Phases 2-6)
+
+The mobile-friendly initiative shipped six feature PRs and one audit PR. A few patterns kept surfacing — bake them into new specs and components instead of relearning each time.
+
+1. **Auth-gate skips are silent.** Every spec that needs a live Better Auth session reads `process.env.E2E_AUTH_AVAILABLE` and `test.skip()` if unset. In CI this is fine, but on a local agent run the symptom is "27 passed, 14 skipped" with no indication the skips matter. **Always set `E2E_AUTH_AVAILABLE=1` when running locally against the harness** and look at the skip count, not just the pass count. The PR companion specs are the exception — they mock every backend route, so they should always seed the fixture cookie even when real auth is available (see `gotoPrPage` in `e2e/mobile/pr.spec.ts`).
+
+2. **CSS-hidden DOM nodes still match Playwright locators.** When the same component is rendered twice with `hidden lg:flex` (desktop branch) and `lg:hidden` (mobile branch), `.getByTestId('foo').first()` picks the desktop one because it's first in DOM order. **Scope the locator to the visible-branch ancestor**: `page.getByTestId('inspector-mobile-tabs').getByTestId('hero-tab-live')`. The inspector index, inspector detail, and DS catalog all double-render this way; treat double-rendering as the norm.
+
+3. **Pierre Shadow DOM needs CSS injection.** The PR companion's inline file comments render inside a Pierre Shadow DOM that doesn't inherit the page's Tailwind `.dark` class. Phase 3 fixed this by injecting a `<style>` tag at the Shadow root with hard-coded dark theme tokens. If you write a new spec that asserts on text color inside Pierre, evaluate inside the Shadow root: `page.locator('pierre-thread').evaluate(el => getComputedStyle(el.shadowRoot.querySelector('.thread-line')).color)`.
+
+4. **Touch emulation has gotchas.**
+   - Pierre's hover tracker fires on `mouseenter`, which Playwright's `touchscreen.tap` doesn't simulate. Use `locator.click()` for Pierre interactions, even on phone projects.
+   - CSS scroll-snap doesn't repaint reliably in headless Chromium when triggered via JavaScript. To prove a swipe-snap landed at the next column, scroll first and then `await page.waitForFunction(() => element.scrollLeft === expectedX)` instead of asserting on layout immediately.
+
+5. **Nested sidebars eat tablet width.** iPad Mini (768px) is exactly Tailwind `md`. If a feature layout has its own internal sidebar (chat, design-system), pushing both the global Neura rail AND the feature sidebar to `md:block` leaves the content column under 300px wide. **Default feature sidebars to `lg:block` and rely on a tablet chip-bar or Sheet trigger below `lg`.** The chat `ChatSidebar` and design-system `lens-rail` both moved this way in Phase 7.
+
+6. **Backfilling evidence for previously-skipped specs.** When a Wave 2 phase shipped without auth-gated evidence (because the agent slot couldn't reach prod neura-auth), backfill via the runbook harness:
+   - Spin the local HTTPS frontend pointed at production neura-auth + neura-api.
+   - Run `E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile --project="<device>" e2e/mobile/<surface>.spec.ts`.
+   - Per-device WebM + screenshots land under `E2E_MOBILE_OUTPUT_DIR` (default `/tmp/neura-e2e/mobile/`).
+   - Convert WebM → MP4 with the `ffmpeg` block above, then upload to the corresponding Linear ticket using the three-step MCP flow.
