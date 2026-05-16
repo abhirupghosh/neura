@@ -5,10 +5,11 @@
 ## Quick Reference
 
 ```bash
-uv sync --extra dev          # Install all dependencies
-uv run pytest                # Run tests with coverage
-uv run ruff check src tests  # Lint
-uv run ruff format src tests # Auto-format
+uv sync --extra dev                    # Install all dependencies
+infisical run -- uv run uvicorn neura.main:app  # Run app with secrets injected from Infisical
+uv run pytest                          # Run tests with coverage
+uv run ruff check src tests            # Lint
+uv run ruff format src tests           # Auto-format
 ```
 
 ## Project Structure
@@ -115,6 +116,14 @@ If login fails after a fresh deploy, verify:
 3. If password mismatch, use `--reset` to regenerate bcrypt hashes
 
 ## Environment Variables
+
+**Secrets live in Infisical, not `.env`.** Project: `neura` (workspace `***REMOVED***`). All environments (`dev`, `staging`, `prod`) resolve to the same set of values via secret-imports from `prod` — single source of truth. The repo is linked via `.infisical.json` with `prod` as the default.
+
+- **Run anything that needs env vars** through `infisical run -- <cmd>` (e.g. `infisical run -- uv run uvicorn neura.main:app`, `infisical run -- pytest`). Do **not** rely on `.env` for new work.
+- **Read a value:** `infisical secrets get <KEY> --env=prod --plain`
+- **Update a value:** `infisical secrets set --env=prod KEY=value` — propagates to all environments via the imports. Never set values on `dev`/`staging` directly; they're meant to stay empty so the import resolves to prod.
+- **Add a new secret:** set it on `prod` only. Update `.env.example` (not `.env`) if it should be documented.
+- **CI / containers:** authenticate with a machine identity and use `infisical run` or `infisical export`. Do not copy secrets into Dockerfiles or `.env` files.
 
 Required for production:
 - `GITHUB_WEBHOOK_SECRET` — HMAC signing secret for GitHub webhooks
