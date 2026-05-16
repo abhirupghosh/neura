@@ -120,8 +120,14 @@ class SourceAdapter(Protocol):
 
     async def table_exists(self, table: str) -> bool: ...
     async def column_types(self, table: str) -> dict[str, str]: ...
+    async def primary_key_columns(self, table: str) -> list[str]: ...
     async def fetch_batch(
-        self, table: str, columns: Sequence[str], after_id: int | None, limit: int
+        self,
+        table: str,
+        columns: Sequence[str],
+        pk_columns: Sequence[str],
+        after_pk: Any | None,
+        limit: int,
     ) -> list[dict[str, Any]]: ...
     async def count(self, table: str) -> int: ...
     async def sample(self, table: str, pk: str, n: int) -> list[dict[str, Any]]: ...
@@ -137,7 +143,7 @@ class TargetAdapter(Protocol):
         columns: Sequence[str],
         rows: Sequence[dict[str, Any]],
         json_columns: set[str],
-        pk: str,
+        pk_columns: Sequence[str],
     ) -> None: ...
     async def reset_sequence(self, table: str, pk: str) -> None: ...
     async def count(self, table: str) -> int: ...
@@ -294,7 +300,6 @@ class BackfillOptions:
     dry_run: bool = False
     verify_only: bool = False
     sample_size: int = 5
-    pk_column: str = "id"
 
 
 async def backfill_table(
@@ -305,12 +310,28 @@ async def backfill_table(
     resume_after: int | None,
     progress: TableProgress,
 ) -> None:
-    """Stream ``table`` from *source* to *target* in batches."""
+    """Stream ``table`` from *source* to *target* in batches.
+
+    PK strategy is reflected per-table from MySQL's
+    ``information_schema.key_column_usage``:
+
+    * **Single-column PK (integer or string)** — keyset-paginated by the PK
+      column.  Integer PKs support crash-resume via ``--resume-from``; string
+      (UUID) PKs are scanned in a single pass and never persist ``last_id``.
+    * **Composite PK** — full single-pass scan, no pagination.  Idempotency
+      still holds via ``ON CONFLICT (<pk_cols>) DO NOTHING`` on the insert.
+    * **No PK** — skipped with a warning.
+    """
     if not await source.table_exists(table):
         logger.info("skip %s: not present on source", table)
         return
     if not await target.table_exists(table):
         logger.info("skip %s: not present on target", table)
+        return
+
+    pk_columns = await source.primary_key_columns(table)
+    if not pk_columns:
+        logger.warning("skip %s: no primary key", table)
         return
 
     column_types = await source.column_types(table)
@@ -319,33 +340,41 @@ async def backfill_table(
     bool_cols = detect_bool_columns(column_types)
 
     progress.started_at = _utcnow()
-    after = resume_after
+    composite_pk = len(pk_columns) > 1
+    paginate = not composite_pk
+    after: Any | None = resume_after if (paginate and resume_after is not None) else None
     while True:
-        batch = await source.fetch_batch(table, columns, after, options.batch_size)
+        batch = await source.fetch_batch(table, columns, pk_columns, after, options.batch_size)
         if not batch:
             break
         coerced = [coerce_row(row, json_cols, bool_cols) for row in batch]
         if options.dry_run:
             logger.info("dry-run: would insert %d rows into %s", len(coerced), table)
         else:
-            await target.insert_batch(table, columns, coerced, json_cols, options.pk_column)
+            await target.insert_batch(table, columns, coerced, json_cols, pk_columns)
         progress.row_count += len(coerced)
-        last = coerced[-1].get(options.pk_column)
+        if not paginate:
+            # Composite PK: we always do a single-pass scan, no resume.
+            progress.last_id = None
+            break
+        last = coerced[-1].get(pk_columns[0])
         if isinstance(last, int):
             after = last
             progress.last_id = last
         else:
-            # Non-integer PK (UUID string) — we can't continue with WHERE id > N.
-            # For UUID-PK tables we always do a full single-pass scan; the
-            # source adapter is expected to return an empty list on the next
-            # call to terminate the loop.
+            # Non-integer single-column PK (UUID/string) — pagination uses
+            # lexicographic ordering on the string PK, but we don't persist
+            # a numeric ``last_id`` to the checkpoint.
+            after = last
             progress.last_id = None
-            break
         if len(batch) < options.batch_size:
             break
 
-    if not options.dry_run and progress.last_id is not None:
-        await target.reset_sequence(table, options.pk_column)
+    if not options.dry_run and not composite_pk:
+        # Sequence reset is only meaningful for integer PKs; reset_sequence
+        # is itself a no-op when pg_get_serial_sequence returns NULL (UUID
+        # PK or no sequence attached).
+        await target.reset_sequence(table, pk_columns[0])
     progress.completed_at = _utcnow()
 
 
@@ -354,9 +383,15 @@ async def verify_table(
     source: SourceAdapter,
     target: TargetAdapter,
     sample_size: int,
-    pk_column: str = "id",
+    pk_column: str | None = None,
 ) -> list[str]:
-    """Verify counts + sample-row parity. Returns a list of error strings."""
+    """Verify counts + sample-row parity. Returns a list of error strings.
+
+    If ``pk_column`` is None we reflect the PK from the source; if the table
+    has a composite PK we only sample-verify by the first PK column (good
+    enough for spot-check parity — full equality is still checked on every
+    row of the sample).
+    """
     errors: list[str] = []
     if not await source.table_exists(table) or not await target.table_exists(table):
         return errors
@@ -365,6 +400,11 @@ async def verify_table(
     if src_count != tgt_count:
         errors.append(f"{table}: mysql={src_count} postgres={tgt_count}")
         return errors
+    if pk_column is None:
+        pk_columns = await source.primary_key_columns(table)
+        if not pk_columns:
+            return errors  # No PK — count parity is the best we can do.
+        pk_column = pk_columns[0]
     samples = await source.sample(table, pk_column, sample_size)
     for row in samples:
         pk_value = row.get(pk_column)
@@ -429,7 +469,7 @@ async def run_backfill(
                 _write_checkpoint(checkpoint_path, progress)
         # Verification pass.
         for table in tables:
-            errs = await verify_table(table, source, target, options.sample_size, options.pk_column)
+            errs = await verify_table(table, source, target, options.sample_size)
             if errs:
                 progress.tables[table].errors.extend(errs)
         progress.completed_at = _utcnow()
@@ -499,22 +539,58 @@ class _LiveMysqlSource:
         return bool(rows)
 
     async def column_types(self, table: str) -> dict[str, str]:
+        # MySQL 8 returns information_schema column names uppercased; alias to
+        # lowercase explicitly so dict access is portable across MySQL versions
+        # and aiomysql cursor classes.
         rows = await self._fetch(
-            "SELECT column_name, column_type FROM information_schema.columns "
+            "SELECT column_name AS col_name, column_type AS col_type "
+            "FROM information_schema.columns "
             "WHERE table_schema=%s AND table_name=%s ORDER BY ordinal_position",
             (self._database, table),
         )
-        return {r["column_name"]: r["column_type"] for r in rows}
+        return {r["col_name"]: r["col_type"] for r in rows}
+
+    async def primary_key_columns(self, table: str) -> list[str]:
+        """Return PK columns in ordinal_position order; empty if no PK.
+
+        The ``AS col_name`` alias mirrors the fix applied to ``column_types``
+        during the Phase 5 ops run — MySQL 8 returns information_schema
+        column names uppercased depending on the cursor configuration, so
+        explicit aliasing is what keeps dict access portable.
+        """
+        rows = await self._fetch(
+            "SELECT column_name AS col_name FROM information_schema.key_column_usage "
+            "WHERE table_schema=%s AND table_name=%s AND constraint_name='PRIMARY' "
+            "ORDER BY ordinal_position",
+            (self._database, table),
+        )
+        return [r["col_name"] for r in rows]
 
     async def fetch_batch(
-        self, table: str, columns: Sequence[str], after_id: int | None, limit: int
+        self,
+        table: str,
+        columns: Sequence[str],
+        pk_columns: Sequence[str],
+        after_pk: Any | None,
+        limit: int,
     ) -> list[dict[str, Any]]:
         cols = ", ".join(f"`{c}`" for c in columns)
-        if after_id is None:
-            query = f"SELECT {cols} FROM `{table}` ORDER BY id LIMIT %s"
+        if len(pk_columns) != 1:
+            # Composite PK — single-pass full scan with no LIMIT.  The Phase
+            # 0 audit identified composite-PK tables as <200 rows
+            # (project_members, meeting_user_preferences, meeting_brief_deliveries),
+            # so streaming them all in one round-trip is safe.  The loop in
+            # ``backfill_table`` breaks immediately after this single fetch
+            # because ``paginate`` is False.
+            order_by = ", ".join(f"`{c}`" for c in pk_columns)
+            query = f"SELECT {cols} FROM `{table}` ORDER BY {order_by}"
+            return await self._fetch(query)
+        pk = pk_columns[0]
+        if after_pk is None:
+            query = f"SELECT {cols} FROM `{table}` ORDER BY `{pk}` LIMIT %s"
             return await self._fetch(query, (limit,))
-        query = f"SELECT {cols} FROM `{table}` WHERE id > %s ORDER BY id LIMIT %s"
-        return await self._fetch(query, (after_id, limit))
+        query = f"SELECT {cols} FROM `{table}` WHERE `{pk}` > %s ORDER BY `{pk}` LIMIT %s"
+        return await self._fetch(query, (after_pk, limit))
 
     async def count(self, table: str) -> int:
         rows = await self._fetch(f"SELECT COUNT(*) AS c FROM `{table}`")
@@ -556,7 +632,7 @@ class _LivePostgresTarget:
         columns: Sequence[str],
         rows: Sequence[dict[str, Any]],
         json_columns: set[str],
-        pk: str,
+        pk_columns: Sequence[str],
     ) -> None:
         assert self._pool is not None
         if not rows:
@@ -566,15 +642,24 @@ class _LivePostgresTarget:
             for i, col in enumerate(columns)
         )
         quoted_cols = ", ".join(f'"{c}"' for c in columns)
+        conflict_target = ", ".join(f'"{c}"' for c in pk_columns)
         sql = (
             f'INSERT INTO "{table}" ({quoted_cols}) VALUES ({placeholders}) '
-            f'ON CONFLICT ("{pk}") DO NOTHING'
+            f"ON CONFLICT ({conflict_target}) DO NOTHING"
         )
         records = [tuple(row.get(c) for c in columns) for row in rows]
         async with self._pool.acquire() as conn, conn.transaction():
             await conn.executemany(sql, records)
 
     async def reset_sequence(self, table: str, pk: str) -> None:
+        """Reset the bigserial sequence for ``table.pk`` to max(pk).
+
+        No-ops cleanly when:
+
+        * ``pg_get_serial_sequence`` returns NULL (UUID PK or no attached
+          sequence — typical for string-PK tables like ``projects``).
+        * The table is empty.
+        """
         assert self._pool is not None
         sql = (
             "SELECT setval(pg_get_serial_sequence($1, $2),"
