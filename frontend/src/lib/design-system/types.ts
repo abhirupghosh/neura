@@ -264,6 +264,65 @@ export interface Prototype {
   notes: string | null;
   created_by: string | null;
   created_at: string | null;
+  // Set when the prototype was generated as part of a shotgun run
+  // (migration 008). Optional so older rows still type-check.
+  run_id?: string | null;
+  variant_index?: number | null;
+}
+
+// ---------- Prototype shotgun (migration 008 / Phase 3) ----------
+
+export type PrototypeRunStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type PrototypeVote = "thumbs_up" | "thumbs_down";
+
+export type ShotgunImageSize =
+  | "1024x1024"
+  | "1024x1536"
+  | "1536x1024";
+
+export const SHOTGUN_IMAGE_SIZES: ReadonlyArray<ShotgunImageSize> = [
+  "1024x1024",
+  "1024x1536",
+  "1536x1024",
+];
+
+export interface PrototypeRun {
+  id: string;
+  target_kind: string;
+  target_id: string;
+  model: string;
+  count: number;
+  focus_prompt: string | null;
+  prompt_context: Record<string, unknown> | null;
+  status: PrototypeRunStatus;
+  parent_run_id: string | null;
+  error: string | null;
+  created_by: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface PrototypeFeedback {
+  id: string;
+  prototype_id: string;
+  user_id: string;
+  vote: PrototypeVote | null;
+  rank: number | null;
+  comment: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PrototypeRunWithVariants extends PrototypeRun {
+  variants: Prototype[];
+  feedback_by_prototype: Record<string, PrototypeFeedback[]>;
 }
 
 // ---------- Materialized views ----------
