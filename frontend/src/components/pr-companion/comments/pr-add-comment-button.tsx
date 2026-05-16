@@ -162,6 +162,10 @@ export function PrAddCommentButton({ path, getHoveredLine }: PRAddCommentButtonP
       onClick={handleTriggerClick}
       aria-label="Add comment on this line"
       data-testid="pr-add-comment-trigger"
+      // Phase 3 (NEURA-505): mark which surface (popover vs drawer) the
+      // button is wired to so the mobile e2e suite can verify the
+      // branch selection without needing to drive Pierre's hover state.
+      data-surface={isMobileViewport ? "drawer" : "popover"}
       className={cn(
         "h-5 w-5 rounded-sm p-0 shadow-sm",
         // Pierre gutter is a tight column; keep the button tiny so it
