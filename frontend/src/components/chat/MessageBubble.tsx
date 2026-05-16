@@ -20,7 +20,13 @@ export function MessageBubble({
   );
   return (
     <div className={isUser ? "flex justify-end" : "flex justify-start"}>
-      <div className={isUser ? "max-w-[78%]" : "max-w-[82%]"}>
+      <div
+        className={
+          isUser
+            ? "max-w-[92%] sm:max-w-[85%] md:max-w-[78%]"
+            : "max-w-[94%] sm:max-w-[88%] md:max-w-[82%]"
+        }
+      >
         {!isUser && message.model && (
           <div className="mb-1 text-xs text-muted-foreground">{message.model}</div>
         )}

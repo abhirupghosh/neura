@@ -320,7 +320,7 @@ export function ChatWorkspace({
             {activeId ? (
               <MessageList messages={messages} onFollowupSelect={handleFollowupSelect} />
             ) : (
-              <div className="flex flex-1 items-center justify-center px-4">
+              <div className="flex flex-1 items-center justify-center px-4 pb-safe">
                 <div className="w-full max-w-3xl">
                   <div className="mb-6 text-center">
                     <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
@@ -337,7 +337,7 @@ export function ChatWorkspace({
             )}
 
             {activeId && (
-              <div className="border-t bg-background px-4 py-3 md:px-8">
+              <div className="border-t bg-background px-4 py-3 pb-safe md:px-8">
                 <div className="mx-auto max-w-3xl space-y-3">
                   {error && <ErrorBanner errorType={error.type} message={error.message} />}
                   {composer}
