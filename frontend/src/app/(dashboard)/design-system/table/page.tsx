@@ -11,6 +11,8 @@ import { EntityTabs } from "@/components/design-system/table/entity-tabs";
 import { TokensFamilyBar } from "@/components/design-system/table/tokens-family-bar";
 import { ToastProvider } from "@/components/design-system/table/toast";
 import type { EntityKind } from "@/components/design-system/table/types";
+import { MobileDesktopNotice } from "@/components/design-system/mobile-desktop-notice";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
   useComponents,
   useFlows,
@@ -23,6 +25,32 @@ import {
 import type { TokenFamily } from "@/lib/design-system/types";
 
 export default function DesignSystemTablePage() {
+  const isMobile = useIsMobile();
+  if (isMobile) {
+    return (
+      <div className="flex h-full flex-col gap-4">
+        <header className="flex flex-col gap-1">
+          <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground">
+            <TableIcon className="size-3.5" aria-hidden />
+            <span>Lens 7 · Table</span>
+          </div>
+          <h1 className="text-2xl font-semibold">Table</h1>
+        </header>
+        <MobileDesktopNotice
+          lensLabel="Table"
+          reason="The power-user grid expects sortable, filterable columns that need a wider canvas than a phone. Browse the design-system as cards in the Catalog grid instead."
+          alternativeHref="/design-system/catalog"
+          alternativeLabel="Open the Catalog grid"
+          icon={TableIcon}
+          testId="table-mobile-placeholder"
+        />
+      </div>
+    );
+  }
+  return <DesignSystemTablePageDesktop />;
+}
+
+function DesignSystemTablePageDesktop() {
   // Foundation SWR hooks. Each returns `{ data, isLoading, error }` where
   // `data` is `undefined` while loading; we coerce to an empty list and
   // derive counts/lengths from that.

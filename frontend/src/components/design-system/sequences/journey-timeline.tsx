@@ -202,6 +202,13 @@ export function JourneyTimeline({
     <div
       data-testid="journey-timeline"
       className="overflow-x-auto rounded-lg border bg-gradient-to-b from-muted/20 to-transparent p-8"
+      style={{
+        // CSS modules-free way to opt the scroll container into mandatory
+        // x-axis snap + iOS momentum touch scrolling. Falls back gracefully
+        // on browsers without snap (smooth pan, no snap).
+        scrollSnapType: "x mandatory",
+        WebkitOverflowScrolling: "touch",
+      }}
     >
       <div className="flex min-w-fit flex-col items-center gap-4">
         {tree.map((root, i) => (

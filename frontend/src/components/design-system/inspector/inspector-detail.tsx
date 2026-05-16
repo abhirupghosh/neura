@@ -1,7 +1,11 @@
 /**
- * Detail page composition. Three-column responsive grid:
+ * Detail page composition. Three-column responsive grid on desktop:
  *   [ left rail · center hero+actions · right tab panel ]
- * Under 1024px the left rail collapses to a slug-picker select.
+ *
+ * Below Tailwind's `lg` breakpoint (1024px) the three columns collapse
+ * into a vertical shadcn Tabs surface — Browse (left rail), Preview
+ * (center), Details (right rail) — so phone users get every column
+ * without the 3-col grid breaking down to a single squeezed strip.
  */
 "use client";
 
@@ -9,6 +13,7 @@ import { useSearchParams } from "next/navigation";
 import { useMemo } from "react";
 
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useComponent,
   useComponents,
@@ -51,6 +56,67 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
     [allComponents],
   );
 
+  // Render-helpers for the three logical columns. Defined inline so each
+  // surface (desktop 3-col grid OR mobile vertical tabs) renders the same
+  // body without duplicating JSX.
+  const browseColumn = (
+    <div className="flex h-full min-h-0 flex-col">
+      <ComponentList activeSlug={slug} compact />
+    </div>
+  );
+
+  const centerColumn = (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+      {error ? (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
+          Failed to load <code className="font-mono">{slug}</code>:{" "}
+          {(error as Error).message}
+        </div>
+      ) : isLoading || !component ? (
+        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+          Loading <code className="ml-1 font-mono">{slug}</code>…
+        </div>
+      ) : (
+        <>
+          <RenditionHero
+            component={component}
+            prototypes={prototypes}
+            storybookUrl={config?.storybook_url}
+          />
+
+          <PromoteBar component={component} />
+
+          <footer className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <Badge variant="outline" className="font-mono text-[10px]">
+              id: {component.id.slice(0, 8)}…
+            </Badge>
+            <span>·</span>
+            <span>
+              created by{" "}
+              <span className="font-mono">
+                {component.created_by ?? "unknown"}
+              </span>
+            </span>
+          </footer>
+        </>
+      )}
+    </div>
+  );
+
+  const detailsColumn = component ? (
+    <DetailTabs
+      component={component}
+      prototypes={prototypes}
+      defaultTab={initialTab}
+    />
+  ) : (
+    <div className="flex flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
+      {error
+        ? "Could not load component metadata."
+        : "Loading component metadata…"}
+    </div>
+  );
+
   return (
     <InspectorToastProvider>
       <div className="-m-8 flex h-[calc(100vh-3.5rem)] flex-col">
@@ -76,65 +142,54 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
           </label>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)_360px]">
-          {/* Left rail — collapses on mobile. */}
-          <aside className="hidden h-full min-h-0 border-r lg:flex">
-            <ComponentList activeSlug={slug} compact />
-          </aside>
-
-          {/* Center column — hero + promote bar. */}
-          <section className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4">
-            {error ? (
-              <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
-                Failed to load <code className="font-mono">{slug}</code>:{" "}
-                {(error as Error).message}
-              </div>
-            ) : isLoading || !component ? (
-              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-                Loading <code className="ml-1 font-mono">{slug}</code>…
-              </div>
-            ) : (
-              <>
-                <RenditionHero
-                  component={component}
-                  prototypes={prototypes}
-                  storybookUrl={config?.storybook_url}
-                />
-
-                <PromoteBar component={component} />
-
-                <footer className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                  <Badge variant="outline" className="font-mono text-[10px]">
-                    id: {component.id.slice(0, 8)}…
-                  </Badge>
-                  <span>·</span>
-                  <span>
-                    created by{" "}
-                    <span className="font-mono">
-                      {component.created_by ?? "unknown"}
-                    </span>
-                  </span>
-                </footer>
-              </>
-            )}
-          </section>
-
-          {/* Right rail — tabbed panel. */}
+        {/* Desktop: original 3-col grid. Hidden below `lg`. */}
+        <div className="hidden min-h-0 flex-1 lg:grid lg:grid-cols-[220px_minmax(0,1fr)_360px]">
+          <aside className="h-full min-h-0 border-r">{browseColumn}</aside>
+          <section className="flex min-h-0 flex-col">{centerColumn}</section>
           <aside className="flex min-h-0 flex-col border-l">
-            {component ? (
-              <DetailTabs
-                component={component}
-                prototypes={prototypes}
-                defaultTab={initialTab}
-              />
-            ) : (
-              <div className="flex flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
-                {error
-                  ? "Could not load component metadata."
-                  : "Loading component metadata…"}
-              </div>
-            )}
+            {detailsColumn}
           </aside>
+        </div>
+
+        {/* Mobile/tablet (<lg): vertical tabs across the same three columns. */}
+        <div
+          data-testid="inspector-mobile-tabs"
+          className="flex min-h-0 flex-1 flex-col lg:hidden"
+        >
+          <Tabs defaultValue="preview" className="flex h-full min-h-0 flex-col">
+            <div className="border-b px-3 pt-2">
+              <TabsList variant="line" className="flex w-full justify-start gap-1">
+                <TabsTrigger value="browse" data-testid="mobile-tab-browse">
+                  Browse
+                </TabsTrigger>
+                <TabsTrigger value="preview" data-testid="mobile-tab-preview">
+                  Preview
+                </TabsTrigger>
+                <TabsTrigger value="details" data-testid="mobile-tab-details">
+                  Details
+                </TabsTrigger>
+              </TabsList>
+            </div>
+
+            <TabsContent
+              value="browse"
+              className="min-h-0 flex-1 overflow-y-auto p-3"
+            >
+              {browseColumn}
+            </TabsContent>
+            <TabsContent
+              value="preview"
+              className="min-h-0 flex-1 overflow-y-auto"
+            >
+              {centerColumn}
+            </TabsContent>
+            <TabsContent
+              value="details"
+              className="min-h-0 flex-1 overflow-y-auto"
+            >
+              {detailsColumn}
+            </TabsContent>
+          </Tabs>
         </div>
       </div>
     </InspectorToastProvider>
