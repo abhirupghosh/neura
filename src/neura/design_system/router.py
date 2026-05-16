@@ -14,10 +14,15 @@ from uuid import UUID
 
 import asyncpg
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
+from neura.config import get_settings
 from neura.design_system.config import get_design_system_settings
-from neura.design_system.inputs import BlockCodeWriteInput
+from neura.design_system.inputs import (
+    BlockCodeWriteInput,
+    PrototypeFeedbackInput,
+    ShotgunLaunchInput,
+)
 from neura.design_system.models import (
     ActionSequence,
     BlockCode,
@@ -30,6 +35,9 @@ from neura.design_system.models import (
     Page,
     PageFull,
     Prototype,
+    PrototypeFeedback,
+    PrototypeRun,
+    PrototypeRunWithVariants,
     Screen,
     ScreenFull,
     Section,
@@ -48,13 +56,24 @@ from neura.design_system.repositories import (
     FlowsRepo,
     HealthRepo,
     PagesRepo,
+    PrototypeFeedbackRepo,
+    PrototypeRunsRepo,
     PrototypesRepo,
     ScreensRepo,
     SectionsRepo,
     SequencesRepo,
     TokensRepo,
 )
-from neura.design_system.writers import BlockCodeWriter, WriterError
+from neura.design_system.shotgun import (
+    LocalFilesystemImageStorage,
+    OpenAIImageClient,
+    ShotgunEngine,
+)
+from neura.design_system.writers import (
+    BlockCodeWriter,
+    PrototypeFeedbackWriter,
+    WriterError,
+)
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 logger = structlog.get_logger(__name__)
@@ -532,3 +551,176 @@ async def get_block_code_by_id(code_id: UUID) -> BlockCode:
     if row is None:
         raise HTTPException(status_code=404, detail=f"block_code not found: {code_id}")
     return row
+
+
+# ---------------------------------------------------------------------------
+# Prototype shotgun (migration 008)
+#
+# Five routes:
+#
+#   POST /design-system/{kind}/{slug}/shotgun        — launch a run
+#   GET  /design-system/shotgun/{run_id}             — read run + variants
+#   GET  /design-system/{kind}/{slug}/shotgun-runs   — list runs for a block
+#   POST /design-system/prototypes/{id}/feedback     — upsert verdict
+#   GET  /design-system/prototypes/{id}/feedback     — read verdicts
+#
+# Launch + feedback writes require a per-user session because the row
+# records ``created_by`` / ``user_id``. Reads are open to any
+# authenticated bearer.
+# ---------------------------------------------------------------------------
+
+
+def _build_shotgun_engine(pool: asyncpg.Pool) -> ShotgunEngine:
+    """Construct an engine wired against the shared pool and settings.
+
+    Returns a fresh engine per call — the engine is stateless aside
+    from its semaphore, which is fine to re-create for a single launch
+    invocation. A long-lived production app could hoist this to
+    ``app.state`` if the per-call cost shows up in profiles.
+    """
+    settings = get_settings()
+    if not settings.openai_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "openai_api_key_missing",
+                "message": (
+                    "OPENAI_API_KEY is not configured; the shotgun cannot "
+                    "generate images. Set it in the backend env."
+                ),
+            },
+        )
+    storage = LocalFilesystemImageStorage(
+        root=settings.prototype_asset_dir,
+        url_prefix=settings.prototype_asset_url_prefix,
+    )
+    client = OpenAIImageClient(api_key=settings.openai_api_key)
+    return ShotgunEngine(storage=storage, client=client, pool=pool, settings=settings)
+
+
+_SHOTGUN_BLOCK_KINDS: dict[str, str] = {
+    "component": "components",
+    "section": "sections",
+    "screen": "screens",
+    "page": "pages",
+    "flow": "flows",
+}
+
+
+def _make_shotgun_launch_route(kind: str) -> None:
+    """Register ``POST /{plural}/{slug}/shotgun`` for one block kind."""
+    plural = _SHOTGUN_BLOCK_KINDS[kind]
+
+    @router.post(
+        f"/{plural}/{{slug}}/shotgun",
+        response_model=PrototypeRun,
+        name=f"launch_shotgun_for_{kind}",
+    )
+    async def _launch(
+        slug: str,
+        body: ShotgunLaunchInput,
+        request: Request,
+        background_tasks: BackgroundTasks,
+        _kind: str = kind,
+    ) -> PrototypeRun:
+        """Launch a shotgun run for this block.
+
+        Returns the pending run row immediately; the variants are
+        generated in a FastAPI background task. Poll
+        ``GET /design-system/shotgun/{run_id}`` for status.
+        """
+        created_by = _require_per_user_email(request)
+        pool = await _pool_or_503()
+        engine = _build_shotgun_engine(pool)
+        try:
+            row = await engine.launch(
+                target_kind=_kind,  # type: ignore[arg-type]
+                slug=slug,
+                count=body.count,
+                focus_prompt=body.focus_prompt,
+                parent_run_id=body.parent_run_id,
+                created_by=created_by,
+                image_size=body.image_size,
+            )
+        except LookupError as exc:
+            raise _404(_kind, slug) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "invalid_input", "message": str(exc)},
+            ) from exc
+        run = PrototypeRun.model_validate(row)
+        background_tasks.add_task(engine.execute, run.id)
+        return run
+
+    @router.get(
+        f"/{plural}/{{slug}}/shotgun-runs",
+        response_model=list[PrototypeRun],
+        name=f"list_shotgun_runs_for_{kind}",
+    )
+    async def _list(slug: str, _kind: str = kind) -> list[PrototypeRun]:
+        """All shotgun runs targeting this block, newest first."""
+        pool = await _pool_or_503()
+        target_id = await _resolve_target_id(pool, _kind, slug)
+        return await PrototypeRunsRepo(pool).list_for_block(_kind, target_id)
+
+
+for _shotgun_kind in _SHOTGUN_BLOCK_KINDS:
+    _make_shotgun_launch_route(_shotgun_kind)
+
+
+@router.get(
+    "/shotgun/{run_id}",
+    response_model=PrototypeRunWithVariants,
+)
+async def get_shotgun_run(run_id: UUID) -> PrototypeRunWithVariants:
+    """Return one run plus its variants and feedback. 404 on miss."""
+    pool = await _pool_or_503()
+    row = await PrototypeRunsRepo(pool).get_with_variants(run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"shotgun run not found: {run_id}")
+    return row
+
+
+@router.post(
+    "/prototypes/{prototype_id}/feedback",
+    response_model=PrototypeFeedback,
+)
+async def submit_prototype_feedback(
+    prototype_id: UUID,
+    body: PrototypeFeedbackInput,
+    request: Request,
+) -> PrototypeFeedback:
+    """Upsert the calling user's verdict on one variant."""
+    user_id = _require_per_user_email(request)
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn:
+        try:
+            row = await PrototypeFeedbackWriter(conn).upsert(
+                prototype_id=prototype_id,
+                user_id=user_id,
+                vote=body.vote,
+                rank=body.rank,
+                comment=body.comment,
+            )
+        except WriterError as exc:
+            logger.warning(
+                "design_system.prototype_feedback.write_failed",
+                prototype_id=str(prototype_id),
+                code=exc.code,
+            )
+            raise HTTPException(
+                status_code=404 if exc.code == "foreign_key_not_found" else 400,
+                detail={"error": exc.code, "message": exc.message},
+            ) from exc
+    return PrototypeFeedback.model_validate(row)
+
+
+@router.get(
+    "/prototypes/{prototype_id}/feedback",
+    response_model=list[PrototypeFeedback],
+)
+async def list_prototype_feedback(prototype_id: UUID) -> list[PrototypeFeedback]:
+    """Every reviewer's verdict on one variant, oldest first."""
+    pool = await _pool_or_503()
+    return await PrototypeFeedbackRepo(pool).get_for_prototype(prototype_id)

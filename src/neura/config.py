@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlparse
 
 from pydantic import Field, model_validator
@@ -283,6 +284,28 @@ class Settings(BaseSettings):
     BROWSER_TEST_ENCRYPTION_KEY: str = ""  # Fernet key for credential encryption
     BROWSER_TEST_ARTIFACTS_DIR: Path = Path("/tmp/neura-work/browser-artifacts")
     AGENT_BROWSER_PATH: str = "agent-browser"  # CLI binary path
+
+    # Prototype Shotgun (design-system image generation)
+    # ``openai_api_key`` mirrors ``OPENAI_API_KEY`` for lowercase access from
+    # the shotgun engine; required only when the shotgun is invoked.
+    openai_api_key: str | None = None
+    prototype_asset_dir: Path = Path("./var/prototype-assets")
+    prototype_asset_url_prefix: str = "/static/prototypes"
+    shotgun_default_image_size: Literal["1024x1024", "1024x1536", "1536x1024"] = "1024x1024"
+    # Cap on parallel variant generations within a single run; image API is
+    # rate-limited so the fan-out stays small.
+    shotgun_max_concurrent_variants: int = 4
+
+    @model_validator(mode="after")
+    def _sync_openai_keys(self) -> Settings:
+        """Fall back to ``OPENAI_API_KEY`` when ``openai_api_key`` isn't set.
+
+        Lets callers reach either casing; the env loader populates the
+        uppercase variant by default, so the lowercase property mirrors it.
+        """
+        if self.openai_api_key is None and self.OPENAI_API_KEY:
+            object.__setattr__(self, "openai_api_key", self.OPENAI_API_KEY)
+        return self
 
 
 @lru_cache

@@ -442,6 +442,62 @@ class SequenceStepAdd(_InputBase):
 BLOCK_CODE_MAX_LEN = 200_000
 
 
+class ShotgunLaunchInput(BaseModel):
+    """Body for ``POST /design-system/{kind}/{slug}/shotgun``.
+
+    Launches a prototype-shotgun run for the named block. ``count``
+    follows the DB CHECK constraint (1..12). ``image_size`` is optional;
+    when absent, the engine falls back to
+    ``Settings.shotgun_default_image_size``. ``parent_run_id`` is the
+    "regenerate with feedback" hook — the engine threads it onto the
+    new row so the lineage is queryable.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    count: int = Field(default=5, ge=1, le=12)
+    focus_prompt: str | None = Field(default=None, max_length=2000)
+    parent_run_id: UUID | None = None
+    image_size: str | None = Field(
+        default=None,
+        description="One of 1024x1024, 1024x1536, 1536x1024.",
+    )
+
+    @field_validator("image_size")
+    @classmethod
+    def _validate_image_size(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if v not in ("1024x1024", "1024x1536", "1536x1024"):
+            raise ValueError("image_size must be one of 1024x1024, 1024x1536, 1536x1024.")
+        return v
+
+
+class PrototypeFeedbackInput(BaseModel):
+    """Body for ``POST /design-system/prototypes/{id}/feedback``.
+
+    All three fields are optional so the UI can persist partial
+    verdicts: a vote without a rank, a comment without a vote, etc. The
+    upsert key is ``(prototype_id, user_id)`` so a subsequent call from
+    the same user overwrites the prior row rather than appending.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    vote: str | None = Field(default=None)
+    rank: int | None = Field(default=None, ge=1, le=100)
+    comment: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("vote")
+    @classmethod
+    def _validate_vote(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return None
+        if v not in ("thumbs_up", "thumbs_down"):
+            raise ValueError("vote must be one of thumbs_up, thumbs_down, or null.")
+        return v
+
+
 class BlockCodeWriteInput(BaseModel):
     """Body for ``PUT /design-system/{kind}/{slug}/code/{language}``.
 
@@ -522,8 +578,10 @@ __all__ = [
     "PROSE_MAX_LEN",
     "PROSE_MIN_LEN",
     "PageCreate",
+    "PrototypeFeedbackInput",
     "ScreenCreate",
     "ScreenSectionAdd",
+    "ShotgunLaunchInput",
     "SLUG_MAX_LEN",
     "SLUG_PATTERN",
     "SectionComponentAdd",

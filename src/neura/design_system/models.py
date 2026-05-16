@@ -249,6 +249,10 @@ class Prototype(_ORMModel):
     ``target_kind`` + ``target_id`` form the polymorphic FK.
     ``is_live_rendition=True`` marks the always-current code screenshot
     (at most one per block).
+
+    Migration 008 added ``run_id`` + ``variant_index`` so shotgun-emitted
+    variants can be grouped back into their batch. Both are nullable so
+    pre-008 rows remain valid.
     """
 
     id: UUID
@@ -265,6 +269,8 @@ class Prototype(_ORMModel):
     notes: str | None = None
     created_by: str | None = None
     created_at: datetime | None = None
+    run_id: UUID | None = None
+    variant_index: int | None = None
 
 
 class BlockState(_ORMModel):
@@ -705,3 +711,85 @@ class BlockCode(_ORMModel):
     parent_id: UUID | None = None
     created_by: str | None = None
     created_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Prototype shotgun (migration 008) — runs, variants, feedback
+# ---------------------------------------------------------------------------
+
+
+PrototypeRunStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
+"""Lifecycle states of one ``prototype_runs`` row.
+
+Defined as a ``Literal`` (not the wider ``BlockStatus``) because shotgun
+runs are batch-job state, not block-publication state — the words mean
+different things on each table."""
+
+
+PrototypeFeedbackVote = Literal["thumbs_up", "thumbs_down"]
+"""Reviewer vote on a single variant. ``None`` is also accepted at the
+DB layer (the row tracks "user has seen this but hasn't voted")."""
+
+
+PrototypeImageSize = Literal["1024x1024", "1024x1536", "1536x1024"]
+"""Image dimensions the shotgun engine accepts.
+
+Mirrors ``Settings.shotgun_default_image_size``. The OpenAI Images API
+validates this server-side too; the closed enum here is the contract
+for the public REST + MCP surfaces."""
+
+
+class PrototypeRun(_ORMModel):
+    """One shotgun invocation: a batch of N variant generations.
+
+    ``model`` is free-text (not the legacy ``PrototypeModel`` enum) so
+    the engine can persist OpenAI's exact image-model identifier
+    (``gpt-image-2-2026-04-21``) without needing a destructive
+    ``ALTER TYPE`` on prod each time the model rev's.
+    """
+
+    id: UUID
+    target_kind: BlockKind
+    target_id: UUID
+    model: str
+    count: int
+    focus_prompt: str | None = None
+    prompt_context: dict[str, Any] | None = None
+    status: PrototypeRunStatus
+    parent_run_id: UUID | None = None
+    error: str | None = None
+    created_by: str | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class PrototypeFeedback(_ORMModel):
+    """One reviewer's verdict on a single variant.
+
+    ``UNIQUE(prototype_id, user_id)`` at the DB layer means there is at
+    most one feedback row per (variant, reviewer). A subsequent vote
+    upserts in place rather than appending — the audit trail comes
+    from ``updated_at``, not row history.
+    """
+
+    id: UUID
+    prototype_id: UUID
+    user_id: str
+    vote: PrototypeFeedbackVote | None = None
+    rank: int | None = None
+    comment: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PrototypeRunWithVariants(PrototypeRun):
+    """A run plus its image variants and per-variant feedback rows.
+
+    The ``feedback_by_prototype`` map is the wire shape the iteration UI
+    consumes: keyed by prototype UUID (stringified by the JSON encoder),
+    valued by every reviewer's latest verdict on that variant.
+    """
+
+    variants: list[Prototype] = Field(default_factory=list)
+    feedback_by_prototype: dict[UUID, list[PrototypeFeedback]] = Field(default_factory=dict)
