@@ -396,18 +396,67 @@ E2E_BASE_URL=http://localhost:7894 \
 > - 12/12 vitest component tests for `<CodeTab>` and `<ShotgunTab>`
 >   pass.
 >
-> **Not exercised live (image generation against
-> `gpt-image-2-2026-04-21`):** The follow-up run wrapped the backend
-> with `infisical run --env=prod --silent --command=…` per the new
-> secrets policy from commit `aac1f47`. Infisical successfully
-> injected 51 secrets into uvicorn, but `OPENAI_API_KEY` is
-> registered in Infisical with an empty value in every environment
-> checked (`--env=dev`, `--env=staging`, `--env=prod`), so Pydantic
-> Settings saw `""` and the 503 guard fired. The fix is **upstream
-> secret config**, not code: populate `OPENAI_API_KEY` with a real
-> value in Infisical, then re-run the Tier B Shotgun spec — the
-> launch route, engine, per-user auth header, and UI are all wired
-> correctly. The spec caps `count=2` to keep the spend negligible.
+> **Exercised live against `gpt-image-2-2026-04-21` (Phase 6 follow-up
+> #2, run id `20260516044705-shotgun-live`).** Once `OPENAI_API_KEY`
+> was populated in Infisical `prod` (verified `${#OPENAI_API_KEY}=164`
+> inside `infisical run --env=prod`), three issues were uncovered and
+> fixed in this same run before the spec drove the full pipeline
+> end-to-end:
+>
+> 1. `frontend/e2e/design-system-inspector-code-shotgun.spec.ts` —
+>    Phase 7's CodeMirror swap broke `editor.fill(v1Source)`. Spec
+>    now drives the contenteditable `.cm-content` inside the wrapper
+>    and uses `keyboard.insertText`. Tier B Code regression now
+>    green (5/5 with Tier A).
+> 2. `src/neura/design_system/shotgun/engine.py` —
+>    `prototype_runs.prompt_context` was being **double-encoded**
+>    when the pool connection already had the design-system
+>    repositories' `json.dumps` codec installed: passing a
+>    `json.dumps(context)` string through the codec wrapped it in
+>    another `json.dumps`, so Postgres stored a JSONB scalar string
+>    and the launch handler 500'd on `PrototypeRun.model_validate`
+>    (`Input should be a valid dictionary [type=dict_type]`). Engine
+>    now registers the codec on every connection it acquires and
+>    hands asyncpg the Python `dict` directly — round-trips cleanly
+>    end-to-end.
+> 3. `src/neura/design_system/shotgun/openai_client.py` — the OpenAI
+>    Images API rejected `response_format=b64_json` for
+>    `gpt-image-2-2026-04-21` ("Unknown parameter:
+>    'response_format'"). The client now only forwards the parameter
+>    for legacy DALL·E models; `gpt-image-*` models always return
+>    `b64_json` and don't accept it.
+>
+> With those three fixes the spec drove the full pipeline twice in
+> sequence (parent run + regenerate-with-feedback child run) and
+> passed:
+>
+> | Run | Status | Wall-clock | Parent | Model |
+> |---|---|---|---|---|
+> | `1f25556e-4b71-4c4c-8d1d-8899808308a0` (parent) | `completed` | 63 s | — | `gpt-image-2-2026-04-21` |
+> | `3c652305-b564-4824-a2ec-93e018544d77` (child) | `completed` | 59 s | `1f25556e-…` | `gpt-image-2-2026-04-21` |
+>
+> Four `prototypes` rows persisted (`v0.png` / `v1.png` for each run)
+> at 1024×1024 PNG against the local image-storage backend (sample
+> `v0.png` confirmed 928 693 bytes / `PNG image data, 1024 x 1024,
+> 8-bit/color RGB`). The user thumbed up the parent run's variant
+> `473411d3-d7b5-4060-a0e8-6f960f1cf56e` from the ephemeral test
+> account `phase6-1778907788757@abhirupghosh.com`; the `prototype_feedback`
+> row is persisted with `vote='thumbs_up'`. Total spend at
+> `count=2 × 2 runs = 4 images` of `gpt-image-2-2026-04-21` ≈ $0.10 –
+> $0.20.
+>
+> Artifacts (run id `20260516044705-shotgun-live`):
+>
+> - `/tmp/neura-e2e/20260516044705-shotgun-live/phase6-tierB-shotgun-live.mp4`
+>   — 1.6 MB H.264 of the full Playwright flow (sign-up → Inspector
+>   → Shotgun tab → launch dialog → 2-variant generation → thumbs-up
+>   → reload → Regenerate with feedback → child run launched).
+> - `/tmp/neura-e2e/20260516044705-shotgun-live/screenshots/01-variant-grid-rendered.png`
+>   — 2 variant cards with real `gpt-image-2-2026-04-21` pixels.
+> - `/tmp/neura-e2e/20260516044705-shotgun-live/screenshots/02-thumbs-up-applied.png`
+>   — same grid, variant #0 thumbs-up count incremented.
+> - `/tmp/neura-e2e/20260516044705-shotgun-live/screenshots/03-child-run-from-regenerate.png`
+>   — run-select rail showing `run 3c652305 · child of 1f25556e`.
 >
 > Spec: `frontend/e2e/design-system-inspector-code-shotgun.spec.ts`
 > Re-run plan: `tests/e2e/design_system_code_and_shotgun.md`

@@ -89,8 +89,12 @@ class OpenAIImageClient:
             "prompt": prompt,
             "n": n,
             "size": size,
-            "response_format": "b64_json",
         }
+        # ``gpt-image-*`` models always return ``b64_json`` and reject
+        # ``response_format`` outright. Only forward the parameter for
+        # legacy DALL·E models that still honour it.
+        if not model.startswith("gpt-image"):
+            payload["response_format"] = "b64_json"
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",

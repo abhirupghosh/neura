@@ -166,9 +166,17 @@ test.describe("Inspector — Code tab CRUD (Tier B, requires branch backend)", (
 
     const editor = page.getByTestId("code-editor");
     await expect(editor).toBeVisible({ timeout: 10_000 });
+    // Phase 7 swapped the <textarea> for a CodeMirror editor. Drive the
+    // contenteditable ``.cm-content`` inside the wrapper instead of
+    // calling ``.fill()`` on the wrapper itself.
+    const cm = editor.locator(".cm-content");
+    await expect(cm).toBeVisible({ timeout: 10_000 });
 
-    const v1Source = "export const Button = () => <button>v1</button>;\n";
-    await editor.fill(v1Source);
+    const v1Source = "export const Button = () => <button>v1</button>;";
+    await cm.click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("Delete");
+    await page.keyboard.insertText(v1Source);
     await page.getByTestId("code-save").click();
 
     // Save success: viewer renders again, history banner shows v1
@@ -180,8 +188,13 @@ test.describe("Inspector — Code tab CRUD (Tier B, requires branch backend)", (
     // Edit again → save v2.
     await page.getByTestId("code-edit-toggle").click();
     const v2Source =
-      "export const Button = ({ label = 'v2' }: { label?: string }) => <button>{label}</button>;\n";
-    await page.getByTestId("code-editor").fill(v2Source);
+      "export const Button = ({ label = 'v2' }: { label?: string }) => <button>{label}</button>;";
+    const cm2 = page.getByTestId("code-editor").locator(".cm-content");
+    await expect(cm2).toBeVisible({ timeout: 10_000 });
+    await cm2.click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("Delete");
+    await page.keyboard.insertText(v2Source);
     await page.getByTestId("code-save").click();
     await expect(page.getByTestId("code-viewer")).toBeVisible({
       timeout: 15_000,
@@ -239,10 +252,14 @@ test.describe(
       await page.getByTestId("shotgun-launch-size-1024x1024").click();
       await page.getByTestId("shotgun-launch-submit").click();
 
-      // Status banner cycles queued → generating → completed.
+      // Status banner cycles queued → generating → completed. The visible
+      // copy reads "Generated N variants in …s" once the background task
+      // finishes; the underlying state lands on ``data-status="completed"``.
       const banner = page.getByTestId("shotgun-run-status");
       await expect(banner).toBeVisible({ timeout: 20_000 });
-      await expect(banner).toContainText(/completed/i, { timeout: 180_000 });
+      await expect(banner).toHaveAttribute("data-status", "completed", {
+        timeout: 240_000,
+      });
 
       // Variant grid should now have 2 cards.
       const grid = page.getByTestId("shotgun-variant-grid");
@@ -263,17 +280,34 @@ test.describe(
         page.getByTestId(`shotgun-variant-card-${variantId}`),
       ).toBeVisible({ timeout: 10_000 });
 
-      // Regenerate with feedback → child run appears.
+      // Regenerate with feedback → opens the launch dialog pre-filled with
+      // the rolled-up feedback prompt. Submitting it creates a child run
+      // (``parent_run_id`` = current run id). The new run appears as a
+      // second option in the run select with the trailing "· child" tag.
       const regen = page.getByTestId("shotgun-regenerate");
-      if (await regen.isVisible().catch(() => false)) {
-        await regen.click();
-        const runSelect = page.getByTestId("shotgun-run-select");
-        await expect(runSelect).toBeVisible({ timeout: 10_000 });
-        const opts = await runSelect.locator("option").allInnerTexts();
-        const childOpt = opts.find((o) => o.includes("child"));
-        expect(childOpt, "expected at least one child run after regenerate")
-          .toBeTruthy();
-      }
+      await expect(regen).toBeVisible({ timeout: 10_000 });
+      await expect(regen).toBeEnabled({ timeout: 10_000 });
+      await regen.click();
+
+      const childDialog = page.getByTestId("shotgun-launch-dialog");
+      await expect(childDialog).toBeVisible({ timeout: 10_000 });
+      // Cap the child run at 2 variants too — keeps total spend bounded.
+      await page.getByTestId("shotgun-launch-count").fill("2");
+      await page.getByTestId("shotgun-launch-submit").click();
+
+      // Wait for the new run to land in the run-select; it gets the
+      // "· child" suffix because ``parent_run_id`` is set.
+      const runSelect = page.getByTestId("shotgun-run-select");
+      await expect(runSelect).toBeVisible({ timeout: 15_000 });
+      await expect
+        .poll(
+          async () => {
+            const opts = await runSelect.locator("option").allInnerTexts();
+            return opts.some((o) => o.includes("child"));
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(true);
     });
   },
 );

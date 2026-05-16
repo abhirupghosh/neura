@@ -173,7 +173,18 @@ class ShotgunEngine:
         if isinstance(context, dict):
             context = {**context, "image_size": size}
 
+        # Pool connections are shared across the design-system repo
+        # codepaths, which register a ``jsonb`` codec that already
+        # round-trips Python dicts ↔ JSON via ``json.dumps`` /
+        # ``json.loads``. Passing a pre-serialised ``json.dumps(...)``
+        # string here would double-encode (codec wraps an already-
+        # stringified payload again), producing a JSONB scalar string
+        # instead of the expected object — which then fails to validate
+        # against ``PrototypeRun.prompt_context: dict``. Register the
+        # same codec on every connection we acquire and hand asyncpg
+        # the Python dict directly.
         async with self._pool.acquire() as conn:
+            await _ensure_jsonb_codec(conn)
             row = await conn.fetchrow(
                 _INSERT_PROTOTYPE_RUN,
                 target_kind,
@@ -181,7 +192,7 @@ class ShotgunEngine:
                 DEFAULT_SHOTGUN_MODEL,
                 count,
                 focus_prompt,
-                json.dumps(context),
+                context,
                 parent_run_id,
                 created_by,
             )
@@ -328,6 +339,22 @@ class ShotgunEngine:
         # registered on the connection. We don't rely on that — the
         # caller's _execute branch falls back on a JSON string too.
         return data
+
+
+async def _ensure_jsonb_codec(conn: asyncpg.Connection) -> None:
+    """Register the ``json.dumps`` / ``json.loads`` codec for ``jsonb``.
+
+    Idempotent — asyncpg's ``set_type_codec`` happily accepts the same
+    registration twice. Matches the codec
+    :func:`neura.design_system.repositories._register_json_codec`
+    installs on the read path so both sides round-trip the same way.
+    """
+    await conn.set_type_codec(
+        "jsonb",
+        encoder=json.dumps,
+        decoder=json.loads,
+        schema="pg_catalog",
+    )
 
 
 _TARGET_KIND_TO_TABLE: dict[str, str] = {
