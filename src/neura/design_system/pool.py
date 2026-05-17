@@ -9,6 +9,7 @@ is awaitable and safe to call when no pool exists.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import asyncpg
 import structlog
@@ -23,6 +24,30 @@ _pool_lock = asyncio.Lock()
 
 class DesignSystemNotConfiguredError(RuntimeError):
     """Raised when callers ask for the pool but no DSN is configured."""
+
+
+async def _register_codecs(conn: asyncpg.Connection) -> None:
+    """Install JSON codecs on every pool connection.
+
+    asyncpg returns ``jsonb`` and ``json`` columns as raw text by default.
+    Registering codecs at pool-init time guarantees every consumer
+    (readers via repositories, writers via routers) sees the same
+    Python-typed values — preventing the silent double-encode that
+    happens when only some connections have the codec installed and
+    a writer's ``$N::jsonb`` binding gets ``json.dumps``-wrapped twice.
+    """
+    await conn.set_type_codec(
+        "jsonb",
+        encoder=json.dumps,
+        decoder=json.loads,
+        schema="pg_catalog",
+    )
+    await conn.set_type_codec(
+        "json",
+        encoder=json.dumps,
+        decoder=json.loads,
+        schema="pg_catalog",
+    )
 
 
 async def get_pool() -> asyncpg.Pool:
@@ -61,6 +86,7 @@ async def get_pool() -> asyncpg.Pool:
             min_size=2,
             max_size=10,
             command_timeout=30,
+            init=_register_codecs,
         )
         logger.info("design_system.pool.connected", min_size=2, max_size=10)
         return _pool

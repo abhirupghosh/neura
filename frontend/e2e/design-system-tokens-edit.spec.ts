@@ -149,11 +149,34 @@ async function installStubs(page: Page) {
   );
 }
 
+async function ensureSignedInLive(page: Page) {
+  // Live mode (default): sign up an ephemeral Better Auth user so the
+  // proxy-attached cookies satisfy the auth gate. Mirrors the pattern
+  // used by every other Phase 10-14 spec.
+  const stamp = Date.now();
+  const email = `phase11-${stamp}@abhirupghosh.com`;
+  const password = `phase11-${stamp}-pw!`;
+  const res = await page.request.post(`${baseURL}/api/auth/sign-up/email`, {
+    headers: {
+      "Content-Type": "application/json",
+      "x-forwarded-host": "neura.abhirupghosh.com",
+      "x-forwarded-proto": "https",
+    },
+    data: { email, password, name: `Phase 11 Tester ${stamp}` },
+  });
+  expect(
+    res.ok(),
+    `sign-up failed: ${res.status()} ${await res.text()}`,
+  ).toBeTruthy();
+}
+
 test.describe("phase 11 — token library edit", () => {
   test.beforeEach(async ({ page }) => {
     if (useStubs) {
       await bypassAuthStub(page);
       await installStubs(page);
+    } else {
+      await ensureSignedInLive(page);
     }
   });
 
@@ -191,15 +214,39 @@ test.describe("phase 11 — token library edit", () => {
       fullPage: true,
     });
 
-    // Step 6 — reload to confirm persistence.
-    await page.reload();
-    await expect(page.getByTestId("tokens-page")).toBeVisible();
-    await page.getByTestId("family-tab-color").click();
+    // Step 6 — navigate fresh to the tokens page with family=color so
+    // the assertion runs against a server-render, not a cached SWR
+    // mount. ``page.reload()`` alone occasionally lands on the
+    // ``/design-system`` shell page instead of the tokens lens when
+    // the route group renders before SWR has rehydrated.
+    await page.goto(`${baseURL}/design-system/tokens?family=color`);
+    await expect(page.getByTestId("tokens-page")).toBeVisible({
+      timeout: 15_000,
+    });
+    // Wait for the card to mount before reading the value — the
+    // family panel fetches via SWR and the input renders only once
+    // the family has resolved.
+    await expect(page.getByTestId(hexInputTestId)).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(page.getByTestId(hexInputTestId)).toHaveValue(NEW_HEX);
 
     // Step 7 — assert the swatch background reflects the new value.
+    // The browser normalises inline ``background-color: #ff5722`` into
+    // ``rgb(255, 87, 34)`` when serialising the ``style`` attribute, so
+    // we accept either the literal hex or the equivalent rgb() form.
     const swatchStyle = await page.getByTestId(swatchTestId).getAttribute("style");
-    expect(swatchStyle?.toLowerCase()).toContain(NEW_HEX.toLowerCase());
+    const styleLower = (swatchStyle ?? "").toLowerCase();
+    const hexToRgb = (hex: string) => {
+      const m = hex.replace("#", "");
+      const r = parseInt(m.slice(0, 2), 16);
+      const g = parseInt(m.slice(2, 4), 16);
+      const b = parseInt(m.slice(4, 6), 16);
+      return `rgb(${r}, ${g}, ${b})`;
+    };
+    const matchesHex = styleLower.includes(NEW_HEX.toLowerCase());
+    const matchesRgb = styleLower.includes(hexToRgb(NEW_HEX).toLowerCase());
+    expect(matchesHex || matchesRgb).toBeTruthy();
 
     await page.screenshot({
       path: `${artifactDir}/04-after-reload.png`,

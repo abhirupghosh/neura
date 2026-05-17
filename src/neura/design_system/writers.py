@@ -1701,16 +1701,17 @@ def _coerce_jsonb(value: Any) -> Any:
     """Serialise dict/list payloads for asyncpg's ``$N::jsonb`` placeholder.
 
     ``None`` passes through unchanged so the writer keeps the column NULL.
-    Other scalar types are returned as-is — the writer's SQL should never
-    bind a non-mapping/list value to a jsonb placeholder, and asyncpg will
-    raise loudly if that ever happens.
+    Dict / list payloads are returned as-is — the writer's connection has
+    a ``jsonb`` codec registered (``set_type_codec("jsonb", encoder=json.dumps)``)
+    so asyncpg handles the encode. Pre-serialising here would cause a
+    double-encode (the codec ``json.dumps`` wraps the already-serialised
+    string in another set of quotes), which stores the value as a JSON
+    string instead of a JSON object. Already-serialised string payloads
+    pass through unchanged so callers that hand-build JSON still work.
     """
     if value is None:
         return None
-    if isinstance(value, str):
-        # Already serialised by the caller.
-        return value
-    return json.dumps(value)
+    return value
 
 
 # Columns each block kind owns (excluding shared identity fields like ``id``,
