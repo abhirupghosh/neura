@@ -8,10 +8,10 @@ import { ComponentsTable } from "@/components/design-system/table/components-tab
 import { SectionsTable } from "@/components/design-system/table/sections-table";
 import { EmptyEntityTable } from "@/components/design-system/table/empty-entity-table";
 import { EntityTabs } from "@/components/design-system/table/entity-tabs";
+import { TableMobileList } from "@/components/design-system/table/mobile/table-mobile-list";
 import { TokensFamilyBar } from "@/components/design-system/table/tokens-family-bar";
 import { ToastProvider } from "@/components/design-system/table/toast";
 import type { EntityKind } from "@/components/design-system/table/types";
-import { MobileDesktopNotice } from "@/components/design-system/mobile-desktop-notice";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
   useComponents,
@@ -28,22 +28,23 @@ export default function DesignSystemTablePage() {
   const isMobile = useIsMobile();
   if (isMobile) {
     return (
-      <div className="flex h-full flex-col gap-4">
+      <div
+        className="flex h-full flex-col gap-4"
+        data-testid="table-mobile-shell"
+      >
         <header className="flex flex-col gap-1">
           <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground">
             <TableIcon className="size-3.5" aria-hidden />
             <span>Lens 7 · Table</span>
           </div>
           <h1 className="text-2xl font-semibold">Table</h1>
+          <p className="text-sm text-muted-foreground">
+            Every row from every entity — search and tap to open in the
+            Inspector. The full sortable grid is available on a wider
+            screen.
+          </p>
         </header>
-        <MobileDesktopNotice
-          lensLabel="Table"
-          reason="The power-user grid expects sortable, filterable columns that need a wider canvas than a phone. Browse the design-system as cards in the Catalog grid instead."
-          alternativeHref="/design-system/catalog"
-          alternativeLabel="Open the Catalog grid"
-          icon={TableIcon}
-          testId="table-mobile-placeholder"
-        />
+        <TableMobileList />
       </div>
     );
   }

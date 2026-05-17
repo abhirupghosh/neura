@@ -11,13 +11,13 @@
  *     badge + horizontal scroll on phone.
  *   - Sequences journey timeline scrolls horizontally on touch with
  *     scroll-snap (asserts CSS contract via computed style).
- *   - Graph lens shows "Open on desktop" placeholder on phones AND
- *     iPad Mini (<lg=1024); GraphCanvas mounts on iPad Pro 11
- *     (834px is still <lg=1024 — same placeholder behavior). The
- *     placeholder card is the assertion across the whole sub-1024
- *     matrix.
- *   - Table lens shows placeholder on phones (<md=768); on iPad Mini
- *     (768) and iPad Pro 11 (834) the desktop table mounts.
+ *   - Graph lens shows a mobile card list (NOT a placeholder) on phones
+ *     AND iPad Mini (<lg=1024); GraphCanvas mounts only at lg+. The
+ *     phase-16 rewrite (NEURA-529) replaced the "Open on desktop" notice
+ *     with `graph-mobile-list`.
+ *   - Table lens shows a mobile card list (NOT a placeholder) on phones
+ *     (<md=768); on iPad Mini (768) and iPad Pro 11 (834) the desktop
+ *     table mounts.
  *
  * The whole suite skips when E2E_AUTH_AVAILABLE !== "1" (the
  * design-system pages live behind auth).
@@ -248,7 +248,7 @@ test.describe("design-system on mobile (NEURA-507)", () => {
     await noHorizontalScroll(page);
   });
 
-  test("graph lens shows desktop-only placeholder below lg", async ({
+  test("graph lens renders mobile card list below lg", async ({
     page,
     viewport,
   }, testInfo) => {
@@ -259,25 +259,29 @@ test.describe("design-system on mobile (NEURA-507)", () => {
     await page.waitForLoadState("domcontentloaded");
 
     if (width < TAILWIND_LG) {
-      const placeholder = page.getByTestId("graph-mobile-placeholder");
+      // Phase 16 (NEURA-529): "Open on desktop" placeholder is gone.
+      // A real card list mounts in its place.
       await expect(
-        placeholder,
-        `[${testInfo.project.name}] graph placeholder must render at <lg`,
+        page.getByTestId("graph-mobile-placeholder"),
+        `[${testInfo.project.name}] phase-16 removed the placeholder`,
+      ).toHaveCount(0);
+      await expect(
+        page.getByTestId("graph-mobile-list"),
+        `[${testInfo.project.name}] graph mobile list must render at <lg`,
       ).toBeVisible();
       // GraphCanvas / GraphLens should not have mounted.
       await expect(page.getByTestId("graph-lens")).toHaveCount(0);
-      await expect(page.getByTestId("graph-loading")).toHaveCount(0);
     } else {
       // iPad Pro 11 is 834px — still <lg, so this branch never fires
       // in the current device matrix. Keep the assertion symmetric in
       // case we add a desktop project later.
-      await expect(page.getByTestId("graph-mobile-placeholder")).toHaveCount(0);
+      await expect(page.getByTestId("graph-mobile-list")).toHaveCount(0);
     }
 
     await noHorizontalScroll(page);
   });
 
-  test("table lens shows desktop-only placeholder below md", async ({
+  test("table lens renders mobile card list below md", async ({
     page,
     viewport,
   }, testInfo) => {
@@ -288,17 +292,19 @@ test.describe("design-system on mobile (NEURA-507)", () => {
     await page.waitForLoadState("domcontentloaded");
 
     if (width < TAILWIND_MD) {
-      const placeholder = page.getByTestId("table-mobile-placeholder");
+      // Phase 16 (NEURA-529): the placeholder is replaced with a real list.
       await expect(
-        placeholder,
-        `[${testInfo.project.name}] table placeholder must render at <md`,
+        page.getByTestId("table-mobile-placeholder"),
+        `[${testInfo.project.name}] phase-16 removed the placeholder`,
+      ).toHaveCount(0);
+      await expect(
+        page.getByTestId("table-mobile-list"),
+        `[${testInfo.project.name}] table mobile list must render at <md`,
       ).toBeVisible();
     } else {
       // Tablets get the real table — the entity-tabs strip is the
       // canonical anchor and only renders inside the desktop view.
-      await expect(
-        page.getByTestId("table-mobile-placeholder"),
-      ).toHaveCount(0);
+      await expect(page.getByTestId("table-mobile-list")).toHaveCount(0);
     }
 
     await noHorizontalScroll(page);
