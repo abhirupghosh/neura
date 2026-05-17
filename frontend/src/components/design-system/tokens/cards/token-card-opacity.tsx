@@ -63,7 +63,10 @@ export function TokenCardOpacity({ token, onMutate }: Props) {
             onMouseUp={commit}
             onTouchEnd={commit}
             onKeyUp={commit}
-            className="flex-1"
+            // Phase 17: ``min-h-11`` gives the native range a 44px hit
+            // strip on phone so the thumb is easy to grab; ``md+``
+            // reverts to the browser default.
+            className="min-h-11 flex-1 sm:min-h-0"
             aria-label="Opacity slider"
             data-testid={`token-card-${token.name}-slider`}
           />
@@ -75,7 +78,7 @@ export function TokenCardOpacity({ token, onMutate }: Props) {
             value={value}
             onChange={(e) => setValue(Number.parseFloat(e.target.value || "0"))}
             onBlur={commit}
-            className="h-7 w-20 text-xs"
+            className="h-11 w-20 text-base sm:h-7 sm:text-xs"
             data-testid={`token-card-${token.name}-input`}
           />
         </div>

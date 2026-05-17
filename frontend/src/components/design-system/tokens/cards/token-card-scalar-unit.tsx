@@ -193,7 +193,9 @@ function NumberAndUnit(props: {
             })
           }
           onBlur={props.onCommit}
-          className="h-7 flex-1 text-xs"
+          // Phase 17: ``h-11`` on phone so number + unit pair both pass
+          // the 44px tap floor without crushing the desktop chrome.
+          className="h-11 flex-1 text-base sm:h-7 sm:text-xs"
           data-testid={props.testIdBase ? `${props.testIdBase}-num` : undefined}
         />
         <select
@@ -204,7 +206,7 @@ function NumberAndUnit(props: {
             props.onChange(next);
           }}
           onBlur={props.onCommit}
-          className="h-7 rounded-md border bg-background px-1 text-xs"
+          className="h-11 rounded-md border bg-background px-1 text-base sm:h-7 sm:text-xs"
           data-testid={props.testIdBase ? `${props.testIdBase}-unit` : undefined}
         >
           {UNITS.map((u) => (

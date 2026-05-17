@@ -89,7 +89,7 @@ export function TokenCardIcon({ token, onMutate }: Props) {
             onChange={(e) => setFields((f) => ({ ...f, name: e.target.value }))}
             onBlur={commit}
             spellCheck={false}
-            className="h-7 font-mono text-xs"
+            className="h-11 font-mono text-base sm:h-7 sm:text-xs"
           />
         </div>
         <div className="flex flex-col gap-1">
@@ -106,7 +106,7 @@ export function TokenCardIcon({ token, onMutate }: Props) {
             onChange={(e) => setFields((f) => ({ ...f, sourceUrl: e.target.value }))}
             onBlur={commit}
             spellCheck={false}
-            className="h-7 font-mono text-xs"
+            className="h-11 font-mono text-base sm:h-7 sm:text-xs"
           />
         </div>
         {saving ? (

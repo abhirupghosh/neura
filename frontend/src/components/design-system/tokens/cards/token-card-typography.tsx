@@ -101,7 +101,10 @@ export function TokenCardTypography({ token, onMutate }: Props) {
         >
           The quick brown fox
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        {/* Phase 17 / NEURA-530: stack to one column on phone so the four
+            typography inputs don't crowd a narrow card; revert to the
+            two-up grid on ``md+``. */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Field
             id={`family-${token.id}`}
             label="Family"
@@ -200,7 +203,9 @@ function Field(props: {
         onBlur={() => props.onCommit()}
         spellCheck={false}
         autoComplete="off"
-        className="h-7 text-xs"
+        // Phase 17: ``h-11`` on phone, ``h-7`` on ``md+`` so density
+        // doesn't regress on desktop.
+        className="h-11 text-base sm:h-7 sm:text-xs"
         data-testid={props.testId}
       />
     </div>

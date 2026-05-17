@@ -186,8 +186,12 @@ function StatusRow({
         value={component.status}
         onChange={(e) => void onChange(e.target.value as BlockStatus)}
         disabled={saving}
+        // Phone tap target: ``min-h-11`` (44px) so the dropdown clears
+        // the iOS hit-target floor. The wider sm:h-7 reverts to the
+        // compact desktop chrome above the ``md`` breakpoint.
         className={cn(
-          "h-7 rounded border border-input bg-background px-2 font-mono text-[11px]",
+          "min-h-11 rounded border border-input bg-background px-2 font-mono text-[11px]",
+          "sm:h-7 sm:min-h-0",
           "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
           saving && "opacity-60",
         )}
@@ -240,6 +244,12 @@ function EditableProseField({
   const [locked, setLocked] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedRef = useRef<string>(initial);
+  // Phase 17 / NEURA-530: virtual-keyboard dismiss on mobile fires a
+  // ``blur`` even when the user only tapped to look at the value. Track
+  // whether the user actually mutated the draft so we don't PATCH an
+  // unchanged row on every keyboard-dismiss.
+  const touchedRef = useRef<boolean>(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // Mirror the draft into a ref so the blur handler reads the latest
   // value rather than the closure snapshot at the time of mount /
   // re-render. Without this, fast type→blur sequences fire a PATCH
@@ -253,8 +263,33 @@ function EditableProseField({
       setDraft(initial);
       draftRef.current = initial;
       lastSavedRef.current = initial;
+      // Adopting a fresh server value resets the touched flag so the
+      // next edit session starts from a clean slate.
+      touchedRef.current = false;
     }
   }, [initial, editing]);
+
+  // When the textarea mounts (the chip was tapped), scroll it into the
+  // visible viewport so the on-screen keyboard doesn't hide the input
+  // on mobile. ``block: "center"`` keeps a bit of breathing room above
+  // and below; ``inline: "nearest"`` is a no-op for vertical layouts
+  // but avoids horizontal jumps when the page is in an off-axis state.
+  useEffect(() => {
+    if (!editing) return;
+    const el = textareaRef.current;
+    if (!el || typeof el.scrollIntoView !== "function") return;
+    // Defer one tick so the textarea has rendered + measured.
+    const id = window.setTimeout(() => {
+      try {
+        el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      } catch {
+        // Older browsers without the smooth-scroll option fall back to the
+        // boolean form. Quietly best-effort.
+        el.scrollIntoView();
+      }
+    }, 50);
+    return () => window.clearTimeout(id);
+  }, [editing]);
 
   const flush = useCallback(
     async (next: string) => {
@@ -314,6 +349,9 @@ function EditableProseField({
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       const next = e.target.value;
       draftRef.current = next;
+      // First real keystroke flips the touched flag — distinguishes a
+      // genuine edit from a virtual-keyboard dismiss on mobile.
+      touchedRef.current = true;
       setDraft(next);
       scheduleFlush(next);
     },
@@ -329,7 +367,14 @@ function EditableProseField({
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
     }
-    void flush(draftRef.current);
+    // Phase 17 / NEURA-530: only PATCH when the user actually edited the
+    // value. On mobile the virtual keyboard dismiss fires a blur even
+    // when no characters changed, and we don't want that to round-trip
+    // an unnecessary PATCH (or worse, blow the optimistic cache away).
+    if (touchedRef.current) {
+      void flush(draftRef.current);
+      touchedRef.current = false;
+    }
     setEditing(false);
   }, [flush]);
 
@@ -400,6 +445,8 @@ function EditableProseField({
       ) : editing ? (
         <Textarea
           data-testid={`prose-editor-${fieldKey}`}
+          data-touched={touchedRef.current ? "true" : "false"}
+          ref={textareaRef}
           autoFocus
           value={draft}
           onChange={onChange}

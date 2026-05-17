@@ -91,7 +91,9 @@ export function TokenCardMotion({ token, onMutate }: Props) {
             }}
           />
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        {/* Phase 17: stack on phone so duration + easing don't share a
+            cramped row; revert to two-up on ``md+``. */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="flex flex-col gap-1">
             <label
               htmlFor={`dur-${token.id}`}
@@ -110,7 +112,7 @@ export function TokenCardMotion({ token, onMutate }: Props) {
                 }))
               }
               onBlur={commit}
-              className="h-7 text-xs"
+              className="h-11 text-base sm:h-7 sm:text-xs"
             />
           </div>
           <div className="flex flex-col gap-1">
@@ -127,7 +129,7 @@ export function TokenCardMotion({ token, onMutate }: Props) {
               onChange={(e) => setMotion((m) => ({ ...m, easing: e.target.value }))}
               onBlur={commit}
               spellCheck={false}
-              className="h-7 font-mono text-xs"
+              className="h-11 font-mono text-base sm:h-7 sm:text-xs"
             />
           </div>
         </div>

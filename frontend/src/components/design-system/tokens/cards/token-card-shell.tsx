@@ -148,7 +148,10 @@ export function TokenCardShell({
                 aria-label={`Delete token ${token.name}`}
                 onClick={() => setDeleteOpen(true)}
                 disabled={statusSaving}
-                className="h-7 w-7 text-muted-foreground hover:text-rose-600"
+                // Phase 17: ``min-h-11 min-w-11`` keeps the delete affordance
+                // tappable on phone; collapses to the compact ``h-7 w-7``
+                // chrome on ``md+`` so card density doesn't suffer.
+                className="h-11 w-11 text-muted-foreground hover:text-rose-600 sm:h-7 sm:w-7"
                 data-testid={`token-card-${token.name}-delete`}
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden />
@@ -175,7 +178,9 @@ export function TokenCardShell({
           onBlur={handleDescriptionBlur}
           placeholder="Optional — explain when to reach for this token."
           rows={2}
-          className="min-h-0 resize-none text-xs"
+          // Phase 17: ``min-h-11`` keeps the textarea tappable on phone
+          // even before the user expands it; desktop stays compact.
+          className="min-h-11 resize-none text-base sm:min-h-0 sm:text-xs"
           data-testid={`token-card-${token.name}-description`}
         />
         {savingDescription ? (
@@ -195,7 +200,8 @@ export function TokenCardShell({
           value={token.status}
           onChange={(e) => handleStatusChange(e.target.value as BlockStatus)}
           disabled={statusSaving}
-          className="h-7 rounded-md border bg-background px-2 text-xs"
+          // Phase 17: bump to ``h-11`` on phone for the iOS tap floor.
+          className="h-11 rounded-md border bg-background px-2 text-sm sm:h-7 sm:text-xs"
           data-testid={`token-card-${token.name}-status`}
         >
           {BLOCK_STATUSES.map((s) => (

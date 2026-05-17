@@ -108,7 +108,10 @@ function FamilySidebar({ activeFamily, onSelect }: FamilySidebarProps) {
           id="family-select"
           value={activeFamily}
           onChange={(e) => onSelect(e.target.value as TokenFamily)}
-          className="mt-1 h-9 w-full rounded-md border bg-background px-2 text-sm"
+          // Phase 17 / NEURA-530: ``min-h-11`` (44px) is the iOS hit-target
+          // floor — the family switcher is the *only* way to change
+          // families on phone, so it must always pass the tap test.
+          className="mt-1 h-11 w-full rounded-md border bg-background px-2 text-base sm:text-sm"
         >
           {FAMILIES.map((f) => (
             <option key={f.family} value={f.family}>
@@ -221,7 +224,9 @@ function TokenFamilyPanel({ family }: TokenFamilyPanelProps) {
           onChange={(e) => setSearch(e.target.value)}
           placeholder={`Filter ${meta.label.toLowerCase()} tokens…`}
           aria-label={`Filter tokens in family ${meta.label}`}
-          className="h-8 max-w-xs text-xs"
+          // Phase 17: ``min-h-11`` on phone so the filter is reachable;
+          // collapses to the original compact ``h-8`` on ``md+``.
+          className="h-11 w-full max-w-xs text-base sm:h-8 sm:text-xs"
           data-testid={`family-pane-${family}-search`}
         />
         <div className="text-[11px] text-muted-foreground">

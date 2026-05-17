@@ -153,7 +153,10 @@ export function PropsSchemaBuilder({ rows, onChange }: PropsSchemaBuilderProps) 
 
   return (
     <div className="flex flex-col gap-2" data-testid="props-schema-builder">
-      <div className="grid grid-cols-[1fr_120px_1fr_1fr_36px] items-center gap-2 px-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+      {/* Phase 17 / NEURA-530: hide the column headers on phone — the
+          stacked-row layout repeats the label as a placeholder, so a
+          separate header row would only consume vertical space. */}
+      <div className="hidden grid-cols-[1fr_120px_1fr_1fr_36px] items-center gap-2 px-1 text-[10px] uppercase tracking-wider text-muted-foreground sm:grid">
         <span>Name</span>
         <span>Type</span>
         <span>Default</span>
@@ -177,8 +180,11 @@ export function PropsSchemaBuilder({ rows, onChange }: PropsSchemaBuilderProps) 
           <div
             key={row.id}
             data-testid="props-schema-row"
+            // Phase 17 / NEURA-530: stack to a single column on phone so
+            // four inputs + a delete button don't overflow a narrow
+            // viewport; restore the 5-column grid on ``sm+``.
             className={cn(
-              "grid grid-cols-[1fr_120px_1fr_1fr_36px] items-center gap-2",
+              "flex flex-col gap-2 rounded-md border border-dashed p-2 sm:grid sm:grid-cols-[1fr_120px_1fr_1fr_36px] sm:items-center sm:border-0 sm:p-0",
             )}
           >
             <Input
@@ -187,6 +193,7 @@ export function PropsSchemaBuilder({ rows, onChange }: PropsSchemaBuilderProps) 
               placeholder="label"
               aria-label="Prop name"
               data-testid="props-schema-row-name"
+              className="h-11 text-base sm:h-9 sm:text-sm"
             />
             <select
               value={row.type}
@@ -196,8 +203,9 @@ export function PropsSchemaBuilder({ rows, onChange }: PropsSchemaBuilderProps) 
               aria-label="Prop type"
               data-testid="props-schema-row-type"
               className={cn(
-                "h-9 cursor-pointer rounded-md border border-input bg-background px-2 text-sm",
+                "h-11 cursor-pointer rounded-md border border-input bg-background px-2 text-base",
                 "focus:outline-none focus:ring-2 focus:ring-ring",
+                "sm:h-9 sm:text-sm",
               )}
             >
               {PROP_TYPES.map((t) => (
@@ -222,6 +230,7 @@ export function PropsSchemaBuilder({ rows, onChange }: PropsSchemaBuilderProps) 
               }
               aria-label="Default value"
               data-testid="props-schema-row-default"
+              className="h-11 text-base sm:h-9 sm:text-sm"
             />
             <Input
               value={row.enumText}
@@ -232,14 +241,19 @@ export function PropsSchemaBuilder({ rows, onChange }: PropsSchemaBuilderProps) 
               aria-label="Enum values"
               disabled={enumDisabled}
               data-testid="props-schema-row-enum"
+              className="h-11 text-base sm:h-9 sm:text-sm"
             />
             <Button
               type="button"
               variant="ghost"
+              // Phase 17: ``icon-sm`` is 32px — under the 44px tap floor.
+              // Bump to ``icon-lg`` (40px) on phone with explicit min-w/h
+              // to clear the rule; ``sm+`` reverts to the compact chrome.
               size="icon-sm"
               onClick={() => removeRow(row.id)}
               aria-label="Remove prop"
               data-testid="props-schema-row-remove"
+              className="h-11 w-11 self-end sm:h-8 sm:w-8 sm:self-auto"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>

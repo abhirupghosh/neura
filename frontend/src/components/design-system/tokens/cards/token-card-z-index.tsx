@@ -61,7 +61,7 @@ export function TokenCardZIndex({ token, onMutate }: Props) {
             value={value}
             onChange={(e) => setValue(Number.parseInt(e.target.value || "0", 10))}
             onBlur={commit}
-            className="h-7 text-xs"
+            className="h-11 text-base sm:h-7 sm:text-xs"
           />
         </div>
         {saving ? (

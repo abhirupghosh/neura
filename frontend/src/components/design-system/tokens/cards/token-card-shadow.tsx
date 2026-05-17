@@ -95,7 +95,9 @@ export function TokenCardShadow({ token, onMutate }: Props) {
             data-testid={`token-card-${token.name}-preview`}
           />
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        {/* Phase 17 / NEURA-530: stack to one column at <md, two on md+
+            so the offset/blur/spread fields wrap rather than overflow. */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {(["x", "y", "blur", "spread"] as const).map((field) => (
             <div key={field} className="flex flex-col gap-1">
               <label
@@ -112,7 +114,7 @@ export function TokenCardShadow({ token, onMutate }: Props) {
                   setShadow((s) => ({ ...s, [field]: Number.parseFloat(e.target.value || "0") }))
                 }
                 onBlur={commit}
-                className="h-7 text-xs"
+                className="h-11 text-base sm:h-7 sm:text-xs"
               />
             </div>
           ))}
@@ -131,7 +133,7 @@ export function TokenCardShadow({ token, onMutate }: Props) {
             onChange={(e) => setShadow((s) => ({ ...s, color: e.target.value }))}
             onBlur={commit}
             spellCheck={false}
-            className="h-7 font-mono text-xs"
+            className="h-11 font-mono text-base sm:h-7 sm:text-xs"
           />
         </div>
         {saving ? (

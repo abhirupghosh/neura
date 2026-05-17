@@ -96,7 +96,9 @@ export function TokenCardColor({ token, onMutate }: Props) {
               placeholder="#7c3aed"
               spellCheck={false}
               autoComplete="off"
-              className="h-8 font-mono text-xs"
+              // Phase 17: ``h-11`` on phone keeps the hex field tappable
+              // for designers editing tokens on the go.
+              className="h-11 font-mono text-base sm:h-8 sm:text-xs"
               data-testid={`token-card-${token.name}-hex-input`}
             />
           </div>
@@ -113,7 +115,9 @@ export function TokenCardColor({ token, onMutate }: Props) {
               value={normaliseHex(hex) ?? "#000000"}
               onChange={(e) => setHex(e.target.value)}
               onBlur={() => persist(hex)}
-              className="h-8 w-10 cursor-pointer rounded-md border bg-background"
+              // Phase 17: ``h-11 w-11`` so the OS color picker is
+              // tappable; compact ``h-8 w-10`` on ``md+``.
+              className="h-11 w-11 cursor-pointer rounded-md border bg-background sm:h-8 sm:w-10"
               data-testid={`token-card-${token.name}-picker`}
             />
           </div>

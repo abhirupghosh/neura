@@ -17,6 +17,8 @@ import { Button } from "@/components/ui/button";
 import { useTokensByFamily } from "@/lib/design-system/hooks";
 import type { Token } from "@/lib/design-system/types";
 
+import { TokenPickerShell } from "./picker-shell";
+
 interface TokenSpacingPickerProps {
   value: unknown;
   onChange: (value: unknown) => void;
@@ -74,35 +76,32 @@ export function TokenSpacingPicker({
         ? String(value)
         : placeholder;
 
-  return (
-    <div className="relative" data-testid="token-spacing-picker">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex h-8 w-full items-center gap-2 rounded-md border border-input bg-background px-2 text-xs"
-        data-testid="token-spacing-picker-trigger"
-      >
-        <span className="flex-1 truncate text-left font-mono">
-          {displayLabel}
-        </span>
-        <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-      </button>
+  const trigger = (
+    <button
+      type="button"
+      onClick={() => setOpen((prev) => !prev)}
+      className="flex h-11 w-full items-center gap-2 rounded-md border border-input bg-background px-2 text-base sm:h-8 sm:text-xs"
+      data-testid="token-spacing-picker-trigger"
+    >
+      <span className="flex-1 truncate text-left font-mono">
+        {displayLabel}
+      </span>
+      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+    </button>
+  );
 
-      {open ? (
-        <div
-          className="absolute left-0 top-9 z-20 w-72 rounded-md border bg-popover p-2 shadow-md"
-          data-testid="token-spacing-picker-popover"
-        >
-          <input
-            type="search"
-            placeholder="Search spacing tokens…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="mb-2 h-7 w-full rounded-md border border-input bg-background px-2 text-xs"
-            data-testid="token-spacing-picker-search"
-          />
+  const body = (
+    <>
+      <input
+        type="search"
+        placeholder="Search spacing tokens…"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className="mb-2 h-11 w-full rounded-md border border-input bg-background px-2 text-base sm:h-7 sm:text-xs"
+        data-testid="token-spacing-picker-search"
+      />
 
-          <div className="max-h-72 space-y-2 overflow-y-auto">
+      <div className="max-h-[60vh] space-y-2 overflow-y-auto sm:max-h-72">
             {isLoading ? (
               <div className="text-[11px] text-muted-foreground">
                 Loading tokens…
@@ -128,7 +127,7 @@ export function TokenSpacingPicker({
                             onChange(tok.name);
                             setOpen(false);
                           }}
-                          className="flex items-center gap-2 rounded border border-input bg-background px-2 py-1 text-left hover:bg-accent"
+                          className="flex min-h-11 items-center gap-2 rounded border border-input bg-background px-2 py-1 text-left hover:bg-accent sm:min-h-0"
                           data-testid={`token-spacing-row-${tok.name}`}
                           title={`${tok.name} — ${resolved}`}
                         >
@@ -156,32 +155,43 @@ export function TokenSpacingPicker({
             )}
           </div>
 
-          <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
-            <input
-              type="text"
-              placeholder="e.g. 12px, 0.75rem"
-              value={customValue}
-              onChange={(e) => setCustomValue(e.target.value)}
-              className="h-7 flex-1 rounded-md border border-input bg-background px-2 text-xs font-mono"
-              data-testid="token-spacing-picker-custom"
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                if (customValue.trim()) {
-                  onChange(customValue.trim());
-                  setOpen(false);
-                  setCustomValue("");
-                }
-              }}
-            >
-              Use
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
+        <input
+          type="text"
+          placeholder="e.g. 12px, 0.75rem"
+          value={customValue}
+          onChange={(e) => setCustomValue(e.target.value)}
+          className="h-11 flex-1 rounded-md border border-input bg-background px-2 text-base font-mono sm:h-7 sm:text-xs"
+          data-testid="token-spacing-picker-custom"
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            if (customValue.trim()) {
+              onChange(customValue.trim());
+              setOpen(false);
+              setCustomValue("");
+            }
+          }}
+        >
+          Use
+        </Button>
+      </div>
+    </>
+  );
+
+  return (
+    <div data-testid="token-spacing-picker">
+      <TokenPickerShell
+        open={open}
+        onOpenChange={setOpen}
+        trigger={trigger}
+        body={body}
+        title="Pick a spacing token"
+        popoverTestId="token-spacing-picker-popover"
+      />
     </div>
   );
 }

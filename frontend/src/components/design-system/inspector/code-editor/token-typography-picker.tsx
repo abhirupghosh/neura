@@ -21,6 +21,8 @@ import { Button } from "@/components/ui/button";
 import { useTokensByFamily } from "@/lib/design-system/hooks";
 import type { Token } from "@/lib/design-system/types";
 
+import { TokenPickerShell } from "./picker-shell";
+
 interface TokenTypographyPickerProps {
   value: unknown;
   onChange: (value: unknown) => void;
@@ -96,117 +98,128 @@ export function TokenTypographyPicker({
   const displayLabel =
     typeof value === "string" && value.length > 0 ? value : placeholder;
 
-  return (
-    <div className="relative" data-testid="token-typography-picker">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex h-8 w-full items-center gap-2 rounded-md border border-input bg-background px-2 text-xs"
-        data-testid="token-typography-picker-trigger"
-      >
-        <span className="flex-1 truncate text-left font-mono">
-          {displayLabel}
-        </span>
-        <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-      </button>
+  const trigger = (
+    <button
+      type="button"
+      onClick={() => setOpen((prev) => !prev)}
+      // Phase 17: ``h-11`` on phone for the tap floor + ``text-base``
+      // to dodge iOS zoom-on-focus; reverts to ``h-8`` on ``md+``.
+      className="flex h-11 w-full items-center gap-2 rounded-md border border-input bg-background px-2 text-base sm:h-8 sm:text-xs"
+      data-testid="token-typography-picker-trigger"
+    >
+      <span className="flex-1 truncate text-left font-mono">
+        {displayLabel}
+      </span>
+      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+    </button>
+  );
 
-      {open ? (
-        <div
-          className="absolute left-0 top-9 z-20 w-72 rounded-md border bg-popover p-2 shadow-md"
-          data-testid="token-typography-picker-popover"
-        >
-          <input
-            type="search"
-            placeholder="Search typography tokens…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="mb-2 h-7 w-full rounded-md border border-input bg-background px-2 text-xs"
-            data-testid="token-typography-picker-search"
-          />
+  const body = (
+    <>
+      <input
+        type="search"
+        placeholder="Search typography tokens…"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className="mb-2 h-11 w-full rounded-md border border-input bg-background px-2 text-base sm:h-7 sm:text-xs"
+        data-testid="token-typography-picker-search"
+      />
 
-          <div className="max-h-72 space-y-2 overflow-y-auto">
-            {isLoading ? (
-              <div className="text-[11px] text-muted-foreground">
-                Loading tokens…
-              </div>
-            ) : grouped.length === 0 ? (
-              <div className="text-[11px] text-muted-foreground">
-                No typography tokens match.
-              </div>
-            ) : (
-              grouped.map(([group, items]) => (
-                <div
-                  key={group}
-                  data-testid={`token-typography-group-${group}`}
-                >
-                  <div className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-                    {group}
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {items.map((tok) => {
-                      const style = resolveTypography(tok);
-                      return (
-                        <button
-                          key={tok.id}
-                          type="button"
-                          onClick={() => {
-                            onChange(tok.name);
-                            setOpen(false);
-                          }}
-                          className="flex flex-col items-start gap-0.5 rounded border border-input bg-background px-2 py-1.5 text-left hover:bg-accent"
-                          data-testid={`token-typography-row-${tok.name}`}
-                          title={tok.name}
-                        >
-                          <span
-                            className="block truncate"
-                            style={{
-                              fontFamily: style.fontFamily,
-                              fontSize: style.fontSize,
-                              fontWeight: style.fontWeight,
-                              lineHeight: style.lineHeight,
-                              letterSpacing: style.letterSpacing,
-                            }}
-                          >
-                            Aa Quick brown fox
-                          </span>
-                          <span className="text-[10px] font-mono text-muted-foreground">
-                            {tok.name}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))
-            )}
+      <div className="max-h-[60vh] space-y-2 overflow-y-auto sm:max-h-72">
+        {isLoading ? (
+          <div className="text-[11px] text-muted-foreground">
+            Loading tokens…
           </div>
-
-          <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
-            <input
-              type="text"
-              placeholder="custom CSS shorthand or token name"
-              value={customValue}
-              onChange={(e) => setCustomValue(e.target.value)}
-              className="h-7 flex-1 rounded-md border border-input bg-background px-2 text-xs font-mono"
-              data-testid="token-typography-picker-custom"
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                if (customValue.trim()) {
-                  onChange(customValue.trim());
-                  setOpen(false);
-                  setCustomValue("");
-                }
-              }}
+        ) : grouped.length === 0 ? (
+          <div className="text-[11px] text-muted-foreground">
+            No typography tokens match.
+          </div>
+        ) : (
+          grouped.map(([group, items]) => (
+            <div
+              key={group}
+              data-testid={`token-typography-group-${group}`}
             >
-              Use
-            </Button>
-          </div>
-        </div>
-      ) : null}
+              <div className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+                {group}
+              </div>
+              <div className="flex flex-col gap-1">
+                {items.map((tok) => {
+                  const style = resolveTypography(tok);
+                  return (
+                    <button
+                      key={tok.id}
+                      type="button"
+                      onClick={() => {
+                        onChange(tok.name);
+                        setOpen(false);
+                      }}
+                      // Phase 17: ``min-h-11`` so each row is tappable.
+                      className="flex min-h-11 flex-col items-start gap-0.5 rounded border border-input bg-background px-2 py-1.5 text-left hover:bg-accent sm:min-h-0"
+                      data-testid={`token-typography-row-${tok.name}`}
+                      title={tok.name}
+                    >
+                      <span
+                        className="block truncate"
+                        style={{
+                          fontFamily: style.fontFamily,
+                          fontSize: style.fontSize,
+                          fontWeight: style.fontWeight,
+                          lineHeight: style.lineHeight,
+                          letterSpacing: style.letterSpacing,
+                        }}
+                      >
+                        Aa Quick brown fox
+                      </span>
+                      <span className="text-[10px] font-mono text-muted-foreground">
+                        {tok.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
+        <input
+          type="text"
+          placeholder="custom CSS shorthand or token name"
+          value={customValue}
+          onChange={(e) => setCustomValue(e.target.value)}
+          className="h-11 flex-1 rounded-md border border-input bg-background px-2 text-base font-mono sm:h-7 sm:text-xs"
+          data-testid="token-typography-picker-custom"
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            if (customValue.trim()) {
+              onChange(customValue.trim());
+              setOpen(false);
+              setCustomValue("");
+            }
+          }}
+        >
+          Use
+        </Button>
+      </div>
+    </>
+  );
+
+  return (
+    <div data-testid="token-typography-picker">
+      <TokenPickerShell
+        open={open}
+        onOpenChange={setOpen}
+        trigger={trigger}
+        body={body}
+        title="Pick a typography token"
+        popoverTestId="token-typography-picker-popover"
+      />
     </div>
   );
 }

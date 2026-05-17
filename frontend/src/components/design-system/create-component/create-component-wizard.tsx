@@ -64,10 +64,17 @@ export function CreateComponentWizard({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        // Wizard needs more horizontal real estate than the default
-        // ``sm:max-w-lg`` Radix dialog. Cap at 920px so the props
+        // Phase 14: Wizard needs more horizontal real estate than the default
+        // ``sm:max-w-lg`` Radix dialog. Cap at 920px on tablet+ so the props
         // builder columns don't get cramped.
-        className="sm:max-w-[920px]"
+        //
+        // Phase 17 / NEURA-530: on phone (<sm) the inherited
+        // ``max-w-[calc(100%-2rem)]`` from Dialog already keeps the modal
+        // off the edges. We add ``max-h-[90vh] overflow-y-auto`` so the
+        // step body + footer stay reachable when the on-screen keyboard
+        // shrinks the viewport, and ``p-4 sm:p-6`` so the modal doesn't
+        // burn 24px of horizontal padding on a 343px iPhone SE.
+        className="max-h-[90vh] overflow-y-auto p-4 sm:max-w-[920px] sm:p-6"
         data-testid="create-component-wizard"
       >
         {/* Keyed on ``open`` so each open mounts a fresh body — no
@@ -167,12 +174,17 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
                 >
                   {completed ? <Check className="h-3 w-3" /> : i + 1}
                 </span>
+                {/* Phase 17 / NEURA-530: hide the step label on phone so 5
+                    titles + 4 connector lines fit in a 343px viewport. The
+                    circle + connector remain visible as a compact progress
+                    rail. Active step's label still shows so users always
+                    know where they are. */}
                 <span
                   className={cn(
                     "text-xs",
                     current
                       ? "font-medium text-foreground"
-                      : "text-muted-foreground",
+                      : "hidden text-muted-foreground sm:inline",
                   )}
                 >
                   {title}
@@ -206,6 +218,9 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
             shell only shows Back + Next for steps 0–3, and Back +
             "Can't submit" hint when invalid on the review step. */}
         <div className="flex items-center justify-between gap-2 border-t pt-3">
+          {/* Phase 17 / NEURA-530: ``min-h-11`` on phone so Back/Next clear
+              the iOS tap floor. ``size="sm"`` keeps the desktop chrome
+              compact via the ``sm:h-8`` reset. */}
           <Button
             type="button"
             variant="ghost"
@@ -213,6 +228,7 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
             onClick={goBack}
             disabled={step === 0}
             data-testid="create-component-back"
+            className="min-h-11 sm:min-h-0"
           >
             <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
             Back
@@ -225,6 +241,7 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
               onClick={goNext}
               disabled={!stepValid}
               data-testid="create-component-next"
+              className="min-h-11 sm:min-h-0"
             >
               Next
               <ArrowRight className="ml-1.5 h-3.5 w-3.5" />

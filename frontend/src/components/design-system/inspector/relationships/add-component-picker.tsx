@@ -69,7 +69,8 @@ export function AddComponentPicker({
         type="button"
         onClick={() => setOpen(true)}
         data-testid="add-component-trigger"
-        className="inline-flex items-center gap-1 self-start rounded-md border bg-background px-3 py-1.5 text-[12px] hover:bg-muted/40"
+        // Phase 17 / NEURA-530: ``min-h-11`` on phone for the 44px tap floor.
+        className="inline-flex min-h-11 items-center gap-1 self-start rounded-md border bg-background px-3 py-1.5 text-[13px] hover:bg-muted/40 sm:min-h-0 sm:text-[12px]"
       >
         <Plus className="h-3.5 w-3.5" />
         Add component
@@ -89,7 +90,9 @@ export function AddComponentPicker({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search components by slug, name, category…"
-          className="h-7 flex-1 text-[12px]"
+          // Phase 17: ``h-11`` on phone so the search field is tappable
+          // and avoids iOS zoom-on-focus (font-size >= 16px).
+          className="h-11 flex-1 text-base sm:h-7 sm:text-[12px]"
           data-testid="add-component-search"
         />
         <button
@@ -99,9 +102,10 @@ export function AddComponentPicker({
             setOpen(false);
             setSearch("");
           }}
-          className="rounded p-1 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+          // Phase 17: ``min-h-11 min-w-11`` on phone.
+          className="flex min-h-11 min-w-11 items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/40 hover:text-foreground sm:min-h-0 sm:min-w-0"
         >
-          <ChevronDown className="h-3.5 w-3.5" />
+          <ChevronDown className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
         </button>
       </div>
 
@@ -137,7 +141,9 @@ export function AddComponentPicker({
                           setSearch("");
                         }}
                         data-testid={`add-component-pick-${c.slug}`}
-                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[12px] hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-40"
+                        // Phase 17: ``min-h-11`` on phone so each row clears
+                        // the iOS 44px tap-target floor.
+                        className="flex min-h-11 w-full items-center justify-between gap-2 rounded px-2 py-2 text-left text-[13px] hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 sm:py-1 sm:text-[12px]"
                       >
                         <span className="truncate font-medium">{c.name}</span>
                         <span className="truncate font-mono text-[11px] text-muted-foreground">
