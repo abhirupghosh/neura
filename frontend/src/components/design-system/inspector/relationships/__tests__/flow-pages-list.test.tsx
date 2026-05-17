@@ -25,9 +25,15 @@ interface DeleteCall {
   junctionId: string;
 }
 
+interface ReorderCall {
+  flowSlug: string;
+  orderedJunctionIds: string[];
+}
+
 const addCalls: AddCall[] = [];
 const patchCalls: PatchCall[] = [];
 const deleteCalls: DeleteCall[] = [];
+const reorderCalls: ReorderCall[] = [];
 
 const makeRow = (id: string, position: number): FlowPageRow => ({
   id,
@@ -51,7 +57,13 @@ vi.mock("@/lib/design-system/composition", () => ({
   deleteFlowPage: async (junctionId: string) => {
     deleteCalls.push({ junctionId });
   },
-  reorderFlowPages: async () => [],
+  reorderFlowPages: async (
+    flowSlug: string,
+    orderedJunctionIds: string[],
+  ) => {
+    reorderCalls.push({ flowSlug, orderedJunctionIds });
+    return [];
+  },
 }));
 
 vi.mock("@/lib/design-system/hooks", () => ({
@@ -105,6 +117,7 @@ beforeEach(() => {
   addCalls.length = 0;
   patchCalls.length = 0;
   deleteCalls.length = 0;
+  reorderCalls.length = 0;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -124,6 +137,30 @@ const items: FlowPageItem[] = [
     is_entry: false,
     is_exit: false,
     page: { id: "p-x", slug: "intro", name: "Intro" },
+  },
+];
+
+const tripleItems: FlowPageItem[] = [
+  {
+    id: "fp-a",
+    position: 1,
+    is_entry: false,
+    is_exit: false,
+    page: { id: "p-a", slug: "intro", name: "Intro" },
+  },
+  {
+    id: "fp-b",
+    position: 2,
+    is_entry: false,
+    is_exit: false,
+    page: { id: "p-b", slug: "details", name: "Details" },
+  },
+  {
+    id: "fp-c",
+    position: 3,
+    is_entry: false,
+    is_exit: false,
+    page: { id: "p-c", slug: "confirm", name: "Confirm" },
   },
 ];
 
@@ -180,5 +217,66 @@ describe("<FlowPagesList>", () => {
     expect(addCalls.length).toBe(1);
     expect(addCalls[0].flowSlug).toBe("onboarding");
     expect(addCalls[0].input.page_slug).toBe("checkout-page");
+  });
+
+  it("Move-up button POSTs the swapped order", async () => {
+    await mount(<FlowPagesList flowSlug="onboarding" items={tripleItems} />);
+    const upBtn = container.querySelector(
+      "[data-testid='move-up-fp-c']",
+    ) as HTMLButtonElement;
+    expect(upBtn).toBeTruthy();
+    expect(upBtn.disabled).toBe(false);
+    await act(async () => {
+      upBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reorderCalls.length).toBe(1);
+    expect(reorderCalls[0].flowSlug).toBe("onboarding");
+    expect(reorderCalls[0].orderedJunctionIds).toEqual([
+      "fp-a",
+      "fp-c",
+      "fp-b",
+    ]);
+  });
+
+  it("first row up is disabled, last row down is disabled", async () => {
+    await mount(<FlowPagesList flowSlug="onboarding" items={tripleItems} />);
+    const firstUp = container.querySelector(
+      "[data-testid='move-up-fp-a']",
+    ) as HTMLButtonElement;
+    const lastDown = container.querySelector(
+      "[data-testid='move-down-fp-c']",
+    ) as HTMLButtonElement;
+    expect(firstUp.disabled).toBe(true);
+    expect(firstUp.getAttribute("tabindex")).toBe("-1");
+    expect(lastDown.disabled).toBe(true);
+    expect(lastDown.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("Cmd+ArrowDown on a focused row moves it down", async () => {
+    await mount(<FlowPagesList flowSlug="onboarding" items={tripleItems} />);
+    const row = container.querySelector(
+      "[data-testid='flow-page-row-fp-a']",
+    ) as HTMLElement;
+    await act(async () => {
+      const evt = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "ArrowDown",
+        metaKey: true,
+      });
+      row.dispatchEvent(evt);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reorderCalls.length).toBe(1);
+    expect(reorderCalls[0].orderedJunctionIds).toEqual([
+      "fp-b",
+      "fp-a",
+      "fp-c",
+    ]);
   });
 });

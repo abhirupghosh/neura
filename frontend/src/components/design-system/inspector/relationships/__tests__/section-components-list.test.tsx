@@ -297,6 +297,99 @@ describe("<SectionComponentsList>", () => {
     expect(onMutated).toHaveBeenCalled();
   });
 
+  it("Move-up button POSTs the swapped order", async () => {
+    const onMutated = vi.fn().mockResolvedValue(undefined);
+    await mount(
+      <SectionComponentsList
+        sectionSlug="my-section"
+        items={sampleItems}
+        onMutated={onMutated}
+      />,
+    );
+
+    // Click "Move up" on j-c (3rd row). New order: [j-a, j-c, j-b].
+    const upBtn = container.querySelector(
+      "[data-testid='move-up-j-c']",
+    ) as HTMLButtonElement;
+    expect(upBtn).toBeTruthy();
+    expect(upBtn.disabled).toBe(false);
+    await act(async () => {
+      upBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(reorderCalls.length).toBe(1);
+    expect(reorderCalls[0].sectionSlug).toBe("my-section");
+    expect(reorderCalls[0].orderedJunctionIds).toEqual(["j-a", "j-c", "j-b"]);
+    expect(onMutated).toHaveBeenCalled();
+  });
+
+  it("first row's Move-up button is disabled and out of tab order", async () => {
+    await mount(
+      <SectionComponentsList sectionSlug="my-section" items={sampleItems} />,
+    );
+    const upBtn = container.querySelector(
+      "[data-testid='move-up-j-a']",
+    ) as HTMLButtonElement;
+    expect(upBtn).toBeTruthy();
+    expect(upBtn.disabled).toBe(true);
+    expect(upBtn.getAttribute("tabindex")).toBe("-1");
+
+    // Clicking the disabled button must not fire a reorder POST. Native
+    // HTMLButtonElement.click() respects the disabled attribute and is a
+    // no-op, so we just assert no call was made.
+    await act(async () => {
+      upBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reorderCalls.length).toBe(0);
+  });
+
+  it("last row's Move-down button is disabled and out of tab order", async () => {
+    await mount(
+      <SectionComponentsList sectionSlug="my-section" items={sampleItems} />,
+    );
+    const downBtn = container.querySelector(
+      "[data-testid='move-down-j-c']",
+    ) as HTMLButtonElement;
+    expect(downBtn).toBeTruthy();
+    expect(downBtn.disabled).toBe(true);
+    expect(downBtn.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("Cmd+ArrowDown on a focused row moves it down", async () => {
+    const onMutated = vi.fn().mockResolvedValue(undefined);
+    await mount(
+      <SectionComponentsList
+        sectionSlug="my-section"
+        items={sampleItems}
+        onMutated={onMutated}
+      />,
+    );
+    const rowA = container.querySelector(
+      "[data-testid='section-component-row-j-a']",
+    ) as HTMLElement;
+    expect(rowA).toBeTruthy();
+    await act(async () => {
+      const evt = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "ArrowDown",
+        metaKey: true,
+      });
+      rowA.dispatchEvent(evt);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reorderCalls.length).toBe(1);
+    expect(reorderCalls[0].orderedJunctionIds).toEqual(["j-b", "j-a", "j-c"]);
+  });
+
   it("PATCHes slot_name on blur of the slot input", async () => {
     await mount(
       <SectionComponentsList sectionSlug="my-section" items={sampleItems} />,

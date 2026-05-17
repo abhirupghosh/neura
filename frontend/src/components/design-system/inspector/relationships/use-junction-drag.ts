@@ -54,6 +54,16 @@ export interface UseJunctionDragReturn<T> extends JunctionDragHandlers {
   draggingId: string | null;
   /** Last id being dragged-over (null when nothing is). */
   dragOverId: string | null;
+  /**
+   * Move the row with ``id`` by ``delta`` positions (negative = up,
+   * positive = down). Used by the touch-friendly arrow buttons and
+   * the Ctrl/Cmd+Arrow keyboard shortcut.
+   *
+   * Returns ``true`` if the move happened (i.e. wasn't a no-op clamp
+   * against the list boundaries). The caller can use that to decide
+   * whether to e.g. preventDefault() on the keydown event.
+   */
+  moveBy: (id: string, delta: number) => boolean;
 }
 
 export function useJunctionDrag<T>({
@@ -150,11 +160,34 @@ export function useJunctionDrag<T>({
     });
   }, [draggingId, dragOverId, local, getId, onReorder]);
 
+  const moveBy = useCallback(
+    (id: string, delta: number): boolean => {
+      if (delta === 0) return false;
+      const current = state.source === items ? state.ordered : [...items];
+      const fromIdx = current.findIndex((it) => getId(it) === id);
+      if (fromIdx < 0) return false;
+      const toIdx = fromIdx + delta;
+      if (toIdx < 0 || toIdx >= current.length) return false;
+      const next = [...current];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      setLocalState(next);
+      const orderedIds = next.map(getId);
+      Promise.resolve(onReorder(orderedIds)).catch(() => {
+        // Caller is responsible for reverting via setLocal — mirror the
+        // drag-drop path so toast + rollback behavior stays identical.
+      });
+      return true;
+    },
+    [state, items, getId, onReorder, setLocalState],
+  );
+
   return {
     ordered: local,
     setLocal,
     draggingId,
     dragOverId,
     rowProps,
+    moveBy,
   };
 }

@@ -23,6 +23,10 @@ import type { ShellArea } from "@/lib/design-system/types";
 
 import { useInspectorToast } from "../toast";
 import { AddSectionPicker } from "./add-section-picker";
+import {
+  JunctionReorderArrows,
+  handleReorderKeydown,
+} from "./junction-reorder-arrows";
 import { PropsOverrideDialog } from "./props-override-dialog";
 import { useJunctionDrag } from "./use-junction-drag";
 
@@ -58,7 +62,7 @@ export function ScreenSectionsList({
 }: ScreenSectionsListProps) {
   const { showToast } = useInspectorToast();
 
-  const { ordered, setLocal, rowProps } = useJunctionDrag({
+  const { ordered, setLocal, rowProps, moveBy } = useJunctionDrag({
     items,
     getId: (it) => it.id,
     onReorder: async (orderedIds) => {
@@ -127,13 +131,19 @@ export function ScreenSectionsList({
         <ul className="flex flex-col gap-2">
           {ordered.map((row, idx) => {
             const handlers = rowProps(row.id);
+            const isFirst = idx === 0;
+            const isLast = idx === ordered.length - 1;
             return (
               <li
                 key={row.id}
                 data-testid={`screen-section-row-${row.id}`}
                 data-position={idx + 1}
                 {...handlers}
-                className="flex flex-col gap-2 rounded-md border bg-background p-3 text-[13px] data-[dragging=true]:opacity-50 data-[drag-over=true]:border-foreground/40 data-[drag-over=true]:ring-1 data-[drag-over=true]:ring-foreground/20"
+                onKeyDown={(e) =>
+                  handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
+                }
+                tabIndex={0}
+                className="group flex flex-col gap-2 rounded-md border bg-background p-3 text-[13px] data-[dragging=true]:opacity-50 data-[drag-over=true]:border-foreground/40 data-[drag-over=true]:ring-1 data-[drag-over=true]:ring-foreground/20"
               >
                 <div className="flex items-center gap-2">
                   <button
@@ -153,6 +163,15 @@ export function ScreenSectionsList({
                       ({row.section.slug})
                     </span>
                   </Link>
+                  <JunctionReorderArrows
+                    id={row.id}
+                    itemName={row.section.name}
+                    isFirst={isFirst}
+                    isLast={isLast}
+                    onMove={(delta) => {
+                      moveBy(row.id, delta);
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => setPropsDialogFor(row.id)}

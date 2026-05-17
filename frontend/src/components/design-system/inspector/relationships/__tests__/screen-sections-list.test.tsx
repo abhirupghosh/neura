@@ -19,7 +19,12 @@ interface PatchCall {
   junctionId: string;
   patch: ScreenSectionPatchInput;
 }
+interface ReorderCall {
+  screenSlug: string;
+  orderedJunctionIds: string[];
+}
 const patchCalls: PatchCall[] = [];
+const reorderCalls: ReorderCall[] = [];
 
 const makeRow = (id: string, position: number): ScreenSectionRow => ({
   id,
@@ -40,7 +45,13 @@ vi.mock("@/lib/design-system/composition", () => ({
     patchCalls.push({ junctionId, patch });
     return makeRow(junctionId, 1);
   },
-  reorderScreenSections: async () => [],
+  reorderScreenSections: async (
+    screenSlug: string,
+    orderedJunctionIds: string[],
+  ) => {
+    reorderCalls.push({ screenSlug, orderedJunctionIds });
+    return [];
+  },
   deleteScreenSection: async () => undefined,
   addScreenSection: async () => makeRow("new", 99),
 }));
@@ -76,6 +87,7 @@ async function mount(element: React.ReactElement): Promise<void> {
 
 beforeEach(() => {
   patchCalls.length = 0;
+  reorderCalls.length = 0;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -96,6 +108,33 @@ const items: ScreenSectionItem[] = [
     shell_area: null,
     props_override: null,
     section: { id: "s-1", slug: "topbar", name: "Topbar" },
+  },
+];
+
+const tripleItems: ScreenSectionItem[] = [
+  {
+    id: "ss-1",
+    position: 1,
+    slot_name: null,
+    shell_area: null,
+    props_override: null,
+    section: { id: "s-1", slug: "topbar", name: "Topbar" },
+  },
+  {
+    id: "ss-2",
+    position: 2,
+    slot_name: null,
+    shell_area: null,
+    props_override: null,
+    section: { id: "s-2", slug: "hero", name: "Hero" },
+  },
+  {
+    id: "ss-3",
+    position: 3,
+    slot_name: null,
+    shell_area: null,
+    props_override: null,
+    section: { id: "s-3", slug: "footer", name: "Footer" },
   },
 ];
 
@@ -123,5 +162,72 @@ describe("<ScreenSectionsList>", () => {
     expect(patchCalls.length).toBe(1);
     expect(patchCalls[0].junctionId).toBe("j-1");
     expect(patchCalls[0].patch.slot_name).toBe("header");
+  });
+
+  it("Move-up button POSTs the swapped order", async () => {
+    await mount(
+      <ScreenSectionsList screenSlug="my-screen" items={tripleItems} />,
+    );
+    const upBtn = container.querySelector(
+      "[data-testid='move-up-ss-3']",
+    ) as HTMLButtonElement;
+    expect(upBtn).toBeTruthy();
+    expect(upBtn.disabled).toBe(false);
+    await act(async () => {
+      upBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reorderCalls.length).toBe(1);
+    expect(reorderCalls[0].screenSlug).toBe("my-screen");
+    expect(reorderCalls[0].orderedJunctionIds).toEqual([
+      "ss-1",
+      "ss-3",
+      "ss-2",
+    ]);
+  });
+
+  it("first row Move-up is disabled, last row Move-down is disabled", async () => {
+    await mount(
+      <ScreenSectionsList screenSlug="my-screen" items={tripleItems} />,
+    );
+    const firstUp = container.querySelector(
+      "[data-testid='move-up-ss-1']",
+    ) as HTMLButtonElement;
+    const lastDown = container.querySelector(
+      "[data-testid='move-down-ss-3']",
+    ) as HTMLButtonElement;
+    expect(firstUp.disabled).toBe(true);
+    expect(firstUp.getAttribute("tabindex")).toBe("-1");
+    expect(lastDown.disabled).toBe(true);
+    expect(lastDown.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("Cmd+ArrowDown on a focused row moves it down", async () => {
+    await mount(
+      <ScreenSectionsList screenSlug="my-screen" items={tripleItems} />,
+    );
+    const row = container.querySelector(
+      "[data-testid='screen-section-row-ss-1']",
+    ) as HTMLElement;
+    await act(async () => {
+      const evt = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key: "ArrowDown",
+        metaKey: true,
+      });
+      row.dispatchEvent(evt);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reorderCalls.length).toBe(1);
+    expect(reorderCalls[0].orderedJunctionIds).toEqual([
+      "ss-2",
+      "ss-1",
+      "ss-3",
+    ]);
   });
 });

@@ -20,6 +20,10 @@ import {
 
 import { useInspectorToast } from "../toast";
 import { AddFlowPicker } from "./add-flow-picker";
+import {
+  JunctionReorderArrows,
+  handleReorderKeydown,
+} from "./junction-reorder-arrows";
 import { useJunctionDrag } from "./use-junction-drag";
 
 export interface FlowFlowItem {
@@ -42,7 +46,7 @@ export function FlowFlowsList({
 }: FlowFlowsListProps) {
   const { showToast } = useInspectorToast();
 
-  const { ordered, setLocal, rowProps } = useJunctionDrag({
+  const { ordered, setLocal, rowProps, moveBy } = useJunctionDrag({
     items,
     getId: (it) => it.id,
     onReorder: async (orderedIds) => {
@@ -103,13 +107,19 @@ export function FlowFlowsList({
         <ul className="flex flex-col gap-2">
           {ordered.map((row, idx) => {
             const handlers = rowProps(row.id);
+            const isFirst = idx === 0;
+            const isLast = idx === ordered.length - 1;
             return (
               <li
                 key={row.id}
                 data-testid={`flow-flow-row-${row.id}`}
                 data-position={idx + 1}
                 {...handlers}
-                className="flex items-center gap-2 rounded-md border bg-background p-3 text-[13px] data-[dragging=true]:opacity-50 data-[drag-over=true]:border-foreground/40 data-[drag-over=true]:ring-1 data-[drag-over=true]:ring-foreground/20"
+                onKeyDown={(e) =>
+                  handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
+                }
+                tabIndex={0}
+                className="group flex items-center gap-2 rounded-md border bg-background p-3 text-[13px] data-[dragging=true]:opacity-50 data-[drag-over=true]:border-foreground/40 data-[drag-over=true]:ring-1 data-[drag-over=true]:ring-foreground/20"
               >
                 <button
                   type="button"
@@ -131,6 +141,15 @@ export function FlowFlowsList({
                     ({row.child.slug})
                   </span>
                 </Link>
+                <JunctionReorderArrows
+                  id={row.id}
+                  itemName={row.child.name}
+                  isFirst={isFirst}
+                  isLast={isLast}
+                  onMove={(delta) => {
+                    moveBy(row.id, delta);
+                  }}
+                />
                 <Input
                   data-testid={`branch-${row.id}`}
                   defaultValue={row.branch_label ?? ""}
