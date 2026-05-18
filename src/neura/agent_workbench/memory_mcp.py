@@ -133,7 +133,12 @@ async def _check_pool_breaker() -> None:
 
 def _build_mcp() -> FastMCP:
     """Construct the FastMCP instance with all six agent-memory tools."""
-    mcp = FastMCP("neura-agent-memory")
+    mcp = FastMCP(
+        name="neura-agent-memory",
+        streamable_http_path="/",
+        stateless_http=True,
+        json_response=True,
+    )
 
     # ------------------------------------------------------------------
     # record_learning

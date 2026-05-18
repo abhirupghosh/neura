@@ -190,7 +190,12 @@ def _storage() -> AgentWorkbenchStorage:
 
 def _build_mcp() -> FastMCP:
     """Construct the FastMCP instance with all seven pr-evidence tools."""
-    mcp = FastMCP("neura-pr-evidence")
+    mcp = FastMCP(
+        name="neura-pr-evidence",
+        streamable_http_path="/",
+        stateless_http=True,
+        json_response=True,
+    )
 
     # ------------------------------------------------------------------
     # link_pr_ticket
