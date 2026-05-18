@@ -1,0 +1,264 @@
+"""Storage facade for the agent-workbench MCP servers.
+
+Wraps :class:`neura.storage.s3.S3Storage` with the agent-workbench key
+template, base64 decode + size cap, and filename sanitization. The MCP
+``upload_evidence`` tool reads inputs (repo / pr_number / agent_id / kind
+/ filename / content_base64) and hands them to :meth:`upload_base64`
+which computes the final R2 key and persists the bytes.
+
+Key template
+------------
+
+``agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{sanitized_filename}``
+
+* ``repo`` keeps its embedded ``/`` (R2 treats it as a delimiter — fine).
+* ``filename`` is sanitized to ``[A-Za-z0-9._-]``, with ``..`` stripped,
+  capped at 200 chars.
+* A short UUID prefix on the filename avoids collisions when two agents
+  upload the same logical filename to the same PR.
+
+Size cap
+--------
+
+The decoded byte length is enforced against
+:attr:`AgentWorkbenchSettings.AGENT_WORKBENCH_MAX_UPLOAD_BYTES` (default
+25 MB). Over-cap uploads raise :class:`neura.server.mcp_auth.MCPToolError`
+with ``category="client"`` and ``code="payload_too_large"`` — the MCP
+``upload_evidence`` tool surfaces this directly to the caller.
+
+Auth
+----
+
+This facade does **not** call :func:`authorize_write_or_raise`. The MCP
+tool layer is responsible for the auth check before invoking
+:meth:`upload_base64` or :meth:`delete`. The split keeps the storage
+facade reusable from REST handlers, CLI tools, and tests that don't
+have a request scope.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import re
+import uuid
+from dataclasses import dataclass
+
+import structlog
+
+from neura.server.mcp_auth import MCPToolError
+from neura.storage.s3 import S3Storage, StoredObject
+
+logger = structlog.get_logger(__name__)
+
+
+# Allow alphanumerics plus a small set of safe punctuation. Everything
+# else is stripped (not replaced) so we don't introduce ``_`` runs that
+# accidentally collide. The regex is anchored character-by-character via
+# :func:`re.sub`.
+_FILENAME_ALLOWED_RE = re.compile(r"[^A-Za-z0-9._-]")
+_FILENAME_MAX_LEN = 200
+
+
+def _sanitize_filename(filename: str) -> str:
+    """Reduce ``filename`` to a safe value for an R2 key segment.
+
+    Rules (defensive against path-traversal and weird Unicode):
+
+    1. Strip every literal ``..`` substring.
+    2. Drop everything not in ``[A-Za-z0-9._-]``.
+    3. Cap at 200 characters (R2 keys can be much longer, but agent
+       uploads in practice are short).
+    4. If the result is empty (or just dots), fall back to ``"file"`` so
+       the key template never emits a trailing ``-``.
+    """
+    cleaned = filename.replace("..", "")
+    cleaned = _FILENAME_ALLOWED_RE.sub("", cleaned)
+    cleaned = cleaned[:_FILENAME_MAX_LEN]
+    cleaned = cleaned.strip(".") or "file"
+    return cleaned
+
+
+def _build_key(*, repo: str, pr_number: int, agent_id: str, kind: str, filename: str) -> str:
+    """Compose the canonical R2 object key.
+
+    ``repo`` is kept verbatim — it's already validated by the Pydantic
+    layer (``owner/name``) and R2 treats ``/`` as a path delimiter, so
+    embedding the slash gives us a free "list by repo" prefix.
+    """
+    sanitized = _sanitize_filename(filename)
+    object_uuid = uuid.uuid4().hex[:12]
+    return f"agents/{repo}/{pr_number}/{agent_id}/{kind}/{object_uuid}-{sanitized}"
+
+
+@dataclass(frozen=True)
+class UploadOutcome:
+    """Result of a successful base64 upload.
+
+    Returned by :meth:`AgentWorkbenchStorage.upload_base64` so the
+    caller can persist the metadata to ``pr_evidence`` without re-doing
+    the sha256 or length computation.
+    """
+
+    r2_key: str
+    public_url: str | None
+    size_bytes: int
+    checksum_sha256: str
+    content_type: str
+
+
+class AgentWorkbenchStorage:
+    """Wrap :class:`S3Storage` with the agent-workbench key template + caps.
+
+    Construct one per process; the underlying boto session reuses
+    connections across calls.
+    """
+
+    def __init__(self, s3: S3Storage, max_bytes: int) -> None:
+        self._s3 = s3
+        self._max_bytes = max_bytes
+
+    @property
+    def max_bytes(self) -> int:
+        return self._max_bytes
+
+    async def upload_base64(
+        self,
+        *,
+        repo: str,
+        pr_number: int,
+        agent_id: str,
+        kind: str,
+        filename: str,
+        content_b64: str,
+        content_type: str,
+        public: bool,
+    ) -> UploadOutcome:
+        """Decode + validate + PUT the bytes; return key/url/size/sha256.
+
+        Raises :class:`MCPToolError`:
+
+        - ``client:invalid_base64`` — the input string did not decode.
+        - ``client:payload_too_large`` — decoded length exceeds the
+          configured cap (default 25 MB).
+        - ``external:storage_unavailable`` — the R2 PUT raised. The
+          underlying exception is logged with the new R2 key for
+          correlation.
+        """
+        try:
+            data = base64.b64decode(content_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise MCPToolError(
+                category="client",
+                code="invalid_base64",
+                message=("content_base64 is not valid base64 input."),
+            ) from exc
+
+        if len(data) > self._max_bytes:
+            raise MCPToolError(
+                category="client",
+                code="payload_too_large",
+                message=(
+                    f"Decoded payload {len(data)} bytes exceeds the "
+                    f"{self._max_bytes}-byte upload cap. Compress large "
+                    "media (e.g. ffmpeg -crf 28 for MP4) before retrying."
+                ),
+                details={"max_bytes": self._max_bytes, "actual_bytes": len(data)},
+            )
+
+        key = _build_key(
+            repo=repo,
+            pr_number=pr_number,
+            agent_id=agent_id,
+            kind=kind,
+            filename=filename,
+        )
+
+        try:
+            stored: StoredObject = await self._s3.upload(
+                storage_key=key,
+                data=data,
+                content_type=content_type,
+                public=public,
+            )
+        except Exception as exc:  # noqa: BLE001 — surfaced as MCPToolError
+            logger.warning(
+                "agent_workbench.storage.upload_failed",
+                r2_key=key,
+                size_bytes=len(data),
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+            raise MCPToolError(
+                category="external",
+                code="storage_unavailable",
+                message="Upload to R2 failed; retry in a few seconds.",
+                retry_after_s=5,
+            ) from exc
+
+        return UploadOutcome(
+            r2_key=stored.storage_key,
+            public_url=stored.public_url,
+            size_bytes=stored.size_bytes,
+            checksum_sha256=stored.checksum_sha256,
+            content_type=stored.content_type,
+        )
+
+    async def presign_get(self, key: str, ttl_seconds: int) -> str:
+        """Generate a short-lived signed GET URL for a private object.
+
+        Used by ``get_evidence`` when ``pr_evidence.public_url`` is NULL
+        (the object lives in R2 with no public ACL). The TTL is bounded
+        at the tool surface (``presign_seconds`` defaults to 600, 1 hour
+        ceiling) before reaching this method.
+        """
+        return await self._s3.presign_get(key, expires_in=ttl_seconds)
+
+    async def delete(self, key: str) -> bool:
+        """Best-effort delete. Returns ``True`` on success, ``False`` on failure.
+
+        The caller (``delete_evidence`` tool) wants to log the storage
+        outcome separately from the DB delete so an R2 hiccup doesn't
+        leave a dangling DB row. We swallow the underlying exception and
+        log it; the caller surfaces ``r2_deleted=False`` to the agent.
+        """
+        try:
+            await self._s3.delete(key)
+        except Exception as exc:  # noqa: BLE001 — surfaced via log
+            logger.warning(
+                "agent_workbench.storage.delete_failed",
+                r2_key=key,
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+            return False
+        return True
+
+
+def build_storage_from_settings(settings: object) -> AgentWorkbenchStorage:
+    """Wire an :class:`AgentWorkbenchStorage` from the global :class:`Settings`.
+
+    Used by the MCP register functions so the tool layer doesn't have to
+    re-implement the credential plumbing. Reads R2 credentials and the
+    upload cap from ``neura.config.Settings``.
+    """
+    s3 = S3Storage(
+        endpoint_url=getattr(settings, "R2_ENDPOINT_URL", ""),
+        access_key=getattr(settings, "R2_ACCESS_KEY_ID", ""),
+        secret_key=getattr(settings, "R2_SECRET_ACCESS_KEY", ""),
+        bucket=getattr(settings, "R2_BUCKET", "neura-agent-workbench"),
+        region=getattr(settings, "R2_REGION", "auto"),
+        public_base_url=getattr(settings, "R2_PUBLIC_BASE_URL", "") or "",
+        force_path_style=True,
+        # R2 ignores ACL params; flag is plumbed for MinIO/local-dev parity.
+        supports_object_acl=False,
+    )
+    max_bytes = int(getattr(settings, "AGENT_WORKBENCH_MAX_UPLOAD_BYTES", 25 * 1024 * 1024))
+    return AgentWorkbenchStorage(s3=s3, max_bytes=max_bytes)
+
+
+__all__ = [
+    "AgentWorkbenchStorage",
+    "UploadOutcome",
+    "build_storage_from_settings",
+]

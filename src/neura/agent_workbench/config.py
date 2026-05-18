@@ -1,0 +1,75 @@
+"""Settings for the agent-workbench module.
+
+Mirrors :mod:`neura.design_system.config` shape: a module-local
+:class:`BaseSettings` that reads its env vars at import time and exposes
+a cached singleton via :func:`get_agent_workbench_settings`.
+
+Env vars
+--------
+
+``AGENT_WORKBENCH_DATABASE_URL``
+    asyncpg-compatible DSN for the ``agent_workbench`` schema. Empty /
+    unset falls back to ``DESIGN_SYSTEM_DATABASE_URL`` so dev machines
+    that already point at the design-system Postgres pick up the new
+    schema with zero extra config.
+
+``AGENT_WORKBENCH_MAX_UPLOAD_BYTES``
+    Decoded-bytes ceiling for base64 evidence uploads. The DB tier does
+    not enforce this — only the MCP server (T2) does — but the setting
+    lives here so all module-local config is in one place.
+
+``AGENT_WORKBENCH_MCP_ALLOWED_HOSTS``
+    Comma-separated DNS-rebinding allowlist for the FastMCP transport.
+    Defaults match the design-system server.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AgentWorkbenchSettings(BaseSettings):
+    """Module-scoped settings for the agent-workbench contract.
+
+    Every field is optional. Importing this module must not fail when the
+    DSN is unset; callers that actually need a connection raise a clear
+    error at pool-acquire time instead.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    AGENT_WORKBENCH_DATABASE_URL: str = ""
+    DESIGN_SYSTEM_DATABASE_URL: str = ""
+    AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+    AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
+        "api.neura.abhirupghosh.com,"
+        "neura-api.up.railway.app,"
+        "127.0.0.1:*,localhost:*,[::1]:*"
+    )
+
+    @property
+    def database_url(self) -> str | None:
+        """Return the agent-workbench DSN, falling back to design-system."""
+        return self.AGENT_WORKBENCH_DATABASE_URL or self.DESIGN_SYSTEM_DATABASE_URL or None
+
+    @property
+    def max_upload_bytes(self) -> int:
+        """Decoded-bytes ceiling for evidence uploads."""
+        return self.AGENT_WORKBENCH_MAX_UPLOAD_BYTES
+
+    @property
+    def mcp_allowed_hosts(self) -> list[str]:
+        """Hosts the FastMCP DNS-rebinding guard accepts."""
+        return [h.strip() for h in self.AGENT_WORKBENCH_MCP_ALLOWED_HOSTS.split(",") if h.strip()]
+
+
+@lru_cache
+def get_agent_workbench_settings() -> AgentWorkbenchSettings:
+    """Cached settings singleton, mirroring :func:`neura.config.get_settings`."""
+    return AgentWorkbenchSettings()

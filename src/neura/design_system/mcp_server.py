@@ -38,13 +38,11 @@ every request — including the sibling ``/health`` endpoint — gets 401.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
-from functools import lru_cache, wraps
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -54,7 +52,7 @@ from fastapi import FastAPI, Request
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import Scope
 
 from neura.design_system.deleters import (
     BlockDeleter,
@@ -126,7 +124,178 @@ from neura.design_system.writers import (
     WriterError,
 )
 
+# Shared auth + instrumentation (promoted to ``neura.server.mcp_auth`` so
+# the agent-workbench MCP servers can share the same gate). Underscore-
+# prefixed aliases keep the historical mcp_module._symbol contract tests
+# rely on.
+from neura.server.mcp_auth import (
+    AuthOutcome as _AuthOutcome,
+)
+from neura.server.mcp_auth import (
+    BearerAuthASGIMiddleware as _BearerAuthASGIMiddleware,
+)
+from neura.server.mcp_auth import (
+    ErrorCategory,  # noqa: F401 — re-export
+    MCPToolError,
+)
+from neura.server.mcp_auth import (
+    check_bearer_token as _check_bearer_token_shared,
+)
+from neura.server.mcp_auth import (
+    classify_bearer as _classify_bearer_shared,
+)
+from neura.server.mcp_auth import (
+    client_id_from_scope as _client_id_from_scope,  # noqa: F401 — public for tests
+)
+from neura.server.mcp_auth import (
+    client_ip as _client_ip,  # noqa: F401 — public for tests
+)
+from neura.server.mcp_auth import (
+    current_scope as _current_scope,
+)
+from neura.server.mcp_auth import (
+    current_scope_var as _request_scope_var,  # noqa: F401 — public for tests
+)
+from neura.server.mcp_auth import (
+    default_lookup_user_by_token as _default_lookup_user_by_token,
+)
+from neura.server.mcp_auth import (
+    instrumented as _instrumented_shared,
+)
+from neura.server.mcp_auth import (
+    new_correlation_id as _new_correlation_id,  # noqa: F401 — public for tests
+)
+from neura.server.mcp_auth import (
+    now_iso as _now_iso,
+)
+from neura.server.mcp_auth import (
+    scope_key_auth as _scope_key_auth,
+)
+from neura.server.mcp_auth import (
+    unauthorized_response as _unauthorized_response_shared,
+)
+
 logger = structlog.get_logger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Per-server log namespace + auth shims over the shared module
+# ---------------------------------------------------------------------------
+
+_LOG_EVENT = "design_system_mcp"
+_LOG_TOOL_EVENT = "design_system_mcp.tool"
+_AUTH_REALM = "neura-design-system"
+
+
+def _module_logger() -> Any:
+    """Re-resolve this module's ``logger`` attribute lazily.
+
+    Lets tests monkeypatch ``mcp_module.logger`` and have the override
+    flow through to log lines emitted by the shared mcp_auth helpers.
+    """
+    import sys
+
+    return sys.modules[__name__].logger
+
+
+async def _lookup_user_by_token(scope: Scope, token: str) -> Any | None:
+    """Per-user token lookup. Kept local so tests can monkeypatch it.
+
+    Delegates to :func:`neura.server.mcp_auth.default_lookup_user_by_token`
+    with this module's logger so events land in the ``design_system_mcp``
+    namespace.
+    """
+    return await _default_lookup_user_by_token(
+        scope, token, log_event=_LOG_EVENT, log=_module_logger
+    )
+
+
+async def _classify_bearer(scope: Scope) -> tuple[_AuthOutcome, dict[str, Any] | None]:
+    """Design-system-flavoured bearer classification (own log namespace).
+
+    Routes the per-user token lookup through this module's
+    :func:`_lookup_user_by_token` so test monkeypatches take effect.
+    """
+    return await _classify_bearer_shared(
+        scope,
+        log_event=_LOG_EVENT,
+        log=_module_logger,
+        lookup_user_by_token=_lookup_user_by_token,
+    )
+
+
+async def _check_bearer_token(scope: Scope) -> bool:
+    """Return True iff the request carries a valid bearer token."""
+    return await _check_bearer_token_shared(
+        scope,
+        log_event=_LOG_EVENT,
+        log=_module_logger,
+        lookup_user_by_token=_lookup_user_by_token,
+    )
+
+
+class BearerAuthASGIMiddleware(_BearerAuthASGIMiddleware):
+    """Design-system-flavoured bearer middleware (log namespace + realm)."""
+
+    def __init__(self, app: Any) -> None:
+        super().__init__(
+            app,
+            log_event=_LOG_EVENT,
+            realm=_AUTH_REALM,
+            log=_module_logger,
+            lookup_user_by_token=_lookup_user_by_token,
+        )
+
+
+def _instrumented(tool_name: str) -> Any:
+    """Design-system instrumentation decorator (own log namespace)."""
+    return _instrumented_shared(tool_name, log_event=_LOG_TOOL_EVENT, log=_module_logger)
+
+
+def _authorize_write_or_raise() -> dict[str, Any]:
+    """Gate every ``create_*`` / ``add_*`` write tool.
+
+    A thin wrapper over :func:`neura.server.mcp_auth.authorize_write_or_raise`
+    that reads the scope through this module's :func:`_current_scope` alias —
+    so monkeypatching ``mcp_module._current_scope`` in unit tests still
+    overrides the auth context the gate sees.
+
+    Three rejection branches, each raising :class:`MCPToolError`:
+
+    - No auth context at all — treat as shared-token equivalent →
+      ``write_requires_user_token``.
+    - Shared-token auth — rejected with ``write_requires_user_token``.
+    - Per-user auth missing ``email`` — ``write_requires_user_token``.
+    """
+    scope = _current_scope()
+    ctx = scope.get(_scope_key_auth()) if isinstance(scope, dict) else None
+    if not isinstance(ctx, dict):
+        raise MCPToolError(
+            category="client",
+            code="write_requires_user_token",
+            message=(
+                "Writes require an authenticated per-user token. "
+                "Mint one at /settings/api-keys and send it as the bearer."
+            ),
+        )
+    if ctx.get("kind") != "user":
+        raise MCPToolError(
+            category="client",
+            code="write_requires_user_token",
+            message=(
+                "Writes are not allowed via the shared service token. "
+                "Use a per-user token from /settings/api-keys."
+            ),
+        )
+    email = ctx.get("email")
+    if not isinstance(email, str) or not email:
+        raise MCPToolError(
+            category="client",
+            code="write_requires_user_token",
+            message=("Authenticated per-user token is missing an email — cannot stamp created_by."),
+        )
+    return ctx
+
 
 # ---------------------------------------------------------------------------
 # Public capability tags (all ``read:*`` today; structure ready for ``write:*``)
@@ -305,83 +474,6 @@ def _cached_schema_field(table: str, field: str) -> dict[str, Any] | None:
 _schema_docs_index()
 
 
-# ---------------------------------------------------------------------------
-# Structured errors + instrumentation (audit items #4 and #6)
-# ---------------------------------------------------------------------------
-
-
-ErrorCategory = Literal["client", "server", "external"]
-
-
-class MCPToolError(Exception):
-    """Structured error raised inside a tool and converted to a JSON shape.
-
-    Categories follow the audit's taxonomy:
-
-    - ``client``: 4xx-equivalent. The caller did something we can name —
-      ``not_found`` for an unknown slug, ``invalid_input`` for an empty
-      query, etc. Pydantic argument validation handles most of this for
-      free; this is for semantic errors that survive type checks.
-    - ``server``: 5xx-equivalent. Unexpected exception inside the tool;
-      the full traceback is logged with a correlation ID and a generic
-      message is returned to the client.
-    - ``external``: dependencies the tool talks to are unavailable
-      (asyncpg pool down, query timeout, etc.). Always paired with a
-      ``retry_after_s`` so well-behaved clients can back off.
-    """
-
-    def __init__(
-        self,
-        *,
-        category: ErrorCategory,
-        code: str,
-        message: str,
-        retry_after_s: int | None = None,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        self.category: ErrorCategory = category
-        self.code = code
-        self.message = message
-        self.retry_after_s = retry_after_s
-        # ``details`` carries code-specific structured data (e.g. the
-        # inbound-FK ``references`` list on ``foreign_key_referenced``).
-        # Kept as a free-form dict so we can add per-code shapes without
-        # widening the exception signature each time.
-        self.details = details
-        super().__init__(f"[{category}:{code}] {message}")
-
-    def to_response(self, correlation_id: str | None = None) -> dict[str, Any]:
-        """Render this error as the public JSON payload returned to clients."""
-        payload: dict[str, Any] = {
-            "error": {
-                "category": self.category,
-                "code": self.code,
-                "message": self.message,
-            }
-        }
-        if self.retry_after_s is not None:
-            payload["error"]["retry_after_s"] = self.retry_after_s
-        if correlation_id is not None:
-            payload["error"]["correlation_id"] = correlation_id
-        if self.details is not None:
-            # Splat the details dict onto the error envelope so callers
-            # can read ``error.references`` directly rather than dig
-            # through a nested ``details`` field.
-            for k, v in self.details.items():
-                payload["error"][k] = v
-        return payload
-
-
-def _now_iso() -> str:
-    """ISO 8601 UTC timestamp used in logs and health JSON."""
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
-
-
-def _new_correlation_id() -> str:
-    """Short, log-friendly correlation ID."""
-    return uuid.uuid4().hex[:16]
-
-
 async def _check_pool_breaker() -> None:
     """Circuit-breaker guard before any DB-touching tool runs.
 
@@ -410,65 +502,6 @@ async def _check_pool_breaker() -> None:
         )
 
 
-def _authorize_write_or_raise() -> dict[str, Any]:
-    """Gate for every ``create_*`` / ``add_*`` write tool.
-
-    Reads the auth context the middleware stashed under
-    ``scope[_scope_key_auth()]`` via the ``_request_scope_var`` contextvar.
-    Returns the context dict (``{kind, client_id, user_id, email}``) on
-    success — writers stamp ``created_by`` from ``ctx["email"]``.
-
-    Three rejection branches, each raising :class:`MCPToolError`:
-
-    - No auth context at all (e.g. a unit test that built the FastMCP
-      instance directly and never went through the middleware): treat as
-      shared-token equivalent → ``write_requires_user_token``. We never
-      want a write to slip past the gate just because the harness skipped
-      the middleware.
-    - Shared-token auth (``kind="shared"``): rejected with
-      ``write_requires_user_token`` and a message that points the caller
-      at the per-user token mint UI.
-    - Per-user auth but missing ``email`` field: ``write_requires_user_token``
-      with a different message — defensive against a future where the
-      middleware widens the context shape and forgets to plumb email.
-
-    Returns:
-        The auth context dict. Always has a non-empty ``email`` field on
-        the happy path.
-
-    Raises:
-        MCPToolError: client/write_requires_user_token on any rejection.
-    """
-    scope = _current_scope()
-    ctx = scope.get(_scope_key_auth()) if isinstance(scope, dict) else None
-    if not isinstance(ctx, dict):
-        raise MCPToolError(
-            category="client",
-            code="write_requires_user_token",
-            message=(
-                "Writes require an authenticated per-user token. "
-                "Mint one at /settings/api-keys and send it as the bearer."
-            ),
-        )
-    if ctx.get("kind") != "user":
-        raise MCPToolError(
-            category="client",
-            code="write_requires_user_token",
-            message=(
-                "Writes are not allowed via the shared service token. "
-                "Use a per-user token from /settings/api-keys."
-            ),
-        )
-    email = ctx.get("email")
-    if not isinstance(email, str) or not email:
-        raise MCPToolError(
-            category="client",
-            code="write_requires_user_token",
-            message=("Authenticated per-user token is missing an email — cannot stamp created_by."),
-        )
-    return ctx
-
-
 def _writer_error_to_tool_error(exc: WriterError) -> MCPToolError:
     """Lift a :class:`WriterError` into the public :class:`MCPToolError`.
 
@@ -493,141 +526,6 @@ def _writer_error_to_tool_error(exc: WriterError) -> MCPToolError:
     if refs is not None:
         details = {"references": refs}
     return MCPToolError(category=category, code=exc.code, message=exc.message, details=details)
-
-
-def _client_id_from_scope(scope: Scope | None) -> str:
-    """Stable, log-safe identifier for the calling client.
-
-    Resolution order:
-
-    1. If the auth middleware accepted the request, it stashed an auth
-       context under ``scope[_scope_key_auth()]`` with a ready-made
-       ``client_id`` field: ``user:<uuid>`` for per-user tokens, or
-       ``tok:<hash12>`` for the shared service token. That value
-       wins — it's the source of truth and matches what tests assert.
-    2. Otherwise we re-derive a token hash from the header (e.g. for
-       requests that never went through the middleware, like the
-       FastAPI ``/health`` route's pre-auth log line).
-    3. Anything else → ``"anonymous"`` / ``"unparseable"``.
-
-    If/when the auth model upgrades to JWTs the middleware can stash a
-    ``user:<sub>`` value here without changing any call site.
-    """
-    if not scope:
-        return "anonymous"
-    auth_ctx = scope.get(_scope_key_auth()) if isinstance(scope, dict) else None
-    if isinstance(auth_ctx, dict):
-        cid = auth_ctx.get("client_id")
-        if isinstance(cid, str) and cid:
-            return cid
-    headers = dict(scope.get("headers") or [])
-    auth = headers.get(b"authorization")
-    if not auth:
-        return "anonymous"
-    try:
-        text = auth.decode("latin-1")
-    except UnicodeDecodeError:
-        return "unparseable"
-    _, _, token = text.partition(" ")
-    token = token.strip()
-    if not token:
-        return "anonymous"
-    return "tok:" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
-
-
-def _instrumented(tool_name: str) -> Callable[..., Any]:
-    """Decorator: log structured JSON about every tool call.
-
-    Emits one record per invocation with:
-    - ``tool`` — the registered tool name
-    - ``duration_ms`` — wall time the tool body took
-    - ``success`` — bool
-    - ``error_category`` / ``error_code`` — when ``success=False``
-    - ``correlation_id`` — used to grep server-side logs on user reports
-    - ``client_id`` — stable hash of the calling bearer (best-effort)
-    - ``ts`` — ISO 8601
-
-    Wraps the body in a single try/except that:
-    1. Lets ``MCPToolError`` through, attaching the correlation ID to
-       its public payload.
-    2. Catches every other exception, logs the traceback with the
-       correlation ID, and converts to a generic ``server:internal_error``
-       payload so raw asyncpg / SQL details never leak to the client.
-    """
-
-    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
-        @wraps(fn)
-        async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            corr_id = _new_correlation_id()
-            client_id = _client_id_from_scope(_current_scope())
-            t0 = time.perf_counter()
-            try:
-                result = await fn(*args, **kwargs)
-            except MCPToolError as exc:
-                duration_ms = int((time.perf_counter() - t0) * 1000)
-                logger.info(
-                    "design_system_mcp.tool",
-                    ts=_now_iso(),
-                    tool=tool_name,
-                    duration_ms=duration_ms,
-                    success=False,
-                    error_category=exc.category,
-                    error_code=exc.code,
-                    correlation_id=corr_id,
-                    client_id=client_id,
-                )
-                return exc.to_response(correlation_id=corr_id)
-            except Exception:
-                duration_ms = int((time.perf_counter() - t0) * 1000)
-                logger.exception(
-                    "design_system_mcp.tool",
-                    ts=_now_iso(),
-                    tool=tool_name,
-                    duration_ms=duration_ms,
-                    success=False,
-                    error_category="server",
-                    error_code="internal_error",
-                    correlation_id=corr_id,
-                    client_id=client_id,
-                )
-                fallback = MCPToolError(
-                    category="server",
-                    code="internal_error",
-                    message=(
-                        f"Internal error in tool '{tool_name}'. "
-                        f"Reference correlation_id={corr_id} in server logs."
-                    ),
-                )
-                return fallback.to_response(correlation_id=corr_id)
-            duration_ms = int((time.perf_counter() - t0) * 1000)
-            logger.info(
-                "design_system_mcp.tool",
-                ts=_now_iso(),
-                tool=tool_name,
-                duration_ms=duration_ms,
-                success=True,
-                correlation_id=corr_id,
-                client_id=client_id,
-            )
-            return result
-
-        return wrapper
-
-    return decorate
-
-
-# Best-effort hook so the instrumented decorator can pick up the current
-# request's ASGI scope. FastMCP doesn't expose the scope on the tool
-# call, so the auth middleware stashes it in a contextvar.
-import contextvars  # noqa: E402
-
-_request_scope_var: contextvars.ContextVar[Scope | None] = contextvars.ContextVar(
-    "design_system_mcp_request_scope", default=None
-)
-
-
-def _current_scope() -> Scope | None:
-    return _request_scope_var.get()
 
 
 # ---------------------------------------------------------------------------
@@ -2957,248 +2855,6 @@ async def _resolve_block_id(pool: Any, target_kind: str, slug: str) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Bearer-auth ASGI middleware
-# ---------------------------------------------------------------------------
-
-
-class BearerAuthASGIMiddleware:
-    """Reject any request without a valid ``Authorization: Bearer <token>``.
-
-    Mirrors :func:`neura.server.api_auth.verify_api_token` — uses
-    ``hmac.compare_digest`` against ``settings.API_AUTH_TOKEN``. We do not
-    fall through to per-user DB tokens here; an MCP server is invoked by
-    machines, and the shared service token is the right granularity.
-
-    Side effects:
-
-    - On auth failure, emits a structured log line
-      ``method=auth, result=denied, reason=…, client_ip=…``.
-    - On auth success, stashes the request scope into a contextvar so
-      the ``@_instrumented`` decorator can pull a stable ``client_id``
-      from the bearer for the tool log.
-    """
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] not in ("http", "websocket"):
-            await self.app(scope, receive, send)
-            return
-
-        outcome, ctx = await _classify_bearer(scope)
-        if not outcome.startswith("ok_"):
-            logger.warning(
-                "design_system_mcp.auth",
-                ts=_now_iso(),
-                method="auth",
-                result="denied",
-                reason=outcome,
-                client_ip=_client_ip(scope),
-                path=scope.get("path"),
-            )
-            response = JSONResponse(
-                status_code=401,
-                content={
-                    "error": {
-                        "category": "client",
-                        "code": "unauthorized",
-                        "message": "Bearer token required.",
-                    }
-                },
-                headers={"WWW-Authenticate": 'Bearer realm="neura-design-system"'},
-            )
-            await response(scope, receive, send)
-            return
-
-        # Log a per-user accept exactly once. The shared-token case is
-        # high-volume and uninteresting; the per-user case is operator-
-        # relevant (identifies which Better-Auth identity is making calls).
-        if outcome == "ok_user" and ctx is not None:
-            logger.info(
-                "design_system_mcp.auth",
-                ts=_now_iso(),
-                method="auth",
-                result="accepted",
-                auth_method="user_token",
-                user_id=ctx.get("user_id"),
-                email=ctx.get("email"),
-                client_ip=_client_ip(scope),
-                path=scope.get("path"),
-            )
-
-        token_var = _request_scope_var.set(scope)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            _request_scope_var.reset(token_var)
-
-
-_AuthOutcome = Literal["ok_shared", "ok_user", "missing", "invalid", "malformed"]
-"""Result of bearer classification. ``ok_*`` are accept states; the rest reject.
-
-The two accept states are kept distinct so per-tool instrumentation can
-emit ``client_id=user:<uuid>`` for the per-user path and the token-hash
-form for the shared-token path. Operators can grep one user's activity
-without enumerating every shared-token consumer.
-"""
-
-
-def _scope_key_auth() -> str:
-    """Single key for the scope-stashed auth context. Centralised so the
-    middleware, the instrumentation decorator, and tests all agree on it.
-    """
-    return "neura.mcp.auth"
-
-
-async def _classify_bearer(scope: Scope) -> tuple[_AuthOutcome, dict[str, Any] | None]:
-    """Classify the request's auth state. Mutates ``scope`` on success.
-
-    Authentication order (mirrors :func:`neura.server.api_auth.api_auth_dependency`):
-
-    1. **Shared token** — ``hmac.compare_digest`` against ``API_AUTH_TOKEN``.
-       Fast path; no DB hit.
-    2. **Per-user token** — async lookup against ``users.api_token`` via
-       :class:`neura.db.repositories.user_repo.UserRepository`. Only
-       accepted when the row exists AND ``is_active=True``. The DB pool
-       is reached via ``scope["app"].state.ctx.db_pool``; absence of a
-       pool (very early startup or test apps without bootstrap) means
-       we silently skip step 2 — we never crash on missing
-       infrastructure.
-
-    Returns a ``(outcome, auth_context)`` pair. On success
-    (``ok_shared`` / ``ok_user``) the context is also stashed under
-    ``scope[_scope_key_auth()]`` so downstream consumers
-    (:func:`_client_id_from_scope`, instrumentation decorator) can read
-    the resolved identity without re-parsing the header.
-
-    Outcome values:
-
-    - ``ok_shared`` — verified against the shared ``API_AUTH_TOKEN``.
-    - ``ok_user`` — matched a row in ``users.api_token`` for an active user.
-    - ``missing`` — no ``Authorization`` header.
-    - ``malformed`` — header present but not a parseable ``Bearer <token>``.
-    - ``invalid`` — well-formed bearer but no shared/user match. An
-      inactive user's token also returns ``invalid`` (the row exists
-      but ``get_by_api_token`` filters by ``is_active=TRUE``).
-    """
-    # Lazy import — avoids a cycle with neura.main / neura.config at app build.
-    from neura.server.api_auth import verify_api_token
-
-    headers = dict(scope.get("headers") or [])
-    auth_header = headers.get(b"authorization")
-    if not auth_header:
-        return "missing", None
-    try:
-        text = auth_header.decode("latin-1")
-    except UnicodeDecodeError:
-        return "malformed", None
-    scheme, _, raw = text.partition(" ")
-    token = raw.strip()
-    if scheme.lower() != "bearer" or not token:
-        return "malformed", None
-
-    # 1. Shared token fast path.
-    if verify_api_token(token):
-        ctx = {
-            "kind": "shared",
-            "client_id": "tok:" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12],
-        }
-        scope[_scope_key_auth()] = ctx
-        return "ok_shared", ctx
-
-    # 2. Per-user token via DB. Reach the pool through the outer
-    # FastAPI app's bootstrap context — same path that the REST routes
-    # use via ``request.app.state.ctx.db_pool``.
-    user = await _lookup_user_by_token(scope, token)
-    if user is None:
-        return "invalid", None
-
-    if not getattr(user, "is_active", False):
-        # ``get_by_api_token`` already filters on ``is_active=TRUE``, so
-        # this branch is defensive — protects against a future where
-        # the repo widens. Log it loudly because it's an unexpected path.
-        logger.warning(
-            "design_system_mcp.auth",
-            ts=_now_iso(),
-            method="auth",
-            result="denied",
-            reason="inactive_user",
-            auth_method="user_token",
-            user_id=getattr(user, "id", None),
-            email=getattr(user, "email", None),
-            client_ip=_client_ip(scope),
-            path=scope.get("path"),
-        )
-        return "invalid", None
-
-    ctx = {
-        "kind": "user",
-        "client_id": f"user:{user.id}",
-        "user_id": user.id,
-        "email": user.email,
-    }
-    scope[_scope_key_auth()] = ctx
-    return "ok_user", ctx
-
-
-async def _lookup_user_by_token(scope: Scope, token: str) -> Any | None:
-    """Async DB lookup for a per-user API token. Returns ``None`` on miss.
-
-    Tolerates a missing DB pool (returns ``None``) so a misconfigured
-    app cannot crash the auth path. Swallows lookup exceptions for the
-    same reason — we'd rather fall through to ``invalid`` than expose
-    a 5xx.
-    """
-    db_pool = _scope_db_pool(scope)
-    if db_pool is None:
-        return None
-    try:
-        from neura.db.repositories.user_repo import UserRepository
-
-        return await UserRepository(db=db_pool).get_by_api_token(token)
-    except Exception as exc:  # noqa: BLE001 — surfaced via log only
-        logger.warning(
-            "design_system_mcp.auth.user_lookup_failed",
-            ts=_now_iso(),
-            error=str(exc),
-            error_type=type(exc).__name__,
-        )
-        return None
-
-
-def _scope_db_pool(scope: Scope) -> Any | None:
-    """Pull the bootstrap DB pool off ``scope["app"].state.ctx``.
-
-    Mirrors :func:`neura.server.api_auth._get_db_pool`. Returns ``None``
-    when the app has no bootstrap context yet (e.g. during a unit test
-    that mounts the MCP server on a bare FastAPI app with no ``state.ctx``).
-    """
-    app = scope.get("app")
-    state = getattr(app, "state", None)
-    ctx = getattr(state, "ctx", None) if state is not None else None
-    return getattr(ctx, "db_pool", None) if ctx is not None else None
-
-
-async def _check_bearer_token(scope: Scope) -> bool:
-    """Return True iff the request carries a valid bearer token.
-
-    Kept as a thin wrapper around :func:`_classify_bearer` for callers
-    that don't need the failure reason (e.g. the FastAPI health route).
-    """
-    outcome, _ = await _classify_bearer(scope)
-    return outcome.startswith("ok_")
-
-
-def _client_ip(scope: Scope) -> str | None:
-    """Best-effort client IP for audit logs."""
-    client = scope.get("client")
-    if isinstance(client, tuple) and client:
-        return str(client[0])
-    return None
-
-
-# ---------------------------------------------------------------------------
 # Mount the MCP server onto a FastAPI app
 # ---------------------------------------------------------------------------
 
@@ -3301,17 +2957,15 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
     # active before any JSON-RPC request can be served — otherwise every
     # POST returns 500 with ``RuntimeError: Task group is not initialized``.
     # We enter the session-manager context on startup and exit on shutdown.
-    @app.on_event("startup")
-    async def _start_mcp_session_manager() -> None:
-        ctx = mcp.session_manager.run()
-        await ctx.__aenter__()
-        app.state._design_system_mcp_session_ctx = ctx
-
-    @app.on_event("shutdown")
-    async def _stop_mcp_session_manager() -> None:
-        ctx = getattr(app.state, "_design_system_mcp_session_ctx", None)
-        if ctx is not None:
-            await ctx.__aexit__(None, None, None)
+    # Register this server's session_manager with the shared lifespan in
+    # main.py. We do NOT use on_event() here — entering session_manager.run()
+    # in a startup handler and exiting in a shutdown handler runs them in
+    # different asyncio tasks, which anyio's task-group cancel scope rejects
+    # with "Attempted to exit cancel scope in a different task". The shared
+    # AsyncExitStack-based lifespan in main.py enters/exits in one task.
+    starters = getattr(app.state, "mcp_session_starters", [])
+    starters.append(mcp.session_manager.run)
+    app.state.mcp_session_starters = starters
 
     logger.info(
         "design_system_mcp.registered",
@@ -3357,38 +3011,14 @@ def _public_setup_response() -> Response:
 
 
 async def _unauthorized_response(scope: Scope | None = None) -> JSONResponse:
-    """Standard 401 payload for the health/ready endpoints.
+    """Design-system-flavoured 401 helper for the /health and /ready routes.
 
-    Also emits the same ``design_system_mcp.auth`` structured log line
-    the ASGI middleware emits, so monitoring sees a consistent stream
-    of auth-denied events regardless of whether the path went through
-    the mount or hit an explicit FastAPI route handler.
-
-    Async because it re-runs :func:`_classify_bearer` to pull the
-    failure reason for the log line, and the classifier may need to
-    consult the DB on the per-user-token path.
+    Thin wrapper over :func:`neura.server.mcp_auth.unauthorized_response`
+    that uses this server's log namespace, WWW-Authenticate realm, and
+    re-resolves the logger lazily so test monkeypatches take effect.
     """
-    if scope is not None:
-        reason, _ = await _classify_bearer(scope)
-        logger.warning(
-            "design_system_mcp.auth",
-            ts=_now_iso(),
-            method="auth",
-            result="denied",
-            reason=reason,
-            client_ip=_client_ip(scope),
-            path=scope.get("path"),
-        )
-    return JSONResponse(
-        status_code=401,
-        content={
-            "error": {
-                "category": "client",
-                "code": "unauthorized",
-                "message": "Bearer token required.",
-            }
-        },
-        headers={"WWW-Authenticate": 'Bearer realm="neura-design-system"'},
+    return await _unauthorized_response_shared(
+        scope, log_event=_LOG_EVENT, realm=_AUTH_REALM, log=_module_logger
     )
 
 

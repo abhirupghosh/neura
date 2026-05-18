@@ -285,6 +285,27 @@ class Settings(BaseSettings):
     BROWSER_TEST_ARTIFACTS_DIR: Path = Path("/tmp/neura-work/browser-artifacts")
     AGENT_BROWSER_PATH: str = "agent-browser"  # CLI binary path
 
+    # Agent Workbench / R2
+    # Cloudflare R2 (S3v4-compatible) bucket backing the /mcp/pr-evidence MCP
+    # server. One bucket, all keys prefixed `agents/`. Postgres metadata lives
+    # in the `agent_workbench` schema on the same instance as the design-system
+    # DB; AGENT_WORKBENCH_DATABASE_URL defaults to DESIGN_SYSTEM_DATABASE_URL
+    # when blank (resolved at pool-init time, not here).
+    R2_ACCESS_KEY_ID: str = ""
+    R2_SECRET_ACCESS_KEY: str = ""
+    R2_BUCKET: str = "neura-agent-workbench"
+    R2_ENDPOINT_URL: str = ""
+    R2_PUBLIC_BASE_URL: str = ""
+    R2_REGION: str = "auto"
+    R2_PUBLIC_BY_DEFAULT: bool = False
+    AGENT_WORKBENCH_DATABASE_URL: str = ""
+    AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+    AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
+        "api.neura.abhirupghosh.com,"
+        "neura-api.up.railway.app,"
+        "127.0.0.1:*,localhost:*,[::1]:*"
+    )
+
     # Prototype Shotgun (design-system image generation)
     # ``openai_api_key`` mirrors ``OPENAI_API_KEY`` for lowercase access from
     # the shotgun engine; required only when the shotgun is invoked.
