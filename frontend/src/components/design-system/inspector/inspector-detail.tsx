@@ -10,7 +10,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -20,6 +20,8 @@ import {
   useDesignSystemConfig,
   usePrototypes,
 } from "@/lib/design-system/hooks";
+import { InspectorResourceHost } from "@/components/design-system/workbench/inspector-resource-host";
+import { useWorkbenchTabs } from "@/lib/design-system/workbench-tabs";
 import { ComponentList } from "./component-list";
 import { DetailTabs } from "./detail-tabs";
 import { PromoteBar } from "./promote-bar";
@@ -44,6 +46,24 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
   );
   const { data: config } = useDesignSystemConfig();
   const { data: allComponents } = useComponents();
+
+  // NEURA-543: register this component as a resource tab in the
+  // inspector workspace on mount. The store dedupes by `key`, so
+  // navigating between slugs simply appends-then-activates rather
+  // than duplicating entries. We register with the slug as a
+  // provisional label and upgrade to the human name once the
+  // component metadata loads.
+  const { open } = useWorkbenchTabs("inspector");
+  useEffect(() => {
+    open(
+      {
+        kind: "component",
+        key: slug,
+        label: component?.name ?? slug,
+      },
+      { activate: true },
+    );
+  }, [slug, component?.name, open]);
 
   // Mobile slug picker options.
   const mobileOptions = useMemo(
@@ -128,6 +148,9 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
        * still fits — this only catches mistakes.
        */}
       <div className="-m-8 flex h-[calc(100vh-3.5rem)] flex-col overflow-x-hidden">
+        {/* NEURA-543: per-resource tab strip. Sits above the detail
+            header so multiple components stay one click apart. */}
+        <InspectorResourceHost />
         <SlugHeader component={component ?? null} slug={slug} />
 
         {/*

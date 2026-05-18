@@ -9,6 +9,7 @@
 import { useSearchParams } from "next/navigation";
 import { ArrowLeft, MousePointerClick } from "lucide-react";
 
+import { InspectorResourceHost } from "@/components/design-system/workbench/inspector-resource-host";
 import { ComponentList } from "./component-list";
 import { InspectorToastProvider } from "./toast";
 
@@ -18,8 +19,15 @@ export function InspectorIndex() {
 
   return (
     <InspectorToastProvider>
+      {/* NEURA-543: render the per-resource strip at the very top so a
+          designer who closed the last detail view still sees their
+          previously-open tabs and can re-activate them. Hidden when
+          no tabs are open (hideWhenEmpty default) and no picker is
+          requested. */}
+      <div className="-m-8 flex h-[calc(100vh-3.5rem)] flex-col">
+      <InspectorResourceHost />
       {/* Desktop: 2-col grid. Phone/tablet (<lg): single column stacked. */}
-      <div className="-m-8 flex h-[calc(100vh-3.5rem)] flex-col lg:grid lg:grid-cols-[minmax(280px,360px)_1fr]">
+      <div className="flex h-full min-h-0 flex-col lg:grid lg:grid-cols-[minmax(280px,360px)_1fr]">
         <aside className="hidden h-full min-h-0 border-r lg:flex">
           <div className="flex h-full w-full flex-col p-4">
             <header className="mb-2 flex items-center justify-between">
@@ -112,6 +120,7 @@ export function InspectorIndex() {
             </ul>
           </div>
         </main>
+      </div>
       </div>
     </InspectorToastProvider>
   );
