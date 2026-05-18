@@ -9,6 +9,9 @@ import structlog
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from neura.agent_workbench.evidence_mcp import register_pr_evidence_mcp
+from neura.agent_workbench.memory_mcp import register_agent_memory_mcp
+from neura.agent_workbench.pool import close_pool as close_agent_workbench_pool
 from neura.design_system import router as design_system_router
 from neura.design_system.mcp_server import register_design_system_mcp
 from neura.design_system.pool import close_pool as close_design_system_pool
@@ -93,6 +96,12 @@ def create_app() -> FastAPI:
     # Hosted MCP server exposing the design-system DB to remote agents.
     # Mounted at /mcp/design-system with bearer-auth middleware.
     register_design_system_mcp(application)
+
+    # Agent-workbench MCP servers — PR ↔ Linear linkage + evidence
+    # uploads, and per-PR/per-repo learnings. Both mounted alongside
+    # /mcp/design-system with the same shared bearer-auth gate.
+    register_pr_evidence_mcp(application)
+    register_agent_memory_mcp(application)
 
     # Static mount for prototype-shotgun assets. Wrapped in try/except so
     # a missing directory at startup (clean CI checkout, fresh deploy
@@ -269,6 +278,10 @@ def create_app() -> FastAPI:
     @application.on_event("shutdown")
     async def _close_design_system_pool() -> None:
         await close_design_system_pool()
+
+    @application.on_event("shutdown")
+    async def _close_agent_workbench_pool_handler() -> None:
+        await close_agent_workbench_pool()
 
     @application.on_event("shutdown")
     async def _shutdown_openrouter_proxy() -> None:
