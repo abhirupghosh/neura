@@ -13,6 +13,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Palette,
   Settings,
   Terminal,
 } from "lucide-react";
@@ -43,6 +44,7 @@ const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
   { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
   { href: "/library", label: "Library", icon: BookOpen },
+  { href: "/design-system", label: "Design System", icon: Palette },
   { href: "/settings", label: "Global Settings", icon: Settings },
 ];
 
