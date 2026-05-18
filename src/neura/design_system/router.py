@@ -64,6 +64,8 @@ from neura.design_system.models import (
     PrototypeFeedback,
     PrototypeRun,
     PrototypeRunWithVariants,
+    SchemaColumn,
+    SchemaRow,
     Screen,
     ScreenFull,
     ScreenSection,
@@ -87,6 +89,7 @@ from neura.design_system.repositories import (
     PrototypeFeedbackRepo,
     PrototypeRunsRepo,
     PrototypesRepo,
+    SchemaRowRepo,
     ScreensRepo,
     SectionsRepo,
     SequencesRepo,
@@ -767,6 +770,56 @@ def _make_block_code_routes(kind: str) -> None:
 
 for _kind in _BLOCK_CODE_TABLE:
     _make_block_code_routes(_kind)
+
+
+# ---------------------------------------------------------------------------
+# Schema-row introspection (NEURA-544)
+#
+# One ``GET /{plural}/{slug}/schema-row`` per block kind. The handler is
+# uniform so we register them in the same per-kind loop as ``/code``;
+# each path is distinct in OpenAPI thanks to the per-route name.
+# ---------------------------------------------------------------------------
+
+
+_SCHEMA_ROW_KINDS: dict[str, str] = dict(_BLOCK_CODE_TABLE)
+"""Mirrors the block_code allow-list. The two were intentionally kept
+separate so a future kind that has code but no canonical table (or
+vice versa) doesn't get implicitly enrolled in both."""
+
+
+def _make_schema_row_route(kind: str) -> None:
+    plural = _SCHEMA_ROW_KINDS[kind]
+
+    @router.get(
+        f"/{plural}/{{slug}}/schema-row",
+        response_model=SchemaRow,
+        name=f"get_schema_row_for_{kind}",
+    )
+    async def _schema_row(slug: str, _kind: str = kind) -> SchemaRow:
+        """Return the raw canonical Postgres row + column metadata.
+
+        The frontend "schema-row" inspector renders the underlying
+        Postgres row as-is (JSONB columns un-parsed) alongside the
+        column types so it can type the inspector inputs without
+        re-implementing Postgres type parsing.
+        """
+        pool = await _pool_or_503()
+        repo = SchemaRowRepo(pool)
+        row = await repo.fetch_row(_kind, slug)
+        if row is None:
+            raise _404(_kind, slug)
+        columns = await repo.introspect_columns(_kind)
+        return SchemaRow(
+            kind=_kind,  # type: ignore[arg-type]
+            row=row,
+            columns=[SchemaColumn.model_validate(c) for c in columns],
+            updated_at=row.get("updated_at"),
+            version=row.get("version"),
+        )
+
+
+for _schema_kind in _SCHEMA_ROW_KINDS:
+    _make_schema_row_route(_schema_kind)
 
 
 @router.get("/code/{code_id}", response_model=BlockCode)

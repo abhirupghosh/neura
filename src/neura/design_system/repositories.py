@@ -1281,3 +1281,102 @@ class HealthRepo:
             return counts
         finally:
             await _release(self._conn, conn, must_release)
+
+
+# ---------------------------------------------------------------------------
+# Schema introspection (NEURA-544: workbench schema-row tab)
+# ---------------------------------------------------------------------------
+
+
+# Closed allow-list of tables the schema-row endpoint can introspect.
+# Keep this in lock-step with ``router._SCHEMA_ROW_KINDS`` — adding a new
+# block kind requires updating both maps.
+_SCHEMA_ROW_TABLES: dict[str, str] = {
+    "component": "components",
+    "section": "sections",
+    "screen": "screens",
+    "page": "pages",
+    "flow": "flows",
+}
+
+
+class SchemaRowRepo:
+    """Read the raw canonical row + column metadata for a block.
+
+    Powers ``GET /api/design-system/{plural}/{slug}/schema-row``. Returns
+    the row exactly as Postgres has it (all columns, JSONB raw, no
+    Pydantic coercion) plus a column-by-column introspection so the
+    frontend can render a typed inspector without re-parsing Postgres
+    types itself.
+    """
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def fetch_row(self, kind: str, slug: str) -> dict[str, Any] | None:
+        """Return the canonical row for ``(kind, slug)`` or ``None``."""
+        table = _SCHEMA_ROW_TABLES.get(kind)
+        if table is None:
+            return None
+        # Defensive: ``table`` is a literal from the closed allow-list above.
+        assert table.isidentifier(), f"unsafe table name: {table}"
+        sql = f"SELECT * FROM {table} WHERE slug = $1 LIMIT 1"  # noqa: S608
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return dict(row) if row else None
+
+    async def introspect_columns(self, kind: str) -> list[dict[str, Any]]:
+        """Return ``[{name, type, nullable, is_jsonb, fk_to}]`` for one table.
+
+        Resolved from ``information_schema.columns`` (names, types,
+        nullability) joined against ``information_schema`` key-usage
+        views (FKs). The output is column-ordered (``ordinal_position``)
+        so the workbench renders a stable schema view.
+        """
+        table = _SCHEMA_ROW_TABLES.get(kind)
+        if table is None:
+            return []
+        assert table.isidentifier(), f"unsafe table name: {table}"
+        cols_sql = """
+            SELECT column_name AS name,
+                   data_type   AS type,
+                   is_nullable = 'YES' AS nullable
+              FROM information_schema.columns
+             WHERE table_schema = current_schema()
+               AND table_name = $1
+             ORDER BY ordinal_position
+        """
+        fks_sql = """
+            SELECT kcu.column_name AS column_name,
+                   ccu.table_name  AS fk_table
+              FROM information_schema.table_constraints tc
+              JOIN information_schema.key_column_usage  kcu
+                ON tc.constraint_name = kcu.constraint_name
+               AND tc.table_schema = kcu.table_schema
+              JOIN information_schema.constraint_column_usage ccu
+                ON ccu.constraint_name = tc.constraint_name
+               AND ccu.table_schema = tc.table_schema
+             WHERE tc.constraint_type = 'FOREIGN KEY'
+               AND tc.table_schema = current_schema()
+               AND tc.table_name = $1
+        """
+        conn, must_release = await _acquire(self._conn)
+        try:
+            col_rows = await conn.fetch(cols_sql, table)
+            fk_rows = await conn.fetch(fks_sql, table)
+        finally:
+            await _release(self._conn, conn, must_release)
+        fks: dict[str, str] = {r["column_name"]: r["fk_table"] for r in fk_rows}
+        return [
+            {
+                "name": r["name"],
+                "type": r["type"],
+                "nullable": bool(r["nullable"]),
+                "is_jsonb": str(r["type"]).lower() == "jsonb",
+                "fk_to": fks.get(r["name"]),
+            }
+            for r in col_rows
+        ]
