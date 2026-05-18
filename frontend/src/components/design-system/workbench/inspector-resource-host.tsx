@@ -17,11 +17,17 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 import {
   ResourceTabs,
 } from "@/components/design-system/workbench/resource-tabs";
+import { StorybookResourceTab } from "@/components/design-system/workbench/storybook-resource-tab";
 import { useComponents } from "@/lib/design-system/hooks";
+import {
+  useWorkbenchTabs,
+  type OpenTab,
+} from "@/lib/design-system/workbench-tabs";
 import { cn } from "@/lib/utils";
 
 const WORKSPACE = "inspector" as const;
@@ -40,6 +46,39 @@ export function InspectorResourceHost() {
       ) : null}
     </>
   );
+}
+
+/**
+ * Render the body for the currently-active inspector resource tab.
+ *
+ * Returns `null` for the default slug-bound view (the
+ * `kind: "component"` tab the route always registers on mount). For
+ * specialised kinds like `storybook`, it returns the dedicated
+ * embedded surface so the workbench feels like a real browser-tab
+ * experience without forcing every consumer to switch on `tab.kind`.
+ *
+ * Callers wrap their normal layout in:
+ *
+ *   const override = useInspectorActiveResourceBody();
+ *   return override ?? <DefaultSlugBoundLayout />;
+ */
+export function useInspectorActiveResourceBody(): ReactNode {
+  const { tabs, activeKey } = useWorkbenchTabs(WORKSPACE);
+  const active: OpenTab | null = useMemo(
+    () => tabs.find((t) => t.key === activeKey) ?? null,
+    [tabs, activeKey],
+  );
+  if (!active) return null;
+  switch (active.kind) {
+    case "storybook":
+      return <StorybookResourceTab componentSlug={active.componentSlug} />;
+    case "component":
+    default:
+      // The default slug-bound inspector layout already handles the
+      // `component` kind (it owns the URL). Any future kinds that
+      // belong in the inspector workspace get their own case here.
+      return null;
+  }
 }
 
 interface ComponentPickerDialogProps {
