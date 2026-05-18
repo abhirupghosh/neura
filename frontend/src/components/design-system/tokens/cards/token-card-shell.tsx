@@ -180,7 +180,11 @@ export function TokenCardShell({
           rows={2}
           // Phase 17: ``min-h-11`` keeps the textarea tappable on phone
           // even before the user expands it; desktop stays compact.
-          className="min-h-11 resize-none text-base sm:min-h-0 sm:text-xs"
+          // NEURA-533 item 15: `[overflow-wrap:anywhere]` lets long
+          // unbroken CSS paths like `frontend/src/app/globals.css` wrap
+          // at any character rather than overflowing the textarea (and
+          // by extension the card) when there are no spaces to break on.
+          className="min-h-11 resize-none text-base [overflow-wrap:anywhere] sm:min-h-0 sm:text-xs"
           data-testid={`token-card-${token.name}-description`}
         />
         {savingDescription ? (

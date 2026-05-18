@@ -132,9 +132,19 @@ export function RenditionHero({
                 href={component.storybook_ref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                aria-label="Open in Storybook"
+                title="Open in Storybook"
+                /*
+                 * NEURA-533 items 11, 16: the inspector canvas header was
+                 * overflowing on narrow viewports because "Open in
+                 * Storybook" pushed the trailing tab off-screen. Below
+                 * `md` we collapse to the icon-only affordance; the
+                 * full label kicks back in at md+ where there's room.
+                 */
+                className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                data-testid="rendition-hero-storybook-link"
               >
-                Open in Storybook
+                <span className="hidden md:inline">Open in Storybook</span>
                 <ExternalLink className="h-3 w-3" />
               </a>
             ) : null}

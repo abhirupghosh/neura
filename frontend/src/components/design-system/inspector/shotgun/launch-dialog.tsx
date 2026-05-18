@@ -34,6 +34,26 @@ import {
   type ShotgunImageSize,
 } from "@/lib/design-system/types";
 
+/**
+ * Rough $-per-image estimate so the dialog can show "≈$0.10 for 2 variants"
+ * up-front (NEURA-533 item 17). Numbers are the gpt-image-1 list price as of
+ * 2026-05; we round to one decimal and keep the wording approximate so we
+ * stay honest as model pricing shifts.
+ */
+function estimateShotgunCost(
+  count: number,
+  size: ShotgunImageSize,
+): string {
+  const PER_IMAGE_USD: Record<ShotgunImageSize, number> = {
+    "1024x1024": 0.04,
+    "1024x1536": 0.06,
+    "1536x1024": 0.06,
+  };
+  const safeCount = Math.max(1, Math.min(12, Math.round(count || 1)));
+  const total = safeCount * (PER_IMAGE_USD[size] ?? 0.05);
+  return total.toFixed(2);
+}
+
 interface LaunchDialogProps {
   open: boolean;
   onOpenChange: (next: boolean) => void;
@@ -158,6 +178,22 @@ export function LaunchDialog({
               }
               data-testid="shotgun-launch-count"
             />
+            {/*
+             * NEURA-533 item 17: surface a per-variant cost preview so
+             * designers know what they're committing to before they
+             * click Launch. ~$0.05 per 1024×1024 image is the ballpark
+             * for gpt-image-1 today; the multiplier kicks up modestly
+             * for 1536/1792 sizes but the order of magnitude is the
+             * same. We round to one decimal and keep the wording
+             * approximate so it stays honest as model pricing shifts.
+             */}
+            <span
+              className="text-[11px] text-muted-foreground"
+              data-testid="shotgun-launch-cost-preview"
+            >
+              ≈${estimateShotgunCost(count, imageSize)} for {count}{" "}
+              {count === 1 ? "variant" : "variants"}
+            </span>
           </label>
 
           <label className="flex flex-col gap-1">

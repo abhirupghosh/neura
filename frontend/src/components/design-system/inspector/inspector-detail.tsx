@@ -122,16 +122,28 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
       <div className="-m-8 flex h-[calc(100vh-3.5rem)] flex-col">
         <SlugHeader component={component ?? null} slug={slug} />
 
-        {/* Mobile slug picker (visible <1024px). */}
-        <div className="block border-b px-4 py-2 lg:hidden">
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            Switch:
+        {/*
+         * Mobile slug picker (visible <1024px).
+         *
+         * NEURA-533 item 8: the live audit caught the picker bar overflowing
+         * its 320px viewport (`scrollWidth: 415`). The `[disclosure]
+         * accordion — Accordion` row was the worst offender because it
+         * concatenates `[category] slug — name` into a single
+         * un-truncatable string. The `max-w-full` on the container and
+         * the `min-w-0` on the `<select>` parent let the native widget
+         * truncate the visible label without overflowing the viewport;
+         * the full label is still selectable via the dropdown.
+         */}
+        <div className="block min-w-0 max-w-full overflow-hidden border-b px-4 py-2 lg:hidden">
+          <label className="flex min-w-0 max-w-full items-center gap-2 text-xs text-muted-foreground">
+            <span className="shrink-0">Switch:</span>
             <select
               value={slug}
               onChange={(e) => {
                 window.location.href = `/design-system/inspector/${e.target.value}`;
               }}
-              className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-xs"
+              className="h-8 min-w-0 max-w-full flex-1 truncate rounded-md border border-input bg-background px-2 text-xs"
+              data-testid="inspector-mobile-slug-picker"
             >
               {mobileOptions.map((o) => (
                 <option key={o.slug} value={o.slug}>

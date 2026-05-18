@@ -166,4 +166,45 @@ describe("<TokenCardColor>", () => {
     });
     expect(patchCalls).toHaveLength(0);
   });
+
+  it("reserves at least 9ch of width for the hex input so #RRGGBB never clips (NEURA-533)", async () => {
+    const onMutate = vi.fn();
+    const token = buildToken();
+    await mount(
+      <TooltipProvider>
+        <TokenCardColor token={token} onMutate={onMutate} />
+      </TooltipProvider>,
+    );
+    const hexInput = container.querySelector(
+      "[data-testid='token-card-primary-500-hex-input']",
+    ) as HTMLInputElement;
+    // The visual-only fix is encoded as a Tailwind ``min-w-[9ch]`` class
+    // on both the input and the wrapping column. Asserting against the
+    // className keeps the regression check stable across Tailwind 4
+    // and JSDOM (which doesn't compute CSS).
+    expect(hexInput.className).toMatch(/min-w-\[9ch\]/);
+    const wrapper = hexInput.closest("div");
+    expect(wrapper?.className).toMatch(/min-w-\[9ch\]/);
+  });
+
+  it("falls through to the raw value when the stored value is a CSS function (NEURA-533)", async () => {
+    const onMutate = vi.fn();
+    const token = buildToken({
+      value: { hex_fallback: "var(--accent)" } as unknown as Token["value"],
+    });
+    await mount(
+      <TooltipProvider>
+        <TokenCardColor token={token} onMutate={onMutate} />
+      </TooltipProvider>,
+    );
+    const swatch = container.querySelector(
+      "[data-testid='token-card-primary-500-swatch']",
+    ) as HTMLElement;
+    // `var(--accent)` is not a strict hex, but the swatch must still
+    // attempt to render it (the browser will silently no-op on truly
+    // bad values, which is the correct failure mode). Before this fix
+    // the swatch background was hard-coded to `transparent` whenever
+    // the strict hex parser returned null.
+    expect(swatch.style.background).toContain("var(--accent)");
+  });
 });

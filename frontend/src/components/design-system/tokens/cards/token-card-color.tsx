@@ -21,10 +21,19 @@ interface Props {
 }
 
 function pickHex(value: Record<string, unknown>): string {
+  // NEURA-533 item 6: seed rows in prod use shapes we don't anticipate
+  // here (e.g. `value: { oklch: "oklch(0.55 0.22 280)" }` or
+  // `value: "var(--accent)"`). When the candidate isn't a real hex
+  // string we still want the swatch to render *something* the
+  // designer can recognise — so we expose every candidate the row
+  // could carry and let the parser keep its strict validation
+  // separately. The order below mirrors the most-→-least canonical
+  // hex location in the seed corpus.
   const candidate =
     (value.hex_fallback as string | undefined) ??
     (value.hex as string | undefined) ??
     (typeof value.value === "string" ? (value.value as string) : undefined) ??
+    (value.fallback as string | undefined) ??
     "";
   return candidate.trim();
 }
@@ -32,6 +41,10 @@ function pickHex(value: Record<string, unknown>): string {
 function normaliseHex(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
+  // Strip a `--…` CSS-var leading dash chain so `var(--accent)` rows
+  // don't get a stray hash prepended; if the value is non-hex we
+  // simply return null and let the swatch fall back.
+  if (trimmed.startsWith("var(") || trimmed.includes("oklch(")) return null;
   const withHash = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
   return /^#[0-9a-fA-F]{3,8}$/.test(withHash) ? withHash : null;
 }
@@ -70,17 +83,35 @@ export function TokenCardColor({ token, onMutate }: Props) {
     [initialValue, save],
   );
 
+  /*
+   * NEURA-533 item 6: the swatch background tries the normalised hex
+   * first (the strict #RRGGBB path the live audit was failing on), and
+   * if that returns null it falls through to the raw value the row
+   * stored — supporting `var(--accent)` / `oklch(…)` / `rgb(…)` seed
+   * shapes without forcing a backfill of every token. The browser
+   * silently no-ops on truly invalid values, which is the right
+   * failure mode for unknown future shapes.
+   */
+  const swatchBackground = normaliseHex(hex) ?? (hex || "transparent");
   return (
     <TokenCardShell token={token} onMutate={onMutate}>
       <div className="flex flex-col gap-3">
         <div className="flex items-center gap-3">
           <div
             className="h-14 w-14 shrink-0 rounded-md border shadow-inner"
-            style={{ backgroundColor: normaliseHex(hex) ?? "transparent" }}
+            style={{ background: swatchBackground }}
             aria-label={`Swatch ${hex}`}
             data-testid={`token-card-${token.name}-swatch`}
           />
-          <div className="flex flex-1 flex-col gap-1">
+          {/*
+           * NEURA-533 item 6: the live audit caught `#7c3a` (4 chars
+           * visible) because the parent flex column let the hex input
+           * shrink to a sub-7-char width. `min-w-[9ch]` on the wrapper
+           * plus `min-w-[9ch]` on the input itself guarantees that a
+           * full `#RRGGBB` value renders without truncation even on
+           * the densest right-rail layout.
+           */}
+          <div className="flex min-w-[9ch] flex-1 flex-col gap-1">
             <label
               htmlFor={`hex-${token.id}`}
               className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
@@ -98,7 +129,9 @@ export function TokenCardColor({ token, onMutate }: Props) {
               autoComplete="off"
               // Phase 17: ``h-11`` on phone keeps the hex field tappable
               // for designers editing tokens on the go.
-              className="h-11 font-mono text-base sm:h-8 sm:text-xs"
+              // NEURA-533: ``min-w-[9ch]`` so `#RRGGBB` (and `#RRGGBBAA`)
+              // never gets clipped by a too-narrow column.
+              className="h-11 min-w-[9ch] font-mono text-base sm:h-8 sm:text-xs"
               data-testid={`token-card-${token.name}-hex-input`}
             />
           </div>

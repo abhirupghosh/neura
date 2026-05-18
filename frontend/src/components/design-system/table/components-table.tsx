@@ -265,6 +265,11 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
       {
         id: "updated_at",
         accessorFn: (r) => r.updated_at ?? "",
+        // NEURA-533 item 12: cap UPDATED at ~120px so it doesn't grow with
+        // long ISO timestamps and squeeze the action column off-screen.
+        size: 120,
+        minSize: 96,
+        maxSize: 144,
         header: ({ column }) => (
           <TableColumnHeader
             column={column}
@@ -275,7 +280,7 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
         ),
         cell: ({ row }) => (
           <span
-            className="text-xs text-muted-foreground"
+            className="block truncate text-xs text-muted-foreground"
             title={row.original.updated_at ?? ""}
           >
             {relativeTime(row.original.updated_at)}
@@ -401,13 +406,33 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
           <TableHeader>
             {table.getHeaderGroups().map((hg) => (
               <TableRow key={hg.id}>
-                {hg.headers.map((h) => (
-                  <TableHead key={h.id} className="border-b">
-                    {h.isPlaceholder
-                      ? null
-                      : flexRender(h.column.columnDef.header, h.getContext())}
-                  </TableHead>
-                ))}
+                {hg.headers.map((h) => {
+                  // NEURA-533 item 12: honour per-column `size` so capped
+                  // columns (e.g. `updated_at`) don't grow to fill leftover
+                  // space. `columnDef.size` defaults to 150; we apply it
+                  // as both width and max-width so the column actually
+                  // shrinks when there's overflow pressure.
+                  const sized = h.column.columnDef.size;
+                  const maxSize = h.column.columnDef.maxSize;
+                  const widthStyle =
+                    sized && sized !== 150
+                      ? {
+                          width: `${sized}px`,
+                          maxWidth: `${maxSize ?? sized}px`,
+                        }
+                      : undefined;
+                  return (
+                    <TableHead
+                      key={h.id}
+                      className="border-b"
+                      style={widthStyle}
+                    >
+                      {h.isPlaceholder
+                        ? null
+                        : flexRender(h.column.columnDef.header, h.getContext())}
+                    </TableHead>
+                  );
+                })}
               </TableRow>
             ))}
           </TableHeader>

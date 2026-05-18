@@ -154,6 +154,26 @@ vi.mock("../toast", () => ({
     children,
 }));
 
+// NEURA-533 item 9: the ShotgunTab now gates the launch button on a
+// per-user Better Auth session. Mock the auth client so the tab still
+// thinks "yes, there is a user" and the existing launch flows can be
+// exercised end-to-end without standing up Better Auth.
+vi.mock("@/lib/auth/client", () => ({
+  useSession: () => ({
+    data: {
+      user: {
+        id: "test-user",
+        email: "test@abhirupghosh.com",
+        name: "Test User",
+      },
+    },
+  }),
+  authClient: {},
+  signIn: vi.fn(),
+  signOut: vi.fn(),
+  signUp: vi.fn(),
+}));
+
 import { ShotgunTab } from "../shotgun/shotgun-tab";
 
 // ---------- Test harness ----------

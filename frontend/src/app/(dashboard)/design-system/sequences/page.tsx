@@ -63,8 +63,16 @@ function SequencesGallery({
         </p>
       </div>
 
+      {/*
+       * NEURA-533 items 4, 5: phone viewports (320px) clipped the cards at
+       * 300px wide which caused titles to overflow mid-word. The new
+       * `auto-fill, minmax(min(280px, 100%), 1fr)` template means we get
+       * one column below ~600px viewport (cards stretch to full width
+       * with proper truncation) and snap to two/three on tablet/desktop
+       * without ever producing a row narrower than 280px.
+       */}
       <ul
-        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+        className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))]"
         data-testid="sequences-gallery"
       >
         {sequences.map((seq) => (

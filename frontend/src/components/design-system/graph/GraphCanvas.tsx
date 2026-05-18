@@ -139,8 +139,20 @@ export function GraphCanvas({
       const aspectGraph = gw / gh;
       let width: number;
       let height: number;
-      if (aspectGraph > aspectViewport) {
-        // Graph is wider than the viewport — pad height so it shows up nicely.
+      // NEURA-533 item 7: with 56 components in the bottom row the graph
+      // is ~2.8× wider than tall. The old "fit everything into the
+      // viewport" path scaled nodes down to ~14×6 pixels (the dashes
+      // visible in the live audit). When the graph is meaningfully
+      // wider than the viewport (aspect > 1.4× viewport's), we now
+      // fit-to-HEIGHT instead — nodes render at their natural size
+      // and the user pans horizontally. When the graph is taller than
+      // the viewport, the old "fit width" path still applies.
+      if (aspectGraph > aspectViewport * 1.4) {
+        height = gh * (1 + pad * 2);
+        width = height * aspectViewport;
+      } else if (aspectGraph > aspectViewport) {
+        // Mildly wider — keep the old behaviour so we don't introduce
+        // unnecessary pan for already-readable graphs.
         width = gw * (1 + pad * 2);
         height = width / aspectViewport;
       } else {

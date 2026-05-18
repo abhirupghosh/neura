@@ -186,8 +186,21 @@ export function ComponentList({
                         prefetch={false}
                         data-active={isActive ? "true" : undefined}
                         data-testid={`inspector-list-row-${c.slug}`}
+                        /*
+                         * NEURA-533 item 10: rows were truncating without an
+                         * affordance — designers couldn't see the full slug
+                         * or name on hover. We now add a `title` tooltip on
+                         * the slug + name (native browser tooltip on hover)
+                         * so the full value is recoverable without opening
+                         * the inspector.
+                         *
+                         * The `min-w-0` on the link + the inner spans is
+                         * required so the slug doesn't push the name off
+                         * the right edge.
+                         */
+                        title={`${c.slug} — ${c.name}`}
                         className={cn(
-                          "group flex items-center gap-2 px-3 py-1.5 text-sm transition-colors",
+                          "group flex min-w-0 items-center gap-2 px-3 py-1.5 text-sm transition-colors",
                           compact && "px-2 py-1 text-[13px]",
                           isActive
                             ? "bg-primary/10 text-foreground"
@@ -202,10 +215,10 @@ export function ComponentList({
                           )}
                           title={c.status}
                         />
-                        <span className="font-mono text-[11px] text-muted-foreground/80 group-hover:text-foreground/80">
+                        <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground/80 group-hover:text-foreground/80">
                           {c.slug}
                         </span>
-                        <span className="ml-auto truncate text-[12px]">
+                        <span className="ml-auto min-w-0 truncate text-[12px]">
                           {c.name}
                         </span>
                       </Link>

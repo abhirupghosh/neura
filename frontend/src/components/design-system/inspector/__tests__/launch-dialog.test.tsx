@@ -149,4 +149,48 @@ describe("<LaunchDialog>", () => {
 
     expect(findCount().value).toBe("5");
   });
+
+  it("renders an estimated cost preview that scales with variant count (NEURA-533)", async () => {
+    const onOpenChange = vi.fn();
+    const onLaunched = vi.fn();
+
+    await mount(
+      <LaunchDialog
+        open={true}
+        onOpenChange={onOpenChange}
+        onLaunched={onLaunched}
+        kind="component"
+        slug="button"
+        initialCount={2}
+      />,
+    );
+
+    const findPreview = () =>
+      document.querySelector(
+        "[data-testid='shotgun-launch-cost-preview']",
+      ) as HTMLElement;
+
+    // ≈ $0.04 × 2 = $0.08, label includes "2 variants".
+    expect(findPreview().textContent).toContain("$0.08");
+    expect(findPreview().textContent).toContain("2 variants");
+
+    // Bump count to 5; preview should rescale.
+    const findCount = () =>
+      document.querySelector(
+        "[data-testid='shotgun-launch-count']",
+      ) as HTMLInputElement;
+
+    await act(async () => {
+      const numSetter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      numSetter?.call(findCount(), "5");
+      findCount().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // ≈ $0.04 × 5 = $0.20, label includes "5 variants".
+    expect(findPreview().textContent).toContain("$0.20");
+    expect(findPreview().textContent).toContain("5 variants");
+  });
 });

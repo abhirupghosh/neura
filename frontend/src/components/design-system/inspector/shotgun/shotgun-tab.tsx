@@ -18,9 +18,18 @@
 import { useCallback, useMemo, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 
+import Link from "next/link";
+
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { useSession } from "@/lib/auth/client";
 import {
   useShotgunRun,
   useShotgunRuns,
@@ -67,7 +76,80 @@ function formatRunStamp(iso: string | null | undefined): string {
   }
 }
 
+/**
+ * NEURA-533 item 9: shotgun launches require a per-user Better Auth
+ * session (the backend uses the user's identity to attribute writes).
+ * Before this fix the user could click "Launch", fill out the dialog,
+ * submit, and only then see the red "Per-user auth required" banner —
+ * a wasted round-trip and a confusing UX.
+ *
+ * The launch CTA is now disabled when there's no session, with a
+ * tooltip pointing the user to sign in. The session check is also
+ * surfaced as a small banner in the empty state so the affordance
+ * isn't hidden behind a hover.
+ */
+function LaunchButton({
+  onClick,
+  hasSession,
+  variant = "default",
+  testId,
+  label = "Launch shotgun",
+  size = "sm",
+}: {
+  onClick: () => void;
+  hasSession: boolean;
+  variant?: "default" | "outline";
+  testId?: string;
+  label?: string;
+  size?: "sm" | "default";
+}) {
+  const disabled = !hasSession;
+  const button = (
+    <Button
+      type="button"
+      size={size}
+      variant={variant}
+      disabled={disabled}
+      onClick={onClick}
+      data-testid={testId}
+      data-shotgun-launch-disabled={disabled ? "true" : "false"}
+    >
+      <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+      {label}
+    </Button>
+  );
+
+  if (!disabled) return button;
+
+  return (
+    <TooltipProvider delayDuration={120}>
+      <Tooltip>
+        {/* Wrap disabled button in a span so the tooltip still fires
+            (Radix Tooltip can't hook directly into a `disabled`
+            <button>). */}
+        <TooltipTrigger asChild>
+          <span tabIndex={0} className="inline-flex">
+            {button}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className="max-w-xs text-xs">
+          Sign in to launch a shotgun — runs are attributed to the
+          authenticated user.{" "}
+          <Link
+            href="/login"
+            className="font-medium underline underline-offset-2"
+          >
+            Open sign-in
+          </Link>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
+  const { data: session } = useSession();
+  const hasSession = !!session?.user;
   const { data: runs, isLoading: runsLoading } = useShotgunRuns(kind, slug);
 
   // Selected run id: explicit user pick (URL or click). Falls back to
@@ -123,15 +205,24 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
           <code className="font-mono">{slug}</code> in parallel, then leave
           per-variant feedback to seed a follow-up run.
         </p>
-        <Button
-          type="button"
-          size="sm"
+        {!hasSession ? (
+          <p
+            className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+            data-testid="shotgun-empty-auth-warning"
+          >
+            Sign in to launch — runs are attributed to the authenticated
+            user.{" "}
+            <Link href="/login" className="font-medium underline underline-offset-2">
+              Open sign-in
+            </Link>
+            .
+          </p>
+        ) : null}
+        <LaunchButton
           onClick={() => setLaunchOpen(true)}
-          data-testid="shotgun-empty-launch"
-        >
-          <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-          Launch shotgun
-        </Button>
+          hasSession={hasSession}
+          testId="shotgun-empty-launch"
+        />
         <LaunchDialog
           open={launchOpen}
           onOpenChange={setLaunchOpen}
@@ -171,16 +262,13 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
         </label>
 
         <div className="ml-auto flex items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
+          <LaunchButton
             onClick={() => setLaunchOpen(true)}
-            data-testid="shotgun-launch-trigger"
-          >
-            <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-            New run
-          </Button>
+            hasSession={hasSession}
+            variant="outline"
+            testId="shotgun-launch-trigger"
+            label="New run"
+          />
         </div>
       </div>
 

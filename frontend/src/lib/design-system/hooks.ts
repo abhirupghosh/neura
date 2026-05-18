@@ -27,12 +27,27 @@ import {
   type SectionFull,
   type Token,
 } from "./types";
-import { buildPath, designSystemFetcher } from "./fetcher";
+import { buildPath, designSystemFetcher, DesignSystemFetchError } from "./fetcher";
 
 const swrDefaults: SWRConfiguration = {
   keepPreviousData: true,
   revalidateOnFocus: false,
-  shouldRetryOnError: false,
+  // NEURA-533 item 14: differentiate "offline" from "rate-limited".
+  // For 429s we DO want to retry with exponential backoff so the UI
+  // recovers automatically; for other errors we keep the original
+  // "fail fast and surface the error" behaviour (designers prefer a
+  // visible error over a silent retry loop on a 500).
+  shouldRetryOnError: (err: unknown) => {
+    return err instanceof DesignSystemFetchError && err.status === 429;
+  },
+  errorRetryInterval: 2_000,
+  errorRetryCount: 4,
+  onErrorRetry: (err, _key, _config, revalidate, { retryCount }) => {
+    if (!(err instanceof DesignSystemFetchError) || err.status !== 429) return;
+    // Exponential backoff: 2s, 4s, 8s, 16s, capped at 30s.
+    const delay = Math.min(2_000 * 2 ** retryCount, 30_000);
+    setTimeout(() => revalidate({ retryCount }), delay);
+  },
 };
 
 // ---------- Meta ----------
