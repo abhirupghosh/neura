@@ -134,7 +134,8 @@ class TestPRLinkRepo:
 
     async def test_get_returns_none_for_missing(self, pg_pool: asyncpg.Pool) -> None:
         repo = PRLinkRepo(pg_pool)
-        assert await repo.get("owner/repo", 999) is None
+        fetched = await repo.get("owner/repo", 999)
+        assert fetched is None
 
     async def test_get_returns_row(self, pg_pool: asyncpg.Pool) -> None:
         repo = PRLinkRepo(pg_pool)
@@ -145,14 +146,17 @@ class TestPRLinkRepo:
 
     async def test_delete_returns_false_when_missing(self, pg_pool: asyncpg.Pool) -> None:
         repo = PRLinkRepo(pg_pool)
-        assert await repo.delete("owner/repo", 999) is False
+        deleted = await repo.delete("owner/repo", 999)
+        assert deleted is False
 
     async def test_delete_returns_true_after_delete(self, pg_pool: asyncpg.Pool) -> None:
         repo = PRLinkRepo(pg_pool)
         await repo.upsert(_link_input(), created_by="agent@abhirupghosh.com")
-        assert await repo.delete("owner/repo", 1) is True
+        deleted_2 = await repo.delete("owner/repo", 1)
+        assert deleted_2 is True
         # And a second delete is now a miss.
-        assert await repo.delete("owner/repo", 1) is False
+        deleted_3 = await repo.delete("owner/repo", 1)
+        assert deleted_3 is False
 
     async def test_list_for_linear_ticket_filters_by_ticket(self, pg_pool: asyncpg.Pool) -> None:
         repo = PRLinkRepo(pg_pool)
@@ -217,7 +221,8 @@ class TestPREvidenceRepo:
 
     async def test_get_returns_none_for_random_uuid(self, pg_pool: asyncpg.Pool) -> None:
         repo = PREvidenceRepo(pg_pool)
-        assert await repo.get("00000000-0000-0000-0000-000000000000") is None
+        fetched_2 = await repo.get("00000000-0000-0000-0000-000000000000")
+        assert fetched_2 is None
 
     async def _seed_evidence(self, pg_pool: asyncpg.Pool) -> list[str]:
         """Insert 5 evidence rows, return their ids in insertion order."""
@@ -350,8 +355,10 @@ class TestPREvidenceRepo:
         assert deleted.id == inserted.id
         assert deleted.r2_key == inserted.r2_key
         # Now a re-delete is a miss.
-        assert await repo.delete(inserted.id) is None
-        assert await repo.get(inserted.id) is None
+        deleted_4 = await repo.delete(inserted.id)
+        assert deleted_4 is None
+        fetched_3 = await repo.get(inserted.id)
+        assert fetched_3 is None
 
 
 # ===========================================================================
@@ -548,14 +555,18 @@ class TestAgentLearningRepo:
         assert fetched is not None
         assert fetched.id == row.id
 
-        assert await repo.delete(row.id) is True
-        assert await repo.get(row.id) is None
+        deleted_5 = await repo.delete(row.id)
+        assert deleted_5 is True
+        fetched_4 = await repo.get(row.id)
+        assert fetched_4 is None
         # Re-delete is a miss.
-        assert await repo.delete(row.id) is False
+        deleted_6 = await repo.delete(row.id)
+        assert deleted_6 is False
 
     async def test_get_returns_none_for_random_uuid(self, pg_pool: asyncpg.Pool) -> None:
         repo = AgentLearningRepo(pg_pool)
-        assert await repo.get("00000000-0000-0000-0000-000000000000") is None
+        fetched_5 = await repo.get("00000000-0000-0000-0000-000000000000")
+        assert fetched_5 is None
 
 
 # ===========================================================================
@@ -601,4 +612,5 @@ class TestEmptyState:
 
     async def test_pr_link_list_for_ticket_empty(self, pg_pool: asyncpg.Pool) -> None:
         repo = PRLinkRepo(pg_pool)
-        assert await repo.list_for_linear_ticket("SAI-NEVER-EXISTS") == []
+        rows = await repo.list_for_linear_ticket("SAI-NEVER-EXISTS")
+        assert rows == []

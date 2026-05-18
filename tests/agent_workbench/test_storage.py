@@ -266,7 +266,8 @@ class TestPresignAndDelete:
 
     async def test_delete_returns_true_on_success(self, r2_storage_mock: FakeS3Storage) -> None:
         storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
-        assert await storage.delete("some/key") is True
+        deleted = await storage.delete("some/key")
+        assert deleted is True
         assert r2_storage_mock.delete_calls == ["some/key"]
 
     async def test_delete_returns_false_on_failure_no_raise(
@@ -275,7 +276,8 @@ class TestPresignAndDelete:
         r2_storage_mock.delete_should_raise = True
         storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
         # Best-effort: swallow exception, return False.
-        assert await storage.delete("dead/key") is False
+        deleted_2 = await storage.delete("dead/key")
+        assert deleted_2 is False
 
 
 # ---------------------------------------------------------------------------

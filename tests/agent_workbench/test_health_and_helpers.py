@@ -407,7 +407,8 @@ class TestMcpAuthHelpers:
         from neura.server.mcp_auth import check_bearer_token
 
         # No header → False
-        assert await check_bearer_token({"type": "http", "headers": []}) is False
+        checked = await check_bearer_token({"type": "http", "headers": []})
+        assert checked is False
 
     async def test_unauthorized_response_logs_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from neura.server.mcp_auth import unauthorized_response
