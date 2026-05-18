@@ -249,6 +249,63 @@ export interface BlockCode {
   created_at: string;
 }
 
+// ---------- Code views (NEURA-544) ----------
+
+/**
+ * Source of a component's Storybook ``*.stories.tsx`` file. Mirrors the
+ * ``ComponentStories`` Pydantic model — returned by
+ * ``GET /components/{slug}/stories``. When the file doesn't exist (no
+ * ``component_path``, repo not configured, or the file is missing on
+ * disk) the endpoint still returns HTTP 200 with ``exists: false`` and
+ * a fallback ``path`` so the workbench can render an empty-state.
+ */
+export interface ComponentStories {
+  path: string;
+  language: "tsx";
+  source: string;
+  exists: boolean;
+}
+
+/**
+ * One column from a canonical block table. Mirrors ``SchemaColumn`` on
+ * the backend. ``fk_to`` carries the referenced table when the column
+ * is a foreign key, otherwise ``null``.
+ */
+export interface SchemaColumn {
+  name: string;
+  type: string;
+  nullable: boolean;
+  is_jsonb: boolean;
+  fk_to: string | null;
+}
+
+/**
+ * Raw canonical row + column metadata for one block. Returned by
+ * ``GET /{plural}/{slug}/schema-row`` for component / section / screen /
+ * page / flow. ``row`` is the untyped JSON projection so the workbench
+ * can render fields it doesn't know about ahead of time.
+ */
+export interface SchemaRow {
+  kind: BlockCodeKind;
+  row: Record<string, unknown>;
+  columns: SchemaColumn[];
+  updated_at: string | null;
+  version: number | null;
+}
+
+/**
+ * One ``component_tokens`` row — a single (component prop → token)
+ * binding. Mirrors ``ComponentTokenBinding`` on the backend.
+ */
+export interface ComponentTokenBinding {
+  component_id: string;
+  token_id: string;
+  token_family: string;
+  token_name: string;
+  prop_name: string;
+  created_at: string;
+}
+
 export interface Prototype {
   id: string;
   target_kind: BlockKind;
