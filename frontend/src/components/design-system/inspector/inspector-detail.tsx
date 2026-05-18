@@ -20,7 +20,11 @@ import {
   useDesignSystemConfig,
   usePrototypes,
 } from "@/lib/design-system/hooks";
-import { InspectorResourceHost } from "@/components/design-system/workbench/inspector-resource-host";
+import {
+  InspectorResourceBody,
+  InspectorResourceHost,
+  activeTabHostsBody,
+} from "@/components/design-system/workbench/inspector-resource-host";
 import { useWorkbenchTabs } from "@/lib/design-system/workbench-tabs";
 import { ComponentList } from "./component-list";
 import { DetailTabs } from "./detail-tabs";
@@ -53,7 +57,7 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
   // than duplicating entries. We register with the slug as a
   // provisional label and upgrade to the human name once the
   // component metadata loads.
-  const { open } = useWorkbenchTabs("inspector");
+  const { open, tabs, activeKey } = useWorkbenchTabs("inspector");
   useEffect(() => {
     open(
       {
@@ -64,6 +68,16 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
       { activate: true },
     );
   }, [slug, component?.name, open]);
+
+  // NEURA-544: when the active resource tab is a code/storybook view
+  // (i.e. not a plain component tab) the host body component takes
+  // over — collapse the 3-column grid so the workbench surfaces the
+  // active resource without the inspector chrome.
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.key === activeKey) ?? null,
+    [tabs, activeKey],
+  );
+  const hostBodyVisible = activeTabHostsBody(activeTab);
 
   // Mobile slug picker options.
   const mobileOptions = useMemo(
@@ -151,7 +165,10 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
         {/* NEURA-543: per-resource tab strip. Sits above the detail
             header so multiple components stay one click apart. */}
         <InspectorResourceHost />
-        <SlugHeader component={component ?? null} slug={slug} />
+        {hostBodyVisible ? null : (
+          <SlugHeader component={component ?? null} slug={slug} />
+        )}
+        {hostBodyVisible ? <InspectorResourceBody /> : null}
 
         {/*
          * Mobile slug picker (visible <1024px).
@@ -165,6 +182,8 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
          * truncate the visible label without overflowing the viewport;
          * the full label is still selectable via the dropdown.
          */}
+        {hostBodyVisible ? null : (
+        <>
         <div className="block min-w-0 max-w-full overflow-hidden border-b px-4 py-2 lg:hidden">
           <label className="flex min-w-0 max-w-full items-center gap-2 text-xs text-muted-foreground">
             <span className="shrink-0">Switch:</span>
@@ -248,6 +267,8 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
             </TabsContent>
           </Tabs>
         </div>
+        </>
+        )}
       </div>
     </InspectorToastProvider>
   );

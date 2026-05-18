@@ -18,10 +18,15 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { CodeResourceTab } from "@/components/design-system/workbench/code-resource-tab";
 import {
   ResourceTabs,
 } from "@/components/design-system/workbench/resource-tabs";
 import { useComponents } from "@/lib/design-system/hooks";
+import {
+  useWorkbenchTabs,
+  type OpenTab,
+} from "@/lib/design-system/workbench-tabs";
 import { cn } from "@/lib/utils";
 
 const WORKSPACE = "inspector" as const;
@@ -40,6 +45,66 @@ export function InspectorResourceHost() {
       ) : null}
     </>
   );
+}
+
+/**
+ * Body dispatch for resource tabs whose content lives inside the host
+ * rather than at a dedicated page route. Kinds with their own URL
+ * (e.g. ``component``) return ``null`` so the page's standard body
+ * renders normally; kinds like ``code`` (NEURA-544) and ``storybook``
+ * (NEURA-547) take over the body slot.
+ *
+ * Consumed by ``<InspectorDetail>`` so its 3-column grid can collapse
+ * to a single full-height surface when a code/storybook tab is active.
+ *
+ * Note for NEURA-547: place the ``case "storybook":`` branch in
+ * alphabetical order to keep the merge clean.
+ */
+export function InspectorResourceBody(): React.ReactElement | null {
+  const { tabs, activeKey } = useWorkbenchTabs(WORKSPACE);
+  const activeTab = useMemo<OpenTab | null>(() => {
+    if (!activeKey) return null;
+    return tabs.find((t) => t.key === activeKey) ?? null;
+  }, [tabs, activeKey]);
+
+  if (!activeTab) return null;
+  switch (activeTab.kind) {
+    case "code":
+      return (
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          data-testid={`resource-tab-body-${activeTab.key}`}
+        >
+          <CodeResourceTab
+            componentSlug={activeTab.componentSlug}
+            language={activeTab.language}
+          />
+        </div>
+      );
+    case "component":
+    case "custom":
+    case "flow":
+    case "page":
+    case "screen":
+    case "section":
+    case "sequence":
+    case "storybook":
+    case "token":
+      // These kinds either own a page route (``component`` →
+      // ``/inspector/<slug>``) or are claimed by another branch
+      // (NEURA-547 for ``storybook``). Render nothing so the page's
+      // own content stays visible.
+      return null;
+  }
+}
+
+/**
+ * Predicate the parent layout uses to decide whether to hide its
+ * default body. Mirrors the dispatch table in {@link InspectorResourceBody}.
+ */
+export function activeTabHostsBody(tab: OpenTab | null): boolean {
+  if (!tab) return false;
+  return tab.kind === "code";
 }
 
 interface ComponentPickerDialogProps {
