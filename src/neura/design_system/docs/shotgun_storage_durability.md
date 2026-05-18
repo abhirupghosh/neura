@@ -49,6 +49,30 @@ prototype_asset_dir=/app/var/prototype-assets
 (The default value `./var/prototype-assets` lands at `/app/var/prototype-assets`
 once `WORKDIR /app` resolves; explicit absolute paths are clearer.)
 
+## Volume permission gotcha
+
+**Symptom:** shotgun runs fail with `[Errno 13] Permission denied:
+'/app/var/prototype-assets/<run-id>'`. The variants don't render and the
+Shotgun panel shows a red error banner.
+
+**Why:** Railway Volumes (and most PaaS bind mounts) are attached as
+`root:root` at the mount path, regardless of the image's `USER`
+directive. The neura-api container's Dockerfile drops to uid 1000
+(`neura`) before the CMD runs, so the first `mkdir` of a per-run
+subdirectory under the volume mount returns `EACCES`.
+
+**Fix:** the image uses a runtime entrypoint
+(`scripts/docker-entrypoint.sh`) that starts as root, `chown -R`s the
+volume mount to `neura:neura`, and then drops privileges via `gosu`
+before exec'ing the CMD. Idempotent — re-running on a healthy volume is
+a no-op. Tracked under [NEURA-532][neura-532].
+
+**If you add a second volume** (e.g. a future build-artifact cache or
+upload directory), apply the same pattern: extend the entrypoint to
+`chown` the new mount path. Don't bypass by running the whole container
+as root — the CLI tooling (`claude`, `codex`) refuses
+`--dangerously-skip-permissions` from uid 0.
+
 ## Future: S3 / Cloudflare R2 backend
 
 The `ImageStorage` protocol in `shotgun/storage.py` was designed for
