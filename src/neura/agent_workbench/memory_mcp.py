@@ -133,11 +133,27 @@ async def _check_pool_breaker() -> None:
 
 def _build_mcp() -> FastMCP:
     """Construct the FastMCP instance with all six agent-memory tools."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from neura.agent_workbench.config import get_agent_workbench_settings
+
+    # FastMCP defaults to DNS-rebinding protection that only accepts
+    # 127.0.0.1 / localhost / [::1] as Host. In production the request
+    # arrives with Host: api.neura.abhirupghosh.com (or the Railway-generated
+    # alias), so widen the allow-list via env-driven settings. See NEURA-541
+    # for the misdirected-request symptom this avoids.
+    allowed_hosts = list(get_agent_workbench_settings().mcp_allowed_hosts)
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+    )
+
     mcp = FastMCP(
         name="neura-agent-memory",
         streamable_http_path="/",
         stateless_http=True,
         json_response=True,
+        transport_security=transport_security,
     )
 
     # ------------------------------------------------------------------
