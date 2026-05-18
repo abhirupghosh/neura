@@ -36,6 +36,12 @@ interface VariantCardProps {
   runId: string;
   /** Latest feedback list for this variant (all users — we filter ourselves). */
   feedback: PrototypeFeedback[];
+  /**
+   * NEURA-546: callback to open the shared <ShotgunLightbox> for this
+   * variant. Optional so existing tests + stand-alone uses still
+   * compile — when omitted, the image is just a static element.
+   */
+  onExpand?: (variantId: string) => void;
 }
 
 function summarizeVotes(feedback: PrototypeFeedback[]): {
@@ -51,7 +57,12 @@ function summarizeVotes(feedback: PrototypeFeedback[]): {
   return { up, down };
 }
 
-export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
+export function VariantCard({
+  variant,
+  runId,
+  feedback,
+  onExpand,
+}: VariantCardProps) {
   const { mutate } = useSWRConfig();
 
   // The current user's row is the most recent (server upserts per-user).
@@ -210,15 +221,34 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
        * NEURA-546: drop the forced ``aspect-square`` so the image
        * dictates the card's height — the masonry parent uses CSS
        * multi-column with ``break-inside-avoid``, which packs natural
-       * heights tightly. The image is the click target for the
-       * lightbox; the inner controls (rank input, vote buttons, text
-       * area) stop propagation so they keep working without firing
-       * the lightbox. We still keep a min-height so the skeleton
-       * gradient + "no image" fallback render a visible block before
-       * the PNG resolves.
+       * heights tightly. When the parent supplies ``onExpand``, the
+       * image becomes a button that opens the shared <ShotgunLightbox>;
+       * the vote buttons / rank input / textarea below sit outside this
+       * element, so no stopPropagation is required to keep them
+       * working. We still keep a min-height so the skeleton gradient +
+       * "no image" fallback render a visible block before the PNG
+       * resolves.
        */}
       <div
-        className="relative overflow-hidden rounded border bg-muted/40"
+        role={onExpand ? "button" : undefined}
+        tabIndex={onExpand ? 0 : undefined}
+        onClick={onExpand ? () => onExpand(variant.id) : undefined}
+        onKeyDown={
+          onExpand
+            ? (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onExpand(variant.id);
+                }
+              }
+            : undefined
+        }
+        aria-label={onExpand ? `Expand ${variantLabel}` : undefined}
+        className={cn(
+          "relative block w-full overflow-hidden rounded border bg-muted/40 text-left",
+          onExpand &&
+            "cursor-zoom-in transition hover:ring-2 hover:ring-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+        )}
         data-testid={`shotgun-variant-image-${variant.id}`}
       >
         {resolvedSrc ? (

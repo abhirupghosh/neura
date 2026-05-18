@@ -42,6 +42,7 @@ import type {
 } from "@/lib/design-system/types";
 import { LaunchDialog } from "../inspector/shotgun/launch-dialog";
 import { RegenerateButton } from "../inspector/shotgun/regenerate-button";
+import { ShotgunLightbox } from "../shotgun/shotgun-lightbox";
 import { VariantCardLarge } from "./variant-card-large";
 import { MobileCarousel } from "./mobile-carousel";
 
@@ -129,6 +130,26 @@ export function MainStage({ kind, slug }: MainStageProps) {
   useEffect(() => {
     setUseAsBaseIds(new Set());
   }, [selectedId]);
+
+  // NEURA-546: shared lightbox state. ``activeId`` is the variant whose
+  // image was clicked — null when the dialog is closed. Reset on run
+  // change so an open lightbox doesn't survive a run swap.
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
+  useEffect(() => {
+    setLightboxId(null);
+  }, [selectedId]);
+  const onExpand = useCallback((id: string) => setLightboxId(id), []);
+
+  const sortedVariants = useMemo(
+    () =>
+      activeRun
+        ? [...activeRun.variants].sort(
+            (a, b) =>
+              (a.variant_index ?? 999) - (b.variant_index ?? 999),
+          )
+        : [],
+    [activeRun],
+  );
 
   // Find the current canonical for this block. Variants are ordered
   // from the run; canonical state lives on each prototype row.
@@ -308,9 +329,22 @@ export function MainStage({ kind, slug }: MainStageProps) {
             canonicalId={canonicalId}
             onPromote={onPromote}
             promotingId={promotingId}
+            onExpand={onExpand}
           />
         ) : null}
       </div>
+
+      {/* NEURA-546: shared lightbox — opens on card image click. */}
+      {activeRun ? (
+        <ShotgunLightbox
+          variants={sortedVariants}
+          activeId={lightboxId}
+          onActiveIdChange={setLightboxId}
+          runId={activeRun.id}
+          feedbackByPrototype={activeRun.feedback_by_prototype}
+          isCanonical={lightboxId != null && lightboxId === canonicalId}
+        />
+      ) : null}
 
       {/* Mobile carousel — <768px (Tailwind sm = 640px is too narrow;
           we want everything <md to be carousel). */}
@@ -389,6 +423,8 @@ interface VariantGridProps {
   canonicalId: string | null;
   onPromote: (variantId: string) => void | Promise<void>;
   promotingId: string | null;
+  /** NEURA-546: open the shared lightbox for a clicked variant. */
+  onExpand: (variantId: string) => void;
 }
 
 function VariantGrid({
@@ -400,6 +436,7 @@ function VariantGrid({
   canonicalId,
   onPromote,
   promotingId,
+  onExpand,
 }: VariantGridProps) {
   const sorted = [...variants].sort(
     (a, b) => (a.variant_index ?? 999) - (b.variant_index ?? 999),
@@ -442,6 +479,7 @@ function VariantGrid({
           isCanonical={canonicalId === v.id}
           onPromote={() => void onPromote(v.id)}
           promoting={promotingId === v.id}
+          onExpand={onExpand}
         />
       ))}
     </div>

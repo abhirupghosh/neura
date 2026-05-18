@@ -66,6 +66,11 @@ export interface VariantCardLargeProps {
   onPromote: () => void;
   /** Whether a promote is in flight. */
   promoting: boolean;
+  /**
+   * NEURA-546: open the shared <ShotgunLightbox> for this variant.
+   * Optional so this card still renders without a lightbox parent.
+   */
+  onExpand?: (variantId: string) => void;
 }
 
 function summarizeVotes(feedback: PrototypeFeedback[]): {
@@ -90,6 +95,7 @@ export function VariantCardLarge({
   isCanonical,
   onPromote,
   promoting,
+  onExpand,
 }: VariantCardLargeProps) {
   const { mutate } = useSWRConfig();
 
@@ -234,7 +240,25 @@ export function VariantCardLarge({
        * PNG resolves.
        */}
       <div
-        className="relative overflow-hidden rounded-md border bg-muted/40"
+        role={onExpand ? "button" : undefined}
+        tabIndex={onExpand ? 0 : undefined}
+        onClick={onExpand ? () => onExpand(variant.id) : undefined}
+        onKeyDown={
+          onExpand
+            ? (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onExpand(variant.id);
+                }
+              }
+            : undefined
+        }
+        aria-label={onExpand ? `Expand ${variantLabel}` : undefined}
+        className={cn(
+          "relative overflow-hidden rounded-md border bg-muted/40",
+          onExpand &&
+            "cursor-zoom-in transition hover:ring-2 hover:ring-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+        )}
         data-testid={`shotgun-stage-variant-image-${variant.id}`}
       >
         {resolvedSrc ? (
