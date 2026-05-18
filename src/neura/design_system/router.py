@@ -500,6 +500,21 @@ async def list_tokens_by_family(family: str) -> list[Token]:
     return await TokensRepo(pool).list_by_family(family)
 
 
+@router.get("/tokens/{token_id}", response_model=Token)
+async def get_token(token_id: UUID) -> Token:
+    """Fetch a single token by UUID. 404 on miss.
+
+    Used by the Inspector's token-binding lens to resolve a
+    ``component_tokens.token_id`` back to a typed Token row without
+    knowing its family up front.
+    """
+    pool = await _pool_or_503()
+    row = await TokensRepo(pool).get_by_id(token_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"token not found: {token_id}")
+    return row
+
+
 # ---------------------------------------------------------------------------
 # Sequences
 # ---------------------------------------------------------------------------

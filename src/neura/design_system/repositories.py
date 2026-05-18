@@ -735,6 +735,21 @@ class TokensRepo:
             await _release(self._conn, conn, must_release)
         return Token.model_validate(dict(row)) if row else None
 
+    async def get_by_id(self, token_id: UUID) -> Token | None:
+        """Fetch a single token by its UUID. ``None`` on miss.
+
+        Used by ``GET /api/design-system/tokens/{token_id}`` so the
+        Inspector can resolve a binding (``component_tokens.token_id``)
+        back to a typed token row without scanning the family index.
+        """
+        sql = f"SELECT {_TOKEN_COLUMNS} FROM design_tokens WHERE id = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, token_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Token.model_validate(dict(row)) if row else None
+
 
 _SEQUENCE_COLUMNS = (
     "id, slug, name, description, feature_area, starts_on_kind, starts_on_id, "
