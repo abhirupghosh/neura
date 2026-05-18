@@ -116,27 +116,17 @@ export function TokensTab({ component }: TokensTabProps) {
 
   const handleUnbind = useCallback(
     async (binding: ComponentTokenBinding) => {
-      // Optimistic: drop the row immediately.
-      const previous = bindings;
-      const optimistic = previous.filter(
-        (b) => b.prop_name !== binding.prop_name,
-      );
       try {
-        await mutate();
-        // Manually push optimistic shape via SWR's mutate-with-data
-        // pattern. We re-fetch on resolve so the server's authoritative
-        // list wins (covers concurrent edits).
         await deleteComponentTokenBinding(component.slug, binding.prop_name);
         await mutate();
         showToast(`Unbound ${binding.prop_name}`, "info");
-        void optimistic; // optimistic snapshot kept for future swr local-write
       } catch (err) {
         const { msg, tone } = explainError(err);
         showToast(msg, tone);
         await mutate();
       }
     },
-    [bindings, component.slug, mutate, showToast],
+    [component.slug, mutate, showToast],
   );
 
   const handleBind = useCallback(
