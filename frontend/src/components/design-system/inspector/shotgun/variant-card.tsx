@@ -22,6 +22,7 @@ import {
   shotgunKey,
   submitPrototypeFeedback,
 } from "@/lib/design-system/shotgun";
+import { rewriteAssetUrl } from "@/lib/design-system/asset-url";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
 import type {
   PrototypeFeedback,
@@ -177,21 +178,85 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
 
   const { up, down } = summarizeVotes(feedback);
 
+  // Track image load lifecycle so we can swap between skeleton, image,
+  // and "missing file" placeholder. Ephemeral container filesystems
+  // (Railway redeploys) can wipe the bytes while the DB row survives —
+  // a graceful error beats a silent blank box.
+  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">(
+    "loading",
+  );
+  const rawSrc = variant.thumbnail_url ?? variant.image_url;
+  const resolvedSrc = rewriteAssetUrl(rawSrc);
+  // Reset the load state if the underlying URL changes (regenerate
+  // overwrites the v<i>.png and the new bytes should re-trigger
+  // skeleton → loaded).
+  useEffect(() => {
+    if (!resolvedSrc) return;
+    setImgState("loading");
+  }, [resolvedSrc]);
+
+  const variantLabel =
+    variant.variant_index != null
+      ? `Variant #${variant.variant_index}`
+      : "Variant";
+  const runShort = runId.slice(0, 8);
+
   return (
     <article
       className="flex flex-col gap-2 rounded-md border bg-card p-2 text-xs"
       data-testid={`shotgun-variant-card-${variant.id}`}
     >
-      <div className="relative aspect-square overflow-hidden rounded border bg-muted/40">
-        {variant.image_url ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={variant.thumbnail_url ?? variant.image_url}
-            alt={`variant ${variant.variant_index ?? ""}`}
-            loading="lazy"
-            className="absolute inset-0 h-full w-full object-contain"
-          />
-        ) : null}
+      <div
+        className="relative aspect-square overflow-hidden rounded border bg-muted/40"
+        data-testid={`shotgun-variant-image-${variant.id}`}
+      >
+        {resolvedSrc ? (
+          <>
+            {imgState === "loading" ? (
+              <div
+                aria-hidden
+                className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
+                data-testid={`shotgun-variant-skeleton-${variant.id}`}
+              />
+            ) : null}
+            {imgState !== "error" ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={resolvedSrc}
+                alt={`${variantLabel} (run ${runShort})`}
+                loading="lazy"
+                decoding="async"
+                width={1024}
+                height={1024}
+                onLoad={() => setImgState("loaded")}
+                onError={() => setImgState("error")}
+                className={cn(
+                  "absolute inset-0 h-full w-full object-contain transition-opacity duration-200",
+                  imgState === "loaded" ? "opacity-100" : "opacity-0",
+                )}
+              />
+            ) : (
+              <div
+                className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-3 text-center text-[10px] text-muted-foreground"
+                data-testid={`shotgun-variant-missing-${variant.id}`}
+              >
+                <span className="font-mono uppercase tracking-wider text-muted-foreground/70">
+                  image unavailable
+                </span>
+                <span className="text-muted-foreground/60">
+                  the generated PNG is no longer reachable
+                </span>
+              </div>
+            )}
+          </>
+        ) : (
+          <div
+            className="absolute inset-0 flex items-center justify-center text-[10px] text-muted-foreground"
+            data-testid={`shotgun-variant-empty-${variant.id}`}
+          >
+            no image
+          </div>
+        )}
         {variant.variant_index != null ? (
           <Badge
             variant="outline"

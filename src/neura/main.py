@@ -99,12 +99,31 @@ def create_app() -> FastAPI:
     # before the first run) doesn't crash the server — the directory is
     # created lazily by the storage backend when the first variant
     # lands.
+    #
+    # NEURA-532: on ephemeral container filesystems (Railway without a
+    # mounted Volume) every redeploy wipes the directory but the
+    # ``prototypes`` table rows survive, so old variant URLs 404. The
+    # frontend renders a graceful "image unavailable" placeholder; the
+    # durable fix is documented in
+    # ``src/neura/design_system/docs/shotgun_storage_durability.md``.
     try:
         settings.prototype_asset_dir.mkdir(parents=True, exist_ok=True)
         application.mount(
             settings.prototype_asset_url_prefix,
             StaticFiles(directory=settings.prototype_asset_dir, check_dir=False),
             name="prototype_assets",
+        )
+        # Heuristic durability check: a fresh container starts with zero
+        # subdirectories. If the DB has prototype rows for past runs
+        # (counted elsewhere) but the directory is empty, the operator
+        # likely hasn't attached a persistent volume. We log the on-disk
+        # snapshot here so the missing-bytes case is greppable.
+        existing_runs = sum(1 for _ in settings.prototype_asset_dir.iterdir())
+        logger.info(
+            "prototype_assets.mounted",
+            directory=str(settings.prototype_asset_dir),
+            url_prefix=settings.prototype_asset_url_prefix,
+            existing_run_subdirs=existing_runs,
         )
     except Exception:  # noqa: BLE001 — startup-resilience
         logger.warning(
