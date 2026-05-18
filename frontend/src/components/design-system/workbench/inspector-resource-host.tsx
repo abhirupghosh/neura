@@ -19,6 +19,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { CodeResourceTab } from "@/components/design-system/workbench/code-resource-tab";
 import {
   ResourceTabs,
 } from "@/components/design-system/workbench/resource-tabs";
@@ -51,16 +52,20 @@ export function InspectorResourceHost() {
 /**
  * Render the body for the currently-active inspector resource tab.
  *
- * Returns `null` for the default slug-bound view (the
- * `kind: "component"` tab the route always registers on mount). For
- * specialised kinds like `storybook`, it returns the dedicated
- * embedded surface so the workbench feels like a real browser-tab
- * experience without forcing every consumer to switch on `tab.kind`.
+ * Returns `null` for kinds whose content lives at a dedicated page
+ * route (e.g. `kind: "component"`, which the route owns and registers
+ * itself). For host-owned kinds — `kind: "code"` (NEURA-544) and
+ * `kind: "storybook"` (NEURA-547) — it returns the dedicated embedded
+ * surface so the workbench feels like a real browser-tab experience.
  *
  * Callers wrap their normal layout in:
  *
  *   const override = useInspectorActiveResourceBody();
  *   return override ?? <DefaultSlugBoundLayout />;
+ *
+ * The {@link activeTabHostsBody} predicate mirrors this dispatch so
+ * `<InspectorDetail>` can collapse its 3-column grid without rendering
+ * the body twice.
  */
 export function useInspectorActiveResourceBody(): ReactNode {
   const { tabs, activeKey } = useWorkbenchTabs(WORKSPACE);
@@ -70,15 +75,40 @@ export function useInspectorActiveResourceBody(): ReactNode {
   );
   if (!active) return null;
   switch (active.kind) {
+    case "code":
+      return (
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          data-testid={`resource-tab-body-${active.key}`}
+        >
+          <CodeResourceTab
+            componentSlug={active.componentSlug}
+            language={active.language}
+          />
+        </div>
+      );
     case "storybook":
       return <StorybookResourceTab componentSlug={active.componentSlug} />;
     case "component":
+    case "custom":
+    case "flow":
+    case "page":
+    case "screen":
+    case "section":
+    case "sequence":
+    case "token":
     default:
-      // The default slug-bound inspector layout already handles the
-      // `component` kind (it owns the URL). Any future kinds that
-      // belong in the inspector workspace get their own case here.
       return null;
   }
+}
+
+/**
+ * Predicate the parent layout uses to decide whether to hide its
+ * default body. Mirrors the dispatch table in {@link useInspectorActiveResourceBody}.
+ */
+export function activeTabHostsBody(tab: OpenTab | null): boolean {
+  if (!tab) return false;
+  return tab.kind === "code" || tab.kind === "storybook";
 }
 
 interface ComponentPickerDialogProps {

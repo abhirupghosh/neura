@@ -6,6 +6,11 @@
  * into a vertical shadcn Tabs surface — Browse (left rail), Preview
  * (center), Details (right rail) — so phone users get every column
  * without the 3-col grid breaking down to a single squeezed strip.
+ *
+ * When the active workbench resource tab is host-owned (NEURA-544 code
+ * views or NEURA-547 Storybook), `useInspectorActiveResourceBody` returns
+ * a non-null override and we collapse the slug-bound layout in favour
+ * of that body.
  */
 "use client";
 
@@ -75,9 +80,9 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
     );
   }, [slug, component?.name, open]);
 
-  // NEURA-547: kind-aware body override. When a non-component tab is
-  // active (e.g. the embedded Storybook tab), the resource host
-  // returns the dedicated surface; otherwise we render the
+  // NEURA-544 + NEURA-547: kind-aware body override. When a host-owned tab
+  // (code view or embedded Storybook) is active, the resource host
+  // returns the dedicated surface; otherwise we render the standard
   // three-column slug layout below.
   const overrideBody = useInspectorActiveResourceBody();
 
@@ -167,7 +172,6 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
         {/* NEURA-543: per-resource tab strip. Sits above the detail
             header so multiple components stay one click apart. */}
         <InspectorResourceHost />
-        <SlugHeader component={component ?? null} slug={slug} />
 
         {overrideBody ? (
           <div
@@ -178,101 +182,103 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
           </div>
         ) : (
           <>
-        {/*
-         * Mobile slug picker (visible <1024px).
-         *
-         * NEURA-533 item 8: the live audit caught the picker bar overflowing
-         * its 320px viewport (`scrollWidth: 415`). The `[disclosure]
-         * accordion — Accordion` row was the worst offender because it
-         * concatenates `[category] slug — name` into a single
-         * un-truncatable string. The `max-w-full` on the container and
-         * the `min-w-0` on the `<select>` parent let the native widget
-         * truncate the visible label without overflowing the viewport;
-         * the full label is still selectable via the dropdown.
-         */}
-        <div className="block min-w-0 max-w-full overflow-hidden border-b px-4 py-2 lg:hidden">
-          <label className="flex min-w-0 max-w-full items-center gap-2 text-xs text-muted-foreground">
-            <span className="shrink-0">Switch:</span>
-            <select
-              value={slug}
-              onChange={(e) => {
-                window.location.href = `/design-system/inspector/${e.target.value}`;
-              }}
-              className="h-8 min-w-0 max-w-full flex-1 truncate rounded-md border border-input bg-background px-2 text-xs"
-              data-testid="inspector-mobile-slug-picker"
-            >
-              {mobileOptions.map((o) => (
-                <option key={o.slug} value={o.slug}>
-                  [{o.category}] {o.slug} — {o.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+            <SlugHeader component={component ?? null} slug={slug} />
 
-        {/*
-         * Desktop: original 3-col grid. Hidden below `lg`.
-         *
-         * NEURA-535: each grid column needs `min-w-0` so its content can
-         * shrink below its `min-content` width. Without it, wide
-         * children (CodeMirror lines, ``shotgun-tab`` variant rows
-         * inside the 360px right rail) blow the rail out, cascade up
-         * to the page body, and produce horizontal scroll — which on
-         * dashboard layouts manifests as the left edge of every label
-         * being clipped (since the viewport is scrolled to the right).
-         */}
-        <div className="hidden min-h-0 flex-1 lg:grid lg:grid-cols-[220px_minmax(0,1fr)_360px]">
-          <aside className="h-full min-h-0 min-w-0 border-r">
-            {browseColumn}
-          </aside>
-          <section className="flex min-h-0 min-w-0 flex-col">
-            {centerColumn}
-          </section>
-          <aside className="flex min-h-0 min-w-0 flex-col border-l">
-            {detailsColumn}
-          </aside>
-        </div>
-
-        {/* Mobile/tablet (<lg): vertical tabs across the same three columns. */}
-        <div
-          data-testid="inspector-mobile-tabs"
-          className="flex min-h-0 flex-1 flex-col lg:hidden"
-        >
-          <Tabs defaultValue="preview" className="flex h-full min-h-0 flex-col">
-            <div className="border-b px-3 pt-2">
-              <TabsList variant="line" className="flex w-full justify-start gap-1">
-                <TabsTrigger value="browse" data-testid="mobile-tab-browse">
-                  Browse
-                </TabsTrigger>
-                <TabsTrigger value="preview" data-testid="mobile-tab-preview">
-                  Preview
-                </TabsTrigger>
-                <TabsTrigger value="details" data-testid="mobile-tab-details">
-                  Details
-                </TabsTrigger>
-              </TabsList>
+            {/*
+             * Mobile slug picker (visible <1024px).
+             *
+             * NEURA-533 item 8: the live audit caught the picker bar overflowing
+             * its 320px viewport (`scrollWidth: 415`). The `[disclosure]
+             * accordion — Accordion` row was the worst offender because it
+             * concatenates `[category] slug — name` into a single
+             * un-truncatable string. The `max-w-full` on the container and
+             * the `min-w-0` on the `<select>` parent let the native widget
+             * truncate the visible label without overflowing the viewport;
+             * the full label is still selectable via the dropdown.
+             */}
+            <div className="block min-w-0 max-w-full overflow-hidden border-b px-4 py-2 lg:hidden">
+              <label className="flex min-w-0 max-w-full items-center gap-2 text-xs text-muted-foreground">
+                <span className="shrink-0">Switch:</span>
+                <select
+                  value={slug}
+                  onChange={(e) => {
+                    window.location.href = `/design-system/inspector/${e.target.value}`;
+                  }}
+                  className="h-8 min-w-0 max-w-full flex-1 truncate rounded-md border border-input bg-background px-2 text-xs"
+                  data-testid="inspector-mobile-slug-picker"
+                >
+                  {mobileOptions.map((o) => (
+                    <option key={o.slug} value={o.slug}>
+                      [{o.category}] {o.slug} — {o.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
 
-            <TabsContent
-              value="browse"
-              className="min-h-0 flex-1 overflow-y-auto p-3"
+            {/*
+             * Desktop: original 3-col grid. Hidden below `lg`.
+             *
+             * NEURA-535: each grid column needs `min-w-0` so its content can
+             * shrink below its `min-content` width. Without it, wide
+             * children (CodeMirror lines, ``shotgun-tab`` variant rows
+             * inside the 360px right rail) blow the rail out, cascade up
+             * to the page body, and produce horizontal scroll — which on
+             * dashboard layouts manifests as the left edge of every label
+             * being clipped (since the viewport is scrolled to the right).
+             */}
+            <div className="hidden min-h-0 flex-1 lg:grid lg:grid-cols-[220px_minmax(0,1fr)_360px]">
+              <aside className="h-full min-h-0 min-w-0 border-r">
+                {browseColumn}
+              </aside>
+              <section className="flex min-h-0 min-w-0 flex-col">
+                {centerColumn}
+              </section>
+              <aside className="flex min-h-0 min-w-0 flex-col border-l">
+                {detailsColumn}
+              </aside>
+            </div>
+
+            {/* Mobile/tablet (<lg): vertical tabs across the same three columns. */}
+            <div
+              data-testid="inspector-mobile-tabs"
+              className="flex min-h-0 flex-1 flex-col lg:hidden"
             >
-              {browseColumn}
-            </TabsContent>
-            <TabsContent
-              value="preview"
-              className="min-h-0 flex-1 overflow-y-auto"
-            >
-              {centerColumn}
-            </TabsContent>
-            <TabsContent
-              value="details"
-              className="min-h-0 flex-1 overflow-y-auto"
-            >
-              {detailsColumn}
-            </TabsContent>
-          </Tabs>
-        </div>
+              <Tabs defaultValue="preview" className="flex h-full min-h-0 flex-col">
+                <div className="border-b px-3 pt-2">
+                  <TabsList variant="line" className="flex w-full justify-start gap-1">
+                    <TabsTrigger value="browse" data-testid="mobile-tab-browse">
+                      Browse
+                    </TabsTrigger>
+                    <TabsTrigger value="preview" data-testid="mobile-tab-preview">
+                      Preview
+                    </TabsTrigger>
+                    <TabsTrigger value="details" data-testid="mobile-tab-details">
+                      Details
+                    </TabsTrigger>
+                  </TabsList>
+                </div>
+
+                <TabsContent
+                  value="browse"
+                  className="min-h-0 flex-1 overflow-y-auto p-3"
+                >
+                  {browseColumn}
+                </TabsContent>
+                <TabsContent
+                  value="preview"
+                  className="min-h-0 flex-1 overflow-y-auto"
+                >
+                  {centerColumn}
+                </TabsContent>
+                <TabsContent
+                  value="details"
+                  className="min-h-0 flex-1 overflow-y-auto"
+                >
+                  {detailsColumn}
+                </TabsContent>
+              </Tabs>
+            </div>
           </>
         )}
       </div>
