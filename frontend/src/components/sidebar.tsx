@@ -13,6 +13,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Palette,
   Settings,
   Terminal,
 } from "lucide-react";
@@ -43,6 +44,7 @@ const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
   { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
   { href: "/library", label: "Library", icon: BookOpen },
+  { href: "/design-system", label: "Design System", icon: Palette },
   { href: "/settings", label: "Global Settings", icon: Settings },
 ];
 
@@ -95,7 +97,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       <Separator />
 
       {/* Project-scoped Nav */}
-      <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
+      <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-3">
         <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-sidebar-foreground/50">
           Project
         </p>
@@ -168,7 +170,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       <Separator />
 
       {/* User */}
-      <div className="flex items-center gap-2 px-3 py-3 pb-safe">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-3 pb-[max(env(safe-area-inset-bottom),0.5rem)]">
         <Avatar className="h-8 w-8">
           <AvatarFallback className="text-xs">{initials}</AvatarFallback>
         </Avatar>
