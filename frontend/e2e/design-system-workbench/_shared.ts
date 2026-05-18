@@ -169,6 +169,30 @@ export const COMPONENTS: Record<string, ComponentFixture> = {
 
 export const COMPONENT_LIST = Object.values(COMPONENTS);
 
+/**
+ * Build a deterministic BlockCode row list for a given slug. The
+ * inspector Code tab + the workbench code-resource tab both consume
+ * this shape — array of per-language rows with at least one row
+ * flagged ``is_current``.
+ */
+export function codeRowsFor(slug: string): Array<Record<string, unknown>> {
+  return [
+    {
+      id: `bc-${slug}-react_tsx-v1`,
+      kind: "component",
+      block_id: COMPONENTS[slug]?.id ?? slug,
+      slug,
+      language: "react_tsx",
+      version: 1,
+      source: `// JSX source for ${slug}\nexport const ${slug} = () => null;\n`,
+      author_id: null,
+      created_at: "2025-01-02T00:00:00Z",
+      is_current: true,
+      status: "approved",
+    },
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Token fixtures
 // ---------------------------------------------------------------------------
@@ -402,18 +426,22 @@ export async function installMockBackend(
   }
 
   // ---- code views — JSX / schema-row / stories.
+  // ``listBlockCode`` returns BlockCode[]; ``listBlockCodeHistory``
+  // returns the same shape filtered to one language. Both routes are
+  // matched here so the inspector Code tab + the workbench code-resource
+  // tab both render real source.
   await page.route(
-    /\/api\/proxy\/design-system\/components\/([^/?]+)\/code/,
+    /\/api\/proxy\/design-system\/components\/([^/?]+)\/code\/history(?:\?|$)/,
     async (route) => {
       const slug = route.request().url().split("/components/")[1].split("/")[0];
-      await fulfillJson(route, {
-        slug,
-        kind: "component",
-        language: "react_tsx",
-        version: 1,
-        source: `// JSX source for ${slug}\nexport const ${slug} = () => null;\n`,
-        path: `components/${slug}.tsx`,
-      });
+      await fulfillJson(route, codeRowsFor(slug));
+    },
+  );
+  await page.route(
+    /\/api\/proxy\/design-system\/components\/([^/?]+)\/code(?:\?|$)/,
+    async (route) => {
+      const slug = route.request().url().split("/components/")[1].split("/")[0];
+      await fulfillJson(route, codeRowsFor(slug));
     },
   );
 
