@@ -9,6 +9,7 @@ returns ``{"ok": false, ...}`` with HTTP 200 so the UI can render a
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -50,6 +51,7 @@ from neura.design_system.models import (
     BlockCode,
     Component,
     ComponentFull,
+    ComponentStories,
     DesignSystemConfig,
     Flow,
     FlowFlow,
@@ -231,6 +233,123 @@ async def get_component_full(slug: str) -> ComponentFull:
     if row is None:
         raise _404("component_full", slug)
     return row
+
+
+# ---------------------------------------------------------------------------
+# Component stories (NEURA-544)
+#
+# Reads a component's ``*.stories.tsx`` source from a local checkout of
+# the ``design-system-schema`` repo. When the file doesn't exist (or the
+# repo path isn't configured), the endpoint still returns HTTP 200 with
+# ``exists: false`` so the workbench can render an empty-state instead
+# of a 404 error page.
+# ---------------------------------------------------------------------------
+
+
+_STORY_SUFFIX_CANDIDATES: tuple[str, ...] = (
+    ".stories.tsx",
+    ".stories.ts",
+    ".story.tsx",
+    ".story.ts",
+)
+"""Story-file extensions checked in order. The first match wins."""
+
+
+def _candidate_story_paths(component_path: str) -> list[str]:
+    """Build the ordered list of relative paths to probe for a stories file.
+
+    For ``ui/Button/Button.tsx`` we try ``ui/Button/Button.stories.tsx``,
+    then ``.stories.ts`` / ``.story.tsx`` / ``.story.ts``, all anchored
+    to the same directory + basename. The probe is purely relative; the
+    absolute resolution happens later under
+    :data:`DesignSystemSettings.schema_repo_path`.
+    """
+    p = Path(component_path)
+    # Strip any extension chain (e.g. ``Button.tsx`` → ``Button``).
+    stem = p.name
+    for suffix in (".tsx", ".ts", ".jsx", ".js"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    base_dir = p.parent
+    return [str(base_dir / f"{stem}{suffix}") for suffix in _STORY_SUFFIX_CANDIDATES]
+
+
+def _resolve_within_repo(repo_root: Path, relative: str) -> Path | None:
+    """Resolve ``relative`` under ``repo_root`` rejecting any escape.
+
+    Returns the resolved path when it stays inside ``repo_root``, or
+    ``None`` when ``..`` segments would walk us out. Defends the
+    endpoint against path traversal via a hostile ``component_path``
+    column.
+    """
+    try:
+        candidate = (repo_root / relative).resolve()
+        repo_root.resolve(strict=False).relative_to(repo_root.resolve(strict=False))
+        candidate.relative_to(repo_root.resolve(strict=False))
+    except (ValueError, OSError):
+        return None
+    return candidate
+
+
+@router.get("/components/{slug}/stories", response_model=ComponentStories)
+async def get_component_stories(slug: str) -> ComponentStories:
+    """Return the source of the component's Storybook stories file.
+
+    Resolution order:
+
+    1. Fetch the component to read ``component_path`` (e.g.
+       ``ui/Button/Button.tsx``).
+    2. For each suffix in :data:`_STORY_SUFFIX_CANDIDATES` look for the
+       sibling stories file on disk under
+       ``DESIGN_SYSTEM_SCHEMA_REPO_PATH``.
+    3. Return the first match as ``{path, language: "tsx", source,
+       exists: true}``; if nothing matches, return ``exists: false``
+       with the first candidate path so the UI has a stable label.
+
+    Returns HTTP 200 with ``exists: false`` (rather than 404) when:
+
+    - the repo path isn't configured,
+    - the component has no ``component_path``,
+    - no stories file exists at any candidate location.
+
+    A 404 is reserved for the case where the component slug itself is
+    unknown — the frontend distinguishes "no stories" from "no
+    component".
+    """
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+
+    repo_path = get_design_system_settings().schema_repo_path
+    component_path = component.component_path
+    if not repo_path or not component_path:
+        # Render an empty-state — the contract still requires a path
+        # label even when nothing resolves.
+        fallback = component_path or f"{slug}.stories.tsx"
+        return ComponentStories(path=fallback, exists=False, source="")
+
+    repo_root = Path(repo_path)
+    candidates = _candidate_story_paths(component_path)
+    first_candidate = candidates[0]
+    for rel in candidates:
+        resolved = _resolve_within_repo(repo_root, rel)
+        if resolved is None:
+            continue
+        try:
+            if resolved.is_file():
+                source = resolved.read_text(encoding="utf-8")
+                return ComponentStories(path=rel, exists=True, source=source)
+        except OSError as exc:
+            logger.warning(
+                "design_system.stories.read_failed",
+                slug=slug,
+                path=str(resolved),
+                error=str(exc),
+            )
+            continue
+    return ComponentStories(path=first_candidate, exists=False, source="")
 
 
 # ---------------------------------------------------------------------------

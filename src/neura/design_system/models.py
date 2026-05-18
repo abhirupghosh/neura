@@ -680,6 +680,86 @@ class DesignSystemConfig(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Stories (Storybook source files served from the design-system-schema repo)
+# ---------------------------------------------------------------------------
+
+
+class ComponentStories(BaseModel):
+    """Source code of a component's Storybook stories file.
+
+    Returned by ``GET /components/{slug}/stories`` so the workbench can
+    show the ``*.stories.tsx`` alongside the component itself. When the
+    component has no ``component_path`` or the resolved stories file
+    doesn't exist on disk, ``exists`` is ``False`` and ``source`` is
+    empty — the endpoint still returns HTTP 200 so the UI can render an
+    empty-state instead of a generic error page.
+    """
+
+    path: str
+    language: Literal["tsx"] = "tsx"
+    source: str = ""
+    exists: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Schema introspection (raw row + column metadata for the schema-row tab)
+# ---------------------------------------------------------------------------
+
+
+class SchemaColumn(BaseModel):
+    """One column from a canonical block table.
+
+    Sourced from ``information_schema.columns`` + ``pg_catalog`` so the
+    workbench can render a typed inspector without re-implementing
+    Postgres type parsing on the frontend.
+    """
+
+    name: str
+    type: str
+    nullable: bool
+    is_jsonb: bool = False
+    fk_to: str | None = None
+
+
+class SchemaRow(BaseModel):
+    """Raw canonical row + column metadata for one block.
+
+    Returned by ``GET /{plural}/{slug}/schema-row``. ``row`` is the
+    untyped JSON projection of the canonical table row (all columns,
+    JSONB included). ``columns`` mirrors that row's schema so the
+    frontend can pick types without round-tripping to Postgres again.
+    """
+
+    kind: Literal["component", "section", "screen", "page", "flow"]
+    row: dict[str, Any]
+    columns: list[SchemaColumn]
+    updated_at: datetime | None = None
+    version: int | None = None
+
+
+# ---------------------------------------------------------------------------
+# Component → token bindings (drag-to-bind junction; migration 009)
+# ---------------------------------------------------------------------------
+
+
+class ComponentTokenBinding(_ORMModel):
+    """One ``component_tokens`` row — a single (component prop → token) binding.
+
+    The composite primary key ``(component_id, prop_name)`` enforces one
+    token per prop. Bindings denormalise ``token_family`` and
+    ``token_name`` so the inspector can render labels without a second
+    fetch.
+    """
+
+    component_id: UUID
+    token_id: UUID
+    token_family: str
+    token_name: str
+    prop_name: str
+    created_at: datetime
+
+
+# ---------------------------------------------------------------------------
 # Block code (migration 007) — versioned source of truth for blocks
 # ---------------------------------------------------------------------------
 
