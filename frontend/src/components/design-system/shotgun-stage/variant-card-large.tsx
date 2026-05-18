@@ -66,6 +66,11 @@ export interface VariantCardLargeProps {
   onPromote: () => void;
   /** Whether a promote is in flight. */
   promoting: boolean;
+  /**
+   * NEURA-546: open the shared <ShotgunLightbox> for this variant.
+   * Optional so this card still renders without a lightbox parent.
+   */
+  onExpand?: (variantId: string) => void;
 }
 
 function summarizeVotes(feedback: PrototypeFeedback[]): {
@@ -90,6 +95,7 @@ export function VariantCardLarge({
   isCanonical,
   onPromote,
   promoting,
+  onExpand,
 }: VariantCardLargeProps) {
   const { mutate } = useSWRConfig();
 
@@ -223,10 +229,36 @@ export function VariantCardLarge({
       data-variant-index={variant.variant_index ?? undefined}
       data-canonical={isCanonical ? "true" : "false"}
     >
-      {/* 16:9 hero. ``max-h-80`` (320px) prevents the card from
-          growing beyond the spec on ultra-wide screens. */}
+      {/*
+       * NEURA-546: drop ``aspect-video max-h-80`` — the main stage now
+       * uses a masonry layout, so each card's image dictates its own
+       * height. This grows the default rendition from a 320px-tall
+       * 16:9 thumbnail to whatever the generated PNG actually is
+       * (usually 1024x1024 or 1024x1536 → much bigger preview at
+       * default canvas width). Skeleton + missing-image fallbacks
+       * retain an explicit min-height so they show up before the
+       * PNG resolves.
+       */}
       <div
-        className="relative aspect-video max-h-80 overflow-hidden rounded-md border bg-muted/40"
+        role={onExpand ? "button" : undefined}
+        tabIndex={onExpand ? 0 : undefined}
+        onClick={onExpand ? () => onExpand(variant.id) : undefined}
+        onKeyDown={
+          onExpand
+            ? (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onExpand(variant.id);
+                }
+              }
+            : undefined
+        }
+        aria-label={onExpand ? `Expand ${variantLabel}` : undefined}
+        className={cn(
+          "relative overflow-hidden rounded-md border bg-muted/40",
+          onExpand &&
+            "cursor-zoom-in transition hover:ring-2 hover:ring-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+        )}
         data-testid={`shotgun-stage-variant-image-${variant.id}`}
       >
         {resolvedSrc ? (
@@ -234,7 +266,7 @@ export function VariantCardLarge({
             {imgState === "loading" ? (
               <div
                 aria-hidden
-                className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
+                className="absolute inset-0 min-h-[260px] animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
               />
             ) : null}
             {imgState !== "error" ? (
@@ -245,16 +277,16 @@ export function VariantCardLarge({
                 loading="lazy"
                 decoding="async"
                 width={1024}
-                height={576}
+                height={1024}
                 onLoad={() => setImgState("loaded")}
                 onError={() => setImgState("error")}
                 className={cn(
-                  "absolute inset-0 h-full w-full object-contain transition-opacity duration-200",
+                  "block h-auto w-full object-cover transition-opacity duration-200",
                   imgState === "loaded" ? "opacity-100" : "opacity-0",
                 )}
               />
             ) : (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-3 text-center text-[11px] text-muted-foreground">
+              <div className="flex min-h-[260px] flex-col items-center justify-center gap-1 px-3 text-center text-[11px] text-muted-foreground">
                 <span className="font-mono uppercase tracking-wider text-muted-foreground/70">
                   image unavailable
                 </span>
@@ -265,7 +297,7 @@ export function VariantCardLarge({
             )}
           </>
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-[11px] text-muted-foreground">
+          <div className="flex min-h-[260px] items-center justify-center text-[11px] text-muted-foreground">
             no image
           </div>
         )}

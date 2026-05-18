@@ -170,15 +170,26 @@ describe("<VariantCard> image rendering (NEURA-532)", () => {
     expect(img?.getAttribute("alt")).toBe("Variant #3 (run run-xyz-)");
   });
 
-  it("preserves a 1:1 aspect ratio container regardless of image state", async () => {
-    const variant = makeVariant();
-    await mount(
-      <VariantCard variant={variant} runId="run-xyz" feedback={emptyFeedback} />,
-    );
-    const wrapper = container.querySelector(
-      `[data-testid='shotgun-variant-image-${variant.id}']`,
-    );
-    expect(wrapper).not.toBeNull();
-    expect(wrapper?.className).toContain("aspect-square");
-  });
+  it(
+    "lets the image drive the card height (NEURA-546: masonry-friendly, " +
+      "no forced aspect ratio)",
+    async () => {
+      const variant = makeVariant();
+      await mount(
+        <VariantCard
+          variant={variant}
+          runId="run-xyz"
+          feedback={emptyFeedback}
+        />,
+      );
+      const wrapper = container.querySelector(
+        `[data-testid='shotgun-variant-image-${variant.id}']`,
+      );
+      expect(wrapper).not.toBeNull();
+      // No aspect-* lock — masonry packs natural heights via
+      // ``break-inside-avoid``.
+      expect(wrapper?.className).not.toContain("aspect-square");
+      expect(wrapper?.className).not.toMatch(/aspect-\[/);
+    },
+  );
 });
