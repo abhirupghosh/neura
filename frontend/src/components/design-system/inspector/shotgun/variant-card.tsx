@@ -267,7 +267,14 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
         ) : null}
       </div>
 
-      <div className="flex items-center gap-1">
+      {/*
+       * NEURA-535: ``flex-wrap`` so the vote buttons + rank input shrink
+       * onto two rows when the card lives in a narrow column (e.g. the
+       * Inspector's right rail at <xl). Without it the row's min-content
+       * width (~180px) exceeds the card width and forces horizontal
+       * overflow upstream.
+       */}
+      <div className="flex flex-wrap items-center gap-1">
         <Button
           type="button"
           size="icon-xs"

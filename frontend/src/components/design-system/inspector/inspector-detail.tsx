@@ -119,7 +119,15 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
 
   return (
     <InspectorToastProvider>
-      <div className="-m-8 flex h-[calc(100vh-3.5rem)] flex-col">
+      {/*
+       * NEURA-535: ``overflow-x-hidden`` here is a safety net so any
+       * lingering wide child (CodeMirror, future shotgun affordances,
+       * a one-off ``w-[800px]`` regression) clips at the Inspector
+       * surface rather than producing a page-wide horizontal scroll.
+       * The right rail already has ``min-w-0`` so legitimate content
+       * still fits — this only catches mistakes.
+       */}
+      <div className="-m-8 flex h-[calc(100vh-3.5rem)] flex-col overflow-x-hidden">
         <SlugHeader component={component ?? null} slug={slug} />
 
         {/*
@@ -154,11 +162,25 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
           </label>
         </div>
 
-        {/* Desktop: original 3-col grid. Hidden below `lg`. */}
+        {/*
+         * Desktop: original 3-col grid. Hidden below `lg`.
+         *
+         * NEURA-535: each grid column needs `min-w-0` so its content can
+         * shrink below its `min-content` width. Without it, wide
+         * children (CodeMirror lines, ``shotgun-tab`` variant rows
+         * inside the 360px right rail) blow the rail out, cascade up
+         * to the page body, and produce horizontal scroll — which on
+         * dashboard layouts manifests as the left edge of every label
+         * being clipped (since the viewport is scrolled to the right).
+         */}
         <div className="hidden min-h-0 flex-1 lg:grid lg:grid-cols-[220px_minmax(0,1fr)_360px]">
-          <aside className="h-full min-h-0 border-r">{browseColumn}</aside>
-          <section className="flex min-h-0 flex-col">{centerColumn}</section>
-          <aside className="flex min-h-0 flex-col border-l">
+          <aside className="h-full min-h-0 min-w-0 border-r">
+            {browseColumn}
+          </aside>
+          <section className="flex min-h-0 min-w-0 flex-col">
+            {centerColumn}
+          </section>
+          <aside className="flex min-h-0 min-w-0 flex-col border-l">
             {detailsColumn}
           </aside>
         </div>

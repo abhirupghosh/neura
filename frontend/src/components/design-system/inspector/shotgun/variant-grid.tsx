@@ -30,8 +30,19 @@ export function VariantGrid({ run }: VariantGridProps) {
   }
 
   return (
+    /*
+     * NEURA-535: previously ``sm:grid-cols-2 lg:grid-cols-3``. The
+     * VariantGrid mounts inside the 360px Inspector right rail, where
+     * each variant card has a ~180px ``min-content`` width (icon
+     * buttons + counts + "rank" label + ``w-12`` numeric input on one
+     * row). Three columns of that into 360px forces the rail
+     * (and therefore the whole page) into horizontal scroll. Stay at
+     * 1 column up to ``xl`` and only go 2-up on ``xl`` rails — the
+     * side-by-side variant comparison experience lives on the
+     * full-canvas main-stage route (NEURA-534), not the tab pane.
+     */
     <div
-      className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+      className="grid grid-cols-1 gap-3 xl:grid-cols-2"
       data-testid="shotgun-variant-grid"
     >
       {variants.map((variant) => (

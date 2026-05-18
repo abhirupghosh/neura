@@ -70,11 +70,19 @@ export function DetailTabs({
   }, []);
 
   return (
-    <div className="flex h-full min-h-0 flex-col rounded-lg border bg-card">
+    /*
+     * NEURA-535: ``min-w-0`` on the root + the Tabs surface so the tab
+     * panel can shrink below the natural ``min-content`` width of its
+     * children (CodeMirror, the shotgun variant grid). Without it, the
+     * 360px right rail of the Inspector overflows horizontally and
+     * cascades out to the page body — pushing the entire layout off
+     * the left edge of the viewport.
+     */
+    <div className="flex h-full min-h-0 min-w-0 flex-col rounded-lg border bg-card">
       <Tabs
         value={tab}
         onValueChange={handleChange}
-        className="flex h-full min-h-0 flex-col"
+        className="flex h-full min-h-0 min-w-0 flex-col"
       >
         {/*
          * NEURA-533 item 3: seven tabs overflow the 360px right rail
@@ -151,7 +159,15 @@ export function DetailTabs({
           />
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3">
+        {/*
+         * NEURA-535: ``min-w-0 overflow-x-hidden`` on the tab body so any
+         * single un-shrinkable tab (CodeMirror code lines, the shotgun
+         * variant grid in the narrow rail) clips at the rail boundary
+         * instead of blowing horizontal scroll out to the page body.
+         * Individual tabs that need horizontal scrolling for their own
+         * content (e.g. CodeMirror) own that affordance internally.
+         */}
+        <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-3">
           <TabsContent value="prose">
             <ProseTab component={component} />
           </TabsContent>
