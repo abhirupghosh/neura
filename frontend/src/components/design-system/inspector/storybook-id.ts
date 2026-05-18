@@ -1,4 +1,27 @@
 /**
+ * Storybook story-id derivation + Chromatic URL helpers.
+ *
+ * These are the *only* sanctioned ways to turn a `DSComponent` row into
+ * a Storybook URL anywhere in the frontend. Three rendition sites
+ * consume them today: the rendition-hero header, the rendition-hero
+ * mobile fallback, and the slug-header button. Keeping the logic here
+ * means a single fix propagates everywhere.
+ *
+ * Bug fixed by NEURA-547:
+ *   Before this module, the inspector linked directly to
+ *   `component.storybook_ref`, which can be:
+ *     - a bare story id like `ui-button--primary` (relative — opens
+ *       nowhere when rendered as an `<a href>`)
+ *     - a stale localhost URL from a designer's machine
+ *     - a `?path=/story/...` Storybook URL
+ *     - null
+ *   Normalising at this layer lets the UI always compose a working
+ *   absolute URL against the configured Chromatic base.
+ */
+
+import type { DSComponent } from "@/lib/design-system/types";
+
+/**
  * Map a component's `component_path` to a best-effort Storybook story id.
  *
  * Examples:
@@ -43,11 +66,117 @@ export function deriveStoryId(componentPath: string | null | undefined): string 
   return `${kebab}--primary`;
 }
 
+/**
+ * Lowercase + trim a bare Storybook story id so two equivalent inputs
+ * (`UI-Button--Primary` vs `ui-button--primary`) collapse to a single
+ * canonical form before they hit the URL.
+ */
+function normaliseBareId(id: string): string | null {
+  const trimmed = id.trim();
+  if (!trimmed) return null;
+  // A bare id must contain the `--` separator that Storybook uses
+  // between component title and story name.
+  if (!trimmed.includes("--")) return null;
+  return trimmed.toLowerCase();
+}
+
+/**
+ * Resolve a `DSComponent` row to a normalised Storybook story id.
+ *
+ * Supported `storybook_ref` shapes:
+ *   1. Absolute URL with `?path=/story/<id>` (Chromatic's canonical
+ *      "Open in new tab" link).
+ *   2. Absolute URL with `?id=<id>` (Storybook's iframe link).
+ *   3. Bare story id like `ui-button--primary`.
+ *   4. null / undefined / empty — falls back to {@link deriveStoryId}
+ *      against `component.component_path`.
+ *
+ * Returns `null` only when none of the above produce an id. Callers
+ * should render the Open-in-Storybook affordances disabled with a
+ * tooltip in that case (see rendition-hero / slug-header).
+ */
+export function resolveStoryId(component: DSComponent): string | null {
+  const ref = component.storybook_ref;
+  if (ref && ref.trim()) {
+    const raw = ref.trim();
+    // Try URL parsing first — handles both Chromatic `?path=` and
+    // Storybook `?id=` variants.
+    try {
+      const u = new URL(raw);
+      const path = u.searchParams.get("path");
+      if (path) {
+        const parts = path.split("/").filter(Boolean);
+        const last = parts[parts.length - 1];
+        if (last) {
+          const normalised = normaliseBareId(last);
+          if (normalised) return normalised;
+        }
+      }
+      const id = u.searchParams.get("id");
+      if (id) {
+        const normalised = normaliseBareId(id);
+        if (normalised) return normalised;
+      }
+      // URL parsed but had no recognisable story param — fall through
+      // to the path-derivation fallback rather than returning the URL
+      // as-is, which would never be a valid id.
+    } catch {
+      // Not a URL — treat the raw string as a bare story id.
+      const bare = normaliseBareId(raw);
+      if (bare) return bare;
+    }
+  }
+  return deriveStoryId(component.component_path);
+}
+
+/**
+ * Build the Storybook iframe URL used by the in-app live-rendition
+ * iframe and the embedded `StorybookResourceTab`.
+ *
+ *   `${base}/iframe.html?id=${storyId}&viewMode=story`
+ *
+ * Returns null when either input is missing. Strips trailing slashes
+ * from `base` so callers don't double-encode `//iframe.html`.
+ */
 export function buildStorybookIframeUrl(
   storybookUrl: string | null | undefined,
   storyId: string | null | undefined,
 ): string | null {
   if (!storybookUrl || !storyId) return null;
-  const base = storybookUrl.replace(/\/+$/, "");
+  const base = stripIframeSuffix(storybookUrl).replace(/\/+$/, "");
   return `${base}/iframe.html?id=${encodeURIComponent(storyId)}&viewMode=story`;
+}
+
+/**
+ * Build the **canonical** Chromatic / Storybook URL — the "Open in
+ * Chromatic" secondary action. This is the user-facing docs view, not
+ * the bare iframe.
+ *
+ *   `${base}?path=/story/${storyId}`
+ *
+ * Handles three input variants for `base`:
+ *   - `https://host/iframe.html?...` — the iframe href, trimmed back
+ *     to the host root before composing.
+ *   - `https://host/` — the bare Chromatic root.
+ *   - `https://host` — no trailing slash.
+ *
+ * Returns null when either input is missing.
+ */
+export function buildStorybookCanonicalUrl(
+  storybookUrl: string | null | undefined,
+  storyId: string | null | undefined,
+): string | null {
+  if (!storybookUrl || !storyId) return null;
+  const base = stripIframeSuffix(storybookUrl).replace(/\/+$/, "");
+  return `${base}/?path=/story/${encodeURIComponent(storyId)}`;
+}
+
+/**
+ * If the configured base already points at an `iframe.html` (which is
+ * what Chromatic returns from its share menu), trim it back to the
+ * site root so we can re-compose either an iframe or canonical URL on
+ * top.
+ */
+function stripIframeSuffix(base: string): string {
+  return base.replace(/\/iframe\.html.*$/i, "");
 }

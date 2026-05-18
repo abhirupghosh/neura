@@ -23,10 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
-import {
-  buildStorybookIframeUrl,
-  deriveStoryId,
-} from "./storybook-id";
+import { buildStorybookIframeUrl, resolveStoryId } from "./storybook-id";
 
 interface RenditionHeroProps {
   component: DSComponent;
@@ -49,33 +46,6 @@ function formatRelative(iso: string | null): string {
   if (hours < 48) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
   return `${days}d ago`;
-}
-
-/**
- * Extract a Storybook story id from a `storybook_ref` URL, fall back to
- * deriving one from the component_path. Returns null if we can't form one.
- */
-function resolveStoryId(component: DSComponent): string | null {
-  const ref = component.storybook_ref;
-  if (ref) {
-    try {
-      const u = new URL(ref);
-      // Pattern: ...&path=%2Fstory%2Fui-button--default
-      const path = u.searchParams.get("path");
-      if (path) {
-        // path looks like "/story/ui-button--default"
-        const parts = path.split("/").filter(Boolean);
-        const last = parts[parts.length - 1];
-        if (last && last.includes("--")) return last;
-      }
-      // Alternative: ?id=ui-button--default
-      const id = u.searchParams.get("id");
-      if (id) return id;
-    } catch {
-      /* fall through */
-    }
-  }
-  return deriveStoryId(component.component_path);
 }
 
 export function RenditionHero({
