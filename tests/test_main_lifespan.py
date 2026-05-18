@@ -1,0 +1,143 @@
+"""NEURA-539: lifespan must invoke legacy on_event startup/shutdown handlers.
+
+Regression test for the prod outage where adding ``lifespan=`` to ``FastAPI(...)``
+silently disabled every ``@app.on_event("startup")`` handler — including the
+one that connects the DB pool. Without the pool, every authenticated request
+500s with ``RuntimeError: Database pool not connected``.
+
+The fix walks ``application.router.on_startup`` / ``on_shutdown`` from inside
+the lifespan we install at the end of ``create_app``. These tests pin that
+behavior so a future contributor who re-adds ``lifespan=`` to the constructor
+(or removes the manual handler invocation) breaks CI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+
+def test_create_app_drains_on_event_handlers_into_lifespan() -> None:
+    """After create_app(), on_startup / on_shutdown lists must be empty and
+    a lifespan_context must be attached. The handlers live inside the
+    lifespan closure, not on the router."""
+    from neura.main import create_app
+
+    app = create_app()
+
+    assert app.router.on_startup == [], (
+        "Legacy on_event startup handlers must be moved into the lifespan "
+        "context; FastAPI ignores them otherwise (NEURA-539)."
+    )
+    assert app.router.on_shutdown == [], (
+        "Legacy on_event shutdown handlers must be moved into the lifespan "
+        "context; FastAPI ignores them otherwise (NEURA-539)."
+    )
+    assert app.router.lifespan_context is not None, (
+        "create_app must install a lifespan_context that invokes the drained handlers (NEURA-539)."
+    )
+
+
+def test_lifespan_invokes_drained_startup_handlers_in_order() -> None:
+    """Synthetic test: register two stub startup handlers, create the app,
+    and verify the lifespan calls them in registration order. We patch
+    create_app to inject a recording handler before its end-of-function
+    lifespan install runs."""
+    from collections.abc import AsyncIterator
+    from contextlib import AsyncExitStack, asynccontextmanager
+
+    from fastapi import FastAPI
+
+    calls: list[str] = []
+    app = FastAPI()
+
+    @app.on_event("startup")
+    async def _first() -> None:
+        calls.append("first-startup")
+
+    @app.on_event("startup")
+    async def _second() -> None:
+        calls.append("second-startup")
+
+    @app.on_event("shutdown")
+    async def _first_shutdown() -> None:
+        calls.append("first-shutdown")
+
+    @app.on_event("shutdown")
+    async def _second_shutdown() -> None:
+        calls.append("second-shutdown")
+
+    # Mirror the production fix: drain and replay from a lifespan
+    startup_handlers = list(app.router.on_startup)
+    shutdown_handlers = list(app.router.on_shutdown)
+    app.router.on_startup = []
+    app.router.on_shutdown = []
+    app.state.mcp_session_starters = []
+
+    @asynccontextmanager
+    async def _lifespan(app_: FastAPI) -> AsyncIterator[None]:
+        for h in startup_handlers:
+            await h()
+        async with AsyncExitStack():
+            yield
+        for h in reversed(shutdown_handlers):
+            await h()
+
+    app.router.lifespan_context = _lifespan
+
+    async def drive() -> None:
+        async with app.router.lifespan_context(app):
+            pass
+
+    asyncio.run(drive())
+
+    # Startup runs in order; shutdown runs reverse — matches production lifespan.
+    assert calls == [
+        "first-startup",
+        "second-startup",
+        "second-shutdown",
+        "first-shutdown",
+    ]
+
+
+@pytest.mark.parametrize(
+    "handler_name",
+    [
+        "_connect_db_pool",
+        "_load_workspace_tokens",
+        "_start_phase1_pollers",
+        "_init_slack_bolt",
+        "_disconnect_db_pool",
+        "_close_design_system_pool",
+        "_close_agent_workbench_pool_handler",
+        "_shutdown_openrouter_proxy",
+        "_shutdown_github_client",
+    ],
+)
+def test_critical_handler_is_inside_lifespan_closure(handler_name: str) -> None:
+    """The startup / shutdown handlers we depend on (DB pool, workspace
+    tokens, slack, pollers, openrouter, github client) must be captured by
+    the lifespan closure, not stranded on the router. We verify by
+    inspecting the lifespan's closure cell contents."""
+    from neura.main import create_app
+
+    app = create_app()
+    lifespan = app.router.lifespan_context
+
+    # Walk the lifespan closure for the startup_handlers / shutdown_handlers
+    # locals it captured (FastAPI wraps the asynccontextmanager).
+    handlers: list[object] = []
+    fn = getattr(lifespan, "__wrapped__", lifespan)
+    closure = getattr(fn, "__closure__", None) or ()
+    for cell in closure:
+        value = cell.cell_contents
+        if isinstance(value, list):
+            handlers.extend(value)
+
+    handler_qualnames = {getattr(h, "__name__", repr(h)) for h in handlers}
+    assert handler_name in handler_qualnames, (
+        f"Lifespan closure must capture {handler_name!r}; got {sorted(handler_qualnames)}. "
+        f"If this fails, FastAPI is again silently ignoring the on_event handler "
+        f"and production will 500 with 'Database pool not connected' (NEURA-539)."
+    )

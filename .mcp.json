@@ -12,6 +12,20 @@
       "type": "stdio",
       "command": "npx",
       "args": ["-y", "gitnexus@1.5.3", "mcp"]
+    },
+    "neura-pr-evidence": {
+      "type": "http",
+      "url": "https://api.neura.abhirupghosh.com/mcp/pr-evidence",
+      "headers": {
+        "Authorization": "Bearer ${NEURA_API_KEY:-${API_AUTH_TOKEN}}"
+      }
+    },
+    "neura-agent-memory": {
+      "type": "http",
+      "url": "https://api.neura.abhirupghosh.com/mcp/agent-memory",
+      "headers": {
+        "Authorization": "Bearer ${NEURA_API_KEY:-${API_AUTH_TOKEN}}"
+      }
     }
   }
 }

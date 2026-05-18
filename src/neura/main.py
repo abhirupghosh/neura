@@ -64,26 +64,16 @@ def create_app() -> FastAPI:
     settings = get_settings()
     setup_logging(settings.LOG_LEVEL)
 
-    @asynccontextmanager
-    async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
-        """Enter every registered MCP session_manager in a single task.
+    # Lifespan is constructed AFTER the rest of create_app() finishes
+    # registering routers and on_event handlers, then attached to the
+    # FastAPI app via app.router.lifespan_context below. This lets us
+    # invoke every startup/shutdown handler that was registered with the
+    # legacy on_event decorator — FastAPI silently ignores those when a
+    # lifespan is passed to the constructor (NEURA-539). We work around it
+    # by walking the app's startup/shutdown handler lists ourselves, in
+    # the same task that enters the MCP session managers.
 
-        Each ``register_*_mcp`` pushes its ``mcp.session_manager.run`` callable
-        onto ``app.state.mcp_session_starters``. We open them all here via an
-        ``AsyncExitStack`` so enter/exit happen in the same asyncio task —
-        otherwise anyio's task-group cancel scope raises
-        ``RuntimeError: Attempted to exit cancel scope in a different task``
-        on shutdown.
-        """
-        starters = getattr(app.state, "mcp_session_starters", [])
-        async with AsyncExitStack() as stack:
-            for start_fn in starters:
-                await stack.enter_async_context(start_fn())
-                name = getattr(start_fn, "__qualname__", repr(start_fn))
-                logger.info("mcp.session_manager.started", starter=name)
-            yield
-
-    application = FastAPI(title="Neura", version="0.1.0", lifespan=_mcp_lifespan)
+    application = FastAPI(title="Neura", version="0.1.0")
     application.state.mcp_session_starters = []
 
     # Middleware stack (last registered = outermost = runs first)
@@ -319,6 +309,48 @@ def create_app() -> FastAPI:
     @application.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
+
+    # NEURA-539: install a lifespan that explicitly invokes every on_event
+    # handler registered above. FastAPI silently ignores on_event handlers
+    # when a lifespan is attached, but we still need the MCP session
+    # managers to enter inside the same task as their exits — so we walk
+    # the app's startup/shutdown handler lists ourselves.
+    startup_handlers = list(application.router.on_startup)
+    shutdown_handlers = list(application.router.on_shutdown)
+    application.router.on_startup = []
+    application.router.on_shutdown = []
+
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Run on_event startup handlers, enter MCP session managers, yield,
+        run shutdown handlers in reverse on exit.
+        """
+        # Phase 1: run all startup handlers in registration order
+        for handler in startup_handlers:
+            try:
+                await handler()
+            except Exception:
+                logger.exception("lifespan.startup_handler_failed", handler=repr(handler))
+                raise
+
+        # Phase 2: enter every registered MCP session manager
+        starters = getattr(app.state, "mcp_session_starters", [])
+        async with AsyncExitStack() as stack:
+            for start_fn in starters:
+                await stack.enter_async_context(start_fn())
+                name = getattr(start_fn, "__qualname__", repr(start_fn))
+                logger.info("mcp.session_manager.started", starter=name)
+
+            yield
+
+        # Phase 3: run shutdown handlers in reverse registration order
+        for handler in reversed(shutdown_handlers):
+            try:
+                await handler()
+            except Exception:
+                logger.exception("lifespan.shutdown_handler_failed", handler=repr(handler))
+
+    application.router.lifespan_context = _lifespan
 
     return application
 
