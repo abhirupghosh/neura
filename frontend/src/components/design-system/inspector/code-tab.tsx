@@ -550,6 +550,9 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
                 value={propsValue}
                 onChange={setPropsValue}
                 componentName={componentRow?.name ?? "Component"}
+                componentSlug={
+                  kind === "component" ? componentRow?.slug : undefined
+                }
               />
             </div>
           ) : null}
