@@ -313,8 +313,11 @@ export async function installMockBackend(
   );
 
   // ---- components — list + per-slug detail.
+  // Match the bare ``/components`` and the ``/components?…`` variants
+  // explicitly — Playwright's glob ``**/path`` only matches an exact
+  // pathname-end, not pathname+search.
   await page.route(
-    "**/api/proxy/design-system/components",
+    /\/api\/proxy\/design-system\/components(?:\?[^/]*)?$/,
     async (route) => fulfillJson(route, COMPONENT_LIST),
   );
   for (const slug of Object.keys(COMPONENTS)) {
@@ -323,6 +326,13 @@ export async function installMockBackend(
       async (route) => fulfillJson(route, COMPONENTS[slug]),
     );
   }
+  // Catch-all for ``/health`` and other low-priority probes — return
+  // an empty 200 so the proxy doesn't surface a 401 banner during
+  // the catalog render.
+  await page.route(
+    "**/api/proxy/design-system/health",
+    async (route) => fulfillJson(route, { ok: true }),
+  );
 
   // ---- prototypes — empty array is enough for the workbench specs.
   await page.route(
