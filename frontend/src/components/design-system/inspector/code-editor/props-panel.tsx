@@ -32,11 +32,23 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import type { DragEvent } from "react";
 import { Copy, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { useInspectorToast } from "@/components/design-system/inspector/toast";
+import {
+  dragHasTokenPayload,
+  parseTokenDragPayload,
+} from "@/components/design-system/inspector/token-chip";
+import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
+import {
+  componentTokenBindingsKey,
+  upsertComponentTokenBinding,
+} from "@/lib/design-system/tokens";
 import { cn } from "@/lib/utils";
+import { useSWRConfig } from "swr";
 import { TokenColorPicker } from "./token-color-picker";
 import { TokenMotionPicker } from "./token-motion-picker";
 import { TokenRadiusPicker } from "./token-radius-picker";
@@ -76,6 +88,14 @@ interface PropsPanelProps {
   onChange: (next: Record<string, unknown>) => void;
   /** Component display name — used in the Copy-as-JSX output. */
   componentName?: string;
+  /**
+   * Component slug — when provided, each prop row becomes a drop
+   * target for ``<TokenChip draggable>`` payloads and a successful drop
+   * persists the binding via ``PUT /components/{slug}/tokens/{prop_name}``.
+   * Omit this in contexts (preview, embedded editor) where token
+   * binding doesn't apply.
+   */
+  componentSlug?: string;
 }
 
 // Color is matched first; the other families are mutually exclusive so
@@ -185,6 +205,12 @@ interface SinglePropEditorProps {
   defaultValue: unknown;
   onChange: (next: unknown) => void;
   onReset: () => void;
+  /**
+   * Drop wiring — when ``onTokenDrop`` is provided the row exposes
+   * drag/drop handlers and shows a "drop a token here" hint while a
+   * compatible payload is being dragged over the page.
+   */
+  onTokenDrop?: (payload: { tokenId: string; family: string; name: string }) => void;
 }
 
 function SinglePropEditor({
@@ -194,7 +220,42 @@ function SinglePropEditor({
   defaultValue,
   onChange,
   onReset,
+  onTokenDrop,
 }: SinglePropEditorProps) {
+  const [isDropTarget, setIsDropTarget] = useState(false);
+
+  const handleDragOver = (ev: DragEvent<HTMLDivElement>) => {
+    if (!onTokenDrop) return;
+    if (!dragHasTokenPayload(ev.dataTransfer)) return;
+    // ``dropEffect`` must be set during dragover for the drop to fire.
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragEnter = (ev: DragEvent<HTMLDivElement>) => {
+    if (!onTokenDrop) return;
+    // Some browsers (Firefox) only expose ``types`` from dragenter
+    // onwards — we cannot peek at the payload yet, but the types list
+    // tells us whether the source declared our custom MIME.
+    if (!dragHasTokenPayload(ev.dataTransfer)) return;
+    ev.preventDefault();
+    setIsDropTarget(true);
+  };
+
+  const handleDragLeave = () => {
+    if (!onTokenDrop) return;
+    setIsDropTarget(false);
+  };
+
+  const handleDrop = (ev: DragEvent<HTMLDivElement>) => {
+    if (!onTokenDrop) return;
+    const payload = parseTokenDragPayload(ev.dataTransfer);
+    setIsDropTarget(false);
+    if (!payload) return;
+    ev.preventDefault();
+    onTokenDrop(payload);
+  };
+
   const propType = inferType(name, schema);
   const enumValues = Array.isArray(schema?.enum) ? (schema!.enum as unknown[]) : null;
 
@@ -317,9 +378,23 @@ function SinglePropEditor({
 
   return (
     <div
-      className="flex flex-col gap-1"
+      className={cn(
+        "flex flex-col gap-1 rounded-md transition-shadow",
+        // Tiny inset padding so the ring has somewhere to sit without
+        // shifting the layout. Drop target gets a strong primary ring
+        // + tint so designers see the affordance during a drag.
+        onTokenDrop && "-mx-1 px-1",
+        isDropTarget &&
+          "bg-primary/5 ring-2 ring-primary ring-offset-1 ring-offset-background",
+      )}
       data-testid={`prop-${name}`}
       data-prop-type={propType}
+      data-drop-target={onTokenDrop ? "true" : undefined}
+      data-drop-active={isDropTarget ? "true" : undefined}
+      onDragOver={onTokenDrop ? handleDragOver : undefined}
+      onDragEnter={onTokenDrop ? handleDragEnter : undefined}
+      onDragLeave={onTokenDrop ? handleDragLeave : undefined}
+      onDrop={onTokenDrop ? handleDrop : undefined}
     >
       <div className="flex items-center justify-between">
         <label className="text-[11px] font-medium text-foreground">
@@ -330,17 +405,27 @@ function SinglePropEditor({
             </span>
           ) : null}
         </label>
-        {defaultValue !== undefined ? (
-          <button
-            type="button"
-            onClick={onReset}
-            className="text-[10px] text-muted-foreground hover:text-foreground"
-            title={`Reset to default: ${JSON.stringify(defaultValue)}`}
-            data-testid={`prop-${name}-reset`}
-          >
-            <RotateCcw className="inline-block h-3 w-3" />
-          </button>
-        ) : null}
+        <div className="flex items-center gap-1.5">
+          {isDropTarget ? (
+            <span
+              className="text-[10px] font-medium text-primary"
+              data-testid={`prop-${name}-drop-hint`}
+            >
+              drop to bind
+            </span>
+          ) : null}
+          {defaultValue !== undefined ? (
+            <button
+              type="button"
+              onClick={onReset}
+              className="text-[10px] text-muted-foreground hover:text-foreground"
+              title={`Reset to default: ${JSON.stringify(defaultValue)}`}
+              data-testid={`prop-${name}-reset`}
+            >
+              <RotateCcw className="inline-block h-3 w-3" />
+            </button>
+          ) : null}
+        </div>
       </div>
       {control}
     </div>
@@ -353,8 +438,59 @@ export function PropsPanel({
   value,
   onChange,
   componentName = "Component",
+  componentSlug,
 }: PropsPanelProps) {
   const [copied, setCopied] = useState(false);
+  const { mutate } = useSWRConfig();
+  const { showToast } = useInspectorToast();
+
+  const handleTokenDrop = useCallback(
+    async (
+      propName: string,
+      payload: { tokenId: string; family: string; name: string },
+    ) => {
+      if (!componentSlug) return;
+      const bindingsKey = componentTokenBindingsKey(componentSlug);
+      try {
+        await upsertComponentTokenBinding(
+          componentSlug,
+          propName,
+          payload.tokenId,
+        );
+        // Revalidate the bindings cache so the Tokens tab updates.
+        if (bindingsKey) await mutate(bindingsKey);
+        showToast(
+          `Bound ${propName} → ${payload.family} · ${payload.name}`,
+          "success",
+        );
+      } catch (err) {
+        if (err instanceof DesignSystemFetchError) {
+          if (err.status === 401 || err.status === 403) {
+            showToast(
+              "Sign in to bind tokens — read-only mode active",
+              "warning",
+            );
+          } else if (err.status === 404) {
+            showToast("Token not found", "warning");
+          } else {
+            const detail = err.detail as { detail?: unknown } | null;
+            const reason =
+              detail && typeof detail.detail === "string"
+                ? detail.detail
+                : err.message;
+            showToast(reason, "warning");
+          }
+        } else {
+          showToast(
+            err instanceof Error ? err.message : "Binding failed",
+            "warning",
+          );
+        }
+        if (bindingsKey) await mutate(bindingsKey);
+      }
+    },
+    [componentSlug, mutate, showToast],
+  );
 
   const entries = useMemo(() => {
     const schemaEntries: [string, PropSchema | undefined][] = [];
@@ -431,6 +567,11 @@ export function PropsPanel({
             defaultValue={defaultProps?.[name]}
             onChange={(next) => setKey(name, next)}
             onReset={() => setKey(name, defaultProps?.[name])}
+            onTokenDrop={
+              componentSlug
+                ? (payload) => void handleTokenDrop(name, payload)
+                : undefined
+            }
           />
         ))}
       </div>
