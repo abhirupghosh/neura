@@ -20,7 +20,10 @@ import {
   useDesignSystemConfig,
   usePrototypes,
 } from "@/lib/design-system/hooks";
-import { InspectorResourceHost } from "@/components/design-system/workbench/inspector-resource-host";
+import {
+  InspectorResourceHost,
+  useInspectorActiveResourceBody,
+} from "@/components/design-system/workbench/inspector-resource-host";
 import { useWorkbenchTabs } from "@/lib/design-system/workbench-tabs";
 import { ComponentList } from "./component-list";
 import { DetailTabs } from "./detail-tabs";
@@ -53,6 +56,13 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
   // than duplicating entries. We register with the slug as a
   // provisional label and upgrade to the human name once the
   // component metadata loads.
+  //
+  // NEURA-547: when the user clicks "Open in Storybook" we register a
+  // sibling tab with `kind: "storybook"` whose key is `sb:<slug>`. We
+  // deliberately re-activate THIS component tab on mount so that
+  // navigating back to /inspector/<slug> via the URL bar (or the
+  // browser back button) restores the slug-bound view instead of
+  // leaving the Storybook tab active from the prior session.
   const { open } = useWorkbenchTabs("inspector");
   useEffect(() => {
     open(
@@ -64,6 +74,12 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
       { activate: true },
     );
   }, [slug, component?.name, open]);
+
+  // NEURA-547: kind-aware body override. When a non-component tab is
+  // active (e.g. the embedded Storybook tab), the resource host
+  // returns the dedicated surface; otherwise we render the
+  // three-column slug layout below.
+  const overrideBody = useInspectorActiveResourceBody();
 
   // Mobile slug picker options.
   const mobileOptions = useMemo(
@@ -153,6 +169,15 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
         <InspectorResourceHost />
         <SlugHeader component={component ?? null} slug={slug} />
 
+        {overrideBody ? (
+          <div
+            data-testid="inspector-active-resource-override"
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            {overrideBody}
+          </div>
+        ) : (
+          <>
         {/*
          * Mobile slug picker (visible <1024px).
          *
@@ -248,6 +273,8 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
             </TabsContent>
           </Tabs>
         </div>
+          </>
+        )}
       </div>
     </InspectorToastProvider>
   );
