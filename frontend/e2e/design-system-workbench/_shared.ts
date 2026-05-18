@@ -499,7 +499,7 @@ export async function installMockBackend(
   // ---- shotgun runs/variants. Single canned run so the masonry +
   // ---- lightbox specs have content to render.
   await page.route(
-    /\/api\/proxy\/design-system\/components\/[^/?]+\/shotgun(?:\?|$)/,
+    /\/api\/proxy\/design-system\/components\/[^/?]+\/shotgun-runs(?:\?|$)/,
     async (route) => {
       await fulfillJson(route, [
         {
@@ -516,7 +516,7 @@ export async function installMockBackend(
     },
   );
   await page.route(
-    /\/api\/proxy\/design-system\/shotgun\/runs\/[^/?]+/,
+    /\/api\/proxy\/design-system\/shotgun\/[^/?]+/,
     async (route) => {
       await fulfillJson(route, {
         id: "run-1",
@@ -532,7 +532,8 @@ export async function installMockBackend(
             id: "proto-v1",
             run_id: "run-1",
             variant_index: 1,
-            asset_url: "https://placehold.co/640x480?text=Variant+1",
+            image_url: "https://placehold.co/640x480?text=Variant+1",
+            thumbnail_url: null,
             prompt: "Variant 1 prompt",
             is_live_rendition: true,
           },
@@ -540,7 +541,8 @@ export async function installMockBackend(
             id: "proto-v2",
             run_id: "run-1",
             variant_index: 2,
-            asset_url: "https://placehold.co/640x480?text=Variant+2",
+            image_url: "https://placehold.co/640x480?text=Variant+2",
+            thumbnail_url: null,
             prompt: "Variant 2 prompt",
             is_live_rendition: false,
           },
@@ -548,7 +550,8 @@ export async function installMockBackend(
             id: "proto-v3",
             run_id: "run-1",
             variant_index: 3,
-            asset_url: "https://placehold.co/640x480?text=Variant+3",
+            image_url: "https://placehold.co/640x480?text=Variant+3",
+            thumbnail_url: null,
             prompt: "Variant 3 prompt",
             is_live_rendition: false,
           },
