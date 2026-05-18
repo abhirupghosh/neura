@@ -453,17 +453,12 @@ def register_agent_memory_mcp(app: FastAPI) -> FastMCP:
     )
     app.mount(_MOUNT_PATH, guarded)
 
-    @app.on_event("startup")
-    async def _start_mcp_session_manager() -> None:
-        ctx = mcp.session_manager.run()
-        await ctx.__aenter__()
-        app.state._agent_memory_mcp_session_ctx = ctx
-
-    @app.on_event("shutdown")
-    async def _stop_mcp_session_manager() -> None:
-        ctx = getattr(app.state, "_agent_memory_mcp_session_ctx", None)
-        if ctx is not None:
-            await ctx.__aexit__(None, None, None)
+    # Session-manager lifecycle is owned by the shared FastAPI lifespan in
+    # neura/main.py (single AsyncExitStack enters all three servers in one
+    # task to satisfy anyio's task-bound cancel scope).
+    starters = getattr(app.state, "mcp_session_starters", [])
+    starters.append(mcp.session_manager.run)
+    app.state.mcp_session_starters = starters
 
     # Pool close is registered once by whichever server registers first;
     # idempotency is guaranteed by :func:`close_pool`. Registering here

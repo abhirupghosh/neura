@@ -599,17 +599,12 @@ def register_pr_evidence_mcp(app: FastAPI) -> FastMCP:
     # Forward the mounted MCP app's lifespan. Without this, the first
     # POST returns 500 with "Task group is not initialized" — same lesson
     # as the design-system server.
-    @app.on_event("startup")
-    async def _start_mcp_session_manager() -> None:
-        ctx = mcp.session_manager.run()
-        await ctx.__aenter__()
-        app.state._pr_evidence_mcp_session_ctx = ctx
-
-    @app.on_event("shutdown")
-    async def _stop_mcp_session_manager() -> None:
-        ctx = getattr(app.state, "_pr_evidence_mcp_session_ctx", None)
-        if ctx is not None:
-            await ctx.__aexit__(None, None, None)
+    # Session-manager lifecycle is owned by the shared FastAPI lifespan in
+    # neura/main.py. See the long-form note in design_system.mcp_server for
+    # why we do not use on_event() here.
+    starters = getattr(app.state, "mcp_session_starters", [])
+    starters.append(mcp.session_manager.run)
+    app.state.mcp_session_starters = starters
 
     @app.on_event("shutdown")
     async def _close_pr_evidence_pool() -> None:

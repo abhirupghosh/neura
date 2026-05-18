@@ -2960,17 +2960,15 @@ def register_design_system_mcp(app: FastAPI) -> FastMCP:
     # active before any JSON-RPC request can be served — otherwise every
     # POST returns 500 with ``RuntimeError: Task group is not initialized``.
     # We enter the session-manager context on startup and exit on shutdown.
-    @app.on_event("startup")
-    async def _start_mcp_session_manager() -> None:
-        ctx = mcp.session_manager.run()
-        await ctx.__aenter__()
-        app.state._design_system_mcp_session_ctx = ctx
-
-    @app.on_event("shutdown")
-    async def _stop_mcp_session_manager() -> None:
-        ctx = getattr(app.state, "_design_system_mcp_session_ctx", None)
-        if ctx is not None:
-            await ctx.__aexit__(None, None, None)
+    # Register this server's session_manager with the shared lifespan in
+    # main.py. We do NOT use on_event() here — entering session_manager.run()
+    # in a startup handler and exiting in a shutdown handler runs them in
+    # different asyncio tasks, which anyio's task-group cancel scope rejects
+    # with "Attempted to exit cancel scope in a different task". The shared
+    # AsyncExitStack-based lifespan in main.py enters/exits in one task.
+    starters = getattr(app.state, "mcp_session_starters", [])
+    starters.append(mcp.session_manager.run)
+    app.state.mcp_session_starters = starters
 
     logger.info(
         "design_system_mcp.registered",

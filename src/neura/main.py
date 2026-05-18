@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import dotenv
 import structlog
@@ -62,7 +64,27 @@ def create_app() -> FastAPI:
     settings = get_settings()
     setup_logging(settings.LOG_LEVEL)
 
-    application = FastAPI(title="Neura", version="0.1.0")
+    @asynccontextmanager
+    async def _mcp_lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Enter every registered MCP session_manager in a single task.
+
+        Each ``register_*_mcp`` pushes its ``mcp.session_manager.run`` callable
+        onto ``app.state.mcp_session_starters``. We open them all here via an
+        ``AsyncExitStack`` so enter/exit happen in the same asyncio task —
+        otherwise anyio's task-group cancel scope raises
+        ``RuntimeError: Attempted to exit cancel scope in a different task``
+        on shutdown.
+        """
+        starters = getattr(app.state, "mcp_session_starters", [])
+        async with AsyncExitStack() as stack:
+            for start_fn in starters:
+                await stack.enter_async_context(start_fn())
+                name = getattr(start_fn, "__qualname__", repr(start_fn))
+                logger.info("mcp.session_manager.started", starter=name)
+            yield
+
+    application = FastAPI(title="Neura", version="0.1.0", lifespan=_mcp_lifespan)
+    application.state.mcp_session_starters = []
 
     # Middleware stack (last registered = outermost = runs first)
     application.add_middleware(
