@@ -77,6 +77,11 @@ function normaliseBareId(id: string): string | null {
   // A bare id must contain the `--` separator that Storybook uses
   // between component title and story name.
   if (!trimmed.includes("--")) return null;
+  // Reject URL-shaped inputs (relative query strings, fragments, paths).
+  // Callers like `resolveStoryId` should hand these to the URL parser
+  // path or fall through to `deriveStoryId` — encoding `?path=/story/...`
+  // into `iframe.html?id=...` produces a broken iframe URL.
+  if (/[?/=&#]/.test(trimmed)) return null;
   return trimmed.toLowerCase();
 }
 
@@ -100,33 +105,53 @@ export function resolveStoryId(component: DSComponent): string | null {
   if (ref && ref.trim()) {
     const raw = ref.trim();
     // Try URL parsing first — handles both Chromatic `?path=` and
-    // Storybook `?id=` variants.
+    // Storybook `?id=` variants on absolute URLs.
     try {
       const u = new URL(raw);
-      const path = u.searchParams.get("path");
-      if (path) {
-        const parts = path.split("/").filter(Boolean);
-        const last = parts[parts.length - 1];
-        if (last) {
-          const normalised = normaliseBareId(last);
-          if (normalised) return normalised;
-        }
-      }
-      const id = u.searchParams.get("id");
-      if (id) {
-        const normalised = normaliseBareId(id);
-        if (normalised) return normalised;
-      }
+      const fromParams = extractStoryIdFromSearchParams(u.searchParams);
+      if (fromParams) return fromParams;
       // URL parsed but had no recognisable story param — fall through
       // to the path-derivation fallback rather than returning the URL
       // as-is, which would never be a valid id.
     } catch {
-      // Not a URL — treat the raw string as a bare story id.
-      const bare = normaliseBareId(raw);
-      if (bare) return bare;
+      // Not an absolute URL — could be a relative query string like
+      // `?path=/story/ui-button--primary` (a documented `storybook_ref`
+      // shape) or a bare story id like `ui-button--primary`.
+      if (raw.startsWith("?")) {
+        try {
+          const params = new URLSearchParams(raw.slice(1));
+          const fromParams = extractStoryIdFromSearchParams(params);
+          if (fromParams) return fromParams;
+        } catch {
+          // Fall through.
+        }
+      } else {
+        const bare = normaliseBareId(raw);
+        if (bare) return bare;
+      }
     }
   }
   return deriveStoryId(component.component_path);
+}
+
+function extractStoryIdFromSearchParams(
+  params: URLSearchParams,
+): string | null {
+  const path = params.get("path");
+  if (path) {
+    const parts = path.split("/").filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last) {
+      const normalised = normaliseBareId(last);
+      if (normalised) return normalised;
+    }
+  }
+  const id = params.get("id");
+  if (id) {
+    const normalised = normaliseBareId(id);
+    if (normalised) return normalised;
+  }
+  return null;
 }
 
 /**

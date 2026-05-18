@@ -47,6 +47,18 @@ describe("workbench-tabs store", () => {
     ]);
   });
 
+  it("updates the label on a re-open with the same key", () => {
+    // Regression: the inspector first opens a component tab with the
+    // slug as a provisional label, then re-opens with the human name
+    // once metadata loads. The store used to ignore the second call
+    // entirely, so the pill stayed on the slug forever.
+    store.open(WORKSPACE, { kind: "component", key: "button", label: "button" });
+    store.open(WORKSPACE, { kind: "component", key: "button", label: "Button" });
+    const s = store.getWorkspace(WORKSPACE);
+    expect(s.tabs).toHaveLength(1);
+    expect(s.tabs[0]?.label).toBe("Button");
+  });
+
   it("activates the right neighbour when closing the active tab", () => {
     store.open(WORKSPACE, tab("button"));
     store.open(WORKSPACE, tab("card"));

@@ -253,11 +253,23 @@ class WorkbenchTabsStore {
       const existingIdx = state.tabs.findIndex((t) => t.key === tab.key);
       const activate = opts?.activate ?? true;
       if (existingIdx >= 0) {
-        // Already open — keep the existing entry order, optionally activate.
-        if (activate && state.activeKey !== tab.key) {
-          return { ...state, activeKey: tab.key };
+        // Already open — keep the existing entry order, merge any
+        // newer label/metadata the caller supplied (the inspector
+        // re-opens with the human name once component metadata
+        // loads), and optionally activate.
+        const existing = state.tabs[existingIdx];
+        const labelChanged = existing.label !== tab.label;
+        const nextActiveKey =
+          activate && state.activeKey !== tab.key ? tab.key : state.activeKey;
+        if (!labelChanged && nextActiveKey === state.activeKey) {
+          return state;
         }
-        return state;
+        const nextTabs = labelChanged
+          ? state.tabs.map((t, i) =>
+              i === existingIdx ? ({ ...t, label: tab.label } as OpenTab) : t,
+            )
+          : state.tabs;
+        return { tabs: nextTabs, activeKey: nextActiveKey };
       }
       return {
         tabs: [...state.tabs, tab],

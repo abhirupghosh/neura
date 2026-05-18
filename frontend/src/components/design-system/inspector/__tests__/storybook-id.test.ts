@@ -117,6 +117,33 @@ describe("resolveStoryId", () => {
     });
     expect(resolveStoryId(c)).toBe("ui-button--primary");
   });
+
+  it("parses a relative ?path= query-string ref (no host)", () => {
+    const c = makeComponent({
+      storybook_ref: "?path=/story/ui-button--primary",
+    });
+    expect(resolveStoryId(c)).toBe("ui-button--primary");
+  });
+
+  it("parses a relative ?id= query-string ref (no host)", () => {
+    const c = makeComponent({
+      storybook_ref: "?id=ui-badge--default",
+    });
+    expect(resolveStoryId(c)).toBe("ui-badge--default");
+  });
+
+  it("does NOT misread a URL-shaped ref as a bare id", () => {
+    // Regression: previously `normaliseBareId` accepted any string
+    // containing `--`, so a relative ref like `?path=/story/ui-button--primary`
+    // was returned verbatim and produced a broken iframe URL.
+    const c = makeComponent({
+      storybook_ref: "?path=/story/ui-button--primary",
+      component_path: null,
+    });
+    expect(resolveStoryId(c)).not.toContain("?");
+    expect(resolveStoryId(c)).not.toContain("/");
+    expect(resolveStoryId(c)).toBe("ui-button--primary");
+  });
 });
 
 describe("buildStorybookIframeUrl", () => {
