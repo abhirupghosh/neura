@@ -123,9 +123,6 @@ from neura.design_system.writers import (
     TokensWriter,
     WriterError,
 )
-from neura.server.mcp_auth import (
-    SCOPE_KEY_AUTH as _SCOPE_KEY_AUTH,  # noqa: F401
-)
 
 # Shared auth + instrumentation (promoted to ``neura.server.mcp_auth`` so
 # the agent-workbench MCP servers can share the same gate). Underscore-
