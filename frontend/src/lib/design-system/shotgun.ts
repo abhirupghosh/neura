@@ -21,6 +21,7 @@ import {
 } from "./fetcher";
 import type {
   BlockCodeKind,
+  Prototype,
   PrototypeFeedback,
   PrototypeRun,
   PrototypeRunWithVariants,
@@ -117,6 +118,27 @@ export async function listPrototypeFeedback(
 ): Promise<PrototypeFeedback[]> {
   return designSystemFetcher<PrototypeFeedback[]>(
     `/prototypes/${prototypeId}/feedback`,
+  );
+}
+
+// ---------- Promote-to-canonical (NEURA-534) ----------
+
+/**
+ * PATCH ``/api/design-system/prototypes/{prototype_id}`` — flip the
+ * given variant to ``is_live_rendition=true`` and demote any prior
+ * canonical for the same block. Per-user gated; the shared service
+ * token will 403.
+ *
+ * Returns the promoted row so the caller can swap optimistic SWR
+ * cache without an extra GET.
+ */
+export async function promotePrototypeToCanonical(
+  prototypeId: string,
+): Promise<Prototype> {
+  return designSystemMutate<Prototype>(
+    "PATCH",
+    `/prototypes/${prototypeId}`,
+    { is_live_rendition: true },
   );
 }
 

@@ -918,6 +918,42 @@ class PrototypesRepo:
             await _release(self._conn, conn, must_release)
         return Prototype.model_validate(dict(row)) if row else None
 
+    async def list_canonical(
+        self,
+        target_kind: str,
+        target_id: UUID,
+    ) -> list[Prototype]:
+        """Every row currently flagged ``is_live_rendition=TRUE`` for one block.
+
+        The DB schema does not constrain "at most one canonical per
+        block" — the writer is the one that enforces the swap. This
+        helper exists so callers (notably the promote-to-canonical
+        router and its tests) can assert the invariant after a write
+        without re-implementing the SELECT.
+        """
+        sql = (
+            f"SELECT {_PROTOTYPE_COLUMNS} FROM prototypes "
+            "WHERE target_kind = $1::block_kind AND target_id = $2 "
+            "  AND is_live_rendition = TRUE "
+            "ORDER BY created_at DESC NULLS LAST"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, target_kind, target_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return _rows_to_models(rows, Prototype)
+
+    async def get(self, prototype_id: UUID) -> Prototype | None:
+        """Look up one prototype by primary key, or None."""
+        sql = f"SELECT {_PROTOTYPE_COLUMNS} FROM prototypes WHERE id = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, prototype_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Prototype.model_validate(dict(row)) if row else None
+
 
 # ---------------------------------------------------------------------------
 # Block code (migration 007)

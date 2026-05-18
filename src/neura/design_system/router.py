@@ -32,6 +32,7 @@ from neura.design_system.inputs import (
     PageCreateInput,
     PagePatchInput,
     PrototypeFeedbackInput,
+    PrototypePromoteInput,
     ScreenCreateInput,
     ScreenPatchInput,
     ScreenSectionCreateInput,
@@ -102,6 +103,7 @@ from neura.design_system.writers import (
     FlowWriter,  # resolved via globals() in _resolve_writer_cls
     PageWriter,  # resolved via globals() in _resolve_writer_cls
     PrototypeFeedbackWriter,
+    PrototypeWriter,
     ScreenSectionRestWriter,
     ScreenWriter,  # resolved via globals() in _resolve_writer_cls
     SectionComponentRestWriter,
@@ -423,6 +425,49 @@ async def list_prototypes_for(
 ) -> list[Prototype]:
     pool = await _pool_or_503()
     return await PrototypesRepo(pool).list_for(target_kind, target_id)
+
+
+@router.patch("/prototypes/{prototype_id}", response_model=Prototype)
+async def patch_prototype(
+    prototype_id: UUID,
+    body: PrototypePromoteInput,
+    request: Request,
+) -> Prototype:
+    """Promote one prototype variant to the block's canonical rendition.
+
+    Wraps :meth:`PrototypeWriter.promote_to_canonical` in a transaction:
+    the previous canonical for the block is demoted and the requested
+    row is promoted atomically, and an audit ``revisions`` row records
+    the swap. Per-user session required (shared service token 403s).
+    Unknown ``prototype_id`` → 404. Invariant guarantee: at most one
+    row per ``(target_kind, target_id)`` has ``is_live_rendition=TRUE``
+    after this returns.
+    """
+    user_email = _require_per_user_email(request)
+    # NEURA-534: body.is_live_rendition is constrained to True at the
+    # Pydantic layer so the variable is only here to document the
+    # contract — the writer always promotes.
+    _ = body.is_live_rendition
+    pool = await _pool_or_503()
+    async with pool.acquire() as conn, conn.transaction():
+        try:
+            row = await PrototypeWriter(conn).promote_to_canonical(prototype_id, user_email)
+        except WriterError as exc:
+            logger.warning(
+                "design_system.prototype_promote.write_failed",
+                prototype_id=str(prototype_id),
+                code=exc.code,
+            )
+            if exc.code == "not_found":
+                raise HTTPException(
+                    status_code=404,
+                    detail={"error": exc.code, "message": exc.message},
+                ) from exc
+            raise HTTPException(
+                status_code=400,
+                detail={"error": exc.code, "message": exc.message},
+            ) from exc
+    return Prototype.model_validate(row)
 
 
 # ---------------------------------------------------------------------------

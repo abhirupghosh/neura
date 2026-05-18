@@ -498,6 +498,37 @@ class PrototypeFeedbackInput(BaseModel):
         return v
 
 
+class PrototypePromoteInput(BaseModel):
+    """Body for ``PATCH /design-system/prototypes/{id}``.
+
+    Today the only mutation supported on the prototypes table from the
+    web tier is "flip this row to canonical". Modeling the body as a
+    discriminated payload (rather than a bare boolean) leaves room for
+    future fields (rename, soft-delete) without breaking the wire.
+
+    Set ``is_live_rendition: true`` to promote the row to canonical for
+    its ``(target_kind, target_id)`` — the previous canonical (if any)
+    is demoted inside the same transaction.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    is_live_rendition: bool = Field(
+        ...,
+        description=(
+            "Must be true. Demoting via this route is not supported — the "
+            "writer always swaps so exactly one row is canonical per block."
+        ),
+    )
+
+    @field_validator("is_live_rendition")
+    @classmethod
+    def _must_be_true(cls, v: bool) -> bool:
+        if v is not True:
+            raise ValueError("is_live_rendition must be true; the route only supports promotion.")
+        return v
+
+
 class BlockCodeWriteInput(BaseModel):
     """Body for ``PUT /design-system/{kind}/{slug}/code/{language}``.
 

@@ -1577,6 +1577,106 @@ class PrototypeWriter:
             ) from exc
         return dict(row)
 
+    async def promote_to_canonical(
+        self,
+        prototype_id: UUID,
+        user_email: str,
+    ) -> dict[str, Any]:
+        """Flip ``is_live_rendition`` on one row, unset the previous canonical.
+
+        Runs inside the connection's current transaction:
+        1. Look up ``(target_kind, target_id)`` for the row being promoted.
+        2. Demote any existing ``is_live_rendition=TRUE`` row for the same
+           block (most blocks have one or zero; the UPDATE is cheap).
+        3. Promote the target row.
+        4. Write an audit ``revisions`` entry capturing the swap so the
+           promotion can be diffed later.
+
+        The caller is expected to wrap the call in ``async with conn.transaction():``
+        so the two UPDATEs and the revision insert either all land or all
+        roll back. Returns the freshly-promoted row.
+
+        Raises :class:`WriterError`:
+        * ``code="not_found"`` when ``prototype_id`` doesn't resolve.
+        * ``code="write_failed"`` for any other DB error.
+        """
+        try:
+            target = await self._conn.fetchrow(
+                "SELECT target_kind, target_id FROM prototypes WHERE id = $1",
+                prototype_id,
+            )
+            if target is None:
+                raise WriterError(
+                    category="client",
+                    code="not_found",
+                    message=f"No prototype found for id={prototype_id!s}.",
+                )
+
+            target_kind = target["target_kind"]
+            target_id = target["target_id"]
+
+            # Demote prior canonical (if any) for this block. Excluding the
+            # row we're about to promote keeps the UPDATE idempotent —
+            # re-promoting the same row is a no-op for the demote step.
+            await self._conn.execute(
+                """
+                UPDATE prototypes
+                   SET is_live_rendition = FALSE
+                 WHERE target_kind = $1::block_kind
+                   AND target_id = $2
+                   AND is_live_rendition = TRUE
+                   AND id <> $3
+                """,
+                target_kind,
+                target_id,
+                prototype_id,
+            )
+
+            row = await self._conn.fetchrow(
+                f"""
+                UPDATE prototypes
+                   SET is_live_rendition = TRUE
+                 WHERE id = $1
+                RETURNING {_PROTOTYPE_RETURNING}
+                """,
+                prototype_id,
+            )
+
+            # Audit row mirrors the shape used by other rest writers — see
+            # the module docstring for the live schema columns. The payload
+            # captures the prototype id + the block it now represents so
+            # operators can reconstruct the swap from the journal alone.
+            await self._conn.execute(
+                """
+                INSERT INTO revisions (
+                    target_kind, target_id, payload,
+                    proposed_by, creation_strategy
+                )
+                VALUES (
+                    $1::block_kind, $2, $3::jsonb,
+                    $4, 'promote_to_canonical'
+                )
+                """,
+                target_kind,
+                target_id,
+                json.dumps(
+                    {
+                        "action": "promote_to_canonical",
+                        "prototype_id": str(prototype_id),
+                    }
+                ),
+                user_email,
+            )
+        except WriterError:
+            raise
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"Unexpected DB error promoting prototype: {exc}",
+            ) from exc
+        return dict(row)
+
 
 class PrototypeFeedbackWriter:
     """Upsert one ``prototype_feedback`` row.

@@ -16,7 +16,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import { Loader2, Sparkles } from "lucide-react";
+import { ExternalLink, Loader2, Sparkles } from "lucide-react";
 
 import Link from "next/link";
 
@@ -241,6 +241,32 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
       data-kind={kind}
       data-slug={slug}
     >
+      {/* NEURA-534: nudge users toward the new main-stage route — the
+          tab pane is too narrow for the full canvas experience, so we
+          surface an inline "open in main stage" CTA. The tab stays
+          mounted as a fallback (single-pane fallback geometry for
+          tablets, deep links from existing bookmarks). */}
+      <div
+        data-testid="shotgun-tab-open-main-stage-banner"
+        className="flex flex-wrap items-center gap-3 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-[12px]"
+      >
+        <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+        <span>
+          Variant cards are bigger on the main stage. Try the new
+          canvas for side-by-side review.
+        </span>
+        <Link
+          href={`/design-system/inspector/${slug}/shotgun${
+            selectedId ? `?run=${selectedId}` : ""
+          }`}
+          data-testid="shotgun-tab-open-main-stage-link"
+          className="ml-auto inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-background px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/10"
+        >
+          Open in main stage
+          <ExternalLink className="h-3 w-3" />
+        </Link>
+      </div>
+
       {/* Run picker + launch CTA */}
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
