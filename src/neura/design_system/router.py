@@ -23,6 +23,7 @@ from neura.design_system.inputs import (
     BlockCodeWriteInput,
     ComponentCreateInput,
     ComponentPatchInput,
+    ComponentTokenBindInput,
     FlowCreateInput,
     FlowFlowCreateInput,
     FlowFlowPatchInput,
@@ -52,6 +53,7 @@ from neura.design_system.models import (
     Component,
     ComponentFull,
     ComponentStories,
+    ComponentTokenBinding,
     DesignSystemConfig,
     Flow,
     FlowFlow,
@@ -83,6 +85,8 @@ from neura.design_system.pool import (
 from neura.design_system.repositories import (
     BlockCodeRepo,
     ComponentsRepo,
+    ComponentTokensRepo,
+    ComponentTokensWriter,
     FlowsRepo,
     HealthRepo,
     PagesRepo,
@@ -353,6 +357,115 @@ async def get_component_stories(slug: str) -> ComponentStories:
             )
             continue
     return ComponentStories(path=first_candidate, exists=False, source="")
+
+
+# ---------------------------------------------------------------------------
+# Component → token bindings (NEURA-545: drag-to-bind junction)
+#
+# Reads are open to any authenticated bearer (shared or per-user).
+# Writes require a per-user session — the same gate the rest of the
+# write surface uses (``_require_per_user_email`` at router.py:517).
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/components/{slug}/tokens",
+    response_model=list[ComponentTokenBinding],
+    name="list_component_token_bindings",
+)
+async def list_component_token_bindings(slug: str) -> list[ComponentTokenBinding]:
+    """List every (prop → token) binding for this component.
+
+    Returns ``[]`` (not 404) when the component has no bindings — the
+    Inspector renders an empty-state. 404 is reserved for the case
+    where the component slug is unknown.
+    """
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+    rows = await ComponentTokensRepo(pool).list_for_component(component.id)
+    return [ComponentTokenBinding.model_validate(r) for r in rows]
+
+
+@router.put(
+    "/components/{slug}/tokens/{prop_name}",
+    response_model=ComponentTokenBinding,
+    name="upsert_component_token_binding",
+)
+async def upsert_component_token_binding(
+    slug: str,
+    prop_name: str,
+    body: ComponentTokenBindInput,
+    request: Request,
+) -> ComponentTokenBinding:
+    """Upsert a single (component, prop_name) → token binding.
+
+    Drag-to-bind drops invoke this with the dropped token's id. The
+    composite primary key on ``(component_id, prop_name)`` makes the
+    operation idempotent — a second drop on the same prop swaps the
+    token in place. Per-user session required (the shared service
+    token 403s).
+    """
+    _require_per_user_email(request)
+    if not prop_name or len(prop_name) > 128:
+        raise HTTPException(
+            status_code=422,
+            detail="prop_name must be 1-128 characters.",
+        )
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+    async with pool.acquire() as conn:
+        try:
+            joined = await ComponentTokensWriter(conn).upsert(
+                component_id=component.id,
+                prop_name=prop_name,
+                token_id=body.token_id,
+            )
+        except asyncpg.ForeignKeyViolationError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail=f"token not found: {body.token_id}",
+            ) from exc
+    if joined is None:
+        # Shouldn't happen — the UPSERT just inserted the row. Treat
+        # as a 500 so we notice if Postgres deviates.
+        raise HTTPException(status_code=500, detail="binding upsert returned no row")
+    return ComponentTokenBinding.model_validate(joined)
+
+
+@router.delete(
+    "/components/{slug}/tokens/{prop_name}",
+    status_code=204,
+    name="delete_component_token_binding",
+)
+async def delete_component_token_binding(
+    slug: str,
+    prop_name: str,
+    request: Request,
+) -> None:
+    """Remove the binding for ``(slug, prop_name)``.
+
+    404 when either the component slug is unknown or no binding exists
+    on that prop — the Inspector treats both as "nothing to unbind".
+    """
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+    async with pool.acquire() as conn:
+        removed = await ComponentTokensWriter(conn).delete(
+            component_id=component.id,
+            prop_name=prop_name,
+        )
+    if not removed:
+        raise HTTPException(
+            status_code=404,
+            detail=f"no binding on prop_name={prop_name!r} for component {slug!r}",
+        )
 
 
 # ---------------------------------------------------------------------------

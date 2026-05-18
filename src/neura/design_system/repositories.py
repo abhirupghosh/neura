@@ -1284,6 +1284,93 @@ class HealthRepo:
 
 
 # ---------------------------------------------------------------------------
+# Component → token bindings (NEURA-545: drag-to-bind junction)
+# ---------------------------------------------------------------------------
+
+
+_COMPONENT_TOKEN_COLUMNS = (
+    "ct.component_id, ct.token_id, ct.prop_name, ct.created_at, "
+    "dt.family::text AS token_family, dt.name AS token_name"
+)
+
+
+class ComponentTokensRepo:
+    """Read access over the ``component_tokens`` junction (migration 009).
+
+    Bindings denormalise ``token_family`` / ``token_name`` via a join on
+    ``design_tokens`` so the workbench Inspector can render a readable
+    label without a second fetch per row.
+    """
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list_for_component(self, component_id: UUID) -> list[dict[str, Any]]:
+        """All bindings for a component, ordered by prop_name."""
+        sql = (
+            f"SELECT {_COMPONENT_TOKEN_COLUMNS} FROM component_tokens ct "
+            "JOIN design_tokens dt ON dt.id = ct.token_id "
+            "WHERE ct.component_id = $1 ORDER BY ct.prop_name"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, component_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return [dict(r) for r in rows]
+
+
+class ComponentTokensWriter:
+    """Upsert / delete component → token bindings (migration 009).
+
+    Bindings are leaf metadata — no ``status`` workflow, no
+    ``revisions`` audit row, no ``soft_deprecate``. The writer is a
+    thin wrapper over two SQL statements so it composes cleanly with
+    the existing per-route transaction pattern.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    async def upsert(
+        self,
+        *,
+        component_id: UUID,
+        prop_name: str,
+        token_id: UUID,
+    ) -> dict[str, Any] | None:
+        """Insert-or-update a binding. Returns the joined row.
+
+        Raises :class:`asyncpg.ForeignKeyViolationError` when either FK
+        doesn't resolve; the router translates that to a 404.
+        """
+        upsert_sql = (
+            "INSERT INTO component_tokens (component_id, prop_name, token_id) "
+            "VALUES ($1, $2, $3) "
+            "ON CONFLICT (component_id, prop_name) "
+            "DO UPDATE SET token_id = EXCLUDED.token_id"
+        )
+        await self._conn.execute(upsert_sql, component_id, prop_name, token_id)
+        joined_sql = (
+            f"SELECT {_COMPONENT_TOKEN_COLUMNS} FROM component_tokens ct "
+            "JOIN design_tokens dt ON dt.id = ct.token_id "
+            "WHERE ct.component_id = $1 AND ct.prop_name = $2 LIMIT 1"
+        )
+        row = await self._conn.fetchrow(joined_sql, component_id, prop_name)
+        return dict(row) if row else None
+
+    async def delete(self, *, component_id: UUID, prop_name: str) -> bool:
+        """Remove a binding. Returns ``True`` when a row was removed."""
+        sql = (
+            "DELETE FROM component_tokens "
+            "WHERE component_id = $1 AND prop_name = $2 "
+            "RETURNING component_id"
+        )
+        row = await self._conn.fetchrow(sql, component_id, prop_name)
+        return row is not None
+
+
+# ---------------------------------------------------------------------------
 # Schema introspection (NEURA-544: workbench schema-row tab)
 # ---------------------------------------------------------------------------
 

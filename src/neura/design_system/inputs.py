@@ -821,6 +821,19 @@ class TokenPatchInput(_InputBase):
     usage_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
 
 
+class ComponentTokenBindInput(_InputBase):
+    """Body for ``PUT /api/design-system/components/{slug}/tokens/{prop_name}``.
+
+    The path carries the component slug and the prop name; the body
+    carries only the token id we're binding to. Drag-to-bind in the
+    Inspector hits this endpoint with the same token_id on every drop
+    — the writer UPSERTs onto the composite (component_id, prop_name)
+    key so repeated calls are idempotent.
+    """
+
+    token_id: UUID
+
+
 # --- Junction inputs ------------------------------------------------------
 
 
@@ -989,6 +1002,7 @@ __all__ = [
     "SectionPatchInput",
     "SequenceCreate",
     "SequenceStepAdd",
+    "ComponentTokenBindInput",
     "TokenCreate",
     "TokenCreateInput",
     "TokenPatchInput",
