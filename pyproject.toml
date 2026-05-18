@@ -29,6 +29,7 @@ dependencies = [
     "openai>=1.50.0",
     "greenlet>=3.0.0",
     "mcp>=1.26.0",
+    "aioboto3>=13.0.0",
 ]
 
 [project.scripts]
