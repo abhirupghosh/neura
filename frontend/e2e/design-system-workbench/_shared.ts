@@ -330,16 +330,20 @@ export async function installMockBackend(
     async (route) => fulfillJson(route, []),
   );
 
-  // ---- tokens — families + by-family lookup.
+  // ---- tokens — families + by-family lookup + single-token-by-id.
+  //
+  // Match order matters here: the more-specific ``/tokens/families/...``
+  // and ``/tokens/families`` routes are registered before the catch-all
+  // ``/tokens/<id>`` so Playwright resolves them first.
   await page.route(
     "**/api/proxy/design-system/tokens/families",
     async (route) => fulfillJson(route, TOKEN_FAMILIES),
   );
   await page.route(
-    /\/api\/proxy\/design-system\/tokens\?family=([^&]+)/,
+    /\/api\/proxy\/design-system\/tokens\/families\/([^/?]+)/,
     async (route) => {
       const url = new URL(route.request().url());
-      const family = url.searchParams.get("family") ?? "";
+      const family = url.pathname.split("/").pop() ?? "";
       await fulfillJson(route, TOKENS_BY_FAMILY[family] ?? []);
     },
   );
@@ -347,8 +351,16 @@ export async function installMockBackend(
   // ---- single-token lookup — used by token resource tabs.
   await page.route(
     /\/api\/proxy\/design-system\/tokens\/([^/?]+)/,
-    async (route) => {
-      const url = new URL(route.request().url());
+    async (route, request) => {
+      const url = new URL(request.url());
+      // Ignore ``/tokens/families`` and ``/tokens/families/<x>`` — those
+      // are caught by the routes above, but Playwright matches *all*
+      // handlers in registration order so we still get hit here on
+      // teardown / replays.
+      if (url.pathname.includes("/tokens/families")) {
+        await route.fallback();
+        return;
+      }
       const id = url.pathname.split("/").pop() ?? "";
       const all = Object.values(TOKENS_BY_FAMILY).flat() as Array<
         Record<string, unknown>
