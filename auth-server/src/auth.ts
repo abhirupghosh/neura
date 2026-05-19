@@ -1,22 +1,18 @@
 /**
  * Better Auth server configuration for the standalone Neura auth service.
  *
- * - Persistence backend selected by DATABASE_URL scheme:
- *     mysql:// → mysql2 pool (legacy default)
- *     postgres:// or postgresql:// → node-postgres pool (Phase 0a cutover)
+ * - Persistence backend: Postgres via DATABASE_URL
  * - Magic link as primary auth, email/password as fallback
  * - All signups restricted to @abhirupghosh.com emails
  * - Custom user fields: role, agentSlot, isActive
  * - trustedOrigins allows the Neura frontend to proxy auth requests
  *
- * After switching DATABASE_URL to Postgres, run ``bun x auth@latest migrate``
- * once to create Better Auth's tables (user, session, account, verification)
- * on the new database.
+ * Run ``bun x auth@latest migrate`` once to create Better Auth's tables
+ * (user, session, account, verification) on the database.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins";
-import mysql, { type Pool as MysqlPool } from "mysql2/promise";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { Resend } from "resend";
 import {
@@ -36,18 +32,17 @@ export { isPostgresUrl, resolvePostgresSsl } from "./db-utils";
  */
 export const frontendOriginStore = new AsyncLocalStorage<string>();
 
-async function createDbPool(databaseUrl: string): Promise<import("pg").Pool | MysqlPool> {
-  if (isPostgresUrl(databaseUrl)) {
-    // Dynamic import so MySQL-only deploys don't need ``pg`` in node_modules.
-    const pg = (await import("pg")) as typeof import("pg");
-    const PgPool = pg.default?.Pool ?? pg.Pool;
-    const sslOption = resolvePostgresSsl(databaseUrl);
-    return new PgPool({
-      connectionString: databaseUrl,
-      ...(sslOption !== undefined ? { ssl: sslOption } : {}),
-    });
+async function createDbPool(databaseUrl: string): Promise<import("pg").Pool> {
+  if (!isPostgresUrl(databaseUrl)) {
+    throw new Error("DATABASE_URL must use a Postgres URL scheme");
   }
-  return mysql.createPool(databaseUrl);
+  const pg = (await import("pg")) as typeof import("pg");
+  const PgPool = pg.default?.Pool ?? pg.Pool;
+  const sslOption = resolvePostgresSsl(databaseUrl);
+  return new PgPool({
+    connectionString: databaseUrl,
+    ...(sslOption !== undefined ? { ssl: sslOption } : {}),
+  });
 }
 
 const pool = await createDbPool(process.env.DATABASE_URL!);

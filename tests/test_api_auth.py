@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import aiomysql
 import pytest
 from fastapi import HTTPException
 
@@ -368,29 +367,6 @@ class TestPopulateUserFromProxy:
 
     @pytest.mark.asyncio
     async def test_recovers_when_concurrent_create_wins_race(self) -> None:
-        request = self._request(
-            {
-                "x-user-email": "new.person@abhirupghosh.com",
-                "x-user-name": "New Person",
-                "x-user-role": "viewer",
-            }
-        )
-        repo = AsyncMock()
-        repo.get_by_id.side_effect = [
-            None,
-            self._user("better-auth-user-id", "new.person@abhirupghosh.com", "New Person"),
-        ]
-        repo.get_by_email_any_status.return_value = None
-        repo.create.side_effect = aiomysql.IntegrityError(1062, "Duplicate entry")
-
-        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
-            await _populate_user_from_proxy(request, "better-auth-user-id")
-
-        assert request.state.user.id == "better-auth-user-id"
-        repo.create.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_recovers_when_postgres_concurrent_create_wins_race(self) -> None:
         class PostgresDuplicateKeyError(Exception):
             sqlstate = "23505"
 

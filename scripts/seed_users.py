@@ -6,18 +6,21 @@ Usage:
     uv run python scripts/seed_users.py --reset      # Delete and re-insert
     uv run python scripts/seed_users.py --list       # Show existing users
 
-Requires DATABASE_URL or MYSQL_* env vars to be set.
+Requires DATABASE_URL or POSTGRES_* env vars to be set.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import os
 import secrets
 import sys
 import uuid
+from urllib.parse import parse_qs, urlparse, urlunparse
 
+import asyncpg
 import bcrypt
-import pymysql
 
 # Default users to seed
 SEED_USERS = [
@@ -45,27 +48,52 @@ SEED_USERS = [
 ]
 
 
-def get_connection() -> pymysql.Connection:
-    """Connect to MySQL using env vars (same precedence as neura.config)."""
-    import os
-    from urllib.parse import urlparse
+def _normalize_asyncpg_dsn(url: str) -> str:
+    parsed = urlparse(url)
+    if not parsed.scheme.startswith("postgres"):
+        raise ValueError("DATABASE_URL must use a Postgres URL scheme")
+    scheme = "postgresql"
+    if parsed.scheme == "postgres":
+        scheme = "postgres"
+    return urlunparse(parsed._replace(scheme=scheme))
 
-    url = os.environ.get("DATABASE_URL") or os.environ.get("MYSQL_URL") or ""
+
+def _resolve_ssl(url: str) -> str | bool | None:
+    explicit = os.environ.get("POSTGRES_SSL", "").strip()
+    if explicit:
+        return explicit
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    value = (query.get("ssl") or query.get("sslmode") or [""])[0]
+    if value == "disable":
+        return False
+    if value:
+        return value
+    if parsed.hostname and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return "require"
+    return None
+
+
+async def get_connection() -> asyncpg.Connection:
+    """Connect to Postgres using env vars (same precedence as neura.config)."""
+    url = os.environ.get("DATABASE_URL") or ""
     if url:
-        parsed = urlparse(url)
-        return pymysql.connect(
-            host=parsed.hostname or "localhost",
-            port=parsed.port or 3306,
-            user=parsed.username or "root",
-            password=parsed.password or "",
-            database=parsed.path.lstrip("/") or "neura",
+        return await asyncpg.connect(
+            dsn=_normalize_asyncpg_dsn(url),
+            ssl=_resolve_ssl(url),
         )
-    return pymysql.connect(
-        host=os.environ.get("MYSQL_HOST", "localhost"),
-        port=int(os.environ.get("MYSQL_PORT", "3306")),
-        user=os.environ.get("MYSQL_USER", "root"),
-        password=os.environ.get("MYSQL_PASSWORD", ""),
-        database=os.environ.get("MYSQL_DATABASE", "neura"),
+    return await asyncpg.connect(
+        host=os.environ.get("POSTGRES_HOST", "localhost"),
+        port=int(os.environ.get("POSTGRES_PORT", "5432")),
+        user=os.environ.get("POSTGRES_USER", "neura"),
+        password=os.environ.get("POSTGRES_PASSWORD", ""),
+        database=os.environ.get("POSTGRES_DATABASE", "neura"),
+        ssl=_resolve_ssl(
+            "postgresql://"
+            f"{os.environ.get('POSTGRES_HOST', 'localhost')}:"
+            f"{os.environ.get('POSTGRES_PORT', '5432')}/"
+            f"{os.environ.get('POSTGRES_DATABASE', 'neura')}"
+        ),
     )
 
 
@@ -73,76 +101,78 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
 
 
-def seed(conn: pymysql.Connection, *, reset: bool = False) -> None:
-    with conn.cursor() as cur:
+async def seed(conn: asyncpg.Connection, *, reset: bool = False) -> None:
+    async with conn.transaction():
         for user in SEED_USERS:
             if reset:
-                cur.execute("DELETE FROM users WHERE email = %s", (user["email"],))
+                await conn.execute("DELETE FROM users WHERE email = $1", user["email"])
 
-            # Check if user exists
-            cur.execute("SELECT id FROM users WHERE email = %s", (user["email"],))
-            if cur.fetchone():
+            existing = await conn.fetchval("SELECT id FROM users WHERE email = $1", user["email"])
+            if existing:
                 print(f"  SKIP {user['email']} (already exists)")
                 continue
 
             uid = str(uuid.uuid4())
             token = secrets.token_hex(32)
             pw_hash = hash_password(user["password"])
-            cur.execute(
+            await conn.execute(
                 "INSERT INTO users "
                 "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, 1)",
-                (
-                    uid,
-                    user["email"],
-                    user["name"],
-                    pw_hash,
-                    token,
-                    user["role"],
-                    user["agent_slot"],
-                ),
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, true)",
+                uid,
+                user["email"],
+                user["name"],
+                pw_hash,
+                token,
+                user["role"],
+                user["agent_slot"],
             )
             print(f"  CREATE {user['email']} (role={user['role']}, id={uid})")
 
-    conn.commit()
+
+async def list_users(conn: asyncpg.Connection) -> None:
+    rows = await conn.fetch(
+        "SELECT id, email, name, role, agent_slot, is_active FROM users ORDER BY email"
+    )
+    if not rows:
+        print("  No users found.")
+        return
+    for row in rows:
+        active = "active" if row["is_active"] else "inactive"
+        slot = f", slot={row['agent_slot']}" if row["agent_slot"] else ""
+        print(
+            f"  {row['email']} ({row['name']}) - "
+            f"role={row['role']}, {active}{slot}, id={row['id']}"
+        )
 
 
-def list_users(conn: pymysql.Connection) -> None:
-    with conn.cursor() as cur:
-        cur.execute("SELECT id, email, name, role, agent_slot, is_active FROM users ORDER BY email")
-        rows = cur.fetchall()
-        if not rows:
-            print("  No users found.")
-            return
-        for row in rows:
-            active = "active" if row[5] else "inactive"
-            slot = f", slot={row[4]}" if row[4] else ""
-            print(f"  {row[1]} ({row[2]}) — role={row[3]}, {active}{slot}, id={row[0]}")
-
-
-def main() -> None:
+async def _main_async() -> None:
     parser = argparse.ArgumentParser(description="Seed default users")
     parser.add_argument("--reset", action="store_true", help="Delete and re-create seed users")
     parser.add_argument("--list", action="store_true", help="List existing users")
     args = parser.parse_args()
 
     try:
-        conn = get_connection()
+        conn = await get_connection()
     except Exception as e:
-        print(f"ERROR: Cannot connect to MySQL: {e}", file=sys.stderr)
+        print(f"ERROR: Cannot connect to Postgres: {e}", file=sys.stderr)
         sys.exit(1)
 
     try:
         if args.list:
             print("Users:")
-            list_users(conn)
+            await list_users(conn)
         else:
             action = "Resetting" if args.reset else "Seeding"
             print(f"{action} users...")
-            seed(conn, reset=args.reset)
+            await seed(conn, reset=args.reset)
             print("Done.")
     finally:
-        conn.close()
+        await conn.close()
+
+
+def main() -> None:
+    asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

@@ -151,21 +151,75 @@ def test_proxy_visible_to_asker_allows_dict_owner_and_member_matches() -> None:
 
 
 class RecordingSeedDb:
-    dialect = "mysql"
+    dialect = "postgres"
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.pool = _RecordingPool(self)
 
     async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         self.calls.append((query, args))
         return []
 
 
+class _RecordingPool:
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    def acquire(self) -> _RecordingAcquire:
+        return _RecordingAcquire(_RecordingConn(self._db))
+
+
+class _RecordingAcquire:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _RecordingConn:
+        return self._conn
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+
+class _RecordingTransaction:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _RecordingTransaction:
+        self._conn.in_transaction = True
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        self._conn.in_transaction = False
+
+
+class _RecordingConn:
+    def __init__(self, db: Any) -> None:
+        self._db = db
+        self.in_transaction = False
+
+    def transaction(self) -> _RecordingTransaction:
+        return _RecordingTransaction(self)
+
+    def is_in_transaction(self) -> bool:
+        return self.in_transaction
+
+    async def fetchval(self, _query: str, *_args: Any) -> None:
+        return None
+
+    async def execute(self, query: str, *args: Any) -> None:
+        self._db.calls.append((query, args))
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        return await self._db.execute(query, args)
+
+
 class RecordingPrCompanionDb:
-    dialect = "mysql"
+    dialect = "postgres"
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.pool = _RecordingPool(self)
 
     async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         self.calls.append((query, args))
@@ -1769,7 +1823,7 @@ def test_create_proxy_pr_comment_inline_502_when_head_sha_missing() -> None:
 class _LinearLinksDb:
     """db_pool double for the reverse-link endpoint tests."""
 
-    dialect = "mysql"
+    dialect = "postgres"
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows

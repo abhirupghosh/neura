@@ -5,7 +5,7 @@ Operator-driven token management for users in the ``users`` table —
 the same tokens that authenticate against ``/api/*`` (via
 ``api_auth_dependency``) and ``/mcp/design-system`` (via the MCP
 server's bearer middleware). Reuses the connection pattern in
-``scripts/seed_users.py`` (``DATABASE_URL`` or ``MYSQL_*`` env vars).
+``scripts/seed_users.py`` (``DATABASE_URL`` or ``POSTGRES_*`` env vars).
 
 Usage:
     # Print the current token for a user (None if revoked).
@@ -27,51 +27,73 @@ operation can never happen by accident.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import secrets
 import sys
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
-import pymysql
+import asyncpg
 
 
-def get_connection() -> pymysql.connections.Connection:
-    """Connect to MySQL using ``DATABASE_URL`` / ``MYSQL_*`` env vars."""
-    url = os.environ.get("DATABASE_URL") or os.environ.get("MYSQL_URL") or ""
+def _normalize_asyncpg_dsn(url: str) -> str:
+    parsed = urlparse(url)
+    if not parsed.scheme.startswith("postgres"):
+        raise ValueError("DATABASE_URL must use a Postgres URL scheme")
+    scheme = "postgres" if parsed.scheme == "postgres" else "postgresql"
+    return urlunparse(parsed._replace(scheme=scheme))
+
+
+def _resolve_ssl(url: str) -> str | bool | None:
+    explicit = os.environ.get("POSTGRES_SSL", "").strip()
+    if explicit:
+        return explicit
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    value = (query.get("ssl") or query.get("sslmode") or [""])[0]
+    if value == "disable":
+        return False
+    if value:
+        return value
+    if parsed.hostname and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return "require"
+    return None
+
+
+async def get_connection() -> asyncpg.Connection:
+    """Connect to Postgres using ``DATABASE_URL`` / ``POSTGRES_*`` env vars."""
+    url = os.environ.get("DATABASE_URL") or ""
     if url:
-        parsed = urlparse(url)
-        return pymysql.connect(
-            host=parsed.hostname or "localhost",
-            port=parsed.port or 3306,
-            user=parsed.username or "root",
-            password=parsed.password or "",
-            database=parsed.path.lstrip("/") or "neura",
-        )
-    return pymysql.connect(
-        host=os.environ.get("MYSQL_HOST", "localhost"),
-        port=int(os.environ.get("MYSQL_PORT", "3306")),
-        user=os.environ.get("MYSQL_USER", "root"),
-        password=os.environ.get("MYSQL_PASSWORD", ""),
-        database=os.environ.get("MYSQL_DATABASE", "neura"),
+        return await asyncpg.connect(dsn=_normalize_asyncpg_dsn(url), ssl=_resolve_ssl(url))
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    database = os.environ.get("POSTGRES_DATABASE", "neura")
+    return await asyncpg.connect(
+        host=host,
+        port=int(port),
+        user=os.environ.get("POSTGRES_USER", "neura"),
+        password=os.environ.get("POSTGRES_PASSWORD", ""),
+        database=database,
+        ssl=_resolve_ssl(f"postgresql://{host}:{port}/{database}"),
     )
 
 
-def fetch_user(
-    conn: pymysql.connections.Connection,
+async def fetch_user(
+    conn: asyncpg.Connection,
     email: str,
 ) -> tuple[str, str, bool, str | None] | None:
     """Return ``(id, email, is_active, api_token)`` or ``None`` if missing."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT id, email, is_active, api_token FROM users WHERE email = %s",
-            (email,),
-        )
-        row = cur.fetchone()
-        return row  # type: ignore[return-value]
+    row = await conn.fetchrow(
+        "SELECT id, email, is_active, api_token FROM users WHERE email = $1",
+        email,
+    )
+    if row is None:
+        return None
+    return row["id"], row["email"], row["is_active"], row["api_token"]
 
 
-def show_token(conn: pymysql.connections.Connection, email: str) -> int:
-    row = fetch_user(conn, email)
+async def show_token(conn: asyncpg.Connection, email: str) -> int:
+    row = await fetch_user(conn, email)
     if row is None:
         print(f"ERROR: no user found with email={email!r}", file=sys.stderr)
         return 1
@@ -90,20 +112,19 @@ def show_token(conn: pymysql.connections.Connection, email: str) -> int:
     return 0
 
 
-def rotate_token(conn: pymysql.connections.Connection, email: str) -> int:
-    row = fetch_user(conn, email)
+async def rotate_token(conn: asyncpg.Connection, email: str) -> int:
+    row = await fetch_user(conn, email)
     if row is None:
         print(f"ERROR: no user found with email={email!r}", file=sys.stderr)
         return 1
     uid, email_db, _is_active, _old = row
     # 64-char hex token (256 bits), matches User.generate_api_token().
     new_token = secrets.token_hex(32)
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE users SET api_token = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
-            (new_token, uid),
-        )
-    conn.commit()
+    await conn.execute(
+        "UPDATE users SET api_token = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
+        new_token,
+        uid,
+    )
     print(
         f"WARNING: every existing MCP / API consumer using {email_db}'s previous "
         f"token will get 401 until they pick up the new value.",
@@ -115,23 +136,21 @@ def rotate_token(conn: pymysql.connections.Connection, email: str) -> int:
     return 0
 
 
-def revoke_token(conn: pymysql.connections.Connection, email: str) -> int:
-    row = fetch_user(conn, email)
+async def revoke_token(conn: asyncpg.Connection, email: str) -> int:
+    row = await fetch_user(conn, email)
     if row is None:
         print(f"ERROR: no user found with email={email!r}", file=sys.stderr)
         return 1
     uid, email_db, _is_active, _old = row
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE users SET api_token = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
-            (uid,),
-        )
-    conn.commit()
+    await conn.execute(
+        "UPDATE users SET api_token = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1",
+        uid,
+    )
     print(f"REVOKED: api_token cleared for {email_db} (user_id={uid})")
     return 0
 
 
-def main() -> None:
+async def _main_async() -> None:
     parser = argparse.ArgumentParser(
         description="Print, rotate, or revoke a user's API token by email.",
     )
@@ -154,22 +173,26 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        conn = get_connection()
+        conn = await get_connection()
     except Exception as exc:  # noqa: BLE001 — surfaced to operator
-        print(f"ERROR: cannot connect to MySQL: {exc}", file=sys.stderr)
+        print(f"ERROR: cannot connect to Postgres: {exc}", file=sys.stderr)
         sys.exit(1)
 
     try:
         if args.rotate:
-            rc = rotate_token(conn, args.email)
+            rc = await rotate_token(conn, args.email)
         elif args.revoke:
-            rc = revoke_token(conn, args.email)
+            rc = await revoke_token(conn, args.email)
         else:
-            rc = show_token(conn, args.email)
+            rc = await show_token(conn, args.email)
     finally:
-        conn.close()
+        await conn.close()
 
     sys.exit(rc)
+
+
+def main() -> None:
+    asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

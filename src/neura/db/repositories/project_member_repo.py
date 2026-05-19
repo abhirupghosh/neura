@@ -16,9 +16,9 @@ def _add_member_upsert_sql(table: str, dialect: str) -> str:
 
     Both call sites refresh ``role`` and ``added_by`` from the inserted row.
     They also bump ``added_at`` to ``CURRENT_TIMESTAMP`` so the modification
-    is dated. ``upsert_sql`` only knows about ``= EXCLUDED.col`` /
-    ``=VALUES(col)`` patterns, so the ``added_at = CURRENT_TIMESTAMP``
-    fragment is appended after the helper renders the rest.
+    is dated. ``upsert_sql`` only knows about ``= EXCLUDED.col`` patterns, so
+    the ``added_at = CURRENT_TIMESTAMP`` fragment is appended after the helper
+    renders the rest.
     """
     base = upsert_sql(
         table=table,
@@ -27,7 +27,6 @@ def _add_member_upsert_sql(table: str, dialect: str) -> str:
         update_columns=["role", "added_by"],
         dialect=dialect,
     )
-    # Both dialects accept ``CURRENT_TIMESTAMP`` as the literal for "now".
     return base + ", added_at = CURRENT_TIMESTAMP"
 
 
@@ -108,12 +107,8 @@ class ProjectMemberRepository(BaseRepository):
         return bool(role and ROLE_RANK.get(role, 0) >= ROLE_RANK[min_role])
 
     async def list_members(self, project_id: str) -> list[dict]:
-        # MySQL has FIELD(col, ...); Postgres has no direct equivalent. The
-        # CASE expression is portable and produces identical ordering.
         role_order = (
             "CASE pm.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 WHEN 'viewer' THEN 2 ELSE 3 END"
-            if self._dialect == "postgres"
-            else "FIELD(pm.role, 'owner', 'editor', 'viewer')"
         )
         return await self._execute(
             f"SELECT pm.project_id, pm.user_id, pm.role, pm.added_by, pm.added_at, "

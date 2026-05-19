@@ -121,7 +121,7 @@ The users table is seeded via Alembic migration `005_seed_users`. Three default 
 | `test@abhirupghosh.com` | `***REMOVED***` | admin | QA / integration testing |
 | `agent@abhirupghosh.com` | `***REMOVED***` | agent | Agent self-service (slot: `default`) |
 
-**Management script** (requires `DATABASE_URL` or `MYSQL_*` env vars):
+**Management script** (requires `DATABASE_URL` or `POSTGRES_*` env vars; local Docker Compose default is `postgresql+asyncpg://neura:neura-dev@localhost:5433/neura`):
 
 ```bash
 uv run python scripts/seed_users.py          # Insert missing seed users
@@ -202,11 +202,11 @@ Specialized teammates for parallel implementation work. Each runs in an isolated
 |-------|----------|------|-------------|
 | `frontend` | `.claude/agents/frontend.md` | `frontend/` | Next.js 16, React 19, Tailwind 4, shadcn, SWR, SSE, NextAuth |
 | `backend` | `.claude/agents/backend.md` | `src/neura/` (app logic) | FastAPI, Pydantic, async agents, flows, webhooks, MCP, tools |
-| `database` | `.claude/agents/database.md` | `src/neura/db/`, `memory/`, `redis_keys.py` | MySQL (aiomysql), Alembic migrations, repository pattern, Redis |
+| `database` | `.claude/agents/database.md` | `src/neura/db/`, `memory/`, `redis_keys.py` | Postgres (asyncpg), Alembic migrations, repository pattern, Redis |
 | `frontend-testing` | `.claude/agents/frontend-testing.md` | `tests/test_browser_*` | Browser tests (agent-browser CLI), React component tests |
 | `e2e-testing` | `.claude/agents/e2e-testing.md` | Integration/E2E tests | Multi-layer tests: API → backend → DB → external services |
 | `backend-testing` | `.claude/agents/backend-testing.md` | `tests/test_*.py` | pytest unit tests for all src/neura/ modules (1200+ tests) |
-| `infrastructure` | `.claude/agents/infrastructure.md` | CI/CD, Docker, ops | GitHub Actions, uv, Alembic execution, Redis/MySQL config |
+| `infrastructure` | `.claude/agents/infrastructure.md` | CI/CD, Docker, ops | GitHub Actions, uv, Alembic execution, Redis/Postgres config |
 
 All agents use `permissionMode: bypassPermissions` (sandboxed environment) and preload the `neura-dev-workflow` skill. Each embeds full codebase patterns as its system prompt — they know the project conventions, commit workflow, quality gates, and Linear integration.
 
@@ -216,11 +216,11 @@ All agents use `permissionMode: bypassPermissions` (sandboxed environment) and p
 |------|-------------|-----|
 | React/Next.js components, pages, styling | `frontend` | Knows component patterns, SWR, Tailwind, routing |
 | FastAPI routes, Pydantic models, agents, flows | `backend` | Knows async patterns, middleware, MCP, error hierarchy |
-| Schema changes, migrations, repositories, Redis | `database` | Knows MySQL patterns, Alembic, repository pattern, key namespacing |
+| Schema changes, migrations, repositories, Redis | `database` | Knows Postgres patterns, Alembic, repository pattern, key namespacing |
 | Browser test definitions, frontend test infra | `frontend-testing` | Knows agent-browser CLI, TestClient, browser test API |
 | Full-stack integration tests, webhook pipelines | `e2e-testing` | Knows respx, multi-layer assertions, E2E patterns |
 | Unit tests for src/neura/ modules | `backend-testing` | Knows 1200+ test codebase, fixtures, mocking patterns |
-| CI/CD, Docker, deployment, env config | `infrastructure` | Knows uv, GitHub Actions, Alembic ops, Redis/MySQL config |
+| CI/CD, Docker, deployment, env config | `infrastructure` | Knows uv, GitHub Actions, Alembic ops, Redis/Postgres config |
 | Linear ticket management | `linear-manager` | Scoped to Linear MCP + git context |
 | Greptile review monitoring | `greptile-monitor` | Scoped to Greptile MCP + file editing for fixes |
 | Internal code review before PR | `pre-pr-reviewer` | Read-only analysis with full context |
@@ -297,7 +297,7 @@ Workflow enforcement is handled by Claude Code hooks and slash commands configur
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **damascus-v1** (7309 symbols, 25066 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **neura** (29310 symbols, 54683 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
 
@@ -309,19 +309,6 @@ This project is indexed by GitNexus as **damascus-v1** (7309 symbols, 25066 rela
 - When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
 - When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
 
-## When Debugging
-
-1. `gitnexus_query({query: "<error or symptom>"})` — find execution flows related to the issue
-2. `gitnexus_context({name: "<suspect function>"})` — see all callers, callees, and process participation
-3. `READ gitnexus://repo/damascus-v1/process/{processName}` — trace the full execution flow step by step
-4. For regressions: `gitnexus_detect_changes({scope: "compare", base_ref: "main"})` — see what your branch changed
-
-## When Refactoring
-
-- **Renaming**: MUST use `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` first. Review the preview — graph edits are safe, text_search edits need manual review. Then run with `dry_run: false`.
-- **Extracting/Splitting**: MUST run `gitnexus_context({name: "target"})` to see all incoming/outgoing refs, then `gitnexus_impact({target: "target", direction: "upstream"})` to find all external callers before moving code.
-- After any refactor: run `gitnexus_detect_changes({scope: "all"})` to verify only expected files changed.
-
 ## Never Do
 
 - NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
@@ -329,71 +316,24 @@ This project is indexed by GitNexus as **damascus-v1** (7309 symbols, 25066 rela
 - NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
 - NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
 
-## Tools Quick Reference
-
-| Tool | When to use | Command |
-|------|-------------|---------|
-| `query` | Find code by concept | `gitnexus_query({query: "auth validation"})` |
-| `context` | 360-degree view of one symbol | `gitnexus_context({name: "validateUser"})` |
-| `impact` | Blast radius before editing | `gitnexus_impact({target: "X", direction: "upstream"})` |
-| `detect_changes` | Pre-commit scope check | `gitnexus_detect_changes({scope: "staged"})` |
-| `rename` | Safe multi-file rename | `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` |
-| `cypher` | Custom graph queries | `gitnexus_cypher({query: "MATCH ..."})` |
-
-## Impact Risk Levels
-
-| Depth | Meaning | Action |
-|-------|---------|--------|
-| d=1 | WILL BREAK — direct callers/importers | MUST update these |
-| d=2 | LIKELY AFFECTED — indirect deps | Should test |
-| d=3 | MAY NEED TESTING — transitive | Test if critical path |
-
 ## Resources
 
 | Resource | Use for |
 |----------|---------|
-| `gitnexus://repo/damascus-v1/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/damascus-v1/clusters` | All functional areas |
-| `gitnexus://repo/damascus-v1/processes` | All execution flows |
-| `gitnexus://repo/damascus-v1/process/{name}` | Step-by-step execution trace |
-
-## Self-Check Before Finishing
-
-Before completing any code modification task, verify:
-1. `gitnexus_impact` was run for all modified symbols
-2. No HIGH/CRITICAL risk warnings were ignored
-3. `gitnexus_detect_changes()` confirms changes match expected scope
-4. All d=1 (WILL BREAK) dependents were updated
-
-## Keeping the Index Fresh
-
-After committing code changes, the GitNexus index becomes stale. Re-run analyze to update it:
-
-```bash
-npx gitnexus analyze
-```
-
-If the index previously included embeddings, preserve them by adding `--embeddings`:
-
-```bash
-npx gitnexus analyze --embeddings
-```
-
-To check whether embeddings exist, inspect `.gitnexus/meta.json` — the `stats.embeddings` field shows the count (0 means no embeddings). **Running analyze without `--embeddings` will delete any previously generated embeddings.**
-
-> Claude Code users: A PostToolUse hook handles this automatically after `git commit` and `git merge`.
+| `gitnexus://repo/neura/context` | Codebase overview, check index freshness |
+| `gitnexus://repo/neura/clusters` | All functional areas |
+| `gitnexus://repo/neura/processes` | All execution flows |
+| `gitnexus://repo/neura/process/{name}` | Step-by-step execution trace |
 
 ## CLI
 
-GitNexus skills are routed by name (installed globally via agent-skills):
-
-| Task | Skill |
-|------|-------|
-| Understand architecture / "How does X work?" | `/gitnexus-exploring` |
-| Blast radius / "What breaks if I change X?" | `/gitnexus-impact-analysis` |
-| Trace bugs / "Why is X failing?" | `/gitnexus-debugging` |
-| Rename / extract / split / refactor | `/gitnexus-refactoring` |
-| Tools, resources, schema reference | `/gitnexus-guide` |
-| Index, status, clean, wiki CLI commands | `/gitnexus-cli` |
+| Task | Read this skill file |
+|------|---------------------|
+| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
+| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
+| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
+| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
+| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
+| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
 
 <!-- gitnexus:end -->

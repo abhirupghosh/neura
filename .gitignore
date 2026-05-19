@@ -32,6 +32,7 @@ frontend/.next/
 # See `~/code/agent-skills/scripts/install-repo-skills.sh neura .` —
 # but the SessionStart hook auto-runs this. Same for .agents/skills/.
 /.agents/skills/
+ecosystem.agent-*.config.js
 *.bak.*
 *.log
 

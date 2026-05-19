@@ -25,7 +25,8 @@
       <span class="pill pill-blue">PHASE 0a · STEP 7</span>
     </div>
     <h1>Railway Postgres Cutover</h1>
-    <p class="subtitle">Operational runbook for swapping the Railway production deploy from MySQL to Postgres + pgvector. Pairs with the <a href="../.context/attachments/pasted_text_2026-05-09_23-10-56.txt">Phase 0a cutover plan</a>.</p>
+    <p class="subtitle">Operational runbook for the completed Railway production swap from MySQL to Postgres + pgvector. Pairs with the <a href="../.context/attachments/pasted_text_2026-05-09_23-10-56.txt">Phase 0a cutover plan</a>.</p>
+    <div class="callout"><strong>Current status:</strong> MySQL rollback is no longer valid after the Postgres-only patch. Keep Postgres as the source of truth, roll forward with a fix, or restore a Postgres backup/snapshot.</div>
     <div class="meta">
       <span>Owner: Platform</span>
       <span class="sep">·</span>
@@ -52,8 +53,8 @@
     <li><a href="#seed">6. Re-seed admin users</a></li>
     <li><a href="#smoke">7. Smoke-test</a></li>
     <li><a href="#perf">8. Perf baseline</a></li>
-    <li><a href="#rollback">9. Rollback</a></li>
-    <li><a href="#decommission">10. Decommission</a></li>
+    <li><a href="#rollback">9. Recovery</a></li>
+    <li><a href="#decommission">10. Historical Decommission</a></li>
   </ul>
 </aside>
 
@@ -63,7 +64,7 @@
 <ul>
   <li>All four Phase 0a code PRs merged to <code>main</code> (#66, #67, #68, #69).</li>
   <li>Railway CLI installed locally: <code>npm install -g @railway/cli</code>; authenticated via <code>railway login</code>.</li>
-  <li>Production MySQL plugin remains running through cutover — do <strong>not</strong> detach until Day 14.</li>
+  <li>Access to current Postgres backups/snapshots has been verified.</li>
 </ul>
 
 <h2 id="provision">1. Provision Postgres on Railway</h2>
@@ -99,7 +100,7 @@ PGDATA=/var/lib/postgresql/data/pgdata</code></pre></li>
 <p>On both <code>backend</code> and <code>worker</code> services, set:</p>
 <pre><code>DATABASE_URL=postgresql+asyncpg://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?ssl=require
 DATABASE_DIALECT=postgres</code></pre>
-<p>Keep the existing <code>MYSQL_*</code> variables in place during the cutover window — they're harmless when <code>DATABASE_DIALECT=postgres</code> and let you flip back instantly if something breaks.</p>
+<p>Remove stale <code>MYSQL_*</code> variables from active services when convenient. They are ignored by the Postgres-only runtime and must not be used as a rollback path.</p>
 <p>The asyncpg pool reads <code>?ssl=require</code> from the URL automatically (see <code>Settings.postgres_ssl_mode</code>), but you can also set <code>POSTGRES_SSL=require</code> as an explicit override if you prefer.</p>
 
 <h2 id="auth-vars">3. Wire auth-server env vars</h2>
@@ -128,12 +129,12 @@ DATABASE_DIALECT=postgres</code></pre>
   <li>Connection round-trip:
 <pre><code>railway run --service backend uv run python -c "import asyncio, asyncpg, os; \
   asyncio.run(asyncpg.connect(os.environ['DATABASE_URL'].replace('+asyncpg', ''), ssl='require').close())"</code></pre></li>
-  <li>Sign in as <code>abhirup.ghosh@abhirupghosh.com</code> via the production frontend → land on a project → open a chat → send one message. Watch the backend logs for any <code>LAST_INSERT_ID</code> / <code>ON DUPLICATE KEY</code> errors (none expected — the dialect-aware repos cover both).</li>
+  <li>Sign in as <code>abhirup.ghosh@abhirupghosh.com</code> via the production frontend → land on a project → open a chat → send one message. Watch the backend logs for any <code>LAST_INSERT_ID</code> / <code>ON DUPLICATE KEY</code> errors (none expected in the Postgres-only runtime).</li>
   <li>Trigger one Slack/Linear/GitHub webhook each → confirm the corresponding row hits Postgres.</li>
 </ol>
 
 <h2 id="perf">8. Capture perf baseline + post-cutover comparison</h2>
-<p>Pre-cutover (still on MySQL — env still <code>DATABASE_DIALECT=mysql</code>):</p>
+<p>Historical note: the original cutover captured a MySQL baseline before the flip. Do not change production back to MySQL to regenerate it.</p>
 <pre><code>uv run python scripts/perf_baseline.py \
   --base-url https://neura-backend.up.railway.app \
   --auth-cookie better-auth.session_token=&lt;session&gt; \
@@ -153,22 +154,23 @@ git add tests/fixtures/mysql_perf_baseline.json && git commit -m "perf: capture 
 POSTGRES_PERF_CURRENT=/tmp/postgres_perf_current.json uv run pytest tests/test_spike_postgres_perf.py -v</code></pre>
 <p>The test fails if any endpoint's Postgres p95 exceeds 110% of the MySQL baseline.</p>
 
-<h2 id="rollback">9. Rollback</h2>
+<h2 id="rollback">9. Recovery</h2>
+<p>MySQL rollback is not supported after the Postgres-only removal. Use these recovery paths instead:</p>
 <table>
-  <thead><tr><th>If…</th><th>Roll back via</th></tr></thead>
+  <thead><tr><th>If...</th><th>Recover via</th></tr></thead>
   <tbody>
     <tr><td>Migrations fail mid-apply</td><td><code>railway run --service backend uv run alembic downgrade -1</code>, fix migration on a PR, redeploy</td></tr>
-    <tr><td>Backend errors after <code>DATABASE_DIALECT=postgres</code> flip</td><td>Set <code>DATABASE_DIALECT=mysql</code> on backend + worker; redeploy. MySQL is still the source of truth.</td></tr>
-    <tr><td>Better Auth sign-in broken</td><td>Set <code>DATABASE_URL=mysql://...</code> on auth-server, restart. Better Auth's MySQL tables still exist.</td></tr>
-    <tr><td>Perf gate (<code>test_spike_postgres_perf</code>) fires</td><td>Investigate slow endpoints via Railway query logs; rollback as above; iterate on indexes or query plans on a follow-up PR before re-attempting cutover.</td></tr>
+    <tr><td>Backend errors after deploy</td><td>Revert the app deploy or roll forward with a fix while keeping <code>DATABASE_DIALECT=postgres</code>; verify Postgres health before re-enabling traffic.</td></tr>
+    <tr><td>Better Auth sign-in broken</td><td>Keep <code>DATABASE_URL=postgres://...</code> on auth-server, revert the auth-server deploy or restore the affected Postgres auth tables from backup.</td></tr>
+    <tr><td>Perf gate (<code>test_spike_postgres_perf</code>) fires</td><td>Investigate slow endpoints via Railway query logs; add indexes/query fixes on a follow-up PR; do not switch services to MySQL.</td></tr>
   </tbody>
 </table>
 <div class="callout">
-  <strong>Hard rule:</strong> do not delete the MySQL plugin or detach the volume until the post-cutover window has closed (≥7 days of green production on Postgres). Step 9 of the <a href="../.context/attachments/pasted_text_2026-05-09_23-10-56.txt">main cutover plan</a> handles decommissioning.
+  <strong>Hard rule:</strong> do not set <code>DATABASE_DIALECT=mysql</code>, <code>DATABASE_URL=mysql://...</code>, or <code>AUTH_DATABASE_URL=mysql://...</code> as an operational recovery step.
 </div>
 
-<h2 id="decommission">10. Decommission (Day 14+)</h2>
-<p>Only after the perf gate has been green for a full week and no rollback has been required:</p>
+<h2 id="decommission">10. Historical MySQL Decommission</h2>
+<p>The original decommission window has passed. The following steps are historical only and must not be used as a live rollback procedure:</p>
 <ol>
   <li>Take a final MySQL snapshot via Railway's plugin UI → <strong>Backups</strong> → <strong>Create snapshot</strong>.</li>
   <li>Download the snapshot to S3 archive (<code>aws s3 cp &lt;snapshot&gt; s3://neura-archive/mysql-final-&lt;date&gt;.sql.gz</code>).</li>

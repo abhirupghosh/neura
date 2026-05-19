@@ -192,6 +192,7 @@ class TestDBPersistence:
         from unittest.mock import AsyncMock
 
         db = AsyncMock()
+        db.dialect = "postgres"
         registry.register(_make_skill("s1"))
         registry.register(_make_skill("s2"))
         count = await registry.save_to_db(db)

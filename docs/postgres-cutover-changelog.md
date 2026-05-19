@@ -1,6 +1,8 @@
 # Postgres Cutover Changelog (Phase 0a)
 
-This document catalogs every code change introduced by the four-PR Phase 0a cutover stack that turns Neura into a dialect-aware, MySQL-or-Postgres deployment. Pairs with the [Railway cutover runbook](./railway-postgres-cutover.md) and the [Phase 0a plan](../.context/attachments/pasted_text_2026-05-09_23-10-56.txt).
+This historical document catalogs the four-PR Phase 0a cutover stack that turned Neura into a dialect-aware, MySQL-or-Postgres deployment at the time. Pairs with the [Railway cutover runbook](./railway-postgres-cutover.md) and the [Phase 0a plan](../.context/attachments/pasted_text_2026-05-09_23-10-56.txt).
+
+> **Stale rollback warning:** after the Postgres-only removal patch, any MySQL fallback, MySQL rollback, or dual-dialect cleanup notes below are historical context only. Operators must not switch production services back to MySQL.
 
 > **Looking for per-PR detail?** Each PR has its own browseable HTML page under `docs/pr/`:
 > - [PR #66 — Driver + URL + Alembic config](./pr/66-driver-config.html)

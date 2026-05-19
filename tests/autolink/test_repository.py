@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -39,45 +38,67 @@ class RecordingAutoLinkRepository(AutoLinkRepository):
         return []
 
 
-class FakeMySQLCursor:
-    description = None
+class FakePoolAcquire:
+    def __init__(self, conn: FakePostgresConnection) -> None:
+        self._conn = conn
 
-    def __init__(self, calls: list[tuple[str, tuple[Any, ...]]]) -> None:
-        self._calls = calls
-
-    async def __aenter__(self) -> FakeMySQLCursor:
-        return self
+    async def __aenter__(self) -> FakePostgresConnection:
+        return self._conn
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         return None
 
-    async def execute(self, query: str, args: tuple[Any, ...]) -> None:
-        self._calls.append((query, args))
 
-    async def fetchone(self) -> dict[str, int]:
-        return {"acquired": 1}
+class FakePostgresTransaction:
+    def __init__(self, conn: FakePostgresConnection) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> FakePostgresTransaction:
+        self._conn.in_transaction = True
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self._conn.in_transaction = False
 
 
-class FakeMySQLConnection:
+class FakePostgresPool:
+    def __init__(self, conn: FakePostgresConnection) -> None:
+        self._conn = conn
+
+    def acquire(self) -> FakePoolAcquire:
+        return FakePoolAcquire(self._conn)
+
+
+class FakePostgresConnection:
     def __init__(self) -> None:
-        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.execute_calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.fetchval_calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.in_transaction = False
 
-    def cursor(self, *_args: Any, **_kwargs: Any) -> FakeMySQLCursor:
-        return FakeMySQLCursor(self.calls)
+    def transaction(self) -> FakePostgresTransaction:
+        return FakePostgresTransaction(self)
+
+    def is_in_transaction(self) -> bool:
+        return self.in_transaction
+
+    async def fetchval(self, query: str, *args: Any) -> None:
+        self.fetchval_calls.append((query, args))
+
+    async def execute(self, query: str, *args: Any) -> None:
+        self.execute_calls.append((query, args))
 
 
-class RecordingMySQLAutoLinkRepository(AutoLinkRepository):
+class RecordingPostgresAutoLinkRepository(AutoLinkRepository):
     def __init__(self) -> None:
-        self.conn = FakeMySQLConnection()
+        self.conn = FakePostgresConnection()
+        db = FakePostgresDB()
+        db.pool = FakePostgresPool(self.conn)  # type: ignore[attr-defined]
+        super().__init__(db)  # type: ignore[arg-type]
         self.reconcile_conn: Any | None = None
 
     @property
     def _dialect(self) -> str:
-        return "mysql"
-
-    @asynccontextmanager
-    async def _transaction(self):
-        yield self.conn, object()
+        return "postgres"
 
     async def _replace_source_links(
         self,
@@ -133,8 +154,8 @@ async def test_insert_edge_uses_source_edge_upsert_for_concurrent_replays() -> N
 
 
 @pytest.mark.asyncio
-async def test_mysql_replace_source_links_uses_source_lock_and_transaction_conn() -> None:
-    repo = RecordingMySQLAutoLinkRepository()
+async def test_postgres_replace_source_links_uses_source_lock_and_transaction_conn() -> None:
+    repo = RecordingPostgresAutoLinkRepository()
     source = AutoLinkSource(
         source_entity_id="project-1",
         source_entity_type=EntityType.PROJECT,
@@ -149,5 +170,5 @@ async def test_mysql_replace_source_links_uses_source_lock_and_transaction_conn(
     )
 
     assert repo.reconcile_conn is repo.conn
-    assert repo.conn.calls[0][0] == "SELECT GET_LOCK(%s, %s) AS acquired"
-    assert repo.conn.calls[-1][0] == "SELECT RELEASE_LOCK(%s)"
+    assert repo.conn.fetchval_calls[0][0] == "SELECT set_config('app.current_tenant_id', $1, true)"
+    assert repo.conn.execute_calls[0][0] == "SELECT pg_advisory_xact_lock(hashtext($1))"

@@ -6,15 +6,16 @@ The 5 sites identified in the Phase 0 audit as MySQL-only:
 2. ``AdminPurgeRepository._insert_redaction_in_transaction`` LAST_INSERT_ID
    → ``RETURNING id`` on Postgres.
 3. ``PersonIdentityRepository`` LAST_INSERT_ID → ``RETURNING id`` on Postgres.
-4. ``SkillRegistry.save_to_db`` ON DUPLICATE KEY UPDATE → ``ON CONFLICT (name)
-   DO UPDATE SET …`` on Postgres via :func:`neura.db.sql_dialect.upsert_sql`.
+4. ``SkillRegistry.save_to_db`` must always emit ``ON CONFLICT (name)
+   DO UPDATE SET ...`` via :func:`neura.db.sql_dialect.upsert_sql`.
 
 Sites 1-3 were already gated by ``if self._dialect == "postgres":`` branches
 when the Phase 1 audit was re-run; this file pins that contract so future
 edits don't silently regress (the gates are easy to drop while refactoring).
 
-Site 4 is the only one that required a code change in Phase 1; this file
-exercises both the MySQL and Postgres rendering paths for the upsert SQL.
+Site 4 is Postgres-only after the MySQL removal patch; this file verifies
+that missing dialect metadata defaults to Postgres and invalid dialect values
+fail closed.
 
 These tests do not need a live database — the established repository test
 pattern uses a ``FakeDatabasePool`` that records the rendered SQL and args.
@@ -41,7 +42,7 @@ class _FakeDatabasePool:
     Phase 1 tests inherit the project's existing dialect-matrix style.
     """
 
-    def __init__(self, *, dialect: str = "mysql") -> None:
+    def __init__(self, *, dialect: str = "postgres") -> None:
         self.dialect = dialect
         self._rows: list[dict] = []
         self.queries: list[str] = []
@@ -159,26 +160,7 @@ def _make_skill(name: str = "demo") -> SkillDefinition:
 
 
 class TestSkillRegistryUpsertDialectSwitch:
-    """Site 4: skills upsert renders the dialect's native syntax."""
-
-    @pytest.mark.asyncio
-    async def test_mysql_path_emits_on_duplicate_key_update(self) -> None:
-        db = _FakeDatabasePool(dialect="mysql")
-        registry = SkillRegistry()
-        registry.register(_make_skill("s1"))
-
-        count = await registry.save_to_db(db)
-
-        assert count == 1
-        assert "INSERT INTO skills" in db.last_query
-        assert "ON DUPLICATE KEY UPDATE" in db.last_query
-        # MySQL upsert references VALUES(col) for each updated column.
-        assert "description=VALUES(description)" in db.last_query
-        assert "ON CONFLICT" not in db.last_query
-        # MySQL placeholders are %s, not $N.
-        assert "%s" in db.last_query
-        assert "$1" not in db.last_query
-        assert db.last_args[0] == "s1"
+    """Site 4: skills upsert renders Postgres syntax only."""
 
     @pytest.mark.asyncio
     async def test_postgres_path_emits_on_conflict_do_update_set(self) -> None:
@@ -202,13 +184,10 @@ class TestSkillRegistryUpsertDialectSwitch:
         assert db.last_args[0] == "s1"
 
     @pytest.mark.asyncio
-    async def test_backwards_compat_db_without_dialect_attr_renders_mysql(self) -> None:
-        """``getattr(db, "dialect", "mysql")`` keeps legacy callers working."""
+    async def test_db_without_dialect_attr_defaults_to_postgres(self) -> None:
         registry = SkillRegistry()
         registry.register(_make_skill("s1"))
 
-        # A bare connection object with no ``dialect`` attribute must fall
-        # back to MySQL syntax (the historical default before Phase 1).
         class _Bare:
             def __init__(self) -> None:
                 self.last_query = ""
@@ -220,4 +199,14 @@ class TestSkillRegistryUpsertDialectSwitch:
         count = await registry.save_to_db(bare)
 
         assert count == 1
-        assert "ON DUPLICATE KEY UPDATE" in bare.last_query
+        assert "ON CONFLICT (name) DO UPDATE SET" in bare.last_query
+        assert "ON DUPLICATE KEY UPDATE" not in bare.last_query
+
+    @pytest.mark.asyncio
+    async def test_invalid_dialect_fails_closed(self) -> None:
+        db = _FakeDatabasePool(dialect="mysql")
+        registry = SkillRegistry()
+        registry.register(_make_skill("s1"))
+
+        with pytest.raises(ValueError, match="requires postgres"):
+            await registry.save_to_db(db)

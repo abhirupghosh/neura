@@ -17,16 +17,70 @@ from neura.meetings.repository import (
 
 
 class RecordingDb:
-    def __init__(self, *, dialect: str = "mysql") -> None:
+    def __init__(self, *, dialect: str = "postgres") -> None:
         self.dialect = dialect
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.rows: list[dict[str, Any]] = []
+        self.pool = _RecordingPool(self)
 
     async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         self.calls.append((query, args))
         if query.lstrip().upper().startswith("SELECT"):
             return self.rows
         return []
+
+
+class _RecordingPool:
+    def __init__(self, db: RecordingDb) -> None:
+        self._db = db
+
+    def acquire(self) -> _RecordingAcquire:
+        return _RecordingAcquire(_RecordingConn(self._db))
+
+
+class _RecordingAcquire:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _RecordingConn:
+        return self._conn
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+
+class _RecordingTransaction:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _RecordingTransaction:
+        self._conn.in_transaction = True
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        self._conn.in_transaction = False
+
+
+class _RecordingConn:
+    def __init__(self, db: RecordingDb) -> None:
+        self._db = db
+        self.in_transaction = False
+
+    def transaction(self) -> _RecordingTransaction:
+        return _RecordingTransaction(self)
+
+    def is_in_transaction(self) -> bool:
+        return self.in_transaction
+
+    async def fetchval(self, _query: str, *_args: Any) -> None:
+        return None
+
+    async def execute(self, query: str, *args: Any) -> None:
+        self._db.calls.append((query, args))
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        self._db.calls.append((query, args))
+        return self._db.rows
 
 
 @pytest.mark.asyncio
@@ -200,9 +254,9 @@ async def test_list_meetings_starting_between_filters_decoded_payloads() -> None
 
     assert [meeting["id"] for meeting in meetings] == ["meeting-in-window"]
     query, args = db.calls[0]
-    assert "JSON_EXTRACT(properties, '$.starts_at')" in query
+    assert "(properties->>'starts_at')::timestamptz" in query
     assert "updated_at DESC" not in query
-    assert "ORDER BY STR_TO_DATE" in query
+    assert "ORDER BY (properties->>'starts_at')::timestamptz ASC" in query
     assert args == (
         "tenant-e2e",
         "meeting",
@@ -225,9 +279,9 @@ async def test_list_meetings_for_brief_delivery_filters_starts_at_in_query() -> 
     )
 
     query, args = db.calls[0]
-    assert "JSON_EXTRACT(properties, '$.starts_at')" in query
+    assert "(properties->>'starts_at')::timestamptz" in query
     assert "updated_at DESC" not in query
-    assert "ORDER BY STR_TO_DATE" in query
+    assert "ORDER BY (properties->>'starts_at')::timestamptz ASC" in query
     assert args == (
         "tenant-e2e",
         "meeting",
@@ -278,7 +332,7 @@ async def test_resolve_user_id_for_email_filters_by_tenant() -> None:
     )
 
     query, args = db.calls[0]
-    assert "tenant_id = %s" in query
-    assert "LOWER(email) = LOWER(%s)" in query
+    assert "tenant_id = $1" in query
+    assert "LOWER(email) = LOWER($2)" in query
     assert args == ("tenant-e2e", "Priya@Example.com")
     assert resolved == "user-priya"

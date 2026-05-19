@@ -20,10 +20,7 @@ def mock_db() -> AsyncMock:
     db = AsyncMock()
     db.execute = AsyncMock(return_value=[])
     db.pool = AsyncMock()
-    # BaseRepository.dialect proxies through to db.dialect; default to MySQL
-    # to mirror the legacy default. Tests that need Postgres SQL output
-    # override this attribute on the fixture per-test.
-    db.dialect = "mysql"
+    db.dialect = "postgres"
     return db
 
 
@@ -69,11 +66,14 @@ class TestLinearOAuthConfigRepo:
     async def test_upsert_new(self, mock_db: AsyncMock) -> None:
         repo = LinearOAuthConfigRepository(mock_db)
         mock_db.execute.return_value = []  # No existing row
-        result = await repo.upsert(
-            client_id="cid",
-            client_secret="secret",
-            redirect_uri="https://app/cb",
-        )
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            empty_settings = Settings(_env_file=None)
+            with patch("neura.config.get_settings", return_value=empty_settings):
+                result = await repo.upsert(
+                    client_id="cid",
+                    client_secret="secret",
+                    redirect_uri="https://app/cb",
+                )
         assert result["client_id"] == "cid"
         assert mock_db.execute.call_count >= 2  # SELECT + INSERT
 

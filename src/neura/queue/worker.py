@@ -105,9 +105,8 @@ class _LazyRedisSettings:
 
 
 async def _on_startup(ctx: dict[str, Any]) -> None:
-    """Wire DB repos into worker context when a supported DB is configured."""
+    """Wire DB repos into worker context when Postgres is configured."""
     settings = get_settings()
-    db_dialect = settings.database_dialect
     db_configured = _is_database_configured(settings)
     if db_configured:
         try:
@@ -118,24 +117,15 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.ingest.repository import IngestEventRepository
 
-            if db_dialect == "postgres":
-                db_pool = DatabasePool(
-                    host=settings.POSTGRES_HOST,
-                    port=settings.POSTGRES_PORT,
-                    user=settings.POSTGRES_USER,
-                    password=settings.POSTGRES_PASSWORD,
-                    db=settings.POSTGRES_DATABASE,
-                    dialect="postgres",
-                    ssl=settings.postgres_ssl_mode,
-                )
-            else:
-                db_pool = DatabasePool(
-                    host=settings.MYSQL_HOST,
-                    port=settings.MYSQL_PORT,
-                    user=settings.MYSQL_USER,
-                    password=settings.MYSQL_PASSWORD,
-                    db=settings.MYSQL_DATABASE,
-                )
+            db_pool = DatabasePool(
+                host=settings.POSTGRES_HOST,
+                port=settings.POSTGRES_PORT,
+                user=settings.POSTGRES_USER,
+                password=settings.POSTGRES_PASSWORD,
+                db=settings.POSTGRES_DATABASE,
+                dialect="postgres",
+                ssl=settings.postgres_ssl_mode,
+            )
             await db_pool.connect()
             ctx["db_pool"] = db_pool
             ctx["browser_test_run_repo"] = BrowserTestRunRepository(db_pool)
@@ -160,12 +150,12 @@ def _get_queue_name() -> str:
 
 def _is_database_configured(settings: Any) -> bool:
     """Return whether settings carry enough DB config to attempt pool wiring."""
-    if settings.database_dialect == "mysql":
-        return bool(settings.MYSQL_PASSWORD)
+    default_local = settings.POSTGRES_HOST in ("localhost", "127.0.0.1", "::1")
     return bool(
         settings.DATABASE_URL
-        or settings.MYSQL_URL
-        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE)
+        or settings.POSTGRES_PASSWORD
+        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE and not default_local)
+        or settings.POSTGRES_DATABASE != "neura"
     )
 
 

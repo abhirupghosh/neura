@@ -6,8 +6,6 @@ import json
 import uuid
 from typing import Any
 
-import aiomysql
-
 from neura.autolink.models import (
     AmbiguousReference,
     AutoLinkEntity,
@@ -23,8 +21,6 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.sql_dialect import upsert_sql
 from neura.db.tenant_context import with_tenant
 from neura.identity.models import normalize_alias
-
-MYSQL_LOCK_TIMEOUT_SECONDS = 10
 
 
 class AutoLinkRepository(BaseRepository):
@@ -57,26 +53,15 @@ class AutoLinkRepository(BaseRepository):
         extraction: AutoLinkExtraction,
     ) -> AutoLinkResult:
         """Replace this source document's auto-link edges without touching other sources."""
-        if self._dialect == "postgres":
-            async with with_tenant(self._db, source.tenant_id) as conn:
-                if conn is None:
-                    return AutoLinkResult(
-                        edges_written=0,
-                        edges_dropped=0,
-                        ambiguous_references_written=0,
-                    )
-                await _lock_source_reconciliation(conn, source)
-                return await self._replace_source_links(
-                    source=source, extraction=extraction, conn=conn
+        async with with_tenant(self._db, source.tenant_id) as conn:
+            if conn is None:
+                return AutoLinkResult(
+                    edges_written=0,
+                    edges_dropped=0,
+                    ambiguous_references_written=0,
                 )
-        async with self._transaction() as (conn, _cur):
-            await _lock_source_reconciliation(conn, source, dialect="mysql")
-            try:
-                return await self._replace_source_links(
-                    source=source, extraction=extraction, conn=conn
-                )
-            finally:
-                await _unlock_source_reconciliation(conn, source)
+            await _lock_source_reconciliation(conn, source)
+            return await self._replace_source_links(source=source, extraction=extraction, conn=conn)
 
     async def _replace_source_links(
         self,
@@ -361,14 +346,6 @@ class AutoLinkRepository(BaseRepository):
         tenant_id: str,
         conn: Any | None = None,
     ) -> list[dict[str, Any]]:
-        if self._dialect != "postgres":
-            if conn is not None:
-                async with conn.cursor(aiomysql.DictCursor) as cur:
-                    await cur.execute(query, args)
-                    if cur.description:
-                        return await cur.fetchall()
-                    return []
-            return await self._execute(query, args)
         if conn is not None:
             pg_query = translate_placeholders(query, len(args))
             if looks_like_select(pg_query):
@@ -390,23 +367,9 @@ class AutoLinkRepository(BaseRepository):
 async def _lock_source_reconciliation(
     conn: Any,
     source: AutoLinkSource,
-    *,
-    dialect: str = "postgres",
 ) -> None:
     key = _source_lock_key(source)
-    if dialect == "postgres":
-        await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", key)
-        return
-    async with conn.cursor(aiomysql.DictCursor) as cur:
-        await cur.execute("SELECT GET_LOCK(%s, %s) AS acquired", (key, MYSQL_LOCK_TIMEOUT_SECONDS))
-        row = await cur.fetchone()
-    if not row or int(row.get("acquired", 0) or 0) != 1:
-        raise TimeoutError("Timed out acquiring auto-link source reconciliation lock")
-
-
-async def _unlock_source_reconciliation(conn: Any, source: AutoLinkSource) -> None:
-    async with conn.cursor(aiomysql.DictCursor) as cur:
-        await cur.execute("SELECT RELEASE_LOCK(%s)", (_source_lock_key(source),))
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", key)
 
 
 def _source_lock_key(source: AutoLinkSource) -> str:
