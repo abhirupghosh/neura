@@ -3,7 +3,7 @@
 This directory holds **manual SQL migrations** for the **design-system**
 Postgres cluster (the database that backs `src/neura/design_system/` and
 is exposed via the public `POST /mcp/design-system` MCP server). Neura's
-*main* MySQL has its own Alembic-managed migrations under
+*main* Postgres database has its own Alembic-managed migrations under
 `src/neura/db/migrations/` — those are unrelated to this directory.
 
 The pattern was inherited from the original `vienna` workspace, which
