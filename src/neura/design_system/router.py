@@ -149,7 +149,28 @@ router = APIRouter(
 
 
 async def _pool_or_503() -> asyncpg.Pool:
-    """Return the pool or raise 503 if the module isn't configured."""
+    """Return the pool or raise 503 if the pool layer cannot serve a request.
+
+    Two distinct failure modes are translated to 503 so the design-system
+    UI can degrade gracefully (the sequences lens, for example, still
+    renders its empty-state hero on top of this response):
+
+    1. **Unconfigured** — ``DESIGN_SYSTEM_DATABASE_URL`` is unset.
+       Surfaces as ``error: "design_system_not_configured"``.
+    2. **Transient pool failure** — ``asyncpg.create_pool`` raised
+       (DNS hiccup, connection refused, server restart, …) or any other
+       unexpected exception escaped ``get_pool``. Surfaces as
+       ``error: "design_system_unavailable"``.
+
+    Before this widening, branch 2 propagated as a bare ``500``, which
+    is what the NEURA-542 follow-up bug captured in production: the
+    sequences index probe failed with ``500`` while the table is empty
+    and the underlying pool was momentarily unavailable.
+
+    The full exception is logged with ``exc_info`` so Sentry / structlog
+    captures the underlying cause for diagnosis. Callers see only the
+    sanitised 503 detail.
+    """
     try:
         return await get_pool()
     except DesignSystemNotConfiguredError as exc:
@@ -158,6 +179,24 @@ async def _pool_or_503() -> asyncpg.Pool:
             detail={
                 "error": "design_system_not_configured",
                 "message": str(exc),
+            },
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — translate to 503, never 500
+        logger.error(
+            "design_system.pool.unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "design_system_unavailable",
+                "message": (
+                    "The design-system database is temporarily unreachable. "
+                    "Retry shortly; if the issue persists check the backend "
+                    "logs for the underlying pool error."
+                ),
             },
         ) from exc
 
