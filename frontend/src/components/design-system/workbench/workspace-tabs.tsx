@@ -20,13 +20,11 @@ import Link from "next/link";
 import type { ComponentType } from "react";
 import {
   BookOpen,
-  Code2,
   GitBranch,
   LayoutGrid,
   Monitor,
   MousePointerClick,
   Palette,
-  Sparkles,
   Table2,
   Workflow,
 } from "lucide-react";
@@ -48,6 +46,20 @@ interface Entry {
   icon: ComponentType<{ className?: string }>;
 }
 
+/**
+ * The strip lists ONLY real `/design-system/<workspace>` routes — these
+ * are the lenses that have their own page under `app/(dashboard)/design-system/`.
+ *
+ * `shotgun`, `code`, and `storybook` are intentionally absent: they are
+ * **per-resource tabs** opened from the Inspector (e.g. "View JSX" on a
+ * component, "Open in Storybook", clicking a shotgun variant), not
+ * standalone workspaces, and routing to them would 404. They remain
+ * valid `OpenTab` kinds in `workbench-tabs.ts` so resource tabs of those
+ * kinds keep working — they just don't get their own slot in the strip.
+ *
+ * See: `frontend/src/lib/design-system/__tests__/workbench-tabs.test.ts`
+ *      → "WORKSPACE_ENTRIES" suite, which guards this list.
+ */
 export const WORKSPACE_ENTRIES: readonly Entry[] = [
   { id: "catalog", href: "/design-system/catalog", label: "Catalog", icon: LayoutGrid },
   {
@@ -55,14 +67,6 @@ export const WORKSPACE_ENTRIES: readonly Entry[] = [
     href: "/design-system/inspector",
     label: "Inspector",
     icon: MousePointerClick,
-  },
-  { id: "shotgun", href: "/design-system/shotgun", label: "Shotgun", icon: Sparkles },
-  { id: "code", href: "/design-system/code", label: "Code", icon: Code2 },
-  {
-    id: "storybook",
-    href: "/design-system/storybook",
-    label: "Storybook",
-    icon: BookOpen,
   },
   { id: "tokens", href: "/design-system/tokens", label: "Tokens", icon: Palette },
   { id: "screens", href: "/design-system/screens", label: "Screens", icon: Monitor },

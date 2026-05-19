@@ -16,6 +16,7 @@ import {
   workspaceSupportsResourceTabs,
   type OpenTab,
 } from "../workbench-tabs";
+import { WORKSPACE_ENTRIES } from "@/components/design-system/workbench/workspace-tabs";
 
 const WORKSPACE = "inspector" as const;
 
@@ -236,5 +237,44 @@ describe("workspaceSupportsResourceTabs", () => {
     expect(workspaceSupportsResourceTabs("graph")).toBe(false);
     expect(workspaceSupportsResourceTabs("docs")).toBe(false);
     expect(workspaceSupportsResourceTabs("table")).toBe(false);
+  });
+});
+
+describe("WORKSPACE_ENTRIES (workspace tab strip)", () => {
+  // NEURA-542 follow-up: the strip used to advertise `shotgun`, `code`,
+  // and `storybook` as their own workspaces, but those routes don't
+  // exist under `app/(dashboard)/design-system/` — clicking the pill
+  // would 404. They are valid `OpenTab` kinds (per-resource tabs opened
+  // from the Inspector / Catalog) but NOT lenses with their own page.
+  // Keep the negative assertion here so any future re-introduction has
+  // to update both the routes and this test.
+  const phantomWorkspaces = ["shotgun", "code", "storybook"] as const;
+
+  it.each(phantomWorkspaces)(
+    "does not advertise the phantom %s workspace",
+    (id) => {
+      expect(WORKSPACE_ENTRIES.find((e) => e.id === id)).toBeUndefined();
+      expect(WORKSPACE_ENTRIES.find((e) => e.href === `/design-system/${id}`)).toBeUndefined();
+    },
+  );
+
+  it("only lists workspaces that have a matching route", () => {
+    // Mirror of `app/(dashboard)/design-system/<dir>/` — kept in sync
+    // by hand because spinning up `fs` reads in vitest jsdom isn't
+    // worth the complexity for a 9-entry list.
+    const realRoutes = new Set([
+      "catalog",
+      "inspector",
+      "screens",
+      "tokens",
+      "sequences",
+      "graph",
+      "docs",
+      "table",
+    ]);
+    for (const entry of WORKSPACE_ENTRIES) {
+      expect(realRoutes.has(entry.id)).toBe(true);
+      expect(entry.href).toBe(`/design-system/${entry.id}`);
+    }
   });
 });
