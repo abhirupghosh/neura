@@ -49,6 +49,7 @@ import { useInspectorToast } from "./toast";
 import { CodeMirrorEditor } from "./code-editor/code-mirror-editor";
 import { LivePreview } from "./code-editor/live-preview";
 import { PropsPanel } from "./code-editor/props-panel";
+import { ViewCodeButtons } from "./view-code-buttons";
 
 const LANGUAGE_LABEL: Record<BlockCodeLanguage, string> = {
   react_tsx: "React (.tsx)",
@@ -289,6 +290,14 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
       data-kind={kind}
       data-slug={slug}
     >
+      {/* NEURA-544: pop one of the four code views out into a full-width
+          workbench resource tab. Components-only — the other block
+          kinds don't have stories/schema/token routes wired through
+          the workbench tabs (yet). */}
+      {kind === "component" ? (
+        <ViewCodeButtons slug={slug} name={componentRow?.name ?? slug} />
+      ) : null}
+
       {/* Top control row: language picker + version dropdown + edit toggle */}
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
@@ -541,6 +550,9 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
                 value={propsValue}
                 onChange={setPropsValue}
                 componentName={componentRow?.name ?? "Component"}
+                componentSlug={
+                  kind === "component" ? componentRow?.slug : undefined
+                }
               />
             </div>
           ) : null}

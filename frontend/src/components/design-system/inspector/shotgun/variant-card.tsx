@@ -36,6 +36,12 @@ interface VariantCardProps {
   runId: string;
   /** Latest feedback list for this variant (all users — we filter ourselves). */
   feedback: PrototypeFeedback[];
+  /**
+   * NEURA-546: callback to open the shared <ShotgunLightbox> for this
+   * variant. Optional so existing tests + stand-alone uses still
+   * compile — when omitted, the image is just a static element.
+   */
+  onExpand?: (variantId: string) => void;
 }
 
 function summarizeVotes(feedback: PrototypeFeedback[]): {
@@ -51,7 +57,12 @@ function summarizeVotes(feedback: PrototypeFeedback[]): {
   return { up, down };
 }
 
-export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
+export function VariantCard({
+  variant,
+  runId,
+  feedback,
+  onExpand,
+}: VariantCardProps) {
   const { mutate } = useSWRConfig();
 
   // The current user's row is the most recent (server upserts per-user).
@@ -206,8 +217,38 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
       className="flex flex-col gap-2 rounded-md border bg-card p-2 text-xs"
       data-testid={`shotgun-variant-card-${variant.id}`}
     >
+      {/*
+       * NEURA-546: drop the forced ``aspect-square`` so the image
+       * dictates the card's height — the masonry parent uses CSS
+       * multi-column with ``break-inside-avoid``, which packs natural
+       * heights tightly. When the parent supplies ``onExpand``, the
+       * image becomes a button that opens the shared <ShotgunLightbox>;
+       * the vote buttons / rank input / textarea below sit outside this
+       * element, so no stopPropagation is required to keep them
+       * working. We still keep a min-height so the skeleton gradient +
+       * "no image" fallback render a visible block before the PNG
+       * resolves.
+       */}
       <div
-        className="relative aspect-square overflow-hidden rounded border bg-muted/40"
+        role={onExpand ? "button" : undefined}
+        tabIndex={onExpand ? 0 : undefined}
+        onClick={onExpand ? () => onExpand(variant.id) : undefined}
+        onKeyDown={
+          onExpand
+            ? (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onExpand(variant.id);
+                }
+              }
+            : undefined
+        }
+        aria-label={onExpand ? `Expand ${variantLabel}` : undefined}
+        className={cn(
+          "relative block w-full overflow-hidden rounded border bg-muted/40 text-left",
+          onExpand &&
+            "cursor-zoom-in transition hover:ring-2 hover:ring-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+        )}
         data-testid={`shotgun-variant-image-${variant.id}`}
       >
         {resolvedSrc ? (
@@ -215,7 +256,7 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
             {imgState === "loading" ? (
               <div
                 aria-hidden
-                className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
+                className="absolute inset-0 min-h-[120px] animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
                 data-testid={`shotgun-variant-skeleton-${variant.id}`}
               />
             ) : null}
@@ -231,13 +272,13 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
                 onLoad={() => setImgState("loaded")}
                 onError={() => setImgState("error")}
                 className={cn(
-                  "absolute inset-0 h-full w-full object-contain transition-opacity duration-200",
+                  "block h-auto w-full object-cover transition-opacity duration-200",
                   imgState === "loaded" ? "opacity-100" : "opacity-0",
                 )}
               />
             ) : (
               <div
-                className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-3 text-center text-[10px] text-muted-foreground"
+                className="flex min-h-[160px] flex-col items-center justify-center gap-1 px-3 text-center text-[10px] text-muted-foreground"
                 data-testid={`shotgun-variant-missing-${variant.id}`}
               >
                 <span className="font-mono uppercase tracking-wider text-muted-foreground/70">
@@ -251,7 +292,7 @@ export function VariantCard({ variant, runId, feedback }: VariantCardProps) {
           </>
         ) : (
           <div
-            className="absolute inset-0 flex items-center justify-center text-[10px] text-muted-foreground"
+            className="flex min-h-[160px] items-center justify-center text-[10px] text-muted-foreground"
             data-testid={`shotgun-variant-empty-${variant.id}`}
           >
             no image

@@ -101,6 +101,97 @@ export function useTokens(family: TokenFamily | null | undefined): UseTokensResu
   };
 }
 
+// ---------- Component → Token bindings (NEURA-545) ----------
+
+/**
+ * One row from ``GET /api/design-system/components/{slug}/tokens``.
+ *
+ * Mirrors ``ComponentTokenBinding`` in ``src/neura/design_system/models.py``.
+ * The backend denormalises ``token_family`` and ``token_name`` so the
+ * Inspector can render a chip without a second token fetch.
+ */
+export interface ComponentTokenBinding {
+  component_id: string;
+  token_id: string;
+  token_family: string;
+  token_name: string;
+  prop_name: string;
+  created_at: string;
+}
+
+/**
+ * SWR cache key for the per-component bindings list. Exported so tests
+ * and downstream callers can construct it the exact same way without
+ * importing private constants.
+ */
+export function componentTokenBindingsKey(
+  slug: string | null | undefined,
+): string | null {
+  return slug ? `/components/${slug}/tokens` : null;
+}
+
+export async function upsertComponentTokenBinding(
+  slug: string,
+  prop_name: string,
+  token_id: string,
+): Promise<ComponentTokenBinding> {
+  return designSystemMutate<ComponentTokenBinding>(
+    "PUT",
+    `/components/${slug}/tokens/${encodeURIComponent(prop_name)}`,
+    { token_id },
+  );
+}
+
+export async function deleteComponentTokenBinding(
+  slug: string,
+  prop_name: string,
+): Promise<void> {
+  await designSystemMutate<null>(
+    "DELETE",
+    `/components/${slug}/tokens/${encodeURIComponent(prop_name)}`,
+  );
+}
+
+export interface UseComponentTokenBindingsResult {
+  bindings: ComponentTokenBinding[];
+  isLoading: boolean;
+  error: Error | null;
+  mutate: () => Promise<ComponentTokenBinding[] | undefined>;
+}
+
+/**
+ * SWR hook for the current (prop → token) bindings on a component.
+ *
+ * The SWR key matches the backend route exactly so external callers
+ * (drop handlers in ``props-panel.tsx``, optimistic-update mutators in
+ * the tokens tab) can revalidate via the same key without re-deriving
+ * it.
+ *
+ * Returns the bindings as a stable shape — ``undefined`` data collapses
+ * to ``[]`` so consumers don't need to special-case the loading state
+ * when they only care about the list.
+ */
+export function useComponentTokenBindings(
+  slug: string | null | undefined,
+): UseComponentTokenBindingsResult {
+  const key = componentTokenBindingsKey(slug);
+  const { data, error, isLoading, mutate } = useSWR<ComponentTokenBinding[]>(
+    key,
+    designSystemFetcher,
+    {
+      keepPreviousData: true,
+      revalidateOnFocus: false,
+      shouldRetryOnError: false,
+    },
+  );
+  return {
+    bindings: data ?? [],
+    isLoading: !!isLoading,
+    error: (error as Error | undefined) ?? null,
+    mutate: () => mutate(),
+  };
+}
+
 // ---------- Status helpers ----------
 
 export const BLOCK_STATUSES: readonly BlockStatus[] = [

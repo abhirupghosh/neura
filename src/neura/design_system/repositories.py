@@ -735,6 +735,21 @@ class TokensRepo:
             await _release(self._conn, conn, must_release)
         return Token.model_validate(dict(row)) if row else None
 
+    async def get_by_id(self, token_id: UUID) -> Token | None:
+        """Fetch a single token by its UUID. ``None`` on miss.
+
+        Used by ``GET /api/design-system/tokens/{token_id}`` so the
+        Inspector can resolve a binding (``component_tokens.token_id``)
+        back to a typed token row without scanning the family index.
+        """
+        sql = f"SELECT {_TOKEN_COLUMNS} FROM design_tokens WHERE id = $1 LIMIT 1"
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, token_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return Token.model_validate(dict(row)) if row else None
+
 
 _SEQUENCE_COLUMNS = (
     "id, slug, name, description, feature_area, starts_on_kind, starts_on_id, "
@@ -1266,3 +1281,189 @@ class HealthRepo:
             return counts
         finally:
             await _release(self._conn, conn, must_release)
+
+
+# ---------------------------------------------------------------------------
+# Component → token bindings (NEURA-545: drag-to-bind junction)
+# ---------------------------------------------------------------------------
+
+
+_COMPONENT_TOKEN_COLUMNS = (
+    "ct.component_id, ct.token_id, ct.prop_name, ct.created_at, "
+    "dt.family::text AS token_family, dt.name AS token_name"
+)
+
+
+class ComponentTokensRepo:
+    """Read access over the ``component_tokens`` junction (migration 009).
+
+    Bindings denormalise ``token_family`` / ``token_name`` via a join on
+    ``design_tokens`` so the workbench Inspector can render a readable
+    label without a second fetch per row.
+    """
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def list_for_component(self, component_id: UUID) -> list[dict[str, Any]]:
+        """All bindings for a component, ordered by prop_name."""
+        sql = (
+            f"SELECT {_COMPONENT_TOKEN_COLUMNS} FROM component_tokens ct "
+            "JOIN design_tokens dt ON dt.id = ct.token_id "
+            "WHERE ct.component_id = $1 ORDER BY ct.prop_name"
+        )
+        conn, must_release = await _acquire(self._conn)
+        try:
+            rows = await conn.fetch(sql, component_id)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return [dict(r) for r in rows]
+
+
+class ComponentTokensWriter:
+    """Upsert / delete component → token bindings (migration 009).
+
+    Bindings are leaf metadata — no ``status`` workflow, no
+    ``revisions`` audit row, no ``soft_deprecate``. The writer is a
+    thin wrapper over two SQL statements so it composes cleanly with
+    the existing per-route transaction pattern.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    async def upsert(
+        self,
+        *,
+        component_id: UUID,
+        prop_name: str,
+        token_id: UUID,
+    ) -> dict[str, Any] | None:
+        """Insert-or-update a binding. Returns the joined row.
+
+        Raises :class:`asyncpg.ForeignKeyViolationError` when either FK
+        doesn't resolve; the router translates that to a 404.
+        """
+        upsert_sql = (
+            "INSERT INTO component_tokens (component_id, prop_name, token_id) "
+            "VALUES ($1, $2, $3) "
+            "ON CONFLICT (component_id, prop_name) "
+            "DO UPDATE SET token_id = EXCLUDED.token_id"
+        )
+        await self._conn.execute(upsert_sql, component_id, prop_name, token_id)
+        joined_sql = (
+            f"SELECT {_COMPONENT_TOKEN_COLUMNS} FROM component_tokens ct "
+            "JOIN design_tokens dt ON dt.id = ct.token_id "
+            "WHERE ct.component_id = $1 AND ct.prop_name = $2 LIMIT 1"
+        )
+        row = await self._conn.fetchrow(joined_sql, component_id, prop_name)
+        return dict(row) if row else None
+
+    async def delete(self, *, component_id: UUID, prop_name: str) -> bool:
+        """Remove a binding. Returns ``True`` when a row was removed."""
+        sql = (
+            "DELETE FROM component_tokens "
+            "WHERE component_id = $1 AND prop_name = $2 "
+            "RETURNING component_id"
+        )
+        row = await self._conn.fetchrow(sql, component_id, prop_name)
+        return row is not None
+
+
+# ---------------------------------------------------------------------------
+# Schema introspection (NEURA-544: workbench schema-row tab)
+# ---------------------------------------------------------------------------
+
+
+# Closed allow-list of tables the schema-row endpoint can introspect.
+# Keep this in lock-step with ``router._SCHEMA_ROW_KINDS`` — adding a new
+# block kind requires updating both maps.
+_SCHEMA_ROW_TABLES: dict[str, str] = {
+    "component": "components",
+    "section": "sections",
+    "screen": "screens",
+    "page": "pages",
+    "flow": "flows",
+}
+
+
+class SchemaRowRepo:
+    """Read the raw canonical row + column metadata for a block.
+
+    Powers ``GET /api/design-system/{plural}/{slug}/schema-row``. Returns
+    the row exactly as Postgres has it (all columns, JSONB raw, no
+    Pydantic coercion) plus a column-by-column introspection so the
+    frontend can render a typed inspector without re-parsing Postgres
+    types itself.
+    """
+
+    def __init__(self, conn_or_pool: ConnLike) -> None:
+        self._conn = conn_or_pool
+
+    async def fetch_row(self, kind: str, slug: str) -> dict[str, Any] | None:
+        """Return the canonical row for ``(kind, slug)`` or ``None``."""
+        table = _SCHEMA_ROW_TABLES.get(kind)
+        if table is None:
+            return None
+        # Defensive: ``table`` is a literal from the closed allow-list above.
+        assert table.isidentifier(), f"unsafe table name: {table}"
+        sql = f"SELECT * FROM {table} WHERE slug = $1 LIMIT 1"  # noqa: S608
+        conn, must_release = await _acquire(self._conn)
+        try:
+            row = await conn.fetchrow(sql, slug)
+        finally:
+            await _release(self._conn, conn, must_release)
+        return dict(row) if row else None
+
+    async def introspect_columns(self, kind: str) -> list[dict[str, Any]]:
+        """Return ``[{name, type, nullable, is_jsonb, fk_to}]`` for one table.
+
+        Resolved from ``information_schema.columns`` (names, types,
+        nullability) joined against ``information_schema`` key-usage
+        views (FKs). The output is column-ordered (``ordinal_position``)
+        so the workbench renders a stable schema view.
+        """
+        table = _SCHEMA_ROW_TABLES.get(kind)
+        if table is None:
+            return []
+        assert table.isidentifier(), f"unsafe table name: {table}"
+        cols_sql = """
+            SELECT column_name AS name,
+                   data_type   AS type,
+                   is_nullable = 'YES' AS nullable
+              FROM information_schema.columns
+             WHERE table_schema = current_schema()
+               AND table_name = $1
+             ORDER BY ordinal_position
+        """
+        fks_sql = """
+            SELECT kcu.column_name AS column_name,
+                   ccu.table_name  AS fk_table
+              FROM information_schema.table_constraints tc
+              JOIN information_schema.key_column_usage  kcu
+                ON tc.constraint_name = kcu.constraint_name
+               AND tc.table_schema = kcu.table_schema
+              JOIN information_schema.constraint_column_usage ccu
+                ON ccu.constraint_name = tc.constraint_name
+               AND ccu.table_schema = tc.table_schema
+             WHERE tc.constraint_type = 'FOREIGN KEY'
+               AND tc.table_schema = current_schema()
+               AND tc.table_name = $1
+        """
+        conn, must_release = await _acquire(self._conn)
+        try:
+            col_rows = await conn.fetch(cols_sql, table)
+            fk_rows = await conn.fetch(fks_sql, table)
+        finally:
+            await _release(self._conn, conn, must_release)
+        fks: dict[str, str] = {r["column_name"]: r["fk_table"] for r in fk_rows}
+        return [
+            {
+                "name": r["name"],
+                "type": r["type"],
+                "nullable": bool(r["nullable"]),
+                "is_jsonb": str(r["type"]).lower() == "jsonb",
+                "fk_to": fks.get(r["name"]),
+            }
+            for r in col_rows
+        ]

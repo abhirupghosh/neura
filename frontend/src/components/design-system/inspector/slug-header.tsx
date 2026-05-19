@@ -6,13 +6,19 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { ArrowLeft, Check, Copy } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { ArrowLeft, Check, Copy, ExternalLink } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useDesignSystemConfig } from "@/lib/design-system/hooks";
+import { useWorkbenchTabs } from "@/lib/design-system/workbench-tabs";
 import { cn } from "@/lib/utils";
 import type { BlockStatus, DSComponent } from "@/lib/design-system/types";
+import {
+  buildStorybookCanonicalUrl,
+  resolveStoryId,
+} from "./storybook-id";
 
 interface SlugHeaderProps {
   component: DSComponent | null | undefined;
@@ -29,6 +35,37 @@ const STATUS_TONES: Record<BlockStatus, string> = {
 
 export function SlugHeader({ component, slug }: SlugHeaderProps) {
   const [copied, setCopied] = useState(false);
+  const { data: config } = useDesignSystemConfig();
+  const { open: openWorkbenchTab } = useWorkbenchTabs("inspector");
+
+  // NEURA-547: replace the raw `storybook_ref` <a> with a button that
+  // opens the embedded Storybook workbench tab. The Chromatic icon
+  // beside it carries the external pop-out.
+  const storyId = useMemo(
+    () => (component ? resolveStoryId(component) : null),
+    [component],
+  );
+  const canonicalUrl = buildStorybookCanonicalUrl(
+    config?.storybook_url,
+    storyId,
+  );
+  const storybookDisabled = !storyId;
+  const storybookDisabledReason = storybookDisabled
+    ? "No story id available — set component.storybook_ref in the design-system schema"
+    : null;
+
+  const handleOpenStorybookTab = useCallback(() => {
+    if (!component || storybookDisabled) return;
+    openWorkbenchTab(
+      {
+        kind: "storybook",
+        key: `sb:${component.slug}`,
+        label: `${component.name} · Storybook`,
+        componentSlug: component.slug,
+      },
+      { activate: true },
+    );
+  }, [openWorkbenchTab, component, storybookDisabled]);
 
   const handleCopy = async () => {
     try {
@@ -87,22 +124,45 @@ export function SlugHeader({ component, slug }: SlugHeaderProps) {
           {component.category}
         </Badge>
       ) : null}
-      <div className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
-        {component?.storybook_ref ? (
-          <Button
-            asChild
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-[11px]"
-          >
-            <a
-              href={component.storybook_ref}
-              target="_blank"
-              rel="noopener noreferrer"
+      <div className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
+        {component ? (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={cn(
+                "h-7 px-2 text-[11px]",
+                storybookDisabled && "cursor-not-allowed opacity-50",
+              )}
+              disabled={storybookDisabled}
+              onClick={handleOpenStorybookTab}
+              data-testid="slug-header-storybook"
+              aria-label="Open in Storybook"
+              title={storybookDisabledReason ?? "Open in Storybook"}
             >
               Storybook
-            </a>
-          </Button>
+            </Button>
+            {canonicalUrl ? (
+              <Button
+                asChild
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0 text-[11px]"
+                data-testid="slug-header-chromatic"
+              >
+                <a
+                  href={canonicalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open in Chromatic (new tab)"
+                  title="Open in Chromatic (new tab)"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </Button>
+            ) : null}
+          </>
         ) : null}
       </div>
     </div>

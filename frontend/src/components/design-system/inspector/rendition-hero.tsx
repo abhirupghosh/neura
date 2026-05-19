@@ -8,7 +8,7 @@
  */
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ExternalLink, ImageOff, Maximize2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -21,11 +21,13 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobile } from "@/hooks/use-is-mobile";
+import { useWorkbenchTabs } from "@/lib/design-system/workbench-tabs";
 import { cn } from "@/lib/utils";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
 import {
+  buildStorybookCanonicalUrl,
   buildStorybookIframeUrl,
-  deriveStoryId,
+  resolveStoryId,
 } from "./storybook-id";
 
 interface RenditionHeroProps {
@@ -51,33 +53,6 @@ function formatRelative(iso: string | null): string {
   return `${days}d ago`;
 }
 
-/**
- * Extract a Storybook story id from a `storybook_ref` URL, fall back to
- * deriving one from the component_path. Returns null if we can't form one.
- */
-function resolveStoryId(component: DSComponent): string | null {
-  const ref = component.storybook_ref;
-  if (ref) {
-    try {
-      const u = new URL(ref);
-      // Pattern: ...&path=%2Fstory%2Fui-button--default
-      const path = u.searchParams.get("path");
-      if (path) {
-        // path looks like "/story/ui-button--default"
-        const parts = path.split("/").filter(Boolean);
-        const last = parts[parts.length - 1];
-        if (last && last.includes("--")) return last;
-      }
-      // Alternative: ?id=ui-button--default
-      const id = u.searchParams.get("id");
-      if (id) return id;
-    } catch {
-      /* fall through */
-    }
-  }
-  return deriveStoryId(component.component_path);
-}
-
 export function RenditionHero({
   component,
   prototypes,
@@ -99,7 +74,31 @@ export function RenditionHero({
 
   const storyId = useMemo(() => resolveStoryId(component), [component]);
   const iframeUrl = buildStorybookIframeUrl(storybookUrl, storyId);
+  const canonicalUrl = buildStorybookCanonicalUrl(storybookUrl, storyId);
   const isMobile = useIsMobile();
+
+  // NEURA-547: "Open in Storybook" now opens an embedded workbench tab
+  // (kind: "storybook") instead of linking out to the raw
+  // `storybook_ref` value, which was often a bare story id or a stale
+  // localhost URL and went nowhere. The Chromatic external pop-out is
+  // a separate secondary action below.
+  const { open: openWorkbenchTab } = useWorkbenchTabs("inspector");
+  const storybookDisabled = !storyId;
+  const storybookDisabledReason = storybookDisabled
+    ? "No story id available — set component.storybook_ref in the design-system schema"
+    : null;
+  const handleOpenStorybookTab = useCallback(() => {
+    if (storybookDisabled) return;
+    openWorkbenchTab(
+      {
+        kind: "storybook",
+        key: `sb:${component.slug}`,
+        label: `${component.name} · Storybook`,
+        componentSlug: component.slug,
+      },
+      { activate: true },
+    );
+  }, [openWorkbenchTab, component.slug, component.name, storybookDisabled]);
 
   return (
     <div className="flex h-full min-h-0 flex-col rounded-lg border bg-card">
@@ -127,27 +126,48 @@ export function RenditionHero({
               </TabsTrigger>
             </TabsList>
 
-            {component.storybook_ref ? (
-              <a
-                href={component.storybook_ref}
-                target="_blank"
-                rel="noopener noreferrer"
+            {/*
+             * NEURA-547: primary "Open in Storybook" opens an embedded
+             * workbench tab; the icon link beside it pops out to
+             * Chromatic in a new tab.
+             *
+             * NEURA-533 items 11, 16: the inspector canvas header was
+             * overflowing on narrow viewports because "Open in
+             * Storybook" pushed the trailing tab off-screen. Below
+             * `md` we collapse to the icon-only affordance; the
+             * full label kicks back in at md+ where there's room.
+             */}
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={handleOpenStorybookTab}
+                disabled={storybookDisabled}
                 aria-label="Open in Storybook"
-                title="Open in Storybook"
-                /*
-                 * NEURA-533 items 11, 16: the inspector canvas header was
-                 * overflowing on narrow viewports because "Open in
-                 * Storybook" pushed the trailing tab off-screen. Below
-                 * `md` we collapse to the icon-only affordance; the
-                 * full label kicks back in at md+ where there's room.
-                 */
-                className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                title={storybookDisabledReason ?? "Open in Storybook"}
                 data-testid="rendition-hero-storybook-link"
+                className={cn(
+                  "flex items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  storybookDisabled && "cursor-not-allowed opacity-50 hover:text-muted-foreground",
+                )}
               >
                 <span className="hidden md:inline">Open in Storybook</span>
                 <ExternalLink className="h-3 w-3" />
-              </a>
-            ) : null}
+              </button>
+              {canonicalUrl ? (
+                <a
+                  href={canonicalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open in Chromatic (new tab)"
+                  title="Open in Chromatic (new tab)"
+                  data-testid="rendition-hero-chromatic-link"
+                  className="flex items-center gap-1 rounded p-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : null}
+            </div>
           </div>
 
           <TabsContent value="image" className="mt-3">
@@ -162,7 +182,9 @@ export function RenditionHero({
               storybookUrl={storybookUrl}
               storyId={storyId}
               iframeUrl={iframeUrl}
-              storybookRef={component.storybook_ref}
+              canonicalUrl={canonicalUrl}
+              onOpenStorybookTab={handleOpenStorybookTab}
+              storybookDisabled={storybookDisabled}
               isActive={tab === "live"}
               isMobile={isMobile}
               componentName={component.name}
@@ -282,7 +304,9 @@ function LivePane({
   storybookUrl,
   storyId,
   iframeUrl,
-  storybookRef,
+  canonicalUrl,
+  onOpenStorybookTab,
+  storybookDisabled,
   isActive,
   isMobile,
   componentName,
@@ -291,7 +315,9 @@ function LivePane({
   storybookUrl: string | null | undefined;
   storyId: string | null;
   iframeUrl: string | null;
-  storybookRef: string | null | undefined;
+  canonicalUrl: string | null;
+  onOpenStorybookTab: () => void;
+  storybookDisabled: boolean;
   isActive: boolean;
   isMobile: boolean;
   componentName: string;
@@ -322,9 +348,9 @@ function LivePane({
   // Phone (<md): never mount the Storybook iframe. Cross-origin iframes
   // are heavy, often impossible to interact with on touch, and bust
   // viewport zoom. Fall back to the canonical prototype image plus an
-  // explicit "Open in Storybook" link.
+  // explicit "Open in Storybook" button (which opens the embedded
+  // workbench tab) and a sibling Chromatic external link.
   if (isMobile) {
-    const externalHref = storybookRef ?? iframeUrl ?? "#";
     return (
       <div
         data-testid="hero-storybook-mobile-fallback"
@@ -368,16 +394,41 @@ function LivePane({
             Live preview is desktop-only. Open the story directly:
           </span>
         </div>
-        <a
-          href={externalHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="hero-storybook-open-link"
-          className="inline-flex w-fit items-center gap-1 self-end rounded-md border bg-background px-2.5 py-1 text-[12px] font-medium hover:bg-muted"
-        >
-          Open in Storybook
-          <ExternalLink className="h-3.5 w-3.5" />
-        </a>
+        <div className="flex items-center gap-2 self-end">
+          <button
+            type="button"
+            onClick={onOpenStorybookTab}
+            disabled={storybookDisabled}
+            data-testid="hero-storybook-open-link"
+            aria-label="Open in Storybook"
+            title={
+              storybookDisabled
+                ? "No story id available — set component.storybook_ref in the design-system schema"
+                : "Open in Storybook"
+            }
+            className={cn(
+              "inline-flex w-fit items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-[12px] font-medium hover:bg-muted",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              storybookDisabled && "cursor-not-allowed opacity-50 hover:bg-background",
+            )}
+          >
+            Open in Storybook
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+          {canonicalUrl ? (
+            <a
+              href={canonicalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="hero-chromatic-open-link"
+              aria-label="Open in Chromatic (new tab)"
+              title="Open in Chromatic (new tab)"
+              className="inline-flex w-fit items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-[12px] font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          ) : null}
+        </div>
       </div>
     );
   }

@@ -81,18 +81,21 @@ describe("NEURA-535 — Inspector layout overflow guard rails", () => {
     expect(src).toMatch(/min-w-0[^"]*flex-1[^"]*overflow-x-hidden/);
   });
 
-  it("variant-grid.tsx does not use lg:grid-cols-3 inside the tab", () => {
+  it("variant-grid.tsx stays single-column at narrow widths (NEURA-535 / NEURA-546)", () => {
     const src = read("../shotgun/variant-grid.tsx");
     // Strip comment blocks before pattern-matching so the assertion
-    // doesn't trip on the NEURA-535 ``previously …`` annotation inside
-    // the comment.
+    // doesn't trip on annotations inside doc comments.
     const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, "");
     // The aggressive ``lg:grid-cols-3`` (NEURA-534 affordance) forced
     // three ~180px-min-content cards into a 360px rail. The
     // side-by-side experience now lives on the full-canvas main-stage
-    // route.
+    // route, and the right-rail tab uses Pinterest-style CSS columns
+    // (NEURA-546) which start at ``columns-1`` and only widen at ``lg``+.
     expect(codeOnly).not.toMatch(/lg:grid-cols-3/);
-    expect(codeOnly).toMatch(/grid-cols-1/);
+    expect(codeOnly).not.toMatch(/lg:grid-cols-2/);
+    // Either the legacy ``grid-cols-1`` or the new ``columns-1`` start
+    // satisfies the single-column-at-base-width invariant.
+    expect(codeOnly).toMatch(/grid-cols-1|columns-1/);
   });
 
   it("variant-card.tsx vote row uses flex-wrap so it can shrink", () => {

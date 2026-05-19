@@ -41,6 +41,13 @@ class DesignSystemSettings(BaseSettings):
         "neura-api.up.railway.app,"
         "127.0.0.1:*,localhost:*,[::1]:*"
     )
+    DESIGN_SYSTEM_SCHEMA_REPO_PATH: str = ""
+    """Absolute path to a local checkout of the ``design-system-schema``
+    repository (the canonical source of component code + Storybook
+    stories). Used by ``GET /components/{slug}/stories`` to read
+    ``*.stories.tsx`` files off disk. Empty → the stories endpoint
+    returns ``exists: false`` for every slug so the frontend can render
+    an empty-state without erroring."""
 
     @property
     def database_url(self) -> str | None:
@@ -51,6 +58,11 @@ class DesignSystemSettings(BaseSettings):
     def storybook_url(self) -> str | None:
         """Return the configured Storybook URL or ``None`` if unset."""
         return self.DESIGN_SYSTEM_STORYBOOK_URL or None
+
+    @property
+    def schema_repo_path(self) -> str | None:
+        """Return the configured design-system-schema checkout path or ``None``."""
+        return self.DESIGN_SYSTEM_SCHEMA_REPO_PATH or None
 
     @property
     def mcp_allowed_hosts(self) -> list[str]:

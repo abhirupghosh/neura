@@ -9,6 +9,7 @@ returns ``{"ok": false, ...}`` with HTTP 200 so the UI can render a
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from neura.design_system.inputs import (
     BlockCodeWriteInput,
     ComponentCreateInput,
     ComponentPatchInput,
+    ComponentTokenBindInput,
     FlowCreateInput,
     FlowFlowCreateInput,
     FlowFlowPatchInput,
@@ -50,6 +52,8 @@ from neura.design_system.models import (
     BlockCode,
     Component,
     ComponentFull,
+    ComponentStories,
+    ComponentTokenBinding,
     DesignSystemConfig,
     Flow,
     FlowFlow,
@@ -62,6 +66,8 @@ from neura.design_system.models import (
     PrototypeFeedback,
     PrototypeRun,
     PrototypeRunWithVariants,
+    SchemaColumn,
+    SchemaRow,
     Screen,
     ScreenFull,
     ScreenSection,
@@ -79,12 +85,15 @@ from neura.design_system.pool import (
 from neura.design_system.repositories import (
     BlockCodeRepo,
     ComponentsRepo,
+    ComponentTokensRepo,
+    ComponentTokensWriter,
     FlowsRepo,
     HealthRepo,
     PagesRepo,
     PrototypeFeedbackRepo,
     PrototypeRunsRepo,
     PrototypesRepo,
+    SchemaRowRepo,
     ScreensRepo,
     SectionsRepo,
     SequencesRepo,
@@ -234,6 +243,232 @@ async def get_component_full(slug: str) -> ComponentFull:
 
 
 # ---------------------------------------------------------------------------
+# Component stories (NEURA-544)
+#
+# Reads a component's ``*.stories.tsx`` source from a local checkout of
+# the ``design-system-schema`` repo. When the file doesn't exist (or the
+# repo path isn't configured), the endpoint still returns HTTP 200 with
+# ``exists: false`` so the workbench can render an empty-state instead
+# of a 404 error page.
+# ---------------------------------------------------------------------------
+
+
+_STORY_SUFFIX_CANDIDATES: tuple[str, ...] = (
+    ".stories.tsx",
+    ".stories.ts",
+    ".story.tsx",
+    ".story.ts",
+)
+"""Story-file extensions checked in order. The first match wins."""
+
+
+def _candidate_story_paths(component_path: str) -> list[str]:
+    """Build the ordered list of relative paths to probe for a stories file.
+
+    For ``ui/Button/Button.tsx`` we try ``ui/Button/Button.stories.tsx``,
+    then ``.stories.ts`` / ``.story.tsx`` / ``.story.ts``, all anchored
+    to the same directory + basename. The probe is purely relative; the
+    absolute resolution happens later under
+    :data:`DesignSystemSettings.schema_repo_path`.
+    """
+    p = Path(component_path)
+    # Strip any extension chain (e.g. ``Button.tsx`` → ``Button``).
+    stem = p.name
+    for suffix in (".tsx", ".ts", ".jsx", ".js"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    base_dir = p.parent
+    return [str(base_dir / f"{stem}{suffix}") for suffix in _STORY_SUFFIX_CANDIDATES]
+
+
+def _resolve_within_repo(repo_root: Path, relative: str) -> Path | None:
+    """Resolve ``relative`` under ``repo_root`` rejecting any escape.
+
+    Returns the resolved path when it stays inside ``repo_root``, or
+    ``None`` when ``..`` segments would walk us out. Defends the
+    endpoint against path traversal via a hostile ``component_path``
+    column.
+    """
+    try:
+        candidate = (repo_root / relative).resolve()
+        repo_root.resolve(strict=False).relative_to(repo_root.resolve(strict=False))
+        candidate.relative_to(repo_root.resolve(strict=False))
+    except (ValueError, OSError):
+        return None
+    return candidate
+
+
+@router.get("/components/{slug}/stories", response_model=ComponentStories)
+async def get_component_stories(slug: str) -> ComponentStories:
+    """Return the source of the component's Storybook stories file.
+
+    Resolution order:
+
+    1. Fetch the component to read ``component_path`` (e.g.
+       ``ui/Button/Button.tsx``).
+    2. For each suffix in :data:`_STORY_SUFFIX_CANDIDATES` look for the
+       sibling stories file on disk under
+       ``DESIGN_SYSTEM_SCHEMA_REPO_PATH``.
+    3. Return the first match as ``{path, language: "tsx", source,
+       exists: true}``; if nothing matches, return ``exists: false``
+       with the first candidate path so the UI has a stable label.
+
+    Returns HTTP 200 with ``exists: false`` (rather than 404) when:
+
+    - the repo path isn't configured,
+    - the component has no ``component_path``,
+    - no stories file exists at any candidate location.
+
+    A 404 is reserved for the case where the component slug itself is
+    unknown — the frontend distinguishes "no stories" from "no
+    component".
+    """
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+
+    repo_path = get_design_system_settings().schema_repo_path
+    component_path = component.component_path
+    if not repo_path or not component_path:
+        # Render an empty-state — the contract still requires a path
+        # label even when nothing resolves.
+        fallback = component_path or f"{slug}.stories.tsx"
+        return ComponentStories(path=fallback, exists=False, source="")
+
+    repo_root = Path(repo_path)
+    candidates = _candidate_story_paths(component_path)
+    first_candidate = candidates[0]
+    for rel in candidates:
+        resolved = _resolve_within_repo(repo_root, rel)
+        if resolved is None:
+            continue
+        try:
+            if resolved.is_file():
+                source = resolved.read_text(encoding="utf-8")
+                return ComponentStories(path=rel, exists=True, source=source)
+        except OSError as exc:
+            logger.warning(
+                "design_system.stories.read_failed",
+                slug=slug,
+                path=str(resolved),
+                error=str(exc),
+            )
+            continue
+    return ComponentStories(path=first_candidate, exists=False, source="")
+
+
+# ---------------------------------------------------------------------------
+# Component → token bindings (NEURA-545: drag-to-bind junction)
+#
+# Reads are open to any authenticated bearer (shared or per-user).
+# Writes require a per-user session — the same gate the rest of the
+# write surface uses (``_require_per_user_email`` at router.py:517).
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/components/{slug}/tokens",
+    response_model=list[ComponentTokenBinding],
+    name="list_component_token_bindings",
+)
+async def list_component_token_bindings(slug: str) -> list[ComponentTokenBinding]:
+    """List every (prop → token) binding for this component.
+
+    Returns ``[]`` (not 404) when the component has no bindings — the
+    Inspector renders an empty-state. 404 is reserved for the case
+    where the component slug is unknown.
+    """
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+    rows = await ComponentTokensRepo(pool).list_for_component(component.id)
+    return [ComponentTokenBinding.model_validate(r) for r in rows]
+
+
+@router.put(
+    "/components/{slug}/tokens/{prop_name}",
+    response_model=ComponentTokenBinding,
+    name="upsert_component_token_binding",
+)
+async def upsert_component_token_binding(
+    slug: str,
+    prop_name: str,
+    body: ComponentTokenBindInput,
+    request: Request,
+) -> ComponentTokenBinding:
+    """Upsert a single (component, prop_name) → token binding.
+
+    Drag-to-bind drops invoke this with the dropped token's id. The
+    composite primary key on ``(component_id, prop_name)`` makes the
+    operation idempotent — a second drop on the same prop swaps the
+    token in place. Per-user session required (the shared service
+    token 403s).
+    """
+    _require_per_user_email(request)
+    if not prop_name or len(prop_name) > 128:
+        raise HTTPException(
+            status_code=422,
+            detail="prop_name must be 1-128 characters.",
+        )
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+    async with pool.acquire() as conn:
+        try:
+            joined = await ComponentTokensWriter(conn).upsert(
+                component_id=component.id,
+                prop_name=prop_name,
+                token_id=body.token_id,
+            )
+        except asyncpg.ForeignKeyViolationError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail=f"token not found: {body.token_id}",
+            ) from exc
+    if joined is None:
+        # Shouldn't happen — the UPSERT just inserted the row. Treat
+        # as a 500 so we notice if Postgres deviates.
+        raise HTTPException(status_code=500, detail="binding upsert returned no row")
+    return ComponentTokenBinding.model_validate(joined)
+
+
+@router.delete(
+    "/components/{slug}/tokens/{prop_name}",
+    status_code=204,
+    name="delete_component_token_binding",
+)
+async def delete_component_token_binding(
+    slug: str,
+    prop_name: str,
+    request: Request,
+) -> None:
+    """Remove the binding for ``(slug, prop_name)``.
+
+    404 when either the component slug is unknown or no binding exists
+    on that prop — the Inspector treats both as "nothing to unbind".
+    """
+    _require_per_user_email(request)
+    pool = await _pool_or_503()
+    component = await ComponentsRepo(pool).get(slug)
+    if component is None:
+        raise _404("component", slug)
+    async with pool.acquire() as conn:
+        removed = await ComponentTokensWriter(conn).delete(
+            component_id=component.id,
+            prop_name=prop_name,
+        )
+    if not removed:
+        raise HTTPException(
+            status_code=404,
+            detail=f"no binding on prop_name={prop_name!r} for component {slug!r}",
+        )
+
+
+# ---------------------------------------------------------------------------
 # Sections
 # ---------------------------------------------------------------------------
 
@@ -379,6 +614,21 @@ async def list_token_families() -> list[str]:
 async def list_tokens_by_family(family: str) -> list[Token]:
     pool = await _pool_or_503()
     return await TokensRepo(pool).list_by_family(family)
+
+
+@router.get("/tokens/{token_id}", response_model=Token)
+async def get_token(token_id: UUID) -> Token:
+    """Fetch a single token by UUID. 404 on miss.
+
+    Used by the Inspector's token-binding lens to resolve a
+    ``component_tokens.token_id`` back to a typed Token row without
+    knowing its family up front.
+    """
+    pool = await _pool_or_503()
+    row = await TokensRepo(pool).get_by_id(token_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"token not found: {token_id}")
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -633,6 +883,56 @@ def _make_block_code_routes(kind: str) -> None:
 
 for _kind in _BLOCK_CODE_TABLE:
     _make_block_code_routes(_kind)
+
+
+# ---------------------------------------------------------------------------
+# Schema-row introspection (NEURA-544)
+#
+# One ``GET /{plural}/{slug}/schema-row`` per block kind. The handler is
+# uniform so we register them in the same per-kind loop as ``/code``;
+# each path is distinct in OpenAPI thanks to the per-route name.
+# ---------------------------------------------------------------------------
+
+
+_SCHEMA_ROW_KINDS: dict[str, str] = dict(_BLOCK_CODE_TABLE)
+"""Mirrors the block_code allow-list. The two were intentionally kept
+separate so a future kind that has code but no canonical table (or
+vice versa) doesn't get implicitly enrolled in both."""
+
+
+def _make_schema_row_route(kind: str) -> None:
+    plural = _SCHEMA_ROW_KINDS[kind]
+
+    @router.get(
+        f"/{plural}/{{slug}}/schema-row",
+        response_model=SchemaRow,
+        name=f"get_schema_row_for_{kind}",
+    )
+    async def _schema_row(slug: str, _kind: str = kind) -> SchemaRow:
+        """Return the raw canonical Postgres row + column metadata.
+
+        The frontend "schema-row" inspector renders the underlying
+        Postgres row as-is (JSONB columns un-parsed) alongside the
+        column types so it can type the inspector inputs without
+        re-implementing Postgres type parsing.
+        """
+        pool = await _pool_or_503()
+        repo = SchemaRowRepo(pool)
+        row = await repo.fetch_row(_kind, slug)
+        if row is None:
+            raise _404(_kind, slug)
+        columns = await repo.introspect_columns(_kind)
+        return SchemaRow(
+            kind=_kind,  # type: ignore[arg-type]
+            row=row,
+            columns=[SchemaColumn.model_validate(c) for c in columns],
+            updated_at=row.get("updated_at"),
+            version=row.get("version"),
+        )
+
+
+for _schema_kind in _SCHEMA_ROW_KINDS:
+    _make_schema_row_route(_schema_kind)
 
 
 @router.get("/code/{code_id}", response_model=BlockCode)
