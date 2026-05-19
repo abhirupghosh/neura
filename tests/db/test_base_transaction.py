@@ -90,36 +90,30 @@ class TestTransaction:
     @pytest.mark.asyncio
     async def test_happy_path_commits(self) -> None:
         """On success the transaction calls begin then commit."""
-        mock_pool, mock_conn, mock_cursor = _make_mock_pool()
-
-        db = MagicMock()
-        db.pool = mock_pool
+        db, mock_conn = _make_postgres_db()
 
         repo = BaseRepository(db)
-        async with repo._transaction() as (conn, cur):
+        async with repo._transaction() as (_conn, cur):
             await cur.execute("INSERT INTO t VALUES (%s)", ("v",))
 
-        mock_conn.begin.assert_awaited_once()
-        mock_conn.commit.assert_awaited_once()
-        mock_conn.rollback.assert_not_awaited()
-        mock_cursor.execute.assert_awaited_once_with("INSERT INTO t VALUES (%s)", ("v",))
+        assert mock_conn.tx.started is True
+        assert mock_conn.tx.committed is True
+        assert mock_conn.tx.rolled_back is False
+        assert mock_conn.execute_calls == [("INSERT INTO t VALUES ($1)", ("v",))]
 
     @pytest.mark.asyncio
     async def test_exception_rolls_back(self) -> None:
         """On exception the transaction calls rollback and re-raises."""
-        mock_pool, mock_conn, _mock_cursor = _make_mock_pool()
-
-        db = MagicMock()
-        db.pool = mock_pool
+        db, mock_conn = _make_postgres_db()
 
         repo = BaseRepository(db)
         with pytest.raises(RuntimeError, match="boom"):
             async with repo._transaction() as (_conn, _cur):
                 raise RuntimeError("boom")
 
-        mock_conn.begin.assert_awaited_once()
-        mock_conn.rollback.assert_awaited_once()
-        mock_conn.commit.assert_not_awaited()
+        assert mock_conn.tx.started is True
+        assert mock_conn.tx.rolled_back is True
+        assert mock_conn.tx.committed is False
 
     @pytest.mark.asyncio
     async def test_pool_not_connected_raises(self) -> None:

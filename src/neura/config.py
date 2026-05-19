@@ -40,21 +40,12 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
 
-    # Database URL (composite — alternative to individual MYSQL_*/POSTGRES_* fields)
-    # Railway sets MYSQL_URL automatically via ${{MySQL.MYSQL_URL}}.
-    # The URL scheme determines the active dialect; see `database_dialect`.
+    # Database URL (composite — alternative to individual POSTGRES_* fields).
+    # Postgres is the only supported app database.
     DATABASE_URL: str = ""
-    MYSQL_URL: str = ""  # Railway alias for DATABASE_URL (MySQL plugin)
-    DATABASE_DIALECT: str = ""  # explicit override: "" (auto), "mysql", or "postgres"
+    DATABASE_DIALECT: str = ""  # explicit override: "" (auto) or "postgres"
 
-    # MySQL
-    MYSQL_HOST: str = "localhost"
-    MYSQL_PORT: int = 3306
-    MYSQL_USER: str = "neura"
-    MYSQL_PASSWORD: str = ""
-    MYSQL_DATABASE: str = "neura"
-
-    # Postgres (Phase 0a cutover; see docs/designs/neura-postgres-cutover.md)
+    # Postgres
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_USER: str = "neura"
@@ -68,59 +59,28 @@ class Settings(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def _parse_database_url(cls, values: dict) -> dict:
-        url = values.get("DATABASE_URL") or values.get("MYSQL_URL") or ""
+        explicit_dialect = str(values.get("DATABASE_DIALECT") or "").strip().lower()
+        if explicit_dialect and explicit_dialect != "postgres":
+            raise ValueError("DATABASE_DIALECT must be empty or 'postgres'")
+
+        url = values.get("DATABASE_URL") or ""
         if not url:
             return values
         parsed = urlparse(url)
         dialect = _detect_dialect_from_scheme(parsed.scheme)
-        if dialect == "postgres":
-            values["POSTGRES_HOST"] = parsed.hostname or "localhost"
-            values["POSTGRES_PORT"] = parsed.port or 5432
-            values["POSTGRES_USER"] = parsed.username or "neura"
-            values["POSTGRES_PASSWORD"] = parsed.password or ""
-            values["POSTGRES_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
-        else:
-            # MySQL parsing (default for unknown schemes preserves legacy behaviour).
-            values["MYSQL_HOST"] = parsed.hostname or "localhost"
-            values["MYSQL_PORT"] = parsed.port or 3306
-            values["MYSQL_USER"] = parsed.username or "neura"
-            values["MYSQL_PASSWORD"] = parsed.password or ""
-            values["MYSQL_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
+        if dialect != "postgres":
+            raise ValueError("DATABASE_URL must use a Postgres URL scheme")
+        values["POSTGRES_HOST"] = parsed.hostname or "localhost"
+        values["POSTGRES_PORT"] = parsed.port or 5432
+        values["POSTGRES_USER"] = parsed.username or "neura"
+        values["POSTGRES_PASSWORD"] = parsed.password or ""
+        values["POSTGRES_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
         return values
 
     @property
     def database_dialect(self) -> str:
-        """Return the active database dialect: 'mysql' or 'postgres'.
-
-        Resolution order:
-        1. Explicit `DATABASE_DIALECT` env (only 'mysql' or 'postgres' honoured).
-        2. URL scheme of `DATABASE_URL` / `MYSQL_URL`.
-        3. Default: 'mysql'.
-        """
-        if self.DATABASE_DIALECT in ("mysql", "postgres"):
-            return self.DATABASE_DIALECT
-        url = self.DATABASE_URL or self.MYSQL_URL
-        if url:
-            detected = _detect_dialect_from_scheme(urlparse(url).scheme)
-            if detected:
-                return detected
-        return "mysql"
-
-    @property
-    def database_url_mysql_sync(self) -> str:
-        """SQLAlchemy sync URL for MySQL (used by Alembic via pymysql)."""
-        user = quote(self.MYSQL_USER, safe="")
-        password = quote(self.MYSQL_PASSWORD, safe="")
-        database = quote(self.MYSQL_DATABASE, safe="")
-        return f"mysql+pymysql://{user}:{password}@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{database}"
-
-    @property
-    def database_url_mysql_async(self) -> str:
-        """SQLAlchemy async URL for MySQL (used by aiomysql via SQLAlchemy or directly)."""
-        user = quote(self.MYSQL_USER, safe="")
-        password = quote(self.MYSQL_PASSWORD, safe="")
-        database = quote(self.MYSQL_DATABASE, safe="")
-        return f"mysql+aiomysql://{user}:{password}@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{database}"
+        """Return the active database dialect."""
+        return "postgres"
 
     @property
     def database_url_postgres_async(self) -> str:
@@ -135,15 +95,8 @@ class Settings(BaseSettings):
 
     @property
     def database_url_sqlalchemy(self) -> str:
-        """Dialect-aware SQLAlchemy URL.
-
-        For MySQL → `mysql+pymysql://...` (sync, drives Alembic directly).
-        For Postgres → `postgresql+asyncpg://...` (async; Alembic env runs it via
-        `create_async_engine` + `connection.run_sync`).
-        """
-        if self.database_dialect == "postgres":
-            return self.database_url_postgres_async
-        return self.database_url_mysql_sync
+        """SQLAlchemy async Postgres URL for Alembic/runtime helpers."""
+        return self.database_url_postgres_async
 
     @property
     def postgres_ssl_mode(self) -> str | None:
@@ -151,9 +104,7 @@ class Settings(BaseSettings):
 
         Resolution order:
         1. Explicit ``POSTGRES_SSL`` env (validated, then returned as-is).
-        2. ``?ssl=`` or ``?sslmode=`` query string on ``DATABASE_URL`` only
-           (never ``MYSQL_URL`` — MySQL SSL params must not bleed into Postgres
-           resolution).
+        2. ``?ssl=`` or ``?sslmode=`` query string on ``DATABASE_URL``.
         3. Auto: ``"require"`` when ``POSTGRES_HOST`` is anything other than
            localhost; ``None`` (no SSL) for local development.
 
@@ -171,7 +122,6 @@ class Settings(BaseSettings):
                     f"got {self.POSTGRES_SSL!r}"
                 )
             return self.POSTGRES_SSL
-        # Scan only the Postgres DATABASE_URL — never MYSQL_URL.
         url = self.DATABASE_URL
         if url:
             from urllib.parse import parse_qs

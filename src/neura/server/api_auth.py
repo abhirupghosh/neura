@@ -15,7 +15,7 @@ import time
 from collections import defaultdict
 from datetime import UTC, datetime
 
-import aiomysql
+import asyncpg
 import structlog
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -198,9 +198,9 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
 
 
 def _is_integrity_error(exc: Exception) -> bool:
-    if isinstance(exc, aiomysql.IntegrityError):
-        return True
-    return getattr(exc, "sqlstate", None) == "23505" or getattr(exc, "pgcode", None) == "23505"
+    return (
+        isinstance(exc, asyncpg.UniqueViolationError) or getattr(exc, "sqlstate", None) == "23505"
+    )
 
 
 async def api_auth_dependency(

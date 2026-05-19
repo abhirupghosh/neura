@@ -20,43 +20,61 @@ Usage:
     uv run python scripts/reset_password.py <email> <new-password>
     uv run python scripts/reset_password.py <email> <new-password> --legacy
 
-Reads connection info from DATABASE_URL/MYSQL_URL or MYSQL_HOST/PORT/USER/
-PASSWORD/DATABASE — same precedence as ``neura.config``.
+Reads connection info from DATABASE_URL or POSTGRES_HOST/PORT/USER/
+PASSWORD/DATABASE.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import sys
 import uuid
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
+import asyncpg
 import bcrypt
-import pymysql
 
 
-def _connect() -> pymysql.Connection:
-    url = os.environ.get("DATABASE_URL") or os.environ.get("MYSQL_URL") or ""
+def _normalize_asyncpg_dsn(url: str) -> str:
+    parsed = urlparse(url)
+    if not parsed.scheme.startswith("postgres"):
+        raise ValueError("DATABASE_URL must use a Postgres URL scheme")
+    scheme = "postgres" if parsed.scheme == "postgres" else "postgresql"
+    return urlunparse(parsed._replace(scheme=scheme))
+
+
+def _resolve_ssl(url: str) -> str | bool | None:
+    explicit = os.environ.get("POSTGRES_SSL", "").strip()
+    if explicit:
+        return explicit
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    value = (query.get("ssl") or query.get("sslmode") or [""])[0]
+    if value == "disable":
+        return False
+    if value:
+        return value
+    if parsed.hostname and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return "require"
+    return None
+
+
+async def _connect() -> asyncpg.Connection:
+    url = os.environ.get("DATABASE_URL") or ""
     if url:
-        if url.startswith("mysql+pymysql://"):
-            url = "mysql://" + url[len("mysql+pymysql://") :]
-        elif url.startswith("mysql+aiomysql://"):
-            url = "mysql://" + url[len("mysql+aiomysql://") :]
-        parsed = urlparse(url)
-        return pymysql.connect(
-            host=parsed.hostname or "localhost",
-            port=parsed.port or 3306,
-            user=parsed.username or "root",
-            password=parsed.password or "",
-            database=(parsed.path or "/neura").lstrip("/") or "neura",
-        )
-    return pymysql.connect(
-        host=os.environ.get("MYSQL_HOST", "localhost"),
-        port=int(os.environ.get("MYSQL_PORT", "3306")),
-        user=os.environ.get("MYSQL_USER", "neura"),
-        password=os.environ.get("MYSQL_PASSWORD", ""),
-        database=os.environ.get("MYSQL_DATABASE", "neura"),
+        return await asyncpg.connect(dsn=_normalize_asyncpg_dsn(url), ssl=_resolve_ssl(url))
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    database = os.environ.get("POSTGRES_DATABASE", "neura")
+    return await asyncpg.connect(
+        host=host,
+        port=int(port),
+        user=os.environ.get("POSTGRES_USER", "neura"),
+        password=os.environ.get("POSTGRES_PASSWORD", ""),
+        database=database,
+        ssl=_resolve_ssl(f"postgresql://{host}:{port}/{database}"),
     )
 
 
@@ -64,60 +82,63 @@ def _bcrypt_hash(password: str) -> str:
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=10)).decode()
 
 
-def reset_better_auth(conn: pymysql.Connection, email: str, password: str) -> None:
+async def reset_better_auth(conn: asyncpg.Connection, email: str, password: str) -> None:
     pw_hash = _bcrypt_hash(password)
-    with conn.cursor() as cur:
-        cur.execute("SELECT id, name FROM user WHERE email = %s", (email,))
-        row = cur.fetchone()
+    async with conn.transaction():
+        row = await conn.fetchrow('SELECT id, name FROM "user" WHERE email = $1', email)
         if row is None:
             user_id = str(uuid.uuid4())
             name = email.split("@", 1)[0]
-            cur.execute(
-                "INSERT INTO user (id, email, name, emailVerified, role, isActive) "
-                "VALUES (%s, %s, %s, 1, 'admin', 1)",
-                (user_id, email, name),
+            await conn.execute(
+                'INSERT INTO "user" (id, email, name, "emailVerified", role, "isActive") '
+                "VALUES ($1, $2, $3, true, 'admin', true)",
+                user_id,
+                email,
+                name,
             )
             print(f"  CREATE user (id={user_id}, email={email})")
         else:
-            user_id = row[0]
+            user_id = row["id"]
             print(f"  FOUND user (id={user_id})")
 
-        cur.execute(
-            "SELECT id FROM account WHERE userId = %s AND providerId = 'credential'",
-            (user_id,),
+        account_row = await conn.fetchrow(
+            'SELECT id FROM account WHERE "userId" = $1 AND "providerId" = \'credential\'',
+            user_id,
         )
-        account_row = cur.fetchone()
         if account_row is None:
-            cur.execute(
-                "INSERT INTO account (id, userId, accountId, providerId, password) "
-                "VALUES (%s, %s, %s, 'credential', %s)",
-                (str(uuid.uuid4()), user_id, email, pw_hash),
+            await conn.execute(
+                'INSERT INTO account (id, "userId", "accountId", "providerId", password) '
+                "VALUES ($1, $2, $3, 'credential', $4)",
+                str(uuid.uuid4()),
+                user_id,
+                email,
+                pw_hash,
             )
             print("  CREATE account (providerId=credential)")
         else:
-            cur.execute(
-                "UPDATE account SET password = %s, updatedAt = NOW() WHERE id = %s",
-                (pw_hash, account_row[0]),
+            await conn.execute(
+                'UPDATE account SET password = $1, "updatedAt" = NOW() WHERE id = $2',
+                pw_hash,
+                account_row["id"],
             )
             print("  UPDATE account.password")
-    conn.commit()
 
 
-def reset_legacy(conn: pymysql.Connection, email: str, password: str) -> None:
+async def reset_legacy(conn: asyncpg.Connection, email: str, password: str) -> None:
     pw_hash = _bcrypt_hash(password)
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE users SET password_hash = %s WHERE email = %s",
-            (pw_hash, email),
-        )
-        if cur.rowcount == 0:
-            print(f"  WARN: no row in legacy `users` table for {email}")
-        else:
-            print("  UPDATE users.password_hash")
-    conn.commit()
+    status = await conn.execute(
+        "UPDATE users SET password_hash = $1 WHERE email = $2",
+        pw_hash,
+        email,
+    )
+    updated = int(status.split()[-1])
+    if updated == 0:
+        print(f"  WARN: no row in legacy `users` table for {email}")
+    else:
+        print("  UPDATE users.password_hash")
 
 
-def main() -> None:
+async def _main_async() -> None:
     parser = argparse.ArgumentParser(description="Reset a user's password.")
     parser.add_argument("email", help="Account email (must exist or will be created)")
     parser.add_argument("password", help="New password")
@@ -133,20 +154,24 @@ def main() -> None:
         sys.exit(2)
 
     try:
-        conn = _connect()
+        conn = await _connect()
     except Exception as exc:
-        print(f"ERROR: cannot connect to MySQL: {exc}", file=sys.stderr)
+        print(f"ERROR: cannot connect to Postgres: {exc}", file=sys.stderr)
         sys.exit(1)
 
     try:
         print(f"Resetting Better Auth credential for {args.email}...")
-        reset_better_auth(conn, args.email, args.password)
+        await reset_better_auth(conn, args.email, args.password)
         if args.legacy:
             print(f"Resetting legacy users.password_hash for {args.email}...")
-            reset_legacy(conn, args.email, args.password)
+            await reset_legacy(conn, args.email, args.password)
         print("Done. You can now sign in at /login → 'Sign in with password'.")
     finally:
-        conn.close()
+        await conn.close()
+
+
+def main() -> None:
+    asyncio.run(_main_async())
 
 
 if __name__ == "__main__":

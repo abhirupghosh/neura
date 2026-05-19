@@ -42,7 +42,7 @@ class AppContext:
     event_router: EventRouter
     slack_client: SlackClient | None
 
-    # Database — populated when MYSQL_HOST is configured (NEURA-273)
+    # Database — populated when Postgres is configured
     db_pool: Any | None = None
     session_repo: Any | None = None
     action_repo: Any | None = None
@@ -259,7 +259,7 @@ def create_app_context(settings: Settings) -> AppContext:
             )
         logger.info("bootstrap.codex_encryption_key_valid")
 
-    # 11. Browser test DB repositories (when MySQL is configured)
+    # 11. Browser test DB repositories (when Postgres is configured)
     browser_test_repo = None
     browser_test_run_repo = None
     browser_test_credential_repo = None
@@ -286,12 +286,7 @@ def create_app_context(settings: Settings) -> AppContext:
     github_app_installations_repo = None
     user_github_installations_repo = None
 
-    # Boot the DB pool when either MySQL or Postgres connection settings are configured.
-    # The dialect is sourced from settings.database_dialect (URL scheme +
-    # DATABASE_DIALECT override, see config.py). MYSQL_PASSWORD remains the
-    # primary "database is configured" gate for MySQL deployments; Postgres
-    # can be configured by URL or explicit host/database even without a password.
-    _db_dialect = settings.database_dialect
+    # Boot the Postgres DB pool when connection settings are configured.
     _db_configured = _is_database_configured(settings)
     if _db_configured:
         try:
@@ -345,24 +340,15 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.ingest.repository import IngestEventRepository
             from neura.meetings import MeetingPreferenceRepository
 
-            if _db_dialect == "postgres":
-                db_pool = DatabasePool(
-                    host=settings.POSTGRES_HOST,
-                    port=settings.POSTGRES_PORT,
-                    user=settings.POSTGRES_USER,
-                    password=settings.POSTGRES_PASSWORD,
-                    db=settings.POSTGRES_DATABASE,
-                    dialect="postgres",
-                    ssl=settings.postgres_ssl_mode,
-                )
-            else:
-                db_pool = DatabasePool(
-                    host=settings.MYSQL_HOST,
-                    port=settings.MYSQL_PORT,
-                    user=settings.MYSQL_USER,
-                    password=settings.MYSQL_PASSWORD,
-                    db=settings.MYSQL_DATABASE,
-                )
+            db_pool = DatabasePool(
+                host=settings.POSTGRES_HOST,
+                port=settings.POSTGRES_PORT,
+                user=settings.POSTGRES_USER,
+                password=settings.POSTGRES_PASSWORD,
+                db=settings.POSTGRES_DATABASE,
+                dialect="postgres",
+                ssl=settings.postgres_ssl_mode,
+            )
             browser_test_repo = BrowserTestRepository(db_pool)
             browser_test_run_repo = BrowserTestRunRepository(db_pool)
             browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
@@ -480,10 +466,10 @@ def create_app_context(settings: Settings) -> AppContext:
 
 def _is_database_configured(settings: Settings) -> bool:
     """Return whether settings carry enough DB config to attempt pool wiring."""
-    if settings.database_dialect == "mysql":
-        return bool(settings.MYSQL_PASSWORD)
+    default_local = settings.POSTGRES_HOST in ("localhost", "127.0.0.1", "::1")
     return bool(
         settings.DATABASE_URL
-        or settings.MYSQL_URL
-        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE)
+        or settings.POSTGRES_PASSWORD
+        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE and not default_local)
+        or settings.POSTGRES_DATABASE != "neura"
     )

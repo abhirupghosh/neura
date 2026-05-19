@@ -16,7 +16,7 @@ class SkillRegistry:
     """In-memory registry of skill definitions with fuzzy search.
 
     Skills can be registered manually, loaded from a directory on startup,
-    or persisted to / loaded from a MySQL database.
+    or persisted to / loaded from a Postgres database.
     """
 
     def __init__(self) -> None:
@@ -118,7 +118,7 @@ class SkillRegistry:
         return len(skills)
 
     # ------------------------------------------------------------------
-    # Persistence helpers (dialect-portable: MySQL + Postgres)
+    # Persistence helpers (Postgres)
     # ------------------------------------------------------------------
 
     async def save_to_db(self, db: object) -> int:
@@ -127,21 +127,16 @@ class SkillRegistry:
         Args:
             db: An async database connection or pool that supports
                 ``execute(query, params)``. If the object exposes a
-                ``dialect`` attribute (as ``DatabasePool`` does) it is used
-                to render the right upsert syntax for MySQL vs Postgres;
-                otherwise MySQL syntax is emitted for backwards compat.
+                ``dialect`` attribute (as ``DatabasePool`` does) it must be
+                ``"postgres"``. Bare test doubles without the attribute
+                default to Postgres; invalid dialect values fail closed.
 
         Returns:
             Number of skills saved.
         """
-        # Phase 1 Postgres cutover: route through ``sql_dialect.upsert_sql``
-        # so the same call works against MySQL (ON DUPLICATE KEY UPDATE) and
-        # Postgres (ON CONFLICT (name) DO UPDATE SET …). The check on
-        # ``isinstance(dialect, str)`` guards against duck-typed test doubles
-        # (e.g. ``AsyncMock``) that auto-vivify a non-string ``dialect``
-        # attribute — falling back to MySQL is the historical default.
-        raw_dialect = getattr(db, "dialect", "mysql")
-        dialect = raw_dialect if raw_dialect in {"mysql", "postgres"} else "mysql"
+        raw_dialect = getattr(db, "dialect", "postgres")
+        if raw_dialect != "postgres":
+            raise ValueError(f"SkillRegistry.save_to_db requires postgres, got {raw_dialect!r}")
         sql = upsert_sql(
             table="skills",
             insert_columns=[
@@ -162,7 +157,7 @@ class SkillRegistry:
                 "prompt",
                 "refs",
             ],
-            dialect=dialect,
+            dialect="postgres",
         )
 
         count = 0

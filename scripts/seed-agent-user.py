@@ -2,7 +2,7 @@
 """Seed an agent environment with a test user and credentials.
 
 Usage:
-    MYSQL_DATABASE=neura__agent_1 uv run python scripts/seed-agent-user.py \
+    POSTGRES_DATABASE=neura__agent_1 uv run python scripts/seed-agent-user.py \
         --slot agent-1 \
         --password <generated>
 
@@ -25,11 +25,13 @@ async def seed(slot: str, password: str) -> dict:
     """Create agent and admin users for the given slot."""
     settings = get_settings()
     pool = DatabasePool(
-        host=settings.MYSQL_HOST,
-        port=settings.MYSQL_PORT,
-        user=settings.MYSQL_USER,
-        password=settings.MYSQL_PASSWORD,
-        db=settings.MYSQL_DATABASE,
+        host=settings.POSTGRES_HOST,
+        port=settings.POSTGRES_PORT,
+        user=settings.POSTGRES_USER,
+        password=settings.POSTGRES_PASSWORD,
+        db=settings.POSTGRES_DATABASE,
+        dialect="postgres",
+        ssl=settings.postgres_ssl_mode,
     )
     await pool.connect()
 
@@ -45,9 +47,9 @@ async def seed(slot: str, password: str) -> dict:
             "INSERT INTO users "
             "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
             "VALUES (%s, %s, %s, %s, %s, 'agent', %s, TRUE) "
-            "ON DUPLICATE KEY UPDATE "
-            "password_hash = VALUES(password_hash), "
-            "api_token = VALUES(api_token), "
+            "ON CONFLICT (email) DO UPDATE SET "
+            "password_hash = EXCLUDED.password_hash, "
+            "api_token = EXCLUDED.api_token, "
             "is_active = TRUE",
             (user_id, email, name, password_hash, api_token, slot),
         )
@@ -62,9 +64,9 @@ async def seed(slot: str, password: str) -> dict:
             "INSERT INTO users "
             "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
             "VALUES (%s, %s, %s, %s, %s, 'admin', %s, TRUE) "
-            "ON DUPLICATE KEY UPDATE "
-            "password_hash = VALUES(password_hash), "
-            "api_token = VALUES(api_token), "
+            "ON CONFLICT (email) DO UPDATE SET "
+            "password_hash = EXCLUDED.password_hash, "
+            "api_token = EXCLUDED.api_token, "
             "is_active = TRUE",
             (admin_id, admin_email, f"Admin {slot}", admin_password_hash, admin_token, slot),
         )

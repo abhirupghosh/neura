@@ -1,4 +1,4 @@
-"""Tests for DatabasePool with mocked aiomysql (NEURA-269) and asyncpg (Phase 0a)."""
+"""Tests for DatabasePool with mocked asyncpg."""
 
 from __future__ import annotations
 
@@ -14,41 +14,31 @@ def pool() -> DatabasePool:
     """Return a DatabasePool instance with test credentials."""
     return DatabasePool(
         host="localhost",
-        port=3306,
+        port=5432,
         user="neura",
         password="test-pass",
         db="neura_test",
     )
 
 
-@pytest.fixture
-def mock_aiomysql_pool() -> MagicMock:
-    """Return a mock aiomysql pool."""
-    mock_pool = MagicMock()
-    mock_pool.close = MagicMock()
-    mock_pool.wait_closed = AsyncMock()
-    return mock_pool
-
-
 class TestDatabasePoolConnect:
     async def test_connect_creates_pool(self, pool: DatabasePool) -> None:
-        """connect() calls aiomysql.create_pool with the correct arguments."""
-        with patch("neura.db.connection.aiomysql.create_pool", new_callable=AsyncMock) as mock_cp:
+        """connect() calls asyncpg.create_pool with the correct arguments."""
+        with patch("neura.db.connection.asyncpg.create_pool", new_callable=AsyncMock) as mock_cp:
             mock_cp.return_value = MagicMock()
             await pool.connect()
             mock_cp.assert_awaited_once()
             kwargs = mock_cp.call_args[1]
             assert kwargs["host"] == "localhost"
-            assert kwargs["port"] == 3306
+            assert kwargs["port"] == 5432
             assert kwargs["user"] == "neura"
             assert kwargs["password"] == "test-pass"
-            assert kwargs["db"] == "neura_test"
-            assert kwargs["autocommit"] is True
+            assert kwargs["database"] == "neura_test"
 
     async def test_connect_sets_pool_attribute(self, pool: DatabasePool) -> None:
         """connect() sets the internal _pool attribute."""
         fake_pool = MagicMock()
-        with patch("neura.db.connection.aiomysql.create_pool", new_callable=AsyncMock) as mock_cp:
+        with patch("neura.db.connection.asyncpg.create_pool", new_callable=AsyncMock) as mock_cp:
             mock_cp.return_value = fake_pool
             await pool.connect()
             assert pool.pool is fake_pool
@@ -59,14 +49,13 @@ class TestDatabasePoolConnect:
 
 
 class TestDatabasePoolDisconnect:
-    async def test_disconnect_closes_pool(
-        self, pool: DatabasePool, mock_aiomysql_pool: MagicMock
-    ) -> None:
+    async def test_disconnect_closes_pool(self, pool: DatabasePool) -> None:
         """disconnect() closes the pool and sets it to None."""
-        pool._pool = mock_aiomysql_pool
+        mock_pool = MagicMock()
+        mock_pool.close = AsyncMock()
+        pool._pool = mock_pool
         await pool.disconnect()
-        mock_aiomysql_pool.close.assert_called_once()
-        mock_aiomysql_pool.wait_closed.assert_awaited_once()
+        mock_pool.close.assert_awaited_once()
         assert pool.pool is None
 
     async def test_disconnect_when_not_connected(self, pool: DatabasePool) -> None:
@@ -80,22 +69,16 @@ class TestDatabasePoolDisconnect:
 class TestDatabasePoolExecute:
     def _make_connected_pool(self, pool: DatabasePool, rows: list[dict]) -> MagicMock:
         """Set up the pool with a mock connection that returns rows."""
-        mock_cursor = MagicMock()
-        mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
-        mock_cursor.__aexit__ = AsyncMock(return_value=False)
-        mock_cursor.execute = AsyncMock()
-        mock_cursor.fetchall = AsyncMock(return_value=rows)
-        mock_cursor.description = True if rows else None
-
         mock_conn = MagicMock()
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
-        mock_conn.cursor = MagicMock(return_value=mock_cursor)
+        mock_conn.fetch = AsyncMock(return_value=rows)
+        mock_conn.execute = AsyncMock(return_value="INSERT 0 1")
 
         mock_pool = MagicMock()
         mock_pool.acquire = MagicMock(return_value=mock_conn)
         pool._pool = mock_pool
-        return mock_cursor
+        return mock_conn
 
     async def test_execute_raises_if_not_connected(self, pool: DatabasePool) -> None:
         """execute() raises RuntimeError if pool not connected."""
@@ -111,25 +94,18 @@ class TestDatabasePoolExecute:
         assert result == rows
 
     async def test_execute_with_args(self, pool: DatabasePool) -> None:
-        """execute() passes args to cursor.execute."""
+        """execute() translates placeholders and passes args to asyncpg."""
         rows = [{"id": 42}]
-        cursor = self._make_connected_pool(pool, rows)
+        conn = self._make_connected_pool(pool, rows)
         await pool.execute("SELECT * FROM test WHERE id = %s", (42,))
-        cursor.execute.assert_awaited_once_with("SELECT * FROM test WHERE id = %s", (42,))
+        conn.fetch.assert_awaited_once_with("SELECT * FROM test WHERE id = $1", 42)
 
     async def test_execute_returns_empty_list_when_no_description(self, pool: DatabasePool) -> None:
         """execute() returns [] for queries with no result set (INSERT, UPDATE)."""
-        mock_cursor = MagicMock()
-        mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
-        mock_cursor.__aexit__ = AsyncMock(return_value=False)
-        mock_cursor.execute = AsyncMock()
-        mock_cursor.fetchall = AsyncMock(return_value=[])
-        mock_cursor.description = None  # No result set
-
         mock_conn = MagicMock()
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
-        mock_conn.cursor = MagicMock(return_value=mock_cursor)
+        mock_conn.execute = AsyncMock(return_value="INSERT 0 1")
 
         mock_pool = MagicMock()
         mock_pool.acquire = MagicMock(return_value=mock_conn)
@@ -145,45 +121,32 @@ class TestDatabasePoolExecuteMany:
         with pytest.raises(RuntimeError, match="not connected"):
             await pool.execute_many("INSERT INTO t VALUES (%s)", [(1,), (2,)])
 
-    async def test_execute_many_returns_rowcount(self, pool: DatabasePool) -> None:
-        """execute_many() returns the rowcount."""
-        mock_cursor = MagicMock()
-        mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
-        mock_cursor.__aexit__ = AsyncMock(return_value=False)
-        mock_cursor.executemany = AsyncMock()
-        mock_cursor.rowcount = 3
+    async def test_execute_many_returns_zero(self, pool: DatabasePool) -> None:
+        """execute_many() forwards to asyncpg and returns 0."""
 
         mock_conn = MagicMock()
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
-        mock_conn.cursor = MagicMock(return_value=mock_cursor)
+        mock_conn.executemany = AsyncMock()
 
         mock_pool = MagicMock()
         mock_pool.acquire = MagicMock(return_value=mock_conn)
         pool._pool = mock_pool
 
         result = await pool.execute_many("INSERT INTO t VALUES (%s)", [(1,), (2,), (3,)])
-        assert result == 3
-        mock_cursor.executemany.assert_awaited_once_with(
-            "INSERT INTO t VALUES (%s)", [(1,), (2,), (3,)]
+        assert result == 0
+        mock_conn.executemany.assert_awaited_once_with(
+            "INSERT INTO t VALUES ($1)", [(1,), (2,), (3,)]
         )
 
 
 class TestDatabasePoolHealthCheck:
     async def test_health_check_returns_true_when_healthy(self, pool: DatabasePool) -> None:
         """health_check() returns True when SELECT 1 succeeds."""
-        rows = [{"1": 1}]
-        mock_cursor = MagicMock()
-        mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
-        mock_cursor.__aexit__ = AsyncMock(return_value=False)
-        mock_cursor.execute = AsyncMock()
-        mock_cursor.fetchall = AsyncMock(return_value=rows)
-        mock_cursor.description = True
-
         mock_conn = MagicMock()
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
-        mock_conn.cursor = MagicMock(return_value=mock_cursor)
+        mock_conn.fetchval = AsyncMock(return_value=1)
 
         mock_pool = MagicMock()
         mock_pool.acquire = MagicMock(return_value=mock_conn)
@@ -200,33 +163,20 @@ class TestDatabasePoolHealthCheck:
 
     async def test_health_check_returns_false_when_empty_result(self, pool: DatabasePool) -> None:
         """health_check() returns False when SELECT 1 returns no rows."""
-        mock_cursor = MagicMock()
-        mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
-        mock_cursor.__aexit__ = AsyncMock(return_value=False)
-        mock_cursor.execute = AsyncMock()
-        mock_cursor.fetchall = AsyncMock(return_value=[])
-        mock_cursor.description = None
-
-        mock_conn = MagicMock()
-        mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
-        mock_conn.__aexit__ = AsyncMock(return_value=False)
-        mock_conn.cursor = MagicMock(return_value=mock_cursor)
-
-        mock_pool = MagicMock()
-        mock_pool.acquire = MagicMock(return_value=mock_conn)
-        pool._pool = mock_pool
+        pool._pool = MagicMock()
+        pool._pool.acquire.side_effect = RuntimeError("boom")
 
         result = await pool.health_check()
         assert result is False
 
 
 class TestDatabasePoolDialect:
-    """Phase 0a — dialect-aware pool selection (Postgres opt-in)."""
+    """Postgres-only pool selection."""
 
-    def test_default_dialect_is_mysql(self) -> None:
-        """A pool constructed without dialect= defaults to mysql."""
-        pool = DatabasePool(host="h", port=3306, user="u", password="p", db="d")
-        assert pool.dialect == "mysql"
+    def test_default_dialect_is_postgres(self) -> None:
+        """A pool constructed without dialect= defaults to postgres."""
+        pool = DatabasePool(host="h", port=5432, user="u", password="p", db="d")
+        assert pool.dialect == "postgres"
 
     def test_explicit_postgres_dialect(self) -> None:
         """dialect='postgres' is accepted and surfaced via the property."""
@@ -235,12 +185,12 @@ class TestDatabasePoolDialect:
 
     def test_invalid_dialect_raises(self) -> None:
         """An unknown dialect string is rejected at construction time."""
-        with pytest.raises(ValueError, match="dialect must be one of"):
+        with pytest.raises(ValueError, match="only supports"):
             DatabasePool(host="h", port=5432, user="u", password="p", db="d", dialect="oracle")
 
 
 class TestDatabasePoolPostgres:
-    """Phase 0a — Postgres pool creation + Step 3 NotImplementedError stubs."""
+    """Postgres pool creation and execution."""
 
     @pytest.fixture
     def pg_pool(self) -> DatabasePool:
@@ -404,7 +354,7 @@ class TestDatabasePoolPostgres:
 
 
 class TestPlaceholderTranslation:
-    """Phase 0a Step 3 — `%s -> $N` rewriter that lets MySQL repos run on asyncpg."""
+    """`%s -> $N` rewriter for repository SQL."""
 
     def test_no_placeholders_passthrough(self) -> None:
         from neura.db.connection import _translate_placeholders, translate_placeholders

@@ -1,16 +1,10 @@
-"""Database connection pool — supports MySQL (aiomysql) and Postgres (asyncpg).
+"""Postgres database connection pool.
 
-Phase 0a cutover (see docs/designs/neura-postgres-cutover.md):
-- MySQL remains the default dialect; existing repositories continue to work
-  against ``%s`` placeholders unchanged.
-- Postgres uses asyncpg with native ``$1, $2, …`` placeholders. Repositories
-  that upserted via ``ON DUPLICATE KEY UPDATE`` are rewritten in Step 3 of
-  the cutover to use the helpers in :mod:`neura.db.sql_dialect`.
-- ``execute()`` returns ``list[dict[str, Any]]`` for SELECTs on both
-  dialects; for non-SELECT queries it returns ``[]``.
-- ``execute_many()`` returns the affected-row count where the driver reports
-  it (MySQL via aiomysql cursor) or 0 on asyncpg (asyncpg's ``executemany``
-  doesn't surface a count).
+Repositories keep using ``%s`` placeholders at the call site; this module
+rewrites them to asyncpg's native ``$1, $2, ...`` placeholders before execution.
+``execute()`` returns ``list[dict[str, Any]]`` for row-producing statements and
+``[]`` for row-affecting statements. ``execute_many()`` returns 0 because
+asyncpg's ``executemany`` does not expose an affected-row count.
 """
 
 from __future__ import annotations
@@ -18,17 +12,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-import aiomysql
 import asyncpg
 import structlog
 
 logger = structlog.get_logger(__name__)
 
-_VALID_DIALECTS: frozenset[str] = frozenset({"mysql", "postgres"})
-
 # Naive substring match for ``%s`` placeholders. asyncpg requires positional
-# ``$N`` placeholders; repositories are written against MySQL (``%s``) and this
-# regex rewrites them in order. It is a simple match — it will rewrite *every*
+# ``$N`` placeholders; repositories still use ``%s`` and this regex rewrites
+# them in order. It is a simple match — it will rewrite *every*
 # ``%s`` it encounters, including any that appear inside a ``LIKE '%s%'`` string
 # literal. This is safe today because all percent literals in LIKE patterns in
 # this codebase are passed as bound parameters (e.g. ``WHERE x LIKE :pattern``
@@ -41,22 +32,22 @@ _DOLLAR_N_RE = re.compile(r"\$\d+")
 
 
 class DatabasePool:
-    """Async database connection pool — MySQL or Postgres."""
+    """Async Postgres connection pool."""
 
     def __init__(
         self,
         host: str = "localhost",
-        port: int = 3306,
+        port: int = 5432,
         user: str = "neura",
         password: str = "",
         db: str = "neura",
         minsize: int = 1,
         maxsize: int = 10,
-        dialect: str = "mysql",
+        dialect: str = "postgres",
         ssl: str | None = None,
     ) -> None:
-        if dialect not in _VALID_DIALECTS:
-            raise ValueError(f"dialect must be one of {sorted(_VALID_DIALECTS)}, got {dialect!r}")
+        if dialect != "postgres":
+            raise ValueError("DatabasePool only supports dialect='postgres'")
         self._host = host
         self._port = port
         self._user = user
@@ -71,35 +62,20 @@ class DatabasePool:
         # arg entirely (asyncpg default = no SSL). Required for Railway and
         # most managed Postgres providers.
         self._ssl = ssl
-        self._pool: aiomysql.Pool | asyncpg.Pool | None = None
+        self._pool: asyncpg.Pool | None = None
 
     @property
     def dialect(self) -> str:
         return self._dialect
 
     @property
-    def pool(self) -> aiomysql.Pool | asyncpg.Pool | None:
+    def pool(self) -> asyncpg.Pool | None:
         return self._pool
 
     async def connect(self) -> None:
-        """Create the connection pool for the configured dialect."""
-        if self._dialect == "postgres":
-            self._pool = await self._create_pool_postgres()
-        else:
-            self._pool = await self._create_pool_mysql()
+        """Create the Postgres connection pool."""
+        self._pool = await self._create_pool_postgres()
         logger.info("db.pool_connected", dialect=self._dialect, host=self._host, db=self._db)
-
-    async def _create_pool_mysql(self) -> aiomysql.Pool:
-        return await aiomysql.create_pool(
-            host=self._host,
-            port=self._port,
-            user=self._user,
-            password=self._password,
-            db=self._db,
-            minsize=self._minsize,
-            maxsize=self._maxsize,
-            autocommit=True,
-        )
 
     async def _create_pool_postgres(self) -> asyncpg.Pool:
         kwargs: dict[str, Any] = {
@@ -119,46 +95,32 @@ class DatabasePool:
         """Close the connection pool."""
         if self._pool is None:
             return
-        if self._dialect == "postgres":
-            await self._pool.close()
-        else:
-            self._pool.close()
-            await self._pool.wait_closed()
+        await self._pool.close()
         self._pool = None
         logger.info("db.pool_disconnected", dialect=self._dialect)
 
     async def execute(self, query: str, args: tuple = ()) -> list[dict[str, Any]]:
         """Execute a query and return results as a list of dicts.
 
-        Both dialects use ``%s`` style placeholders at the repository layer;
-        on Postgres they are renumbered to ``$1, $2, …`` here so existing
-        repos do not have to track the asyncpg parameter format. SELECTs
-        return rows as dicts; non-SELECTs return ``[]``.
+        Repository SQL uses ``%s`` placeholders at the call site; they are
+        renumbered to ``$1, $2, ...`` here so repositories do not have to track
+        the asyncpg parameter format. SELECTs return rows as dicts; non-SELECTs
+        return ``[]``.
         """
         if not self._pool:
             raise RuntimeError("Database pool not connected")
-        if self._dialect == "postgres":
-            return await self._execute_postgres(query, args)
-        async with self._pool.acquire() as conn, conn.cursor(aiomysql.DictCursor) as cur:
-            await cur.execute(query, args)
-            if cur.description:
-                return await cur.fetchall()
-            return []
+        return await self._execute_postgres(query, args)
 
     async def execute_many(self, query: str, args_list: list[tuple]) -> int:
         """Execute a query with multiple parameter sets. Returns rows affected.
 
-        On Postgres, asyncpg's ``executemany`` does not surface a row count,
-        so the return value is ``0``. Repositories that need a count must
-        switch to per-row ``execute()`` calls or do their own counting.
+        asyncpg's ``executemany`` does not surface a row count, so the return
+        value is ``0``. Repositories that need a count must switch to per-row
+        ``execute()`` calls or do their own counting.
         """
         if not self._pool:
             raise RuntimeError("Database pool not connected")
-        if self._dialect == "postgres":
-            return await self._execute_many_postgres(query, args_list)
-        async with self._pool.acquire() as conn, conn.cursor() as cur:
-            await cur.executemany(query, args_list)
-            return cur.rowcount
+        return await self._execute_many_postgres(query, args_list)
 
     async def _execute_postgres(self, query: str, args: tuple = ()) -> list[dict[str, Any]]:
         """asyncpg execution path. Returns rows as dicts (or ``[]`` for non-SELECT)."""
@@ -181,14 +143,12 @@ class DatabasePool:
         return 0
 
     async def fetchval_postgres(self, query: str, *args: Any) -> Any:
-        """asyncpg-only: run a query and return the first column of the first row.
+        """Run a query and return the first column of the first row.
 
         Used by repositories that need ``RETURNING id`` semantics for an
         autogenerated PK. The query must already be in Postgres dialect
         (``$1, $2, …`` placeholders).
         """
-        if self._dialect != "postgres":
-            raise RuntimeError("fetchval_postgres only valid on a Postgres pool")
         if not self._pool:
             raise RuntimeError("Database pool not connected")
         async with self._pool.acquire() as conn:
@@ -197,14 +157,11 @@ class DatabasePool:
     async def health_check(self) -> bool:
         """Return True if the pool can serve a trivial query."""
         try:
-            if self._dialect == "postgres":
-                if not self._pool:
-                    return False
-                async with self._pool.acquire() as conn:
-                    value = await conn.fetchval("SELECT 1")
-                return value == 1
-            result = await self.execute("SELECT 1")
-            return len(result) > 0
+            if not self._pool:
+                return False
+            async with self._pool.acquire() as conn:
+                value = await conn.fetchval("SELECT 1")
+            return value == 1
         except Exception:
             return False
 
@@ -212,9 +169,8 @@ class DatabasePool:
 def translate_placeholders(query: str, expected_count: int) -> str:
     """Rewrite ``%s`` placeholders to ``$1, $2, …`` for asyncpg.
 
-    Repositories share a single SQL string between MySQL and Postgres; the
-    MySQL dialect (aiomysql) accepts ``%s`` natively while asyncpg requires
-    positional ``$N``. This helper rewrites the placeholders in order.
+    Repositories use ``%s`` placeholders while asyncpg requires positional
+    ``$N``. This helper rewrites the placeholders in order.
 
     If the query already contains ``$N`` placeholders (e.g. it was built by
     :func:`neura.db.sql_dialect.upsert_sql` in Postgres mode), it is returned
