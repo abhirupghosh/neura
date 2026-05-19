@@ -146,3 +146,34 @@ The original decommission window has passed. The following steps are historical 
 2. Download the snapshot to S3 archive (`aws s3 cp <snapshot> s3://neura-archive/mysql-final-<date>.sql.gz`).
 3. Delete the MySQL plugin from Railway.
 4. Open a cleanup PR (Step 9 of the cutover plan): remove `aiomysql` from `pyproject.toml`, drop the `_create_pool_mysql` branch in `connection.py`, drop the dual-write helpers if they were ever added.
+
+## 11. Current MySQL Cleanup Gate
+
+The remaining cleanup is production infrastructure only. Do not delete any
+Railway database service or volume until all of these checks have current
+evidence:
+
+1. `railway whoami --json` succeeds for an account with production access.
+2. `railway service list --project <project-id> --environment <environment-id> --json`
+   identifies the exact production MySQL service ID or name.
+3. `railway variable list` for each active app service shows Postgres URLs and
+   no MySQL references. Do not print raw secret values in handoff notes.
+4. `railway volume list --json` has been run from the linked production context
+   and identifies the exact MySQL volume ID or name.
+5. A Railway-scoped Postgres smoke, run from `neura-api`, connects to
+   `DATABASE_URL` and returns `select 1`.
+6. Public `/health` checks for API, worker, and auth are green immediately
+   before deletion.
+
+Only after the exact production MySQL service and volume have been recorded:
+
+```bash
+railway service delete --project <project-id> --environment <environment-id> --service <mysql-service-id> --yes --json
+railway link --project <project-id> --environment <environment-id>
+railway volume delete --volume <mysql-volume-id> --yes --json
+```
+
+After deletion, read back the service and volume lists and repeat the public
+health checks. If Railway CLI authentication is unavailable, stop at the audit
+step; do not infer resource IDs from preview environments, deployment status
+URLs, or stale notes.
