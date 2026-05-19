@@ -6,9 +6,9 @@
 # container then tries to mkdir under that path as uid 1000 (neura) and
 # the kernel says EACCES.
 #
-# Fix: enter as root, chown the mount to neura:neura, then drop privileges
-# via gosu and exec the original CMD. If we're already running as a
-# non-root user (local dev, `docker run --user`) the chown is skipped.
+# Fix: enter as root, chown the mount root to neura:neura, then drop
+# privileges via gosu and exec the original CMD. If we're already running as
+# a non-root user (local dev, `docker run --user`) the chown is skipped.
 #
 # Idempotent — re-running on a healthy volume is a no-op.
 #
@@ -32,14 +32,26 @@ current_uid="$(id -u)"
 
 if [[ "$current_uid" -eq 0 ]]; then
     if [[ -d "$PROTOTYPE_ASSET_DIR" ]]; then
-        # Recursive chown is safe — the volume only contains files we own
-        # semantically (prototype run outputs). Worst case it's a no-op.
-        if chown -R "${TARGET_USER}:${TARGET_GROUP}" "$PROTOTYPE_ASSET_DIR"; then
+        # Keep startup bounded: Railway healthchecks only allow 60s, and
+        # recursively walking an asset volume can delay uvicorn long enough to
+        # fail deploy. The app needs the mount root writable for new runs.
+        log volume_chown start
+        if chown "${TARGET_USER}:${TARGET_GROUP}" "$PROTOTYPE_ASSET_DIR"; then
             log volume_chown ok
         else
             log volume_chown failed
             echo "docker-entrypoint: chown failed on $PROTOTYPE_ASSET_DIR" >&2
             exit 1
+        fi
+        if [[ "${NEURA_RECURSIVE_VOLUME_CHOWN:-0}" == "1" ]]; then
+            log volume_chown_recursive start
+            if chown -R "${TARGET_USER}:${TARGET_GROUP}" "$PROTOTYPE_ASSET_DIR"; then
+                log volume_chown_recursive ok
+            else
+                log volume_chown_recursive failed
+                echo "docker-entrypoint: recursive chown failed on $PROTOTYPE_ASSET_DIR" >&2
+                exit 1
+            fi
         fi
     else
         log volume_chown skipped_missing_dir

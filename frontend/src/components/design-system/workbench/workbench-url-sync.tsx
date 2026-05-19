@@ -24,8 +24,11 @@ import {
   hydrateWorkspaceTabs,
   readWorkspaceFromUrl,
   workspaceSupportsResourceTabs,
+  type WorkspaceTabsState,
   type WorkspaceId,
 } from "@/lib/design-system/workbench-tabs";
+
+const EMPTY_WORKSPACE_TABS_STATE: WorkspaceTabsState = { tabs: [], activeKey: null };
 
 export function resolveWorkspaceFromPath(pathname: string): WorkspaceId | null {
   // Matches `/design-system/<workspace>(/...)?`
@@ -75,8 +78,8 @@ export function WorkbenchUrlSync() {
   const slice = useSyncExternalStore(
     store.subscribe,
     () =>
-      workspaceId ? store.getWorkspace(workspaceId) : { tabs: [], activeKey: null },
-    () => ({ tabs: [], activeKey: null }),
+      workspaceId ? store.getWorkspace(workspaceId) : EMPTY_WORKSPACE_TABS_STATE,
+    () => EMPTY_WORKSPACE_TABS_STATE,
   );
 
   const rafRef = useRef<number | null>(null);

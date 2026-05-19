@@ -23,7 +23,7 @@ RUN groupadd --gid 1000 neura && useradd --uid 1000 --gid neura --create-home ne
     && chown -R neura:neura /app /tmp \
     && chmod -R a+rx /app/.venv/bin
 
-# Entrypoint chowns the Railway volume mount then drops privileges via gosu.
+# Entrypoint fixes the Railway volume mount root then drops privileges via gosu.
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

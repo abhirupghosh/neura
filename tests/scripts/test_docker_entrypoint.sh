@@ -99,7 +99,7 @@ teardown_case() {
 # ---- Cases -----------------------------------------------------------------
 
 echo
-echo "Case 1: running as root, volume dir exists -> chown + gosu"
+echo "Case 1: running as root, volume dir exists -> bounded chown + gosu"
 setup_case
 export MOCK_UID=0
 volume_dir="$case_dir/vol"
@@ -107,9 +107,11 @@ mkdir -p "$volume_dir"
 export prototype_asset_dir="$volume_dir"
 out="$("$SCRIPT" echo hello-world 2>&1)" || true
 tracker="$(cat "$TRACKER")"
-assert_contains "chown invoked" "$tracker" "chown -R neura:neura $volume_dir"
+assert_contains "chown invoked" "$tracker" "chown neura:neura $volume_dir"
+assert_missing "recursive chown not invoked by default" "$tracker" "chown -R"
 assert_contains "gosu invoked" "$tracker" "gosu neura:neura"
 assert_contains "CMD forwarded by gosu" "$out" "hello-world"
+assert_contains "log line: volume_chown start" "$out" "action=start"
 assert_contains "log line: volume_chown ok" "$out" "event=volume_chown"
 assert_contains "log line: ok action" "$out" "action=ok"
 teardown_case
@@ -151,6 +153,23 @@ mkdir -p "$volume_dir"
 export prototype_asset_dir="$volume_dir"
 out="$("$SCRIPT" sh -c 'echo "alpha beta gamma"' 2>&1)" || true
 assert_contains "multi-token CMD ran" "$out" "alpha beta gamma"
+teardown_case
+
+echo
+echo "Case 5: recursive chown remains available behind explicit opt-in"
+setup_case
+export MOCK_UID=0
+export NEURA_RECURSIVE_VOLUME_CHOWN=1
+volume_dir="$case_dir/vol"
+mkdir -p "$volume_dir"
+export prototype_asset_dir="$volume_dir"
+out="$("$SCRIPT" echo recursive-opt-in 2>&1)" || true
+tracker="$(cat "$TRACKER")"
+assert_contains "bounded chown invoked first" "$tracker" "chown neura:neura $volume_dir"
+assert_contains "recursive chown invoked when opted in" "$tracker" "chown -R neura:neura $volume_dir"
+assert_contains "CMD forwarded" "$out" "recursive-opt-in"
+assert_contains "recursive log emitted" "$out" "event=volume_chown_recursive"
+unset NEURA_RECURSIVE_VOLUME_CHOWN
 teardown_case
 
 # ---- Summary ---------------------------------------------------------------
