@@ -9,21 +9,27 @@
  * Layout:
  *
  *   ┌──────────────────────────────────────────────────────────────┐
- *   │  [full image, max(80vh, fit)]            │  metadata side    │
- *   │                                          │  panel (360px)    │
- *   │  ◀  navigate prev / next  ▶              │  · variant id     │
- *   │                                          │  · generation     │
- *   │                                          │    params         │
- *   │                                          │  · rank / comment │
- *   │                                          │  · feedback sum   │
- *   │                                          │  · Promote        │
- *   │                                          │  · Open raw image │
+ *   │                                              │ metadata side │
+ *   │   [full image, max(90vh, fit) — dominant     │ panel (~300px)│
+ *   │    ~3fr against the side rail's ~1fr]        │ · variant id  │
+ *   │                                              │ · generation  │
+ *   │   ◀  navigate prev / next  ▶                 │   params      │
+ *   │                                              │ · feedback    │
+ *   │                                              │ · Promote     │
+ *   │                                              │ · Open raw    │
  *   └──────────────────────────────────────────────────────────────┘
+ *
+ * The image dominates the viewport (NEURA-549). The metadata panel is a
+ * slim sticky side rail that can be collapsed entirely for a
+ * full-bleed view via the toolbar toggle or the ``i`` keyboard
+ * shortcut. On narrow viewports (< lg) the layout stacks vertically
+ * with the image on top.
  *
  * Keyboard:
  *   - Esc        → close (handled by Radix Dialog).
  *   - ArrowLeft  → previous variant in ``variants``.
  *   - ArrowRight → next variant in ``variants``.
+ *   - i          → toggle the details side panel.
  *   - Wraps at the ends so navigation is a closed loop.
  *
  * The lightbox is **stateless wrt feedback** — we don't try to edit
@@ -222,12 +228,15 @@ export function ShotgunLightbox({
     <Dialog open={activeId === variant.id} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid={`shotgun-lightbox-${variant.id}`}
+        data-image-dominant="true"
         className={cn(
           // Full-screen lightbox — overrides the default
-          // ``max-w-lg`` / centered sizing on DialogContent.
-          "fixed top-[50%] left-[50%] grid h-[min(90vh,900px)] w-[min(96vw,1400px)] max-w-none translate-x-[-50%] translate-y-[-50%]",
+          // ``max-w-lg`` / centered sizing on DialogContent. The image
+          // pane gets ~75-80% of horizontal space (3fr against the
+          // metadata's 1fr-but-clamped rail), matching NEURA-549.
+          "fixed top-[50%] left-[50%] grid h-[min(92vh,1000px)] w-[min(98vw,1600px)] max-w-none translate-x-[-50%] translate-y-[-50%]",
           "grid-cols-1 gap-0 overflow-hidden rounded-lg border bg-background p-0 shadow-2xl",
-          "lg:grid-cols-[1fr_360px]",
+          "lg:grid-cols-[minmax(0,3fr)_minmax(280px,320px)]",
         )}
       >
         <DialogTitle className="sr-only">
