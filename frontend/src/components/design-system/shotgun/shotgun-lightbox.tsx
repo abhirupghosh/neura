@@ -9,21 +9,27 @@
  * Layout:
  *
  *   ┌──────────────────────────────────────────────────────────────┐
- *   │  [full image, max(80vh, fit)]            │  metadata side    │
- *   │                                          │  panel (360px)    │
- *   │  ◀  navigate prev / next  ▶              │  · variant id     │
- *   │                                          │  · generation     │
- *   │                                          │    params         │
- *   │                                          │  · rank / comment │
- *   │                                          │  · feedback sum   │
- *   │                                          │  · Promote        │
- *   │                                          │  · Open raw image │
+ *   │                                              │ metadata side │
+ *   │   [full image, max(90vh, fit) — dominant     │ panel (~300px)│
+ *   │    ~3fr against the side rail's ~1fr]        │ · variant id  │
+ *   │                                              │ · generation  │
+ *   │   ◀  navigate prev / next  ▶                 │   params      │
+ *   │                                              │ · feedback    │
+ *   │                                              │ · Promote     │
+ *   │                                              │ · Open raw    │
  *   └──────────────────────────────────────────────────────────────┘
+ *
+ * The image dominates the viewport (NEURA-549). The metadata panel is a
+ * slim sticky side rail that can be collapsed entirely for a
+ * full-bleed view via the toolbar toggle or the ``i`` keyboard
+ * shortcut. On narrow viewports (< lg) the layout stacks vertically
+ * with the image on top.
  *
  * Keyboard:
  *   - Esc        → close (handled by Radix Dialog).
  *   - ArrowLeft  → previous variant in ``variants``.
  *   - ArrowRight → next variant in ``variants``.
+ *   - i          → toggle the details side panel.
  *   - Wraps at the ends so navigation is a closed loop.
  *
  * The lightbox is **stateless wrt feedback** — we don't try to edit
@@ -41,7 +47,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, Loader2, Star } from "lucide-react";
+import {
+  ExternalLink,
+  Loader2,
+  PanelRightClose,
+  PanelRightOpen,
+  Star,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -145,17 +157,43 @@ export function ShotgunLightbox({
     onActiveIdChange(variants[next].id);
   }, [activeIndex, onActiveIdChange, variants]);
 
+  // Show / hide the metadata side panel. Defaults to visible — the
+  // reviewer almost always wants the prompt + feedback summary in
+  // sight on first open. Toggle button + ``i`` shortcut let them
+  // collapse to a full-bleed image when they want to compare two
+  // variants side-by-side or zoom into pixel-level detail.
+  const [showDetails, setShowDetails] = useState(true);
+
   // Keyboard nav — bound only while the lightbox is open. Radix
-  // Dialog handles Esc → close on its own; we only need Left/Right.
+  // Dialog handles Esc → close on its own; we only need Left/Right
+  // and ``i`` for the details toggle (NEURA-549).
   useEffect(() => {
     if (!activeId) return;
     const handler = (e: KeyboardEvent) => {
+      // Don't hijack typing inside the details summary / future
+      // inputs the lightbox may grow.
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         onPrev();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         onNext();
+      } else if (e.key === "i" || e.key === "I") {
+        // Plain ``i`` toggles the side panel. Skip if a modifier is
+        // held so we don't fight browser shortcuts (Cmd+I italics in
+        // a future inline editor, etc).
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        e.preventDefault();
+        setShowDetails((prev) => !prev);
       }
     };
     window.addEventListener("keydown", handler);
@@ -222,12 +260,20 @@ export function ShotgunLightbox({
     <Dialog open={activeId === variant.id} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid={`shotgun-lightbox-${variant.id}`}
+        data-image-dominant="true"
+        data-details-open={showDetails ? "true" : "false"}
         className={cn(
           // Full-screen lightbox — overrides the default
-          // ``max-w-lg`` / centered sizing on DialogContent.
-          "fixed top-[50%] left-[50%] grid h-[min(90vh,900px)] w-[min(96vw,1400px)] max-w-none translate-x-[-50%] translate-y-[-50%]",
+          // ``max-w-lg`` / centered sizing on DialogContent. The image
+          // pane gets ~75-80% of horizontal space (3fr against the
+          // metadata's 1fr-but-clamped rail), matching NEURA-549. When
+          // the side panel is collapsed (``i`` toggle), the image
+          // takes the full grid width for a full-bleed view.
+          "fixed top-[50%] left-[50%] grid h-[min(92vh,1000px)] w-[min(98vw,1600px)] max-w-none translate-x-[-50%] translate-y-[-50%]",
           "grid-cols-1 gap-0 overflow-hidden rounded-lg border bg-background p-0 shadow-2xl",
-          "lg:grid-cols-[1fr_360px]",
+          showDetails
+            ? "lg:grid-cols-[minmax(0,3fr)_minmax(280px,320px)]"
+            : "lg:grid-cols-1",
         )}
       >
         <DialogTitle className="sr-only">
@@ -241,6 +287,29 @@ export function ShotgunLightbox({
 
         {/* Image pane */}
         <div className="relative flex min-h-0 items-center justify-center bg-muted/30 p-4">
+          {/*
+           * Details toggle — floats top-right of the image pane so it
+           * stays accessible whether or not the side rail is open.
+           * Press ``i`` from the keyboard for the same effect.
+           */}
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => setShowDetails((prev) => !prev)}
+            aria-label={showDetails ? "Hide details" : "Show details"}
+            aria-pressed={showDetails}
+            title={showDetails ? "Hide details (i)" : "Show details (i)"}
+            data-testid="shotgun-lightbox-toggle-details"
+            data-details-open={showDetails ? "true" : "false"}
+            className="absolute right-3 top-3 z-10 bg-background/85 backdrop-blur"
+          >
+            {showDetails ? (
+              <PanelRightClose aria-hidden className="h-4 w-4" />
+            ) : (
+              <PanelRightOpen aria-hidden className="h-4 w-4" />
+            )}
+          </Button>
           {resolvedSrc ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -281,10 +350,15 @@ export function ShotgunLightbox({
           ) : null}
         </div>
 
-        {/* Metadata side panel */}
+        {/* Metadata side panel — hidden when the user collapses
+            details for a full-bleed image view (NEURA-549). */}
         <aside
           data-testid={`shotgun-lightbox-meta-${variant.id}`}
-          className="flex min-h-0 flex-col gap-4 overflow-y-auto border-t bg-card p-5 text-sm lg:border-l lg:border-t-0"
+          hidden={!showDetails}
+          className={cn(
+            "flex min-h-0 flex-col gap-4 overflow-y-auto border-t bg-card p-5 text-sm lg:border-l lg:border-t-0",
+            !showDetails && "hidden",
+          )}
         >
           <header className="flex flex-col gap-1">
             <h2 className="text-base font-semibold tracking-tight">
