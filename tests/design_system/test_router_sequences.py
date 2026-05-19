@@ -145,9 +145,7 @@ class TestPoolNotConfiguredReturns503:
         self, _unconfigured_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         async def _raises() -> Any:
-            raise DesignSystemNotConfiguredError(
-                "DESIGN_SYSTEM_DATABASE_URL is not configured."
-            )
+            raise DesignSystemNotConfiguredError("DESIGN_SYSTEM_DATABASE_URL is not configured.")
 
         monkeypatch.setattr(ds_router, "get_pool", _raises)
 
