@@ -386,6 +386,21 @@ CREATE TABLE flow_flows (
 );
 
 -- ---------------------------------------------------------------------
+-- component_tokens (drag-to-bind: component prop → design token)
+-- Migration 009 — composite PK enforces one token per (component, prop).
+-- ---------------------------------------------------------------------
+
+CREATE TABLE component_tokens (
+    component_id uuid NOT NULL REFERENCES components(id) ON DELETE CASCADE,
+    token_id uuid NOT NULL REFERENCES design_tokens(id) ON DELETE CASCADE,
+    prop_name text NOT NULL CHECK (length(prop_name) BETWEEN 1 AND 128),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (component_id, prop_name)
+);
+
+CREATE INDEX component_tokens_token_idx ON component_tokens (token_id);
+
+-- ---------------------------------------------------------------------
 -- Actions (named events sequence_steps reference; polymorphic owner)
 -- ---------------------------------------------------------------------
 
