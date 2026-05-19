@@ -14,6 +14,7 @@ from neura.db.models.user import User
 from neura.server.api_auth import (
     RateLimiter,
     _populate_user_from_proxy,
+    _rate_limit_key,
     _verify_user_id_signature,
     api_auth_dependency,
     verify_api_token,
@@ -125,6 +126,32 @@ class TestRateLimiter:
         limiter.reset()
         assert limiter.is_allowed("a") is True
         assert limiter.is_allowed("b") is True
+
+
+class TestRateLimitKey:
+    def test_uses_verified_proxy_user_when_present(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(user={"id": "better-auth-user-id"}),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+
+        assert _rate_limit_key(request, "shared-token") == "user:better-auth-user-id"
+
+    def test_falls_back_to_token_without_proxy_user(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+
+        assert _rate_limit_key(request, "shared-token") == "shared-token"
+
+    def test_falls_back_to_client_without_token(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+
+        assert _rate_limit_key(request, "") == "203.0.113.10"
 
 
 class TestPopulateUserFromProxy:
