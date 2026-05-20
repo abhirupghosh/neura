@@ -1194,25 +1194,13 @@ def _build_mcp() -> FastMCP:
         rows = await BlockCodeRepo(pool).list_for(target_kind, target_id, language)
         return [_dump(r) for r in rows if _dump(r) is not None]
 
-    @mcp.tool(
-        description="Fetch a single block_code row by its uuid. Returns null on miss.",
-        meta=_CAPS_META,
-    )
-    @_instrumented("get_block_code_by_id")
-    async def get_block_code_by_id(code_id: str) -> dict[str, Any] | None:
-        """Look up a single block_code row by primary key.
-
-        Args:
-            code_id: UUID of the row.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        try:
-            code_uuid = uuid.UUID(code_id)
-        except (TypeError, ValueError):
-            return None
-        row = await BlockCodeRepo(pool).get_by_id(code_uuid)
-        return _dump(row)
+    # NOTE: `get_block_code_by_id` was removed in PR-XXX after both the Codex
+    # and Opus 4.7 audits flagged it as dead surface (Necessity 4/10): callers
+    # already have `get_block_code(target_kind, slug, language)` for the current
+    # row and `list_block_code_history(...)` for historical rows. The REST
+    # endpoint `/api/design-system/code/{code_id}` is still available for the
+    # frontend inspector. If a future scenario genuinely needs UUID-keyed access
+    # over MCP, restore it deliberately rather than for symmetry.
 
     @mcp.tool(
         description=(
@@ -2297,10 +2285,10 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         description=(
             "Delete a design token by (family, name). Per-user token required. "
-            "Tokens have no status column, so soft and hard delete collapse "
-            "into the same DELETE; the ``force`` parameter is accepted for "
-            "API symmetry but ignored. When hard=False, the response carries "
-            "soft_collapsed_to_hard=True so callers see the override."
+            "Tokens have no status column (the design_tokens table is an "
+            "append-only registry per AGENT_DB_GUIDE §14), so deletes are always "
+            "physical DELETEs. There is no soft/hard distinction and no "
+            "approval gate to override — the response simply confirms removal."
         ),
         meta=_CAPS_WRITE_META,
     )
@@ -2308,27 +2296,32 @@ def _build_mcp() -> FastMCP:
     async def delete_token(
         family: str,
         name: str,
-        hard: bool = False,
-        force: bool = False,  # noqa: ARG001 — accepted for API symmetry with delete_*
     ) -> dict[str, Any]:
         """Delete a design_tokens row.
 
         Args:
             family: Token family (color / typography / ...).
             name: Token name within the family.
-            hard: Accepted but a no-op — tokens always delete physically.
-            force: Accepted for API symmetry; tokens have no status workflow
-                so there is no approval gate to override.
+
+        Notes:
+            Prior versions of this signature accepted ``hard`` and ``force``
+            parameters for symmetry with ``delete_<block>`` — both were no-ops
+            because the table has no status column. Both audits (Codex +
+            Opus 4.7) flagged this as ceremony; the signature is now the
+            minimal one-call form.
         """
         ctx = _authorize_write_or_raise()
         await _check_pool_breaker()
         pool = await get_pool()
         async with pool.acquire() as conn:
             try:
+                # `hard=True` is passed unconditionally so the revision row
+                # records the actual mutation honestly (mode="hard"); there
+                # is no soft path for tokens.
                 row = await TokenDeleter(conn).delete(
                     family=family,
                     name=name,
-                    hard=hard,
+                    hard=True,
                     deleted_by=ctx["email"],
                 )
             except WriterError as exc:
