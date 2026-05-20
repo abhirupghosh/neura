@@ -1,0 +1,289 @@
+{
+  "edges": [
+    {
+      "from": "architecture.neura-tenant-context-propagation",
+      "target_state": "known",
+      "to": "design.neura-org-brain",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.neura-tenant-context-propagation",
+      "target_state": "known",
+      "to": "design.neura-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-connector-readiness",
+      "target_state": "known",
+      "to": "design.neura-org-brain",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-connector-readiness",
+      "target_state": "known",
+      "to": "runbook.agent-e2e-testing",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-org-brain",
+      "target_state": "known",
+      "to": "design.neura-connector-readiness",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-org-brain",
+      "target_state": "known",
+      "to": "design.neura-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-org-brain",
+      "target_state": "known",
+      "to": "runbook.agent-e2e-testing",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "design.neura-org-brain",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "initiative.postgres-cutover-changelog",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "runbook.agent-e2e-testing",
+      "type": "related_to"
+    },
+    {
+      "from": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "runbook.railway-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "design.neura-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "docs.index",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "reviews.pr.66-driver-config",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "reviews.pr.67-migrations-and-repos",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "reviews.pr.68-rls-ci-perf-auth",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "reviews.pr.69-railway-ssl",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "reviews.pr.index",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "runbook.agent-e2e-testing",
+      "type": "related_to"
+    },
+    {
+      "from": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "runbook.railway-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "runbook.agent-workbench-r2-setup",
+      "target_state": "known",
+      "to": "adr.0001.agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "runbook.railway-postgres-cutover",
+      "target_state": "known",
+      "to": "design.neura-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "runbook.railway-postgres-cutover",
+      "target_state": "known",
+      "to": "initiative.postgres-cutover-changelog",
+      "type": "related_to"
+    }
+  ],
+  "nodes": [
+    {
+      "doc_id": "adr.0001.agent-workbench-mcp",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0001-agent-workbench-mcp.html",
+        "md": "docs/decisions/0001-agent-workbench-mcp.md"
+      },
+      "title": "0001 - Agent Workbench MCP"
+    },
+    {
+      "doc_id": "architecture.neura-tenant-context-propagation",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/designs/neura-tenant-context-propagation.html",
+        "md": "docs/designs/neura-tenant-context-propagation.md"
+      },
+      "title": "Neura Tenant Context Propagation"
+    },
+    {
+      "doc_id": "design.neura-connector-readiness",
+      "section": "designs",
+      "source_paths": {
+        "html": "docs/designs/neura-connector-readiness.html",
+        "md": "docs/designs/neura-connector-readiness.md"
+      },
+      "title": "Neura Connector Readiness"
+    },
+    {
+      "doc_id": "design.neura-org-brain",
+      "section": "designs",
+      "source_paths": {
+        "html": "docs/designs/neura-org-brain.html",
+        "md": "docs/designs/neura-org-brain.md"
+      },
+      "title": "CEO Plan: Neura - Organizational Brain Platform"
+    },
+    {
+      "doc_id": "design.neura-postgres-cutover",
+      "section": "designs",
+      "source_paths": {
+        "html": "docs/designs/neura-postgres-cutover.html",
+        "md": "docs/designs/neura-postgres-cutover.md"
+      },
+      "title": "Phase 0a Cutover Plan: MySQL to Postgres + pgvector"
+    },
+    {
+      "doc_id": "docs.index",
+      "section": "docs",
+      "source_paths": {
+        "html": "docs/index.html",
+        "md": "docs/index.md"
+      },
+      "title": "Neura Documentation"
+    },
+    {
+      "doc_id": "initiative.postgres-cutover-changelog",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/postgres-cutover-changelog.html",
+        "md": "docs/postgres-cutover-changelog.md"
+      },
+      "title": "Postgres Cutover Changelog (Phase 0a)"
+    },
+    {
+      "doc_id": "reviews.pr.66-driver-config",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/66-driver-config.html",
+        "md": "docs/pr/66-driver-config.md"
+      },
+      "title": "PR #66 \u2014 Driver + URL + Alembic config"
+    },
+    {
+      "doc_id": "reviews.pr.67-migrations-and-repos",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/67-migrations-and-repos.html",
+        "md": "docs/pr/67-migrations-and-repos.md"
+      },
+      "title": "PR #67 \u2014 Dialect-aware migrations + repository audit"
+    },
+    {
+      "doc_id": "reviews.pr.68-rls-ci-perf-auth",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/68-rls-ci-perf-auth.html",
+        "md": "docs/pr/68-rls-ci-perf-auth.md"
+      },
+      "title": "PR #68 \u2014 RLS scaffolding + CI + perf gate + Better Auth"
+    },
+    {
+      "doc_id": "reviews.pr.69-railway-ssl",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/69-railway-ssl.html",
+        "md": "docs/pr/69-railway-ssl.md"
+      },
+      "title": "PR #69 \u2014 Railway SSL support + cutover runbook + auth-server fix"
+    },
+    {
+      "doc_id": "reviews.pr.index",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/index.html",
+        "md": "docs/pr/index.md"
+      },
+      "title": "Pull Request Documentation"
+    },
+    {
+      "doc_id": "runbook.agent-e2e-testing",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/agent-e2e-testing.html",
+        "md": "docs/agent-e2e-testing.md"
+      },
+      "title": "Agent End-to-End Frontend Testing"
+    },
+    {
+      "doc_id": "runbook.agent-workbench-r2-setup",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/ops/agent-workbench-r2-setup.html",
+        "md": "docs/ops/agent-workbench-r2-setup.md"
+      },
+      "title": "Agent Workbench - R2 + Infisical Setup"
+    },
+    {
+      "doc_id": "runbook.infisical-railway-sync",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/operations/infisical-railway-sync.html",
+        "md": "docs/operations/infisical-railway-sync.md"
+      },
+      "title": "Infisical to Railway Secret Sync"
+    },
+    {
+      "doc_id": "runbook.railway-postgres-cutover",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/railway-postgres-cutover.html",
+        "md": "docs/railway-postgres-cutover.md"
+      },
+      "title": "Railway Postgres Cutover Runbook"
+    }
+  ],
+  "version": 1
+}

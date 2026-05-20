@@ -1,0 +1,309 @@
+{
+  "questions": [
+    {
+      "doc_ids": [
+        "adr.0001.agent-workbench-mcp",
+        "runbook.agent-workbench-r2-setup"
+      ],
+      "id": "b8daa5aaeb3d42ac",
+      "question": "What should I read before changing agent-workbench?"
+    },
+    {
+      "doc_ids": [
+        "docs.index"
+      ],
+      "id": "49d091fb8924e010",
+      "question": "What should I read before changing agents?"
+    },
+    {
+      "doc_ids": [
+        "runbook.agent-e2e-testing"
+      ],
+      "id": "0279e037409e0024",
+      "question": "What should I read before changing api?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-postgres-cutover",
+        "reviews.pr.68-rls-ci-perf-auth",
+        "reviews.pr.69-railway-ssl",
+        "runbook.agent-e2e-testing",
+        "runbook.railway-postgres-cutover"
+      ],
+      "id": "bd2c2b151f72449e",
+      "question": "What should I read before changing auth?"
+    },
+    {
+      "doc_ids": [
+        "runbook.agent-e2e-testing"
+      ],
+      "id": "36a7f4b98022da18",
+      "question": "What should I read before changing browser-testing?"
+    },
+    {
+      "doc_ids": [
+        "initiative.postgres-cutover-changelog"
+      ],
+      "id": "3d30a9e8e3c5a59a",
+      "question": "What should I read before changing ci?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-connector-readiness",
+        "design.neura-org-brain"
+      ],
+      "id": "63ca1d320a8a2426",
+      "question": "What should I read before changing connectors?"
+    },
+    {
+      "doc_ids": [
+        "architecture.neura-tenant-context-propagation",
+        "design.neura-postgres-cutover",
+        "initiative.postgres-cutover-changelog",
+        "reviews.pr.68-rls-ci-perf-auth",
+        "runbook.railway-postgres-cutover"
+      ],
+      "id": "156d738349a8f656",
+      "question": "What should I read before changing database?"
+    },
+    {
+      "doc_ids": [
+        "docs.index",
+        "reviews.pr.66-driver-config",
+        "reviews.pr.67-migrations-and-repos",
+        "reviews.pr.68-rls-ci-perf-auth",
+        "reviews.pr.69-railway-ssl",
+        "reviews.pr.index"
+      ],
+      "id": "48303752153eeb34",
+      "question": "What should I read before changing docs-governance?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-org-brain"
+      ],
+      "id": "c0b34c4213e12366",
+      "question": "What should I read before changing entity-graph?"
+    },
+    {
+      "doc_ids": [
+        "runbook.agent-e2e-testing"
+      ],
+      "id": "9a6bed72316c23b5",
+      "question": "What should I read before changing frontend?"
+    },
+    {
+      "doc_ids": [
+        "runbook.agent-workbench-r2-setup",
+        "runbook.infisical-railway-sync"
+      ],
+      "id": "127f32c9962cd8a7",
+      "question": "What should I read before changing infisical?"
+    },
+    {
+      "doc_ids": [
+        "reviews.pr.69-railway-ssl"
+      ],
+      "id": "ed481be445cf8d58",
+      "question": "What should I read before changing infrastructure?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-connector-readiness"
+      ],
+      "id": "0d892dad560b7868",
+      "question": "What should I read before changing integrations?"
+    },
+    {
+      "doc_ids": [
+        "adr.0001.agent-workbench-mcp",
+        "runbook.agent-workbench-r2-setup"
+      ],
+      "id": "87297edec08a9c4b",
+      "question": "What should I read before changing mcp?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-connector-readiness",
+        "design.neura-org-brain"
+      ],
+      "id": "a6ab6233c13bcdc0",
+      "question": "What should I read before changing org-brain?"
+    },
+    {
+      "doc_ids": [
+        "adr.0001.agent-workbench-mcp"
+      ],
+      "id": "b84ece6a3f80acc2",
+      "question": "What should I read before changing postgres?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-postgres-cutover",
+        "initiative.postgres-cutover-changelog",
+        "runbook.railway-postgres-cutover"
+      ],
+      "id": "4c862223775bd6f5",
+      "question": "What should I read before changing postgres-cutover?"
+    },
+    {
+      "doc_ids": [
+        "adr.0001.agent-workbench-mcp",
+        "runbook.agent-workbench-r2-setup"
+      ],
+      "id": "e52fdf4ca284de13",
+      "question": "What should I read before changing r2?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-postgres-cutover",
+        "initiative.postgres-cutover-changelog",
+        "runbook.infisical-railway-sync",
+        "runbook.railway-postgres-cutover"
+      ],
+      "id": "0ce317fcfd7313a3",
+      "question": "What should I read before changing railway?"
+    },
+    {
+      "doc_ids": [
+        "design.neura-org-brain"
+      ],
+      "id": "6d934acb0ee31764",
+      "question": "What should I read before changing retrieval?"
+    },
+    {
+      "doc_ids": [
+        "architecture.neura-tenant-context-propagation"
+      ],
+      "id": "97d318b2bb2c2d50",
+      "question": "What should I read before changing rls?"
+    },
+    {
+      "doc_ids": [
+        "runbook.infisical-railway-sync"
+      ],
+      "id": "bb07faa6a1dbb1f3",
+      "question": "What should I read before changing secrets-management?"
+    },
+    {
+      "doc_ids": [
+        "architecture.neura-tenant-context-propagation"
+      ],
+      "id": "9526c14adb9f33a4",
+      "question": "What should I read before changing tenant-isolation?"
+    },
+    {
+      "doc_ids": [
+        "adr.0001.agent-workbench-mcp"
+      ],
+      "id": "aaf7ebe83fbb4fee",
+      "question": "Explain 0001 - Agent Workbench MCP."
+    },
+    {
+      "doc_ids": [
+        "architecture.neura-tenant-context-propagation"
+      ],
+      "id": "aa2c55c79e71a2e6",
+      "question": "Explain Neura Tenant Context Propagation."
+    },
+    {
+      "doc_ids": [
+        "design.neura-connector-readiness"
+      ],
+      "id": "ec035344564834a3",
+      "question": "Explain Neura Connector Readiness."
+    },
+    {
+      "doc_ids": [
+        "design.neura-org-brain"
+      ],
+      "id": "a9b9496cda8a5cd2",
+      "question": "Explain CEO Plan: Neura - Organizational Brain Platform."
+    },
+    {
+      "doc_ids": [
+        "design.neura-postgres-cutover"
+      ],
+      "id": "b74a1498bbc6a5a6",
+      "question": "Explain Phase 0a Cutover Plan: MySQL to Postgres + pgvector."
+    },
+    {
+      "doc_ids": [
+        "docs.index"
+      ],
+      "id": "a6a10ea246cefea3",
+      "question": "Explain Neura Documentation."
+    },
+    {
+      "doc_ids": [
+        "initiative.postgres-cutover-changelog"
+      ],
+      "id": "dbfbd482f3f3d103",
+      "question": "Explain Postgres Cutover Changelog (Phase 0a)."
+    },
+    {
+      "doc_ids": [
+        "reviews.pr.66-driver-config"
+      ],
+      "id": "93d35bec1271b84c",
+      "question": "Explain PR #66 \u2014 Driver + URL + Alembic config."
+    },
+    {
+      "doc_ids": [
+        "reviews.pr.67-migrations-and-repos"
+      ],
+      "id": "e9b3724b7b4f548c",
+      "question": "Explain PR #67 \u2014 Dialect-aware migrations + repository audit."
+    },
+    {
+      "doc_ids": [
+        "reviews.pr.68-rls-ci-perf-auth"
+      ],
+      "id": "a50a885c51ebd804",
+      "question": "Explain PR #68 \u2014 RLS scaffolding + CI + perf gate + Better Auth."
+    },
+    {
+      "doc_ids": [
+        "reviews.pr.69-railway-ssl"
+      ],
+      "id": "59d1869f27c7885d",
+      "question": "Explain PR #69 \u2014 Railway SSL support + cutover runbook + auth-server fix."
+    },
+    {
+      "doc_ids": [
+        "reviews.pr.index"
+      ],
+      "id": "17a99836da222d5c",
+      "question": "Explain Pull Request Documentation."
+    },
+    {
+      "doc_ids": [
+        "runbook.agent-e2e-testing"
+      ],
+      "id": "1db4401ce5a47253",
+      "question": "Explain Agent End-to-End Frontend Testing."
+    },
+    {
+      "doc_ids": [
+        "runbook.agent-workbench-r2-setup"
+      ],
+      "id": "63d8f4eefc0b6bb6",
+      "question": "Explain Agent Workbench - R2 + Infisical Setup."
+    },
+    {
+      "doc_ids": [
+        "runbook.infisical-railway-sync"
+      ],
+      "id": "6a4f65e79059bed1",
+      "question": "Explain Infisical to Railway Secret Sync."
+    },
+    {
+      "doc_ids": [
+        "runbook.railway-postgres-cutover"
+      ],
+      "id": "948baada077fa1df",
+      "question": "Explain Railway Postgres Cutover Runbook."
+    }
+  ],
+  "version": 1
+}
