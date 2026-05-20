@@ -12,6 +12,16 @@ uv run ruff check src tests            # Lint
 uv run ruff format src tests           # Auto-format
 ```
 
+## Agent Documentation Retrieval
+
+- Discover the project-local CLI script from package metadata before assuming a global command is on `PATH`. In this repo, `uv run neura ...` is the reliable form.
+- Start unknown documentation tasks with `<project-script> docs plan "<task>" --format json`.
+- Use `<project-script> docs explain <path-or-doc-id> --format json` for a specific doc path or `doc_id`.
+- Use `<project-script> docs read <path-or-doc-id> --format json` to read the bounded source document returned by `plan` or `explain`.
+- Follow typed relationships and `recommended_next_docs` before broadening the search.
+- Do not load whole doc trees by default. Load the planned or explained page, then only the linked or retrieved pages needed for the task.
+- After changing docs, metadata, chunks, or embeddings, run `<project-script> docs index check --format json` and rebuild with `<project-script> docs index build --with-embeddings` when stale.
+
 ## Project Structure
 
 ```

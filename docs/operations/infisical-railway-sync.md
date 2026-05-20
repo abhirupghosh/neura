@@ -1,3 +1,70 @@
+---
+doc_id: runbook.infisical-railway-sync
+title: Infisical to Railway Secret Sync
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: maintained
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-20'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Operational runbook for keeping Infisical production secrets synchronized
+  into Railway services through a native integration or fallback script.
+machine_summary: Infisical Railway secret sync runbook covering native integration
+  setup, verification, rollback, fallback CLI dry-run/apply flow, scoping, and failure
+  handling.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- secrets-management
+- infisical
+- railway
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: runbooks
+source_paths:
+  md: docs/operations/infisical-railway-sync.md
+  html: docs/operations/infisical-railway-sync.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - existing document content
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - created_at
+  - machine_summary
+changelog:
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 50
+summary: Operational runbook for keeping Infisical production secrets synchronized
+  into Railway services through a native integration or fallback script.
+---
+
 # Infisical → Railway secret sync
 
 ## Why this exists

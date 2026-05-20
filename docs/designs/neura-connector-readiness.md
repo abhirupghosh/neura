@@ -1,3 +1,71 @@
+---
+doc_id: design.neura-connector-readiness
+title: Neura Connector Readiness
+section: designs
+type: design
+doc_kind: readiness_report
+status: active
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-10'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Readiness report for Phase 1 connector prerequisites across Microsoft
+  Graph, Slack, Linear, GitHub, Figma, Railway, OpenRouter, OpenAI, Notion, and Better
+  Auth.
+machine_summary: Connector readiness evidence for org-brain Phase 1, documenting read-only
+  probes, blockers, scopes, and residual integration risks.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- product
+systems:
+- connectors
+- org-brain
+- integrations
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - design.neura-org-brain
+disclosure_group: designs
+source_paths:
+  md: docs/designs/neura-connector-readiness.md
+  html: docs/designs/neura-connector-readiness.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - existing document content
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - created_at
+  - machine_summary
+changelog:
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 30
+summary: Readiness report for Phase 1 connector prerequisites across Microsoft Graph,
+  Slack, Linear, GitHub, Figma, Railway, OpenRouter, OpenAI, Notion, and Better Auth.
+---
+
 # Neura Connector Readiness
 
 Phase 0 TODO 19 evidence, captured on 2026-05-10 from the `docs/neura-org-brain-vision`

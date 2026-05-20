@@ -1,0 +1,176 @@
+version: 1
+sections:
+- id: docs
+  title: Documentation Hubs
+  order: 5
+  md_root: docs
+  html_root: docs
+  summary: Top-level documentation index pages and navigation hubs.
+- id: projects
+  title: Projects
+  order: 10
+  md_root: docs
+  html_root: docs
+  summary: Project plans, initiative summaries, and implementation histories.
+- id: designs
+  title: Designs
+  order: 20
+  md_root: docs/designs
+  html_root: docs/designs
+  summary: Product, architecture, and implementation design documents.
+- id: architecture
+  title: Architecture
+  order: 30
+  md_root: docs
+  html_root: docs
+  summary: System architecture and cross-cutting technical guidance.
+- id: decisions
+  title: Decisions
+  order: 40
+  md_root: docs/decisions
+  html_root: docs/decisions
+  summary: Architecture decision records.
+- id: runbooks
+  title: Runbooks
+  order: 50
+  md_root: docs
+  html_root: docs
+  summary: Operational procedures and agent validation playbooks.
+- id: reviews
+  title: Reviews
+  order: 60
+  md_root: docs/pr
+  html_root: docs/pr
+  summary: Pull request documentation, review artifacts, and quality gate records.
+- id: schema
+  title: Schema
+  order: 70
+  md_root: docs/api
+  html_root: docs/api
+  summary: Generated or source-controlled schema and API reference documents.
+pairs:
+- md_path: docs/agent-e2e-testing.md
+  html_path: docs/agent-e2e-testing.html
+  section: runbooks
+  title: Agent End-to-End Frontend Testing
+  order: 20
+  summary: Runbook for agent-led browser validation of Neura frontend changes using
+    a local frontend against production auth and API services.
+- md_path: docs/decisions/0001-agent-workbench-mcp.md
+  html_path: docs/decisions/0001-agent-workbench-mcp.html
+  section: decisions
+  title: 0001 - Agent Workbench MCP
+  order: 10
+  summary: Architecture decision to add separate MCP endpoints for PR evidence artifacts
+    and agent memory backed by Postgres and Cloudflare R2.
+- md_path: docs/designs/neura-connector-readiness.md
+  html_path: docs/designs/neura-connector-readiness.html
+  section: designs
+  title: Neura Connector Readiness
+  order: 30
+  summary: Readiness report for Phase 1 connector prerequisites across Microsoft Graph,
+    Slack, Linear, GitHub, Figma, Railway, OpenRouter, OpenAI, Notion, and Better
+    Auth.
+- md_path: docs/designs/neura-org-brain.md
+  html_path: docs/designs/neura-org-brain.html
+  section: designs
+  title: 'CEO Plan: Neura - Organizational Brain Platform'
+  order: 10
+  summary: Comprehensive product and architecture plan for expanding Neura into an
+    organizational memory system with personalized graph projections.
+- md_path: docs/designs/neura-postgres-cutover.md
+  html_path: docs/designs/neura-postgres-cutover.html
+  section: designs
+  title: 'Phase 0a Cutover Plan: MySQL to Postgres + pgvector'
+  order: 20
+  summary: Implementation plan for moving Neura from MySQL to Postgres with pgvector
+    while preserving production data and preparing RLS foundations.
+- md_path: docs/designs/neura-tenant-context-propagation.md
+  html_path: docs/designs/neura-tenant-context-propagation.html
+  section: architecture
+  title: Neura Tenant Context Propagation
+  order: 40
+  summary: Architecture note for propagating tenant and owner context through requests,
+    crons, workers, admin jobs, evals, migrations, and tests under Postgres RLS.
+- md_path: docs/index.md
+  html_path: docs/index.html
+  section: docs
+  title: Neura Documentation
+  order: 70
+  summary: "Neura Docs Neura Docs \u203A Home Neura Documentation Runbooks, per-PR\
+    \ change documentation, and architecture references for the Neura multi-source\
+    \ agent platform. DOCS \xB7 Updated 2026-05-10 Operational runbooks Step-by-step\
+    \ p."
+- md_path: docs/operations/infisical-railway-sync.md
+  html_path: docs/operations/infisical-railway-sync.html
+  section: runbooks
+  title: Infisical to Railway Secret Sync
+  order: 50
+  summary: Operational runbook for keeping Infisical production secrets synchronized
+    into Railway services through a native integration or fallback script.
+- md_path: docs/ops/agent-workbench-r2-setup.md
+  html_path: docs/ops/agent-workbench-r2-setup.html
+  section: runbooks
+  title: Agent Workbench - R2 + Infisical Setup
+  order: 60
+  summary: One-time operations runbook for provisioning the Cloudflare R2 bucket and
+    Infisical secrets used by Agent Workbench MCP evidence and memory services.
+- md_path: docs/postgres-cutover-changelog.md
+  html_path: docs/postgres-cutover-changelog.html
+  section: projects
+  title: Postgres Cutover Changelog (Phase 0a)
+  order: 30
+  summary: Historical changelog for the four-PR Phase 0a stack that moved Neura toward
+    a Postgres-capable deployment.
+- md_path: docs/pr/66-driver-config.md
+  html_path: docs/pr/66-driver-config.html
+  section: reviews
+  title: "PR #66 \u2014 Driver + URL + Alembic config"
+  order: 110
+  summary: "PR 66 \u2014 Driver + URL + Alembic config Neura Docs \u203A Home \u203A\
+    \ PR Archive \u203A 66 PHASE 0a STEP 1 PR 66 \u2014 Driver + URL + Alembic config\
+    \ Purely additive scaffolding: asyncpg dependency, dialect-aware Settings , DatabasePool\
+    \ Postg."
+- md_path: docs/pr/67-migrations-and-repos.md
+  html_path: docs/pr/67-migrations-and-repos.html
+  section: reviews
+  title: "PR #67 \u2014 Dialect-aware migrations + repository audit"
+  order: 120
+  summary: "PR 67 \u2014 Dialect-aware migrations + repository audit Neura Docs \u203A\
+    \ Home \u203A PR Archive \u203A 67 PHASE 0a STEPS 2 + 3 PR 67 \u2014 Dialect-aware\
+    \ migrations + repository audit The largest PR in the stack. All 27 Alembic migrations\
+    \ and."
+- md_path: docs/pr/68-rls-ci-perf-auth.md
+  html_path: docs/pr/68-rls-ci-perf-auth.html
+  section: reviews
+  title: "PR #68 \u2014 RLS scaffolding + CI + perf gate + Better Auth"
+  order: 130
+  summary: "PR 68 \u2014 RLS + CI + Perf + Better Auth Neura Docs \u203A Home \u203A\
+    \ PR Archive \u203A 68 PHASE 0a STEPS 4, 5, 6, 8 PR 68 \u2014 RLS scaffolding\
+    \ + CI + perf gate + Better Auth Four small, independent additions bundled because\
+    \ they're all inf."
+- md_path: docs/pr/69-railway-ssl.md
+  html_path: docs/pr/69-railway-ssl.html
+  section: reviews
+  title: "PR #69 \u2014 Railway SSL support + cutover runbook + auth-server fix"
+  order: 140
+  summary: "PR 69 \u2014 Railway SSL + runbook + auth-server fix Neura Docs \u203A\
+    \ Home \u203A PR Archive \u203A 69 PHASE 0a STEP 7 PR 69 \u2014 Railway SSL support\
+    \ + cutover runbook + auth-server fix Closes the SSL gap that local validation\
+    \ surfaced Railwa."
+- md_path: docs/pr/index.md
+  html_path: docs/pr/index.html
+  section: reviews
+  title: Pull Request Documentation
+  order: 150
+  summary: "PR Archive \u2014 Neura Docs Neura Docs \u203A Home \u203A PR Archive\
+    \ ARCHIVE Pull Request Documentation Per-PR breakdowns of significant changes\
+    \ shipped to main . Each entry captures what landed, why, and the verification\
+    \ evidence. Ph."
+- md_path: docs/railway-postgres-cutover.md
+  html_path: docs/railway-postgres-cutover.html
+  section: runbooks
+  title: Railway Postgres Cutover Runbook
+  order: 40
+  summary: Operational runbook for the completed Railway production swap from MySQL
+    to Postgres plus pgvector, including environment wiring and recovery guidance.

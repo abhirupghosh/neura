@@ -1,3 +1,70 @@
+---
+doc_id: runbook.agent-e2e-testing
+title: Agent End-to-End Frontend Testing
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: maintained
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-10'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Runbook for agent-led browser validation of Neura frontend changes
+  using a local frontend against production auth and API services.
+machine_summary: Agent E2E frontend testing runbook covering Better Auth test users,
+  Playwright video evidence, minimum chat/project UI coverage, and PR comment evidence.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- frontend
+- auth
+- api
+- browser-testing
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: runbooks
+source_paths:
+  md: docs/agent-e2e-testing.md
+  html: docs/agent-e2e-testing.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - existing document content
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - created_at
+  - machine_summary
+changelog:
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 20
+summary: Runbook for agent-led browser validation of Neura frontend changes using
+  a local frontend against production auth and API services.
+---
+
 # Agent End-to-End Frontend Testing
 
 This runbook is for Codex, Claude Code, and other agents validating Neura UI changes. Use it when a PR touches `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, or any user-visible workflow.

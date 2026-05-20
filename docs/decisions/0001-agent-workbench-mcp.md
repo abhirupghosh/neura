@@ -1,3 +1,70 @@
+---
+doc_id: adr.0001.agent-workbench-mcp
+title: 0001 - Agent Workbench MCP
+section: decisions
+type: adr
+doc_kind: adr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-18'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Architecture decision to add separate MCP endpoints for PR evidence
+  artifacts and agent memory backed by Postgres and Cloudflare R2.
+machine_summary: Accepted ADR for /mcp/pr-evidence and /mcp/agent-memory, including
+  storage, auth, upload protocol, and search decisions.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- agent-workbench
+- mcp
+- postgres
+- r2
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0001-agent-workbench-mcp.md
+  html: docs/decisions/0001-agent-workbench-mcp.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - existing document content
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - created_at
+  - machine_summary
+changelog:
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 10
+summary: Architecture decision to add separate MCP endpoints for PR evidence artifacts
+  and agent memory backed by Postgres and Cloudflare R2.
+---
+
 # 0001 — Agent Workbench MCP (PR evidence + agent memory)
 
 - Status: Accepted
