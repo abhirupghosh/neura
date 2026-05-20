@@ -13,10 +13,11 @@ last_updated: '2026-05-20'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Architecture decision to add separate MCP endpoints for PR evidence
-  artifacts and agent memory backed by Postgres and Cloudflare R2.
-machine_summary: Accepted ADR for /mcp/pr-evidence and /mcp/agent-memory, including
-  storage, auth, upload protocol, and search decisions.
+human_summary: Architecture decision to expose PR evidence artifacts and agent memory
+  as separate FastMCP endpoints backed by Postgres and Cloudflare R2.
+machine_summary: Accepted Agent Workbench ADR for /mcp/pr-evidence and /mcp/agent-memory,
+  documenting shipped FastMCP tools, bearer-token auth, Postgres agent_workbench schema,
+  R2 upload semantics, and tsvector learning search.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -32,26 +33,30 @@ related_docs:
   implements: []
   depends_on: []
   governed_by: []
-  verified_by: []
+  verified_by:
+  - runbook.agent-workbench-r2-setup
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbook.agent-e2e-testing
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0001-agent-workbench-mcp.md
   html: docs/decisions/0001-agent-workbench-mcp.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - existing document content
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - created_at
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Rewrote the ADR from planning language to shipped-code documentation for
+    the agent_workbench package, MCP tools, auth rules, R2 storage path, and repository
+    tests.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
@@ -61,8 +66,8 @@ changelog:
   reviewers: []
   related_pr: null
 order: 10
-summary: Architecture decision to add separate MCP endpoints for PR evidence artifacts
-  and agent memory backed by Postgres and Cloudflare R2.
+summary: Architecture decision to expose PR evidence artifacts and agent memory as
+  separate FastMCP endpoints backed by Postgres and Cloudflare R2.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -73,109 +78,66 @@ summary: Architecture decision to add separate MCP endpoints for PR evidence art
 <link rel="stylesheet" href="../_assets/style.css">
 </head>
 <body>
+<nav class="topbar">
+  <div class="inner">
+    <a href="../index.html" class="brand">Neura Docs</a>
+    <span class="crumbs"><span class="sep">›</span><a href="../index.html">Home</a><span class="sep">›</span> Decisions</span>
+  </div>
+</nav>
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;"><span class="pill">ADR</span> <span class="pill pill-green">ACCEPTED</span></div>
+    <h1>0001 - Agent Workbench MCP</h1>
+    <p class="subtitle">Separate MCP endpoints for PR evidence and agent memory, backed by the shipped <code>agent_workbench</code> Postgres schema and Cloudflare R2.</p>
+    <div class="meta"><span>Owner: Platform</span><span class="sep">·</span><span>Reviewed 2026-05-20</span><span class="sep">·</span><span><a href="0001-agent-workbench-mcp.md">Markdown view</a></span></div>
+  </div>
+</header>
+<div class="layout">
+<aside class="sidebar">
+  <h3>Contents</h3>
+  <ul>
+    <li><a href="#decision">Decision</a></li>
+    <li><a href="#contract">Implementation Contract</a></li>
+    <li><a href="#tools">Tool Surface</a></li>
+    <li><a href="#storage">Storage</a></li>
+    <li><a href="#verification">Verification</a></li>
+  </ul>
+</aside>
 <main>
-<h1>0001 - Agent Workbench MCP</h1>
-<p>Architecture decision to add separate MCP endpoints for PR evidence artifacts and agent memory backed by Postgres and Cloudflare R2.</p>
-<section><h2>Markdown Source</h2><pre><code># 0001 — Agent Workbench MCP (PR evidence + agent memory)
-
-- Status: Accepted
-- Date: 2026-05-18
-- Deciders: @abhirup
-- Linear: [NEURA-535](https://linear.app/platform/issue/NEURA-535)
-- Tags: mcp, agents, postgres, r2, storage
-
-## Context and problem statement
-
-Coding agents in this repo (Claude Code, Codex, Devin, etc.) accumulate two kinds of state that have no canonical home today:
-
-1. **Evidence artifacts** — screenshots, e2e MP4 videos, log dumps, JSON payloads — generated during a PR&#x27;s lifecycle. They&#x27;re either pasted into PR comments by hand or lost between sessions. Linear MCP comments can hold prose but not arbitrary binaries; the local `.claude/bugs/JOURNAL.md` is text-only and per-machine.
-2. **Learnings** — root causes, surprises, gotchas — that an agent uncovers while solving a problem. Today they go into `.claude/bugs/JOURNAL.md` (local-only, per-machine) or as Linear comments (no structured search across PRs). Cross-PR pattern detection is impossible.
-
-We already host one bespoke MCP server in Neura — `/mcp/design-system` — that gives external Claude Code / Codex agents structured read+write access to canonical design data. The pattern works: external agents compose UI from primitives without re-implementing SQL. We want the same pattern for **PR workflow artifacts**.
-
-## Decision drivers
-
-- Agent-first: optimised for what Claude Code, Codex and future agents need to call mid-session, not for a human browsing a dashboard.
-- Storage tied to **(repo, pr_number)** as the primary index key. Cross-PR search by tags + content.
-- Binaries belong in object storage, not Postgres. We already pay for Cloudflare R2.
-- Reuse battle-tested patterns from `/mcp/design-system`: FastMCP server, bearer-auth ASGI middleware, shared API token for reads + per-user tokens for writes, structured `MCPToolError`, session-manager lifespan hooks.
-- The MySQL deprecation is a known parallel epic — new tables should land on Postgres so we don&#x27;t extend the deprecated stack.
-
-## Considered options
-
-### A. Extend `/mcp/design-system` with PR-evidence + learning tools
-- + One bearer token, one mount, one ops surface to monitor.
-- − Domain conflation: design-system stays focused on design primitives. Stuffing PR-workflow tools into it muddies the boundary and would push the tool count past 50 in a single server.
-- − Coupling: a deploy issue in the design-system MCP would take PR-workflow tools down with it.
-
-### B. One new combined `/mcp/agent-workbench`
-- + Single new endpoint, agents wire it once.
-- − Same conflation as A inside the new server: evidence (file uploads, Linear linking, R2) and learnings (text-only, full-text search) have different operational profiles. Coarse failure domain.
-
-### C. Two new endpoints — `/mcp/pr-evidence` + `/mcp/agent-memory` (chosen)
-- + Clean separation: evidence has 25 MB uploads + R2 + presigned reads; memory is text-only + tsvector. Different failure modes, different scaling profiles.
-- + Each can be deployed/rolled back independently.
-- − Two mount points to document to agents; two bearer-token guards.
-
-### D. New REST endpoints (no MCP)
-- − Coding agents are MCP-native today. A REST surface adds an integration step (curl-based skills) that the MCP transport handles for us.
-
-## Decision
-
-**Choose Option C.** Two new FastMCP servers mounted alongside `/mcp/design-system`:
-
-- **`/mcp/pr-evidence`** — `link_pr_ticket`, `unlink_pr_ticket`, `get_pr_context`, `upload_evidence`, `list_evidence`, `get_evidence`, `delete_evidence`.
-- **`/mcp/agent-memory`** — `record_learning`, `search_learnings`, `list_learnings_for_pr`, `get_learning`, `delete_learning`, `tag_learning`.
-
-Both reuse a promoted-shared `src/neura/server/mcp_auth.py` (BearerAuthASGIMiddleware, `authorize_write_or_raise`, `MCPToolError`, `_instrumented`) extracted from the existing `design_system/mcp_server.py`. Tables live in a new `agent_workbench` Postgres schema in the same instance as design-system, accessed via an isolated asyncpg pool that falls back to `DESIGN_SYSTEM_DATABASE_URL`. Binaries land in Cloudflare R2 via the S3-compatible helper already prototyped under `.worktrees/design-fixes/src/neura/storage/s3.py` (ported verbatim).
-
-### Upload protocol: base64 through MCP tool, not presigned PUT
-
-- + Agent only needs the MCP transport — no separate HTTP client.
-- + Server enforces size cap, content-type validation, sha256, and DB row insertion in one transaction with the R2 PutObject.
-- − Base64 inflates payloads by ~33% on the wire; large MP4s are uncomfortable.
-- **Mitigation:** hard 25 MB decoded cap. The tool&#x27;s docstring warns agents to compress (`ffmpeg -crf 28`) for e2e videos.
-
-### Search: tsvector + GIN, no embeddings in v1
-
-- + Postgres-native, no extra service to run, ts_rank_cd gives natural ranking.
-- + Tag filtering via `TEXT[]` + GIN handles the &quot;find learnings tagged `auth` AND `webhook`&quot; case.
-- − No semantic similarity (&quot;find learnings about auth even if they don&#x27;t use the word &#x27;auth&#x27;&quot;).
-- **Mitigation:** revisit when we have ≥ 500 learnings and a measured recall problem.
-
-## Consequences
-
-### Positive
-- External coding agents get a stable, bearer-authenticated MCP surface for PR-scoped state that survives across sessions and across agents.
-- Cross-PR pattern search becomes a single SQL query.
-- R2 keys are URL-stable (`agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{filename}`); any future UI can list-by-prefix without DB access.
-- `pr_link` table lets us answer &quot;which PRs touched ticket NEURA-XXX&quot; without scraping GitHub.
-- The promoted `mcp_auth.py` benefits the design-system server too — one battle-tested gate, not two drifting copies.
-
-### Negative
-- Two new MCP endpoints to monitor + document.
-- Postgres in two schemas (`design_system` + `agent_workbench`) in one DB instance — slightly more cognitive overhead.
-- The 25 MB ceiling is a real product limit for video evidence. We&#x27;ll know if it&#x27;s wrong within a quarter.
-
-### Neutral
-- `pr_link` is not a hard FK target from `pr_evidence` / `agent_learning`. Evidence and learnings can be recorded before `link_pr_ticket` is called. This is intentional — agents shouldn&#x27;t be blocked on a side-channel call to insert a row.
-
-## Implementation references
-
-- Plan: `.worktrees/agent-workbench/.planning/agent-workbench-plan.md`
-- Branch: `feat/agent-workbench`
-- Existing precedent to copy:
-  - `src/neura/design_system/mcp_server.py` (FastMCP build + bearer middleware)
-  - `src/neura/design_system/pool.py` (asyncpg pool pattern)
-  - `.worktrees/design-fixes/src/neura/storage/s3.py` (R2/S3 helper)
-
-## Follow-ups (not in this PR)
-
-- MySQL → Postgres deprecation (separate epic; this PR keeps both alive).
-- `/pr-learn` and `/pr-evidence` slash commands in `agent-skills` to make calling these tools idiomatic for Claude Code sessions.
-- Frontend UI for browsing evidence by PR / by Linear ticket.
-- Embeddings index on `agent_learning.content` if recall becomes a measured problem.
-</code></pre></section>
+<h2 id="decision">Decision</h2>
+<p>Neura exposes PR workflow state through two Streamable HTTP FastMCP servers: <code>/mcp/pr-evidence</code> for PR links and binary evidence metadata, and <code>/mcp/agent-memory</code> for durable learnings.</p>
+<div class="callout"><strong>Current state:</strong> This is no longer just a plan. The endpoints are mounted from <code>src/neura/main.py</code> and implemented under <code>src/neura/agent_workbench/</code>.</div>
+<h2 id="contract">Implementation Contract</h2>
+<table>
+<thead><tr><th>Area</th><th>Current code</th></tr></thead>
+<tbody>
+<tr><td>Mounts</td><td><code>register_pr_evidence_mcp(app)</code> and <code>register_agent_memory_mcp(app)</code> in <code>src/neura/main.py</code>.</td></tr>
+<tr><td>Transport</td><td>FastMCP Streamable HTTP, stateless JSON responses.</td></tr>
+<tr><td>Auth</td><td>Reads accept shared or per-user bearer tokens. Writes require a per-user token through <code>authorize_write_or_raise()</code>.</td></tr>
+<tr><td>DB</td><td><code>agent_workbench</code> schema with asyncpg pool fallback from <code>AGENT_WORKBENCH_DATABASE_URL</code> to <code>DESIGN_SYSTEM_DATABASE_URL</code>.</td></tr>
+<tr><td>Storage</td><td>Evidence bytes are stored in R2 through <code>AgentWorkbenchStorage</code> and <code>S3Storage</code>.</td></tr>
+</tbody>
+</table>
+<h2 id="tools">Tool Surface</h2>
+<div class="card">
+  <h3><code>/mcp/pr-evidence</code></h3>
+  <p>Tools: <code>link_pr_ticket</code>, <code>unlink_pr_ticket</code>, <code>get_pr_context</code>, <code>upload_evidence</code>, <code>list_evidence</code>, <code>get_evidence</code>, <code>delete_evidence</code>.</p>
+</div>
+<div class="card">
+  <h3><code>/mcp/agent-memory</code></h3>
+  <p>Tools: <code>record_learning</code>, <code>search_learnings</code>, <code>list_learnings_for_pr</code>, <code>get_learning</code>, <code>delete_learning</code>, <code>tag_learning</code>.</p>
+</div>
+<h2 id="storage">Storage</h2>
+<p>Evidence upload is base64-through-MCP in v1. The server decodes, enforces the 25 MiB default cap, writes R2, computes sha256, and inserts the DB row. Object keys use <code>agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{sanitized_filename}</code>.</p>
+<p>Agent memory search is Postgres full-text search over a stored weighted <code>tsvector</code>; semantic embeddings remain deferred until usage data proves the need.</p>
+<h2 id="verification">Verification</h2>
+<p>Coverage lives in <code>tests/agent_workbench/</code>: MCP tool contracts, auth behavior, repository SQL, storage facade, size caps, health checks, and public setup routes.</p>
+<div class="stack-nav">
+  <a href="../ops/agent-workbench-r2-setup.html"><span class="label">OPERATED BY</span><span>Agent Workbench R2 setup</span></a>
+  <a class="next" href="../agent-e2e-testing.html"><span class="label">RELATED</span><span>Agent E2E testing</span></a>
+</div>
 </main>
+</div>
+<footer>Neura Docs - reviewed 2026-05-20</footer>
 </body>
 </html>

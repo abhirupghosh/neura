@@ -97,10 +97,16 @@ pairs:
   section: docs
   title: Neura Documentation
   order: 70
-  summary: "Neura Docs Neura Docs \u203A Home Neura Documentation Runbooks, per-PR\
-    \ change documentation, and architecture references for the Neura multi-source\
-    \ agent platform. DOCS \xB7 Updated 2026-05-10 Operational runbooks Step-by-step\
-    \ p."
+  summary: Documentation hub for Neura's paired Markdown/HTML corpus, routing agents
+    to runbooks, PR archive pages, architecture plans, connector readiness, and docs
+    CLI guidance.
+- md_path: docs/operations/docs-cli-agent-index.md
+  html_path: docs/operations/docs-cli-agent-index.html
+  section: docs
+  title: Neura Docs CLI and Agent Index
+  order: 80
+  summary: Guide to validating, querying, rebuilding, and maintaining Neura's paired
+    docs and generated agent index.
 - md_path: docs/operations/infisical-railway-sync.md
   html_path: docs/operations/infisical-railway-sync.html
   section: runbooks

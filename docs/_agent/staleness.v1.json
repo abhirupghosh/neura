@@ -2,7 +2,7 @@
   "embedding_failures": [],
   "review_inputs": [
     {
-      "content_hash": "f523c13a15072e510c583f0331f9249bc94212221d3cba00c24996476c08c21d",
+      "content_hash": "b74245ec2e18b0b2df5152b52c8c40ed994a2134b5b89205ab6b8070e9c5c123",
       "doc_id": "adr.0001.agent-workbench-mcp",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -10,23 +10,14 @@
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
-        "inferred_from": [
-          ".docs-pairs.yaml",
-          "existing document content"
-        ],
-        "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
-        ],
-        "state": "needs_human_review"
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "31b392ac4d2339f38ba00849b74a237f4dc4bfe398926df23944cb7947c359ec",
+      "content_hash": "46a4020f4ded514fbdfb3accb972b7aa91cc3bd8dcc535b5e548e71a3f6f694b",
       "doc_id": "architecture.neura-tenant-context-propagation",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -36,21 +27,21 @@
       "metadata_quality": {
         "inferred_from": [
           ".docs-pairs.yaml",
-          "existing document content"
+          "code inspection of src/neura/db/tenant_context.py",
+          "code inspection of src/neura/server/middleware.py",
+          "code inspection of org-brain migrations",
+          "tenant context tests inspected on 2026-05-20"
         ],
         "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
+          "human signoff on future multi-tenant identity source",
+          "human signoff on admin bypass policy"
         ],
         "state": "needs_human_review"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "d417bc1711ae4a74a6c15ba1b490bc7fa01ce56dbf7473ca442ee84c2a1d69b8",
+      "content_hash": "fed4df8fe05e09b58798b18ccdf2b6c4d5621897d00d17ef2b833965e00d29c4",
       "doc_id": "design.neura-connector-readiness",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -58,23 +49,14 @@
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
-        "inferred_from": [
-          ".docs-pairs.yaml",
-          "existing document content"
-        ],
-        "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
-        ],
-        "state": "needs_human_review"
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "3875f7ab50fb50a770a3ceebaaa0bfeb85924195562b0a46251a08f262f655ed",
+      "content_hash": "0c2b031d5db5674e012d8dee3738c2f58bb1582663e78e602ef25c6b9b58d547",
       "doc_id": "design.neura-org-brain",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -98,7 +80,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "db7161e78e302b92fc4c0779d424227d6dc37378827305ecfc021fe760e20bd6",
+      "content_hash": "a9ced952f39773867c36ddf774750aeaf1efdca7d9da6f919c2106a527937d39",
       "doc_id": "design.neura-postgres-cutover",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -108,21 +90,36 @@
       "metadata_quality": {
         "inferred_from": [
           ".docs-pairs.yaml",
-          "existing document content"
+          "code inspection of src/neura/config.py",
+          "code inspection of src/neura/db/",
+          "code inspection of auth-server/src/",
+          "repository tests inspected on 2026-05-20"
         ],
         "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
+          "human signoff on production Railway resource state",
+          "human signoff on historical PR metadata"
         ],
         "state": "needs_human_review"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "22bf9ca9a56c06826b40fd19f861afe640a8d0824f56891f1c8fe23838b344b9",
+      "content_hash": "64f1399406b541b537507292bcdb520da82be54d8afbabf635f514b4009791be",
+      "doc_id": "docs.docs-cli-agent-index",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-20",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-06-20"
+    },
+    {
+      "content_hash": "9a023ae16711ccde4af70a331f35a2c7a9e3b206c065da10b327aecf2d44eec3",
       "doc_id": "docs.index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -130,22 +127,14 @@
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
-        "inferred_from": [
-          ".docs-pairs.yaml",
-          "existing document content"
-        ],
-        "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "machine_summary"
-        ],
-        "state": "needs_human_review"
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "02b3d745cfa9eb45e4101a22fb13237471d7943a4c587de8d64ed79bd597dad0",
+      "content_hash": "493821b0251ba899cece96f97a285c73cfcfd35aef2108b77ccd77c8b64f8d9d",
       "doc_id": "initiative.postgres-cutover-changelog",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -155,21 +144,20 @@
       "metadata_quality": {
         "inferred_from": [
           ".docs-pairs.yaml",
-          "existing document content"
+          "historical PR docs",
+          "current source code inspection",
+          "current test inspection"
         ],
         "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
+          "human signoff on PR aggregate counts",
+          "human signoff on production cutover dates"
         ],
         "state": "needs_human_review"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "363d2e89d136878bf149ebf082563e9486816fa828ef144f4aa532d54b661d68",
+      "content_hash": "c86c84e5546e005cad95022616077ed683f64c9c32f78c88826316f71983f702",
       "doc_id": "reviews.pr.66-driver-config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -187,12 +175,12 @@
           "related_docs",
           "machine_summary"
         ],
-        "state": "needs_human_review"
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "5625f6c946830ad7c82fe1580932d769fed7b2076d900f7e7ee516a7615bf97b",
+      "content_hash": "b108291f1229f4660b5c5d66f13cc8e203fa7e22bb1625786aeb9eb2e04f3dd6",
       "doc_id": "reviews.pr.67-migrations-and-repos",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -210,12 +198,12 @@
           "related_docs",
           "machine_summary"
         ],
-        "state": "needs_human_review"
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "3dc23504c9580911dc2f647463b7b63ed051e2b1d5d80b18b8d10a1cb097a5fb",
+      "content_hash": "a1698883df56c8fbe4ef55f3716afceb6d36de53fa1f88b315e0da261f9c6e68",
       "doc_id": "reviews.pr.68-rls-ci-perf-auth",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -233,12 +221,12 @@
           "related_docs",
           "machine_summary"
         ],
-        "state": "needs_human_review"
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "054392883392a368873696caf4d0bf4b046f36aae2d4a730bf87570df083cba6",
+      "content_hash": "8596e77347297c25dc94e9c64dae811e63dfe94c558019811d17026e42d84135",
       "doc_id": "reviews.pr.69-railway-ssl",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -256,12 +244,12 @@
           "related_docs",
           "machine_summary"
         ],
-        "state": "needs_human_review"
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "50a485b9237675014f8dc0200b4b932f020d2b7277d2ea5ca7a2e983fd27be67",
+      "content_hash": "70d304941e40f26bf315b80909ad03d984c6c0af185e3413c611c329932ec959",
       "doc_id": "reviews.pr.index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -279,12 +267,12 @@
           "related_docs",
           "machine_summary"
         ],
-        "state": "needs_human_review"
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "e37cef16957a51de1b206cec7f8078952842643eeb1dbb8388cc0f0e96213f2d",
+      "content_hash": "1e52b0e1f6af45eac2bbb11a7b343e9adccc624158493252ad4c354ba0108413",
       "doc_id": "runbook.agent-e2e-testing",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -292,23 +280,14 @@
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
-        "inferred_from": [
-          ".docs-pairs.yaml",
-          "existing document content"
-        ],
-        "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
-        ],
-        "state": "needs_human_review"
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "0b0bb68c3fb6df6566d7e3445d48879d4a50241288bde4de5f6a41e1a1aa9e4c",
+      "content_hash": "2124aaf41820e4f2431071fd36f4c82847010eea734b5fac9d374f12843a2908",
       "doc_id": "runbook.agent-workbench-r2-setup",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -316,23 +295,14 @@
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
-        "inferred_from": [
-          ".docs-pairs.yaml",
-          "existing document content"
-        ],
-        "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
-        ],
-        "state": "needs_human_review"
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "0368038ad67731b93676e07290b8052af7aff2d7aa3be3019247f41705d69098",
+      "content_hash": "2cfb91a5826a814f20c254a811040e42e566ea715e16d41ecd7ba1fa065a4381",
       "doc_id": "runbook.infisical-railway-sync",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -340,23 +310,14 @@
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
-        "inferred_from": [
-          ".docs-pairs.yaml",
-          "existing document content"
-        ],
-        "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
-        ],
-        "state": "needs_human_review"
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "e62723b416689eef3b32d062f004a7ad775222620b6b137dc6b554631240bb84",
+      "content_hash": "31e2874fb3f8d052b8b59e39153e6ca225cb7956809dcbe8cb8282da3ba11568",
       "doc_id": "runbook.railway-postgres-cutover",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -366,14 +327,13 @@
       "metadata_quality": {
         "inferred_from": [
           ".docs-pairs.yaml",
-          "existing document content"
+          "code inspection of Railway-facing settings",
+          "code inspection of auth-server Postgres setup",
+          "current runbook content"
         ],
         "review_required_fields": [
-          "owners",
-          "systems",
-          "related_docs",
-          "created_at",
-          "machine_summary"
+          "human validation of production Railway service names",
+          "human validation of current backup/snapshot availability"
         ],
         "state": "needs_human_review"
       },

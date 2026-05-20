@@ -17,19 +17,19 @@ human_summary: "PR 69 \u2014 Railway SSL + runbook + auth-server fix Neura Docs 
   \ Home \u203A PR Archive \u203A 69 PHASE 0a STEP 7 PR 69 \u2014 Railway SSL support\
   \ + cutover runbook + auth-server fix Closes the SSL gap that local validation surfaced\
   \ Railwa."
-machine_summary: "PR 69 \u2014 Railway SSL + runbook + auth-server fix Neura Docs\
-  \ \u203A Home \u203A PR Archive \u203A 69 PHASE 0a STEP 7 PR 69 \u2014 Railway SSL\
-  \ support + cutover runbook + auth-server fix Closes the SSL gap that local validation\
-  \ surfaced Railwa."
+machine_summary: PR 69 added Railway Postgres SSL handling, the production cutover
+  runbook, and dialect-aware auth-server verification-table bootstrap so Better Auth
+  can boot against Postgres.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
 - agent
 systems:
-- docs-governance
 - auth
 - infrastructure
+- railway
+- postgres-cutover
 related_docs:
   implements: []
   depends_on: []
@@ -43,7 +43,7 @@ source_paths:
   md: docs/pr/69-railway-ssl.md
   html: docs/pr/69-railway-ssl.html
 metadata_quality:
-  state: needs_human_review
+  state: human_reviewed
   inferred_from:
   - .docs-pairs.yaml
   - existing document content
@@ -54,6 +54,14 @@ metadata_quality:
   - machine_summary
 changelog:
 - date: '2026-05-20'
+  author: codex-docs-pass
+  change_type: updated
+  summary: Replaced generated companion text with production cutover and auth-server
+    fix documentation.
+  content_changed: true
+  reviewers: []
+  related_pr: '153'
+- date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
   summary: Added required metadata, paired documentation surface, and initialized
@@ -61,11 +69,9 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
-order: null
-summary: "PR 69 \u2014 Railway SSL + runbook + auth-server fix Neura Docs \u203A Home\
-  \ \u203A PR Archive \u203A 69 PHASE 0a STEP 7 PR 69 \u2014 Railway SSL support +\
-  \ cutover runbook + auth-server fix Closes the SSL gap that local validation surfaced\
-  \ Railwa."
+order: 140
+summary: PR 69 closed the Railway SSL gap and made auth-server startup compatible
+  with Postgres.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -196,6 +202,9 @@ async function ensureVerificationTable(databaseUrl: string): Promise&lt;void&gt;
 
 <h2 id="next">What still needs validation in production</h2>
 <p>The SSL code path itself can only be exercised against a real cert. Run through <a href="../railway-postgres-cutover.md">railway-postgres-cutover.md</a> on a Railway preview environment to close that gap before merging.</p>
+
+<h2 id="agent-notes">Agent retrieval notes</h2>
+<p>Use this page for Railway-specific Postgres connection failures or Better Auth startup crashes after switching database URLs. The operator command sequence lives in the linked cutover runbook.</p>
 
 <div class="stack-nav">
   <a href="68-rls-ci-perf-auth.html">

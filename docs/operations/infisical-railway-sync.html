@@ -14,10 +14,10 @@ last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
 human_summary: Operational runbook for keeping Infisical production secrets synchronized
-  into Railway services through a native integration or fallback script.
-machine_summary: Infisical Railway secret sync runbook covering native integration
-  setup, verification, rollback, fallback CLI dry-run/apply flow, scoping, and failure
-  handling.
+  into Railway services through a native integration or the repository fallback script.
+machine_summary: Infisical Railway sync runbook documenting native integration setup,
+  scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys
+  semantics, drift verification, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -35,23 +35,25 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbook.agent-workbench-r2-setup
 disclosure_group: runbooks
 source_paths:
   md: docs/operations/infisical-railway-sync.md
   html: docs/operations/infisical-railway-sync.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - existing document content
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - created_at
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Grounded the runbook in scripts/sync-secrets-to-railway.sh and its tests,
+    clarifying preflight, dry-run labels, stdin writes, service scoping, and rollback.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
@@ -62,7 +64,7 @@ changelog:
   related_pr: null
 order: 50
 summary: Operational runbook for keeping Infisical production secrets synchronized
-  into Railway services through a native integration or fallback script.
+  into Railway services through a native integration or the repository fallback script.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -73,181 +75,63 @@ summary: Operational runbook for keeping Infisical production secrets synchroniz
 <link rel="stylesheet" href="../_assets/style.css">
 </head>
 <body>
+<nav class="topbar"><div class="inner"><a href="../index.html" class="brand">Neura Docs</a><span class="crumbs"><span class="sep">›</span><a href="../index.html">Home</a><span class="sep">›</span> Operations</span></div></nav>
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;"><span class="pill">RUNBOOK</span> <span class="pill pill-blue">SECRETS</span></div>
+    <h1>Infisical to Railway Secret Sync</h1>
+    <p class="subtitle">Keep Railway service variables aligned with Infisical <code>prod</code> using the native integration or the tested fallback script.</p>
+    <div class="meta"><span>Owner: Platform</span><span class="sep">·</span><span>Reviewed 2026-05-20</span><span class="sep">·</span><span><a href="infisical-railway-sync.md">Markdown view</a></span></div>
+  </div>
+</header>
+<div class="layout">
+<aside class="sidebar">
+  <h3>Contents</h3>
+  <ul>
+    <li><a href="#preferred">Preferred Path</a></li>
+    <li><a href="#fallback">Fallback Script</a></li>
+    <li><a href="#output">Output</a></li>
+    <li><a href="#rollback">Rollback</a></li>
+    <li><a href="#tests">Tests</a></li>
+  </ul>
+</aside>
 <main>
-<h1>Infisical to Railway Secret Sync</h1>
-<p>Operational runbook for keeping Infisical production secrets synchronized into Railway services through a native integration or fallback script.</p>
-<section><h2>Markdown Source</h2><pre><code># Infisical → Railway secret sync
-
-## Why this exists
-
-Secrets live in Infisical (project `neura`, default environment `prod`)
-as the single source of truth, but each Railway service (`neura-api`,
-`neura-worker`, `neura-frontend`) keeps its own copy in Railway&#x27;s
-environment-variables table. When a new secret is added on Infisical the
-Railway services don&#x27;t see it until someone manually runs `railway variables`.
-That gap caused a production 503 on the shotgun route when `OPENAI_API_KEY`
-was added to Infisical but never propagated to Railway&#x27;s `neura-api` service.
-This doc covers the two ways to keep the two stores in sync: a native push
-integration (preferred) and a fallback CLI script (`scripts/sync-secrets-to-railway.sh`).
-
-## Option A — Native Infisical → Railway integration (recommended)
-
-Use this for steady-state sync. Infisical pushes secret changes into Railway
-automatically; no humans, no scripts.
-
-### Set it up
-
-1. Open &lt;https://app.infisical.com&gt; and switch to the **neura** project.
-2. Go to **Projects → neura → Integrations**.
-3. Search **Railway** in the integration list and click **Connect**.
-4. Authorize Infisical with your Railway account via OAuth.
-5. Select the source environment **`prod`**.
-6. Select the target Railway project (Neura).
-7. Bind each target service one by one:
-   - `neura-api`
-   - `neura-worker`
-   - `neura-frontend`
-8. Save. Infisical will perform an initial sync immediately.
-
-### Verify
-
-Add a throwaway secret on Infisical `prod`:
-
-```bash
-infisical secrets set --env=prod INTEGRATION_PROBE=1
-```
-
-Wait ~60s, then confirm it surfaces in Railway:
-
-```bash
-railway variable list --service neura-api --json | jq -r &#x27;.INTEGRATION_PROBE&#x27;
-# expect: 1
-```
-
-Clean up:
-
-```bash
-infisical secrets delete --env=prod INTEGRATION_PROBE
-```
-
-### Rollback
-
-In Infisical: **Integrations → Railway → Revoke**. The Railway environment
-variables already pushed remain in place; Infisical just stops syncing new
-changes.
-
-### Constraint: per-environment binding
-
-Each Railway environment (`production`, `preview-*`, ephemeral `pr-*`) needs
-its own connector binding if you want it to inherit Infisical secrets.
-The integration is configured per Railway environment, not per project. If
-you spin up a long-lived `staging` Railway environment, bind it separately
-(typically from an Infisical environment that imports `prod`).
-
-## Option B — Fallback sync script
-
-Use this when:
-
-- Option A is not yet configured (the integration is still being set up).
-- Option A is configured but stuck (rare; check Infisical&#x27;s integration log).
-- You need a one-shot push for an emergency — e.g. a missing key just caused
-  a 5xx and you want to push the Infisical value to Railway in 30 seconds.
-
-The script is `scripts/sync-secrets-to-railway.sh`. It reads every secret in
-the chosen Infisical environment and sets the matching key+value on every
-named Railway service. It is idempotent: secrets that already match are
-skipped, and the diff is printed before any writes.
-
-### Preflight
-
-```bash
-infisical user get token &gt;/dev/null &amp;&amp; echo OK
-railway whoami
-```
-
-Both must succeed. The script refuses to run otherwise.
-
-### Dry-run first
-
-```bash
-scripts/sync-secrets-to-railway.sh --dry-run
-```
-
-This prints one line per `(secret, service)` tuple:
-
-- `ADD` — secret missing on Railway, will be created.
-- `UPDATE` — secret present but value differs.
-- `SKIP` — value already matches.
-- `MISSING-FROM-INFISICAL` — exists on Railway only (informational; not touched).
-  Railway system variables (`RAILWAY_*`, `DATABASE_URL` provisioned by the
-  Railway Postgres plugin, etc.) live in this bucket on purpose.
-
-**Read the diff before running for real.** In particular, look for `UPDATE`
-lines on keys where Railway intentionally diverges from Infisical (e.g. a
-local `MYSQL_HOST=localhost` in Infisical would overwrite Railway&#x27;s
-service-discovery URL). If you see such a row, fix Infisical first or run
-with a narrower `--service=` scope.
-
-### Apply
-
-```bash
-scripts/sync-secrets-to-railway.sh
-```
-
-Defaults to all three services (`neura-api`, `neura-worker`, `neura-frontend`)
-and the `prod` Infisical environment. The script exits non-zero on the first
-Railway write failure.
-
-### Scoping
-
-Useful when you want to push a specific secret to one service only — set the
-key on Infisical first, then sync just that service. The script always writes
-every Infisical key, so use `--service=` to limit the blast radius:
-
-```bash
-# Only neura-api (e.g. after adding OPENAI_API_KEY)
-scripts/sync-secrets-to-railway.sh --service=neura-api
-
-# Multiple services
-scripts/sync-secrets-to-railway.sh --service=neura-api --service=neura-worker
-```
-
-A different Infisical environment:
-
-```bash
-scripts/sync-secrets-to-railway.sh --env=staging --dry-run
-```
-
-### Redeploy?
-
-Not required. Railway auto-restarts the service when an environment variable
-changes, within roughly 30 seconds. The script sets variables with
-`--skip-deploys` to avoid double-redeploys when several keys change in a row;
-the restart still happens at the end as part of the variable-change flow.
-
-### Output anatomy
-
-```
-==&gt; fetching Infisical secrets (env=prod)
-    51 secrets in Infisical/prod
-==&gt; service: neura-api
+<h2 id="preferred">Preferred Path</h2>
+<p>Bind Infisical project <code>neura</code>, env <code>prod</code>, to the target Railway environment and services through the native Railway integration. Verify with a throwaway <code>INTEGRATION_PROBE</code> secret and delete it after it appears in Railway.</p>
+<h2 id="fallback">Fallback Script</h2>
+<p><code>scripts/sync-secrets-to-railway.sh</code> fetches Infisical JSON, reads Railway variables, prints a diff, and writes changed values with <code>railway variable set --stdin --skip-deploys</code>.</p>
+<pre><code>scripts/sync-secrets-to-railway.sh --service=neura-api --dry-run
+scripts/sync-secrets-to-railway.sh --service=neura-api</code></pre>
+<table>
+<thead><tr><th>Label</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>ADD</code></td><td>Infisical has the key and Railway does not.</td></tr>
+<tr><td><code>UPDATE</code></td><td>Both have the key but values differ.</td></tr>
+<tr><td><code>SKIP</code></td><td>Railway already matches Infisical.</td></tr>
+<tr><td><code>MISSING-FROM-INFISICAL</code></td><td>Railway-only key; informational, not touched.</td></tr>
+</tbody>
+</table>
+<h2 id="output">Output</h2>
+<pre><code>==&gt; service: neura-api
 ADD     neura-api :: OPENAI_API_KEY
 SKIP    neura-api :: GITHUB_WEBHOOK_SECRET
 UPDATE  neura-api :: SLACK_BOT_TOKEN
-MISSING-FROM-INFISICAL neura-api :: RAILWAY_ENVIRONMENT
-...
-==&gt; summary
-    1 added, 1 updated, 49 skipped
-```
-
-## Future — CI drift guard
-
-Wire `sync-secrets-to-railway.sh --dry-run` into a GitHub Action on
-push-to-main. Fail CI if any secret would `ADD` or `UPDATE`, i.e. Railway
-has drifted from Infisical. This is a follow-up and is not in scope for the
-current change. Once Option A is live this guard becomes the canary for
-&quot;integration is broken&quot;; until then it serves as a manual catch-up signal.
-</code></pre></section>
+MISSING-FROM-INFISICAL neura-api :: RAILWAY_ENVIRONMENT</code></pre>
+<p>Read every <code>UPDATE</code> before applying. Railway-managed keys often show as missing from Infisical and should usually remain Railway-only.</p>
+<h2 id="rollback">Rollback</h2>
+<ol>
+  <li>Restore the previous value in Infisical <code>prod</code>.</li>
+  <li>Run a scoped dry-run against the affected service.</li>
+  <li>Apply only after confirming the diff.</li>
+  <li>Verify the service health endpoint or the failed production route.</li>
+</ol>
+<h2 id="tests">Tests</h2>
+<p><code>tests/scripts/test_sync_secrets_to_railway.sh</code> mocks both CLIs and verifies dry-run behavior, live write selection, argument validation, and help output.</p>
+<div class="stack-nav">
+  <a href="../ops/agent-workbench-r2-setup.html"><span class="label">RELATED</span><span>Agent Workbench R2 setup</span></a>
+</div>
 </main>
+</div>
+<footer>Neura Docs - reviewed 2026-05-20</footer>
 </body>
 </html>

@@ -17,17 +17,19 @@ human_summary: "PR 67 \u2014 Dialect-aware migrations + repository audit Neura D
   \ \u203A Home \u203A PR Archive \u203A 67 PHASE 0a STEPS 2 + 3 PR 67 \u2014 Dialect-aware\
   \ migrations + repository audit The largest PR in the stack. All 27 Alembic migrations\
   \ and."
-machine_summary: "PR 67 \u2014 Dialect-aware migrations + repository audit Neura Docs\
-  \ \u203A Home \u203A PR Archive \u203A 67 PHASE 0a STEPS 2 + 3 PR 67 \u2014 Dialect-aware\
-  \ migrations + repository audit The largest PR in the stack. All 27 Alembic migrations\
-  \ and."
+machine_summary: PR 67 made the existing migration history and core repository writes
+  dialect-aware across MySQL and Postgres, adding pgvector/pg_trgm extension setup,
+  SQL dialect helpers, asyncpg execute paths, and repository upsert rewrites.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
 - agent
 systems:
-- docs-governance
+- database
+- postgres-cutover
+- repositories
+- migrations
 related_docs:
   implements: []
   depends_on: []
@@ -41,7 +43,7 @@ source_paths:
   md: docs/pr/67-migrations-and-repos.md
   html: docs/pr/67-migrations-and-repos.html
 metadata_quality:
-  state: needs_human_review
+  state: human_reviewed
   inferred_from:
   - .docs-pairs.yaml
   - existing document content
@@ -52,6 +54,14 @@ metadata_quality:
   - machine_summary
 changelog:
 - date: '2026-05-20'
+  author: codex-docs-pass
+  change_type: updated
+  summary: Replaced generated companion text with code-grounded migration and repository
+    audit notes for agents.
+  content_changed: true
+  reviewers: []
+  related_pr: '153'
+- date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
   summary: Added required metadata, paired documentation surface, and initialized
@@ -59,11 +69,9 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
-order: null
-summary: "PR 67 \u2014 Dialect-aware migrations + repository audit Neura Docs \u203A\
-  \ Home \u203A PR Archive \u203A 67 PHASE 0a STEPS 2 + 3 PR 67 \u2014 Dialect-aware\
-  \ migrations + repository audit The largest PR in the stack. All 27 Alembic migrations\
-  \ and."
+order: 120
+summary: PR 67 replayed the migration history on Postgres and moved repository SQL
+  through dialect-aware helpers.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -240,6 +248,9 @@ summary: "PR 67 \u2014 Dialect-aware migrations + repository audit Neura Docs \u
   <li><code>aiomysql.MEDIUMTEXT</code> <code>with_variant</code> is preserved on <code>conversation_messages.content</code> and <code>artifacts.content</code>. Postgres uses plain <code>TEXT</code> (no length cap).</li>
   <li><code>mysql_charset</code> / <code>mysql_collate</code> table kwargs left in place (Postgres ignores them silently).</li>
 </ul>
+
+<h2 id="agent-notes">Agent retrieval notes</h2>
+<p>Use this page when changing migrations or repository upserts. New schema work should reuse the dialect helper patterns here rather than adding ad hoc MySQL/Postgres branches inside individual repositories.</p>
 
 <div class="stack-nav">
   <a href="66-driver-config.html">

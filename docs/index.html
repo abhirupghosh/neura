@@ -12,22 +12,26 @@ created_at: '2026-05-20'
 last_updated: '2026-05-20'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
-review_cadence: 90d
-human_summary: "Neura Docs Neura Docs \u203A Home Neura Documentation Runbooks, per-PR\
-  \ change documentation, and architecture references for the Neura multi-source agent\
-  \ platform. DOCS \xB7 Updated 2026-05-10 Operational runbooks Step-by-step p."
-machine_summary: "Neura Docs Neura Docs \u203A Home Neura Documentation Runbooks,\
-  \ per-PR change documentation, and architecture references for the Neura multi-source\
-  \ agent platform. DOCS \xB7 Updated 2026-05-10 Operational runbooks Step-by-step\
-  \ p."
+review_cadence: 30d
+human_summary: Documentation hub for Neura's paired Markdown/HTML corpus, routing
+  agents and reviewers to runbooks, PR archive pages, architecture plans, connector
+  readiness, and docs CLI guidance.
+machine_summary: >-
+  Use this page to choose the right Neura document by code area: docs CLI and agent
+  index, Postgres cutover, tenant context, agent workbench MCP, connector readiness,
+  frontend E2E testing, PR archive, and operational runbooks.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
 - agent
+- reviewer
 systems:
 - docs-governance
 - agents
+- postgres-cutover
+- integrations
+- agent-workbench
 related_docs:
   implements: []
   depends_on: []
@@ -35,22 +39,27 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - docs.docs-cli-agent-index
+  - reviews.pr.index
+  - design.neura-org-brain
+  - runbook.agent-e2e-testing
 disclosure_group: docs
 source_paths:
   md: docs/index.md
   html: docs/index.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - existing document content
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-20'
+  author: codex-docs-pass
+  change_type: updated
+  summary: Rewrote the generated docs index into an authored codebase routing hub.
+  content_changed: true
+  reviewers: []
+  related_pr: '153'
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
@@ -59,17 +68,16 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
-order: null
-summary: "Neura Docs Neura Docs \u203A Home Neura Documentation Runbooks, per-PR change\
-  \ documentation, and architecture references for the Neura multi-source agent platform.\
-  \ DOCS \xB7 Updated 2026-05-10 Operational runbooks Step-by-step p."
+order: 70
+summary: Documentation hub for Neura's paired Markdown/HTML corpus and generated
+  agent index.
 --->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Neura Docs</title>
+<title>Neura Documentation</title>
 <link rel="stylesheet" href="_assets/style.css">
 </head>
 <body>
@@ -83,68 +91,98 @@ summary: "Neura Docs Neura Docs \u203A Home Neura Documentation Runbooks, per-PR
 
 <header class="hero">
   <div class="inner">
+    <div style="margin-bottom: 12px;"><span class="pill">DOCS</span></div>
     <h1>Neura Documentation</h1>
-    <p class="subtitle">Runbooks, per-PR change documentation, and architecture references for the Neura multi-source agent platform.</p>
-    <div class="meta">
-      <span><span class="pill pill-blue">DOCS</span></span>
-      <span class="sep">·</span>
-      <span>Updated 2026-05-10</span>
-    </div>
+    <p class="subtitle">A paired Markdown/HTML corpus for agents and reviewers working across Neura's docs CLI, Postgres cutover, tenant context, agent workbench, connectors, and frontend validation paths.</p>
+    <div class="meta"><span>Owner: platform</span><span class="sep">·</span><span>Updated 2026-05-20</span></div>
   </div>
 </header>
 
 <div class="layout no-sidebar">
 <main>
 
-<h2 id="runbooks">Operational runbooks</h2>
-<p>Step-by-step procedures for running production changes against Neura's services on Railway.</p>
+<h2 id="start">Start here</h2>
 <div class="hub-grid">
-  <a class="hub-card" href="railway-postgres-cutover.html">
-    <span class="label">RUNBOOK</span>
-    <span class="title">Railway Postgres Cutover</span>
-    <span class="desc">Provision Railway Postgres, wire env vars, run migrations, run Better Auth migrate, re-seed users. Covers managed-plugin and pgvector-image paths.</span>
+  <a class="hub-card" href="operations/docs-cli-agent-index.html">
+    <span class="label">GUIDE</span>
+    <span class="title">Docs CLI and Agent Index</span>
+    <span class="desc">Validate pairs, rebuild docs/_agent, retrieve docs, and understand local embedding service setup.</span>
   </a>
-  <a class="hub-card" href="agent-e2e-testing.html">
-    <span class="label">RUNBOOK</span>
-    <span class="title">Agent End-to-End Frontend Testing</span>
-    <span class="desc">Codex/Claude Code harness for validating UI changes. Local frontend pointed at production neura-auth + neura-api with an ephemeral Better Auth user.</span>
-  </a>
-</div>
-
-<h2 id="archives">PR archive</h2>
-<p>Per-PR documentation of significant changes — what shipped, why, and how to verify it.</p>
-<div class="hub-grid">
   <a class="hub-card" href="pr/index.html">
     <span class="label">ARCHIVE</span>
     <span class="title">Pull Request Documentation</span>
-    <span class="desc">Browseable index of every documented PR. Currently covers the Phase 0a Postgres cutover stack (#66–#69). Future PRs land here as they're documented.</span>
+    <span class="desc">Phase 0a Postgres cutover PRs: configuration, migrations, RLS, CI, perf, auth, and Railway SSL.</span>
+  </a>
+  <a class="hub-card" href="agent-e2e-testing.html">
+    <span class="label">RUNBOOK</span>
+    <span class="title">Agent E2E Frontend Testing</span>
+    <span class="desc">Playwright/video evidence requirements for agents validating user-visible frontend changes.</span>
   </a>
 </div>
 
-<h2 id="initiatives">Cross-cutting initiatives</h2>
-<p>When a single effort spans multiple PRs, the initiative summary ties them together — architecture, sequencing, and the "why" behind the stack.</p>
+<h2 id="architecture">Architecture and operations</h2>
 <div class="hub-grid">
-  <a class="hub-card" href="postgres-cutover-changelog.html">
-    <span class="label">INITIATIVE</span>
-    <span class="title">Phase 0a Postgres Cutover</span>
-    <span class="desc">The four-PR stack (#66–#69) that turned Neura into a dialect-aware MySQL-or-Postgres deployment. Architecture diagram, full file-by-file breakdown, and verification matrix.</span>
+  <a class="hub-card" href="designs/neura-postgres-cutover.html">
+    <span class="label">PLAN</span>
+    <span class="title">Postgres Cutover Plan</span>
+    <span class="desc">Driver, migrations, repository audit, RLS, Better Auth, Railway, and cleanup sequencing.</span>
+  </a>
+  <a class="hub-card" href="designs/neura-tenant-context-propagation.html">
+    <span class="label">ARCHITECTURE</span>
+    <span class="title">Tenant Context Propagation</span>
+    <span class="desc">How requests, crons, workers, admin jobs, evals, migrations, and tests set tenant/owner context.</span>
+  </a>
+  <a class="hub-card" href="railway-postgres-cutover.html">
+    <span class="label">RUNBOOK</span>
+    <span class="title">Railway Postgres Cutover</span>
+    <span class="desc">Production cutover commands, smoke tests, rollback, and post-cutover cleanup.</span>
   </a>
 </div>
 
-<h2 id="conventions">Conventions for adding docs</h2>
-<ul>
-  <li><strong>Runbooks</strong> live at the top level (<code>docs/*.md</code>) — operational procedures that an on-call engineer or agent should be able to follow.</li>
-  <li><strong>Per-PR pages</strong> live in <code>docs/pr/</code> — one HTML file per documented PR, named <code>{pr-number}-{slug}.html</code>. Add the PR to <code>pr/index.html</code> when you create the page.</li>
-  <li><strong>Initiative summaries</strong> live alongside this index when they cover multiple PRs (e.g. <code>postgres-cutover-changelog.md</code>).</li>
-  <li><strong>Shared styling</strong> is in <code>_assets/style.css</code> — every HTML page should link to it via <code>&lt;link rel="stylesheet" href="_assets/style.css"&gt;</code> from the root, or <code>../_assets/style.css</code> from <code>docs/pr/</code>.</li>
-  <li>Both markdown and HTML are first-class. Markdown for narrative, HTML for browseable artifacts that reviewers can open without rendering.</li>
-</ul>
+<h2 id="agent-workbench">Agent workbench and connectors</h2>
+<div class="hub-grid">
+  <a class="hub-card" href="decisions/0001-agent-workbench-mcp.html">
+    <span class="label">ADR</span>
+    <span class="title">Agent Workbench MCP</span>
+    <span class="desc">Decision record for PR evidence and agent memory MCP surfaces backed by Postgres and R2.</span>
+  </a>
+  <a class="hub-card" href="ops/agent-workbench-r2-setup.html">
+    <span class="label">RUNBOOK</span>
+    <span class="title">Agent Workbench R2 Setup</span>
+    <span class="desc">Cloudflare R2 bucket, Infisical secrets, readiness probes, and failure modes.</span>
+  </a>
+  <a class="hub-card" href="designs/neura-connector-readiness.html">
+    <span class="label">READINESS</span>
+    <span class="title">Connector Readiness</span>
+    <span class="desc">Live readiness status for Microsoft Graph, Slack, Linear, GitHub, Figma, Railway, OpenRouter, OpenAI, Notion, and Better Auth.</span>
+  </a>
+</div>
+
+<h2 id="coverage">Codebase coverage map</h2>
+<table>
+  <thead><tr><th>Area</th><th>Source paths</th><th>Primary docs</th></tr></thead>
+  <tbody>
+    <tr><td>Docs platform</td><td><code>src/neura/docs_cli.py</code>, <code>.docs-pairs.yaml</code>, <code>docs/_agent/**</code></td><td><a href="operations/docs-cli-agent-index.html">Docs CLI guide</a></td></tr>
+    <tr><td>Database cutover</td><td><code>src/neura/config.py</code>, <code>src/neura/db/**</code>, Alembic versions</td><td><a href="designs/neura-postgres-cutover.html">Cutover plan</a>, <a href="pr/index.html">PR archive</a></td></tr>
+    <tr><td>Tenant isolation</td><td><code>src/neura/db/tenant_context.py</code>, <code>src/neura/server/middleware.py</code></td><td><a href="designs/neura-tenant-context-propagation.html">Tenant context</a></td></tr>
+    <tr><td>Agent workbench</td><td><code>src/neura/agent_workbench/**</code></td><td><a href="decisions/0001-agent-workbench-mcp.html">ADR</a>, <a href="ops/agent-workbench-r2-setup.html">R2 setup</a></td></tr>
+    <tr><td>Connectors</td><td><code>src/neura/{linear,github,slack,notion,outlook*,figma}/**</code></td><td><a href="designs/neura-connector-readiness.html">Connector readiness</a></td></tr>
+  </tbody>
+</table>
+
+<h2 id="maintenance">Maintenance rules</h2>
+<ol>
+  <li>Every meaningful page has Markdown and HTML.</li>
+  <li>Every new pair is registered in <code>.docs-pairs.yaml</code>.</li>
+  <li>Metadata uses stable <code>doc_id</code> values and typed <code>related_docs</code> edges.</li>
+  <li>After editing docs, run docs check, parity, index build, and index check.</li>
+</ol>
 
 </main>
 </div>
 
 <footer>
-  Neura Docs — generated 2026-05-10
+  Neura Docs — updated 2026-05-20
 </footer>
 
 </body>

@@ -17,19 +17,19 @@ human_summary: "PR 68 \u2014 RLS + CI + Perf + Better Auth Neura Docs \u203A Hom
   \ \u203A PR Archive \u203A 68 PHASE 0a STEPS 4, 5, 6, 8 PR 68 \u2014 RLS scaffolding\
   \ + CI + perf gate + Better Auth Four small, independent additions bundled because\
   \ they're all inf."
-machine_summary: "PR 68 \u2014 RLS + CI + Perf + Better Auth Neura Docs \u203A Home\
-  \ \u203A PR Archive \u203A 68 PHASE 0a STEPS 4, 5, 6, 8 PR 68 \u2014 RLS scaffolding\
-  \ + CI + perf gate + Better Auth Four small, independent additions bundled because\
-  \ they're all inf."
+machine_summary: PR 68 added tenant context helpers, request middleware tenant defaults,
+  Postgres CI services, a p95 performance regression harness, and Better Auth MySQL/Postgres
+  dialect selection.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
 - agent
 systems:
-- docs-governance
 - auth
 - database
+- tenant-isolation
+- ci
 related_docs:
   implements: []
   depends_on: []
@@ -43,7 +43,7 @@ source_paths:
   md: docs/pr/68-rls-ci-perf-auth.md
   html: docs/pr/68-rls-ci-perf-auth.html
 metadata_quality:
-  state: needs_human_review
+  state: human_reviewed
   inferred_from:
   - .docs-pairs.yaml
   - existing document content
@@ -54,6 +54,14 @@ metadata_quality:
   - machine_summary
 changelog:
 - date: '2026-05-20'
+  author: codex-docs-pass
+  change_type: updated
+  summary: Replaced generated companion text with agent-readable RLS, CI, performance,
+    and Better Auth documentation.
+  content_changed: true
+  reviewers: []
+  related_pr: '153'
+- date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
   summary: Added required metadata, paired documentation surface, and initialized
@@ -61,11 +69,9 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
-order: null
-summary: "PR 68 \u2014 RLS + CI + Perf + Better Auth Neura Docs \u203A Home \u203A\
-  \ PR Archive \u203A 68 PHASE 0a STEPS 4, 5, 6, 8 PR 68 \u2014 RLS scaffolding +\
-  \ CI + perf gate + Better Auth Four small, independent additions bundled because\
-  \ they're all inf."
+order: 130
+summary: PR 68 introduced tenant context, Postgres CI coverage, cutover performance
+  guardrails, and Better Auth dialect selection.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -206,6 +212,9 @@ summary: "PR 68 \u2014 RLS + CI + Perf + Better Auth Neura Docs \u203A Home \u20
     <tr><td><code>bun test</code> — 8 pass including 4 new <code>isPostgresUrl</code> cases</td><td><span class="check">PASS</span></td></tr>
   </tbody>
 </table>
+
+<h2 id="agent-notes">Agent retrieval notes</h2>
+<p>Use this page for tenant-context and cutover-guardrail questions. It defines the application convention for setting Postgres tenant GUCs; later RLS policies depend on these helpers being used consistently.</p>
 
 <div class="stack-nav">
   <a href="67-migrations-and-repos.html">

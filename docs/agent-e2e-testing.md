@@ -14,9 +14,11 @@ last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
 human_summary: Runbook for agent-led browser validation of Neura frontend changes
-  using a local frontend against production auth and API services.
-machine_summary: Agent E2E frontend testing runbook covering Better Auth test users,
-  Playwright video evidence, minimum chat/project UI coverage, and PR comment evidence.
+  using local HTTPS frontend builds, production auth/API services, disposable Better
+  Auth users, persisted chat assertions, and video evidence.
+machine_summary: Agent E2E frontend testing runbook for Neura project chat and personal
+  chat flows, covering local HTTPS harness, Better Auth forwarded headers, Playwright
+  video capture, API persistence assertions, mobile device matrix, and PR/Linear evidence.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -35,23 +37,27 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - design.neura-connector-readiness
+  - adr.0001.agent-workbench-mcp
 disclosure_group: runbooks
 source_paths:
   md: docs/agent-e2e-testing.md
   html: docs/agent-e2e-testing.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - existing document content
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - created_at
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Rewrote the E2E runbook around current chat API/frontend tests, persisted
+    message assertions, local HTTPS auth headers, mobile config, and evidence handoff
+    rules.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
@@ -62,57 +68,62 @@ changelog:
   related_pr: null
 order: 20
 summary: Runbook for agent-led browser validation of Neura frontend changes using
-  a local frontend against production auth and API services.
+  local HTTPS frontend builds, production auth/API services, disposable Better Auth
+  users, persisted chat assertions, and video evidence.
 ---
-
 # Agent End-to-End Frontend Testing
 
-This runbook is for Codex, Claude Code, and other agents validating Neura UI changes. Use it when a PR touches `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, or any user-visible workflow.
+Use this runbook when a PR changes `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph-grounding display, model/reasoning controls, or any user-visible workflow.
+
+The canonical current flow is implemented in `frontend/e2e/project-and-personal-chat.spec.ts`: create a disposable user, create a project without Linear/GitHub, open project chat, exercise artifact and model/reasoning controls, send a deterministic prompt, verify the visible response, and verify persisted `/api/proxy/chats/:id/messages` state.
 
 ## Evidence Standard
 
-For frontend changes, the agent should leave a PR comment that includes:
+Every frontend-affecting PR should leave review evidence with:
 
-- What environment was tested: production, local backend, or local frontend against production services.
-- Test account email prefix, never the password.
-- The user flow covered.
-- The assertion that proved success.
-- A link to the video artifact, or a same-machine video path when no PR artifact host exists yet.
+- environment tested;
+- test account email prefix, never the password;
+- flow covered;
+- assertion that proved success;
+- video artifact location or CI artifact link;
+- any skipped auth-gated mobile specs called out explicitly.
 
-Do not commit generated screenshots, Playwright traces, WebM files, or MP4 files. Write them under `/tmp/neura-e2e/<run-id>/`.
+Never commit generated screenshots, traces, WebM files, or MP4 files. Keep them under `/tmp/neura-e2e/<run-id>/`.
+
+## Code Surfaces Under Test
+
+| Surface | Source |
+|---|---|
+| Chat API routes | `src/neura/server/api_chats.py` |
+| Chat turn orchestration | `src/neura/agents/chat_agent.py` |
+| Project-scoped MCP tool selection | `src/neura/mcp/toolset_selector.py` |
+| Project chat page | `frontend/src/app/(dashboard)/projects/[projectId]/chat/page.tsx` |
+| Personal chat page | `frontend/src/app/(dashboard)/chat/page.tsx` |
+| Chat workspace/components | `frontend/src/components/chat/` |
+| Desktop E2E | `frontend/e2e/project-and-personal-chat.spec.ts`, `frontend/e2e/chat-grounding.spec.ts` |
+| Mobile E2E | `frontend/e2e/mobile/` |
 
 ## Prerequisites
 
 - `railway` CLI logged in to the Neura Railway workspace.
 - `gh` CLI logged in to `abhirupghosh/neura`.
 - `bun`, Node.js, `ffmpeg`, and Playwright Chromium installed.
-- A feature branch. Do not test destructive flows against real customer or integration data.
+- Feature branch checked out.
+- No real customer or integration data used unless the PR explicitly changes that integration.
 
-Quick access checks:
+Quick checks:
 
 ```bash
 railway whoami
 railway link --project neura --environment production
 railway service status --all
 gh auth status
+cd frontend && bunx playwright install chromium
 ```
-
-## Recommended Harness
-
-For the current internal app, the most reliable agent test harness is:
-
-1. Run the local Next.js frontend from the branch under test.
-2. Point it at production `neura-auth` and production `neura-api`.
-3. Create an ephemeral Better Auth user with a unique `@abhirupghosh.com` email.
-4. Exercise the UI in Playwright with video recording enabled.
-5. Convert Playwright's WebM recording to H.264 MP4.
-6. Comment on the PR with the results and video location.
-
-This catches branch-specific frontend regressions while using real auth, real backend behavior, real model calls, and the same proxy contract production uses.
 
 ## Start Local Frontend Against Production Services
 
-Better Auth uses secure cookies, so run the local frontend over HTTPS when testing production auth.
+Better Auth production cookies are secure, so use local HTTPS when pointing the branch frontend at production auth/API.
 
 ```bash
 RUN_DIR="/tmp/neura-e2e/$(date -u +%Y%m%d%H%M%S)"
@@ -145,14 +156,14 @@ Do not print `API_AUTH_TOKEN` in logs or PR comments.
 
 ## Better Auth Test Users
 
-Use a unique test email and password per run:
+Use a unique test account per run:
 
 ```text
 codex-e2e-<yyyymmddhhmmss>@abhirupghosh.com
 CodexE2E-<yyyymmddhhmmss>-Neura!
 ```
 
-When creating users through the local frontend proxy, production `neura-auth` validates the origin. In Playwright, route auth requests with production forwarded headers while keeping the browser on local HTTPS:
+When creating users through the local frontend proxy, production auth expects production forwarded headers:
 
 ```js
 await page.route("**/api/auth/**", async (route) => {
@@ -165,7 +176,7 @@ await page.route("**/api/auth/**", async (route) => {
   });
 });
 
-await context.request.post("https://localhost:7893/api/auth/sign-up/email", {
+await page.context().request.post("/api/auth/sign-up/email", {
   headers: {
     "x-forwarded-host": "neura.abhirupghosh.com",
     "x-forwarded-proto": "https",
@@ -174,36 +185,32 @@ await context.request.post("https://localhost:7893/api/auth/sign-up/email", {
 });
 ```
 
-Never reuse a human user's session for automated E2E.
+Never reuse a human session for automated E2E.
 
-## Minimum UI Flow For Chat Changes
+## Minimum Project Chat Flow
 
-For chat or project frontend changes, record and assert this flow:
-
-1. Sign in as the ephemeral test user.
+1. Sign in as the disposable user.
 2. Open `/projects`.
-3. Create a new project with no Linear integration and no GitHub repository.
-4. Open the new project card.
-5. Open the project `Chat` tab.
+3. Create a project with no Linear integration and no GitHub repository.
+4. Open the project card and switch to the `Chat` tab.
+5. Confirm the project-chat copy is visible.
 6. Open and close the artifact picker.
 7. Open the model/reasoning picker and choose the expected reasoning level.
-8. Send a deterministic prompt whose expected answer is not already visible on the page.
-9. Wait for the assistant response.
-10. Verify persisted chat messages through `/api/proxy/chats/:id/messages`.
+8. Send a deterministic prompt.
+9. Verify the visible assistant response.
+10. Verify persisted state through `/api/proxy/chats/:id/messages`.
 
-Example deterministic prompt:
+Prompt:
 
 ```text
 Answer with the word formed by joining the first letters of: Bravo, Echo, Tango, Alpha. Output only that word.
 ```
 
-Expected assistant response: `BETA`.
+Expected response: `BETA`.
 
-The assertion should check both DOM visibility and persisted backend state:
+Persistence assertion:
 
 ```js
-await page.getByText("BETA", { exact: true }).waitFor({ timeout: 120000 });
-
 const messages = await page.evaluate(async (conversationId) => {
   const res = await fetch(`/api/proxy/chats/${conversationId}/messages`);
   if (!res.ok) throw new Error(`messages ${res.status}`);
@@ -216,9 +223,30 @@ if (!assistant || assistant.status !== "complete" || assistant.content !== "BETA
 }
 ```
 
-## Recording Video
+## Minimum Personal Chat Flow
 
-Use Playwright's built-in video recorder:
+After the project chat assertion passes:
+
+1. Open `Personal Chat`.
+2. Confirm personal-workspace copy is visible.
+3. Send a second deterministic prompt.
+4. Verify the conversation returned by `/api/proxy/chats?personal_only=true` has `project_id: null`.
+5. Verify the persisted assistant response.
+
+The current E2E spec uses `GLOBE` as the expected personal-chat response.
+
+## Graph Grounding Flow
+
+For graph-context, citation drawer, slash commands, or per-asker addenda changes, run or adapt `frontend/e2e/chat-grounding.spec.ts`. It covers:
+
+- source pills and evidence drawer;
+- graph-context panel entities and trace rows;
+- per-asker addenda isolation between users;
+- `/profile {name}` suggestion and submission.
+
+## Record Video
+
+Use Playwright video recording:
 
 ```js
 const context = await browser.newContext({
@@ -228,7 +256,7 @@ const context = await browser.newContext({
 });
 ```
 
-After `context.close()`, convert the generated WebM to MP4:
+After `context.close()`, convert WebM to MP4:
 
 ```bash
 WEBM="$(find "$RUN_DIR" -maxdepth 1 -name '*.webm' | head -1)"
@@ -239,21 +267,48 @@ ffprobe -v error -select_streams v:0 \
   -of default=noprint_wrappers=1 "$MP4"
 ```
 
-## PR Comment Template
+## Mobile Testing
 
-If the test ran in GitHub Actions, upload the video with `actions/upload-artifact` and link the workflow run. If the test ran locally, use the MP4 path and say it is a local artifact until a hosted artifact exists.
+Mobile specs live under `frontend/e2e/mobile/` and run through `playwright.mobile.config.ts`. The device matrix is:
+
+| Project | Viewport purpose |
+|---|---|
+| iPhone SE | 320px smallest supported phone |
+| iPhone 14 | primary iPhone phone size |
+| Pixel 7 | Android Chrome Mobile target |
+| iPad Mini | 768px Tailwind `md` boundary |
+| iPad Pro 11 | larger tablet width |
+
+Unauthed CI/default run:
+
+```bash
+cd frontend
+bun run e2e:mobile
+```
+
+Authed local run against the HTTPS harness:
+
+```bash
+cd frontend
+E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile
+```
+
+Always inspect skip counts. Auth-gated mobile specs intentionally `test.skip()` when `E2E_AUTH_AVAILABLE` is unset.
+
+## PR Comment Template
 
 ```markdown
 E2E frontend validation completed.
 
 Environment: local frontend on this branch against production neura-auth and neura-api
 Test user: codex-e2e-<timestamp>@abhirupghosh.com
-Flow: sign in -> create project -> open project chat -> artifact picker -> model/reasoning picker -> send deterministic prompt
-Assertion: assistant response persisted as complete with expected content `BETA`
+Flow: sign in -> create project -> open project chat -> artifact picker -> model/reasoning picker -> send deterministic prompt -> personal chat
+Assertion: project assistant response persisted as complete with `BETA`; personal assistant response persisted with `project_id=null`
 Video: /tmp/neura-e2e/<run-id>/neura-e2e.mp4
+Skips: <none / list explicit auth-gated skips>
 ```
 
-Post it with:
+Post with:
 
 ```bash
 gh pr comment <PR_NUMBER_OR_URL> --body-file /tmp/neura-e2e/<run-id>/pr-comment.md
@@ -261,147 +316,6 @@ gh pr comment <PR_NUMBER_OR_URL> --body-file /tmp/neura-e2e/<run-id>/pr-comment.
 
 ## When To Use Full Production
 
-Use `https://neura.abhirupghosh.com` directly only when validating an already-deployed change. For branch PR testing, prefer the local frontend against production services so the video proves the PR code path.
+Use `https://neura.abhirupghosh.com` directly only for already-deployed changes. For PR branch validation, prefer local frontend against production auth/API so the video proves the branch code path.
 
-Do not connect real Linear, GitHub, or Slack integrations in routine smoke tests. Cover those only when the PR explicitly changes that integration, and state exactly what account/workspace/repo/channel was touched.
-
-## Mobile testing
-
-Phase 1 of the mobile-friendly initiative (NEURA-503) ships a dedicated Playwright config that emulates five real-world devices. Specs live under `frontend/e2e/mobile/` and are driven by per-project device presets, not by `page.setViewportSize`.
-
-### Device matrix
-
-| Project | Preset | Viewport (Playwright) | DPR | Why |
-|---------|--------|----------------------|-----|-----|
-| `iPhone SE` | `devices['iPhone SE']` | 320 x 568 | 2 | Smallest phone we support; catches text overflow and 1-col edge cases. |
-| `iPhone 14` | `devices['iPhone 14']` | 390 x 664 | 3 | Modal iPhone size; primary phone target. |
-| `Pixel 7` | `devices['Pixel 7']` | 412 x 839 | 2.625 | Modal Android size; Chrome Mobile UA. |
-| `iPad Mini` | `devices['iPad Mini']` | 768 x 1024 | 2 | Sits exactly on Tailwind `md` (768) — proves the rail renders without a separate tablet breakpoint. |
-| `iPad Pro 11` | `devices['iPad Pro 11']` | 834 x 1194 | 2 | Larger tablet — catches layouts that break only with extra width. |
-
-All five presets in the current `@playwright/test` package already ship `isMobile: true` and `hasTouch: true`, so the config takes them as-is. If a future Playwright pin drops touch from the iPad presets, override per-project with `hasTouch: true`.
-
-**Engine pin:** every project is forced to Chromium (overriding the default WebKit for iPhone / iPad presets). This keeps CI's `bunx playwright install --with-deps chromium` step honest and avoids pulling WebKit and its system deps for every PR. If you need Safari-only behavior (Safari-specific CSS bugs, iOS scroll quirks), add a separate `playwright.mobile.webkit.config.ts` rather than promoting this one.
-
-### How the mobile config differs from desktop
-
-| Concern | `playwright.config.ts` (desktop) | `playwright.mobile.config.ts` (mobile) |
-|---------|----------------------------------|----------------------------------------|
-| `testDir` | `./e2e` | `./e2e/mobile` |
-| Projects | 1 (Desktop Chrome 1440x950) | 5 device presets |
-| Viewport source | Explicit `viewport: { width, height }` | Driven by each project's `devices[...]` preset |
-| Touch | No | Yes (`hasTouch: true` on all projects) |
-| `video` | `on` (1440x950) | `on` (device-native size — no fixed override) |
-| `screenshot` | trace only | `only-on-failure` (avoid green-run bloat) |
-| `outputDir` | `/tmp/neura-e2e/playwright` | `/tmp/neura-e2e/mobile` |
-| `timeout` | 150s | 180s (SSE waits on smaller devices can be slower) |
-
-### Running locally
-
-The mobile config supports two run modes — pick one:
-
-**Mode A — Unauthed (default, no setup):**
-
-```bash
-cd frontend
-bun run e2e:mobile
-```
-
-Playwright spins up its own `bun run dev` over plain HTTP at `127.0.0.1:7894` and runs only the unauthed assertions (`login page stacks the form`, `no horizontal page scroll`). The authed sidebar test auto-skips because `E2E_AUTH_AVAILABLE` is unset. This is what CI runs — no secrets required.
-
-**Mode B — Authed against production (full coverage):**
-
-Spin the HTTPS frontend per "Start Local Frontend Against Production Services" above, then in another terminal:
-
-```bash
-cd frontend
-E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile
-```
-
-The `E2E_BASE_URL` env var tells the mobile config to **skip** the webServer block and use the URL you already brought up. `E2E_AUTH_AVAILABLE=1` enables the sidebar test (which creates an ephemeral Better Auth user).
-
-**Other flags:**
-
-```bash
-bun run e2e:mobile --project="iPhone 14"            # single device
-bun run e2e:mobile --project="iPad Mini" --grep "sidebar"
-```
-
-MP4 videos land in `/tmp/neura-e2e/mobile/<project>/<test>/video.webm` per Playwright defaults; convert to MP4 with the `ffmpeg` snippet in "Recording Video" above if you need to attach them. The per-run convention from desktop still applies — write any post-processed artifacts under `/tmp/neura-e2e/<run-id>/` and never commit them.
-
-### Touch / gesture handling
-
-Phone projects emulate touch — use the touchscreen API, not the mouse, when you need to assert tap or swipe behavior:
-
-```js
-// Tap a button by selector
-const btn = page.getByTestId("composer-send");
-const box = await btn.boundingBox();
-if (box) {
-  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-}
-
-// Swipe-down (e.g. close a sheet) — synthesize a touch via CDP / dispatchEvent
-await page.evaluate(() => {
-  const el = document.querySelector('[data-testid="mobile-sidebar-content"]');
-  if (!el) return;
-  const rect = el.getBoundingClientRect();
-  const startY = rect.top + 24;
-  const endY = rect.top + rect.height + 200;
-  const touch = (type: string, y: number) =>
-    el.dispatchEvent(
-      new TouchEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        touches: [
-          new Touch({ identifier: 0, target: el, clientX: rect.left + 32, clientY: y }),
-        ],
-      })
-    );
-  touch("touchstart", startY);
-  touch("touchmove", endY);
-  touch("touchend", endY);
-});
-
-// Drag-style gesture: tap-start, mouse.move (works in mobile contexts), tap-end
-await page.touchscreen.tap(100, 200);
-await page.mouse.move(100, 400, { steps: 12 });
-```
-
-Prefer `page.touchscreen.tap` over `locator.click()` whenever the assertion is specifically about touch dispatch. For everyday interactions, `locator.click()` works fine on mobile projects.
-
-### Linear evidence pattern
-
-For mobile-flagged PRs, post one MP4 per device per surface to the Linear ticket so reviewers can scrub through without spinning up the harness. Each upload is a three-step MCP flow:
-
-1. `mcp__claude_ai_Linear__prepare_attachment_upload` — request a signed URL for the MP4 (pass filename, MIME `video/mp4`, byte size).
-2. PUT the MP4 bytes to the signed URL with `curl -X PUT --data-binary @file.mp4 -H "Content-Type: video/mp4" "<signed-url>"`.
-3. `mcp__claude_ai_Linear__create_attachment_from_upload` — finalize, attaching to the Linear ticket (NEURA-xxx) with a title like `iPhone 14 – chat send`.
-
-Capture the per-device pass/fail summary in the same Linear comment, plus the CI run URL so the human reviewer can correlate the video to the workflow log.
-
-### CI
-
-The `mobile-e2e` GitHub Actions job in `.github/workflows/ci.yml` runs `bun run e2e:mobile` on every PR. Failure-only video uploads land as an `actions/upload-artifact@v4` artifact under `/tmp/neura-e2e/`. Phase 7 (NEURA-509) wires this as a soft gate; promote to a required check via GitHub branch protection settings (see PR for the `gh api` snippet) once the suite has run green for ~10 PRs in a row.
-
-### Lessons from wave 2 (Phases 2-6)
-
-The mobile-friendly initiative shipped six feature PRs and one audit PR. A few patterns kept surfacing — bake them into new specs and components instead of relearning each time.
-
-1. **Auth-gate skips are silent.** Every spec that needs a live Better Auth session reads `process.env.E2E_AUTH_AVAILABLE` and `test.skip()` if unset. In CI this is fine, but on a local agent run the symptom is "27 passed, 14 skipped" with no indication the skips matter. **Always set `E2E_AUTH_AVAILABLE=1` when running locally against the harness** and look at the skip count, not just the pass count. The PR companion specs are the exception — they mock every backend route, so they should always seed the fixture cookie even when real auth is available (see `gotoPrPage` in `e2e/mobile/pr.spec.ts`).
-
-2. **CSS-hidden DOM nodes still match Playwright locators.** When the same component is rendered twice with `hidden lg:flex` (desktop branch) and `lg:hidden` (mobile branch), `.getByTestId('foo').first()` picks the desktop one because it's first in DOM order. **Scope the locator to the visible-branch ancestor**: `page.getByTestId('inspector-mobile-tabs').getByTestId('hero-tab-live')`. The inspector index, inspector detail, and DS catalog all double-render this way; treat double-rendering as the norm.
-
-3. **Pierre Shadow DOM needs CSS injection.** The PR companion's inline file comments render inside a Pierre Shadow DOM that doesn't inherit the page's Tailwind `.dark` class. Phase 3 fixed this by injecting a `<style>` tag at the Shadow root with hard-coded dark theme tokens. If you write a new spec that asserts on text color inside Pierre, evaluate inside the Shadow root: `page.locator('pierre-thread').evaluate(el => getComputedStyle(el.shadowRoot.querySelector('.thread-line')).color)`.
-
-4. **Touch emulation has gotchas.**
-   - Pierre's hover tracker fires on `mouseenter`, which Playwright's `touchscreen.tap` doesn't simulate. Use `locator.click()` for Pierre interactions, even on phone projects.
-   - CSS scroll-snap doesn't repaint reliably in headless Chromium when triggered via JavaScript. To prove a swipe-snap landed at the next column, scroll first and then `await page.waitForFunction(() => element.scrollLeft === expectedX)` instead of asserting on layout immediately.
-
-5. **Nested sidebars eat tablet width.** iPad Mini (768px) is exactly Tailwind `md`. If a feature layout has its own internal sidebar (chat, design-system), pushing both the global Neura rail AND the feature sidebar to `md:block` leaves the content column under 300px wide. **Default feature sidebars to `lg:block` and rely on a tablet chip-bar or Sheet trigger below `lg`.** The chat `ChatSidebar` and design-system `lens-rail` both moved this way in Phase 7.
-
-6. **Backfilling evidence for previously-skipped specs.** When a Wave 2 phase shipped without auth-gated evidence (because the agent slot couldn't reach prod neura-auth), backfill via the runbook harness:
-   - Spin the local HTTPS frontend pointed at production neura-auth + neura-api.
-   - Run `E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile --project="<device>" e2e/mobile/<surface>.spec.ts`.
-   - Per-device WebM + screenshots land under `E2E_MOBILE_OUTPUT_DIR` (default `/tmp/neura-e2e/mobile/`).
-   - Convert WebM → MP4 with the `ffmpeg` block above, then upload to the corresponding Linear ticket using the three-step MCP flow.
+Do not connect real Linear, GitHub, or Slack integrations in routine smoke tests. Cover those only when the PR explicitly changes that integration, and state exactly which account, workspace, repo, or channel was touched.

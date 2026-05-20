@@ -2,7 +2,15 @@
   "questions": [
     {
       "doc_ids": [
+        "docs.docs-cli-agent-index"
+      ],
+      "id": "0eae35450250d597",
+      "question": "What should I read before changing agent-index?"
+    },
+    {
+      "doc_ids": [
         "adr.0001.agent-workbench-mcp",
+        "docs.index",
         "runbook.agent-workbench-r2-setup"
       ],
       "id": "b8daa5aaeb3d42ac",
@@ -42,7 +50,8 @@
     },
     {
       "doc_ids": [
-        "initiative.postgres-cutover-changelog"
+        "initiative.postgres-cutover-changelog",
+        "reviews.pr.68-rls-ci-perf-auth"
       ],
       "id": "3d30a9e8e3c5a59a",
       "question": "What should I read before changing ci?"
@@ -60,6 +69,8 @@
         "architecture.neura-tenant-context-propagation",
         "design.neura-postgres-cutover",
         "initiative.postgres-cutover-changelog",
+        "reviews.pr.66-driver-config",
+        "reviews.pr.67-migrations-and-repos",
         "reviews.pr.68-rls-ci-perf-auth",
         "runbook.railway-postgres-cutover"
       ],
@@ -68,15 +79,26 @@
     },
     {
       "doc_ids": [
+        "docs.docs-cli-agent-index"
+      ],
+      "id": "0718094d037c7a24",
+      "question": "What should I read before changing docs-cli?"
+    },
+    {
+      "doc_ids": [
+        "docs.docs-cli-agent-index",
         "docs.index",
-        "reviews.pr.66-driver-config",
-        "reviews.pr.67-migrations-and-repos",
-        "reviews.pr.68-rls-ci-perf-auth",
-        "reviews.pr.69-railway-ssl",
         "reviews.pr.index"
       ],
       "id": "48303752153eeb34",
       "question": "What should I read before changing docs-governance?"
+    },
+    {
+      "doc_ids": [
+        "docs.docs-cli-agent-index"
+      ],
+      "id": "257f2b01506cd935",
+      "question": "What should I read before changing embeddings?"
     },
     {
       "doc_ids": [
@@ -109,7 +131,8 @@
     },
     {
       "doc_ids": [
-        "design.neura-connector-readiness"
+        "design.neura-connector-readiness",
+        "docs.index"
       ],
       "id": "0d892dad560b7868",
       "question": "What should I read before changing integrations?"
@@ -124,6 +147,15 @@
     },
     {
       "doc_ids": [
+        "reviews.pr.66-driver-config",
+        "reviews.pr.67-migrations-and-repos"
+      ],
+      "id": "51936a8e36e27999",
+      "question": "What should I read before changing migrations?"
+    },
+    {
+      "doc_ids": [
+        "architecture.neura-tenant-context-propagation",
         "design.neura-connector-readiness",
         "design.neura-org-brain"
       ],
@@ -140,7 +172,12 @@
     {
       "doc_ids": [
         "design.neura-postgres-cutover",
+        "docs.index",
         "initiative.postgres-cutover-changelog",
+        "reviews.pr.66-driver-config",
+        "reviews.pr.67-migrations-and-repos",
+        "reviews.pr.69-railway-ssl",
+        "reviews.pr.index",
         "runbook.railway-postgres-cutover"
       ],
       "id": "4c862223775bd6f5",
@@ -158,6 +195,7 @@
       "doc_ids": [
         "design.neura-postgres-cutover",
         "initiative.postgres-cutover-changelog",
+        "reviews.pr.69-railway-ssl",
         "runbook.infisical-railway-sync",
         "runbook.railway-postgres-cutover"
       ],
@@ -166,10 +204,24 @@
     },
     {
       "doc_ids": [
+        "reviews.pr.67-migrations-and-repos"
+      ],
+      "id": "68cbb84d0fbdcb6d",
+      "question": "What should I read before changing repositories?"
+    },
+    {
+      "doc_ids": [
         "design.neura-org-brain"
       ],
       "id": "6d934acb0ee31764",
       "question": "What should I read before changing retrieval?"
+    },
+    {
+      "doc_ids": [
+        "reviews.pr.index"
+      ],
+      "id": "7ca3f88c89b5b38f",
+      "question": "What should I read before changing reviews?"
     },
     {
       "doc_ids": [
@@ -187,7 +239,10 @@
     },
     {
       "doc_ids": [
-        "architecture.neura-tenant-context-propagation"
+        "architecture.neura-tenant-context-propagation",
+        "design.neura-postgres-cutover",
+        "initiative.postgres-cutover-changelog",
+        "reviews.pr.68-rls-ci-perf-auth"
       ],
       "id": "9526c14adb9f33a4",
       "question": "What should I read before changing tenant-isolation?"
@@ -225,7 +280,14 @@
         "design.neura-postgres-cutover"
       ],
       "id": "b74a1498bbc6a5a6",
-      "question": "Explain Phase 0a Cutover Plan: MySQL to Postgres + pgvector."
+      "question": "Explain Postgres Cutover Design: Current State and Historical Plan."
+    },
+    {
+      "doc_ids": [
+        "docs.docs-cli-agent-index"
+      ],
+      "id": "a1b2303c79ea2bf1",
+      "question": "Explain Neura Docs CLI and Agent Index."
     },
     {
       "doc_ids": [

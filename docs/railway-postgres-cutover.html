@@ -13,11 +13,13 @@ last_updated: '2026-05-20'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Operational runbook for the completed Railway production swap from
-  MySQL to Postgres plus pgvector, including environment wiring and recovery guidance.
-machine_summary: Railway Postgres cutover runbook covering provisioning, backend and
-  auth-server env vars, migrations, seed users, smoke tests, perf checks, recovery,
-  and decommissioning.
+human_summary: Current Railway runbook for operating Neura on Postgres and pgvector,
+  including backend, worker, auth-server, migration, smoke-test, recovery, and MySQL
+  cleanup gates.
+machine_summary: Railway Postgres runbook for Neura covering pgvector provisioning,
+  DATABASE_URL and POSTGRES_SSL wiring, asyncpg Alembic migrations, Better Auth pg
+  Pool setup, seed users, smoke tests, perf checks, recovery, and MySQL service deletion
+  gates.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -38,6 +40,7 @@ related_docs:
   superseded_by: []
   related_to:
   - design.neura-postgres-cutover
+  - architecture.neura-tenant-context-propagation
   - initiative.postgres-cutover-changelog
 disclosure_group: runbooks
 source_paths:
@@ -47,13 +50,12 @@ metadata_quality:
   state: needs_human_review
   inferred_from:
   - .docs-pairs.yaml
-  - existing document content
+  - code inspection of Railway-facing settings
+  - code inspection of auth-server Postgres setup
+  - current runbook content
   review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - created_at
-  - machine_summary
+  - human validation of production Railway service names
+  - human validation of current backup/snapshot availability
 changelog:
 - date: '2026-05-20'
   author: docs-metadata-backfill
@@ -63,91 +65,32 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
-order: 40
-summary: Operational runbook for the completed Railway production swap from MySQL
-  to Postgres plus pgvector, including environment wiring and recovery guidance.
---->
-<!---
-doc_id: "runbook.railway-postgres-cutover"
-title: "Railway Postgres Cutover Runbook"
-section: "runbooks"
-type: "runbook"
-doc_kind: "runbook"
-status: "validated"
-sync_mode: manual
-owners:
-- team: "platform"
-created_at: '2026-05-10'
-last_updated: '2026-05-20'
-last_reviewed_at: '2026-05-20'
-review_due_at: '2026-06-20'
-review_cadence: 90d
-human_summary: "Operational runbook for the completed Railway production swap from MySQL to Postgres plus pgvector, including environment wiring and recovery guidance."
-machine_summary: "Railway Postgres cutover runbook covering provisioning, backend and auth-server env vars, migrations, seed users, smoke tests, perf checks, recovery, and decommissioning."
-source_of_truth: markdown_frontmatter
-generated_from: null
-audiences:
-- "engineer"
-- "agent"
-- "operator"
-systems:
-- "postgres-cutover"
-- "railway"
-- "database"
-- "auth"
-related_docs:
-  implements: []
-  depends_on: []
-  governed_by: []
-  verified_by: []
-  supersedes: []
-  superseded_by: []
-  related_to:
-  - "design.neura-postgres-cutover"
-  - "initiative.postgres-cutover-changelog"
-disclosure_group: "runbooks"
-source_paths:
-  md: "docs/railway-postgres-cutover.md"
-  html: "docs/railway-postgres-cutover.html"
-metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - ".docs-pairs.yaml"
-  - "existing document content"
-  review_required_fields:
-  - "owners"
-  - "systems"
-  - "related_docs"
-  - "created_at"
-  - "machine_summary"
-changelog:
 - date: '2026-05-20'
-  author: docs-metadata-backfill
-  change_type: metadata_backfill
-  summary: "Added required metadata, review ownership, typed relationship fields, and initialized the page changelog."
-  content_changed: false
+  author: codex
+  change_type: updated
+  summary: Rewrote the runbook against current Postgres-only backend and auth-server
+    code, clarified SSL/env variable handling, and tightened recovery and MySQL cleanup
+    gates.
+  content_changed: true
   reviewers: []
   related_pr: null
 order: 40
-summary: "Operational runbook for the completed Railway production swap from MySQL to Postgres plus pgvector, including environment wiring and recovery guidance."
--->
+summary: Current Railway runbook for operating Neura on Postgres and pgvector, including
+  service env vars, migrations, smoke tests, recovery, and cleanup gates.
+--->
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Railway Postgres Cutover Runbook</title>
-<link rel="stylesheet" href="_assets/style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Railway Postgres Cutover Runbook</title>
+  <link rel="stylesheet" href="_assets/style.css">
 </head>
 <body>
-
 <nav class="topbar">
   <div class="inner">
     <a href="index.html" class="brand">Neura Docs</a>
-    <span class="crumbs">
-      <span class="sep">›</span><a href="index.html">Home</a>
-      <span class="sep">›</span> Railway Postgres Cutover
-    </span>
+    <span class="crumbs"><span class="sep">&gt;</span><a href="index.html">Home</a><span class="sep">&gt;</span>Railway Postgres</span>
   </div>
 </nav>
 
@@ -155,168 +98,99 @@ summary: "Operational runbook for the completed Railway production swap from MyS
   <div class="inner">
     <div style="margin-bottom: 12px;">
       <span class="pill">RUNBOOK</span>
-      <span class="pill pill-blue">PHASE 0a · STEP 7</span>
+      <span class="pill pill-green">VALIDATED</span>
     </div>
-    <h1>Railway Postgres Cutover</h1>
-    <p class="subtitle">Operational runbook for the completed Railway production swap from MySQL to Postgres + pgvector. Pairs with the <a href="../.context/attachments/pasted_text_2026-05-09_23-10-56.txt">Phase 0a cutover plan</a>.</p>
-    <div class="callout"><strong>Current status:</strong> MySQL rollback is no longer valid after the Postgres-only patch. Keep Postgres as the source of truth, roll forward with a fix, or restore a Postgres backup/snapshot.</div>
+    <h1>Railway Postgres Cutover Runbook</h1>
+    <p class="subtitle">Current operating procedure for Neura on Railway Postgres with pgvector, asyncpg, Better Auth, service smoke tests, and cleanup gates.</p>
+    <div class="callout"><strong>Current status:</strong> Postgres is the source of truth. MySQL rollback is not supported.</div>
     <div class="meta">
       <span>Owner: Platform</span>
-      <span class="sep">·</span>
-      <span>Estimated: 2h</span>
-      <span class="sep">·</span>
-      <span>Status: Validated</span>
-      <span class="sep">·</span>
+      <span class="sep">&middot;</span>
+      <span>Last reviewed 2026-05-20</span>
+      <span class="sep">&middot;</span>
       <span><a href="railway-postgres-cutover.md">Markdown view</a></span>
     </div>
   </div>
 </header>
 
 <div class="layout">
+  <aside class="sidebar">
+    <h3>Contents</h3>
+    <ul>
+      <li><a href="#preconditions">Preconditions</a></li>
+      <li><a href="#provision">Provision</a></li>
+      <li><a href="#env">Service Env</a></li>
+      <li><a href="#migrations">Migrations</a></li>
+      <li><a href="#smoke">Smoke Tests</a></li>
+      <li><a href="#recovery">Recovery</a></li>
+      <li><a href="#cleanup">Cleanup Gate</a></li>
+    </ul>
+  </aside>
+  <main>
+    <section id="preconditions" aria-labelledby="preconditions-heading">
+      <h2 id="preconditions-heading">Preconditions</h2>
+      <ul>
+        <li>Railway CLI is authenticated with production access.</li>
+        <li>Current Postgres backup or snapshot access has been verified.</li>
+        <li>The target database supports <code>vector</code> and <code>pg_trgm</code>, or <code>pgvector/pgvector:pg16</code> is available.</li>
+      </ul>
+    </section>
 
-<aside class="sidebar">
-  <h3>Contents</h3>
-  <ul>
-    <li><a href="#prerequisites">Prerequisites</a></li>
-    <li><a href="#provision">1. Provision Postgres</a></li>
-    <li><a href="#backend-vars">2. Backend + worker env vars</a></li>
-    <li><a href="#auth-vars">3. Auth-server env vars</a></li>
-    <li><a href="#migrations">4. Run migrations</a></li>
-    <li><a href="#auth-migrate">5. Better Auth migrate</a></li>
-    <li><a href="#seed">6. Re-seed admin users</a></li>
-    <li><a href="#smoke">7. Smoke-test</a></li>
-    <li><a href="#perf">8. Perf baseline</a></li>
-    <li><a href="#rollback">9. Recovery</a></li>
-    <li><a href="#decommission">10. Historical Decommission</a></li>
-  </ul>
-</aside>
-
-<main>
-
-<h2 id="prerequisites">Prerequisites</h2>
-<ul>
-  <li>All four Phase 0a code PRs merged to <code>main</code> (#66, #67, #68, #69).</li>
-  <li>Railway CLI installed locally: <code>npm install -g @railway/cli</code>; authenticated via <code>railway login</code>.</li>
-  <li>Access to current Postgres backups/snapshots has been verified.</li>
-</ul>
-
-<h2 id="provision">1. Provision Postgres on Railway</h2>
-
-<div class="card">
-  <h3>Path A — managed plugin (preferred)</h3>
-  <ol>
-    <li>Railway dashboard → project → <strong>+ New</strong> → <strong>Database</strong> → <strong>PostgreSQL</strong>.</li>
-    <li>Wait for provisioning. Railway auto-creates env vars <code>PGHOST</code>, <code>PGPORT</code>, <code>PGUSER</code>, <code>PGPASSWORD</code>, <code>PGDATABASE</code>, <code>DATABASE_URL</code> and exposes them to linked services as <code>${{Postgres.PGHOST}}</code> etc.</li>
-    <li>Open the Postgres plugin → <strong>Data</strong> → SQL editor and run:
-<pre><code>CREATE EXTENSION IF NOT EXISTS vector;
+    <section id="provision" aria-labelledby="provision-heading">
+      <h2 id="provision-heading">Provision</h2>
+      <p>Prefer Railway managed PostgreSQL. Install required extensions in the SQL editor:</p>
+      <pre><code>CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;</code></pre>
-    If <code>vector</code> errors with "extension is not available", switch to Path B.</li>
-  </ol>
-</div>
+      <p>If the managed plugin cannot provide <code>vector</code>, deploy <code>pgvector/pgvector:pg16</code> with a persistent volume and record its exact service references.</p>
+    </section>
 
-<div class="card">
-  <h3>Path B — pgvector image (fallback)</h3>
-  <ol>
-    <li>Railway → <strong>+ New</strong> → <strong>Empty Service</strong> → <strong>Deploy from Docker image</strong> → <code>pgvector/pgvector:pg16</code>.</li>
-    <li>Set service env vars:
-<pre><code>POSTGRES_USER=neura
-POSTGRES_PASSWORD=&lt;generate&gt;
-POSTGRES_DB=neura
-PGDATA=/var/lib/postgresql/data/pgdata</code></pre></li>
-    <li>Mount a volume at <code>/var/lib/postgresql/data</code> (Railway → service → Volumes).</li>
-    <li>Expose port <code>5432</code>.</li>
-    <li>Wire up the service-reference variables manually (Railway doesn't auto-emit <code>${{...}}</code> references for non-plugin services): set <code>${{Postgres.PGHOST}}</code> → service hostname, etc.</li>
-  </ol>
-</div>
-
-<h2 id="backend-vars">2. Wire backend + worker env vars</h2>
-<p>On both <code>backend</code> and <code>worker</code> services, set:</p>
-<pre><code>DATABASE_URL=postgresql+asyncpg://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?ssl=require
+    <section id="env" aria-labelledby="env-heading">
+      <h2 id="env-heading">Service Env</h2>
+      <p>Backend and worker use an asyncpg URL:</p>
+      <pre><code>DATABASE_URL=postgresql+asyncpg://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?ssl=require
 DATABASE_DIALECT=postgres</code></pre>
-<p>Remove stale <code>MYSQL_*</code> variables from active services when convenient. They are ignored by the Postgres-only runtime and must not be used as a rollback path.</p>
-<p>The asyncpg pool reads <code>?ssl=require</code> from the URL automatically (see <code>Settings.postgres_ssl_mode</code>), but you can also set <code>POSTGRES_SSL=require</code> as an explicit override if you prefer.</p>
+      <p>Auth-server uses node-postgres and reads <code>DATABASE_URL</code> only:</p>
+      <pre><code>DATABASE_URL=postgres://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?sslmode=require</code></pre>
+      <p><code>AUTH_DATABASE_URL</code> is ignored. <code>POSTGRES_SSL</code> can explicitly override URL SSL query params.</p>
+    </section>
 
-<h2 id="auth-vars">3. Wire auth-server env vars</h2>
-<p>On the <code>auth-server</code> service:</p>
-<pre><code>DATABASE_URL=postgres://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}?sslmode=require</code></pre>
-<p><code>auth.ts</code> and <code>index.ts</code> read <code>process.env.DATABASE_URL</code> exclusively — do <strong>not</strong> set <code>AUTH_DATABASE_URL</code> or any other alias; it will be silently ignored.</p>
-<div class="callout">
-  <strong>Note the schemes:</strong> backend uses <code>postgresql+asyncpg://...?ssl=require</code> (asyncpg), auth-server uses <code>postgres://...?sslmode=require</code> (node-postgres). Both libraries reject Railway's TLS otherwise.
+    <section id="migrations" aria-labelledby="migrations-heading">
+      <h2 id="migrations-heading">Migrations</h2>
+      <pre><code>railway run --service backend uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head</code></pre>
+      <p>Then run Better Auth migration and seed users:</p>
+      <pre><code>railway run --service auth-server bun x auth@latest migrate
+railway run --service backend uv run python scripts/seed_users.py</code></pre>
+    </section>
+
+    <section id="smoke" aria-labelledby="smoke-heading">
+      <h2 id="smoke-heading">Smoke Tests</h2>
+      <ul>
+        <li>Backend and auth-server <code>/health</code> are green.</li>
+        <li>A backend <code>asyncpg.connect</code> smoke succeeds.</li>
+        <li>Production sign-in, project open, and chat send succeed.</li>
+        <li>At least one Slack, Linear, or GitHub webhook path writes expected Postgres rows.</li>
+        <li>Logs show no MySQL syntax errors such as <code>ON DUPLICATE KEY</code> or <code>LAST_INSERT_ID</code>.</li>
+      </ul>
+    </section>
+
+    <section id="recovery" aria-labelledby="recovery-heading">
+      <h2 id="recovery-heading">Recovery</h2>
+      <table>
+        <thead><tr><th>Failure</th><th>Recovery</th></tr></thead>
+        <tbody>
+          <tr><td>Backend cannot connect</td><td>Fix Postgres URL or SSL variables and rerun the connection smoke.</td></tr>
+          <tr><td>Alembic fails</td><td>Stop, reproduce, fix in a PR, and use downgrade only with a known revision boundary.</td></tr>
+          <tr><td>Auth sign-in fails</td><td>Keep auth-server on Postgres; revert deploy or restore affected auth tables.</td></tr>
+          <tr><td>Perf regression</td><td>Keep Postgres and add query or index fixes.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="cleanup" aria-labelledby="cleanup-heading">
+      <h2 id="cleanup-heading">Cleanup Gate</h2>
+      <p>Before deleting any old MySQL service or volume, identify exact production service and volume IDs, verify every active service uses Postgres variables, run a Postgres smoke, and confirm public API, worker, and auth health checks. If production Railway context is unavailable, stop at audit.</p>
+    </section>
+  </main>
 </div>
-
-<h2 id="migrations">4. Run migrations once</h2>
-<p>From your laptop, against the new Postgres:</p>
-<pre><code>railway run --service backend uv run alembic upgrade head</code></pre>
-<p>Verifies all 27 migrations apply. If something fails, fix on a follow-up PR — <strong>do not</strong> edit the migrations directly on Railway.</p>
-
-<h2 id="auth-migrate">5. Run Better Auth migration once</h2>
-<pre><code>railway run --service auth-server bun x auth@latest migrate</code></pre>
-<p>Creates the <code>user</code>, <code>session</code>, <code>account</code>, <code>verification</code> tables on Postgres.</p>
-
-<h2 id="seed">6. Re-seed admin users</h2>
-<pre><code>railway run --service backend uv run python scripts/seed_users.py</code></pre>
-<p>Creates the three default seed accounts (<code>abhirup.ghosh@</code>, <code>test@</code>, <code>agent@</code>) with their bcrypt password hashes on Postgres.</p>
-
-<h2 id="smoke">7. Smoke-test</h2>
-<ol>
-  <li>Connection round-trip:
-<pre><code>railway run --service backend uv run python -c "import asyncio, asyncpg, os; \
-  asyncio.run(asyncpg.connect(os.environ['DATABASE_URL'].replace('+asyncpg', ''), ssl='require').close())"</code></pre></li>
-  <li>Sign in as <code>abhirup.ghosh@abhirupghosh.com</code> via the production frontend → land on a project → open a chat → send one message. Watch the backend logs for any <code>LAST_INSERT_ID</code> / <code>ON DUPLICATE KEY</code> errors (none expected in the Postgres-only runtime).</li>
-  <li>Trigger one Slack/Linear/GitHub webhook each → confirm the corresponding row hits Postgres.</li>
-</ol>
-
-<h2 id="perf">8. Capture perf baseline + post-cutover comparison</h2>
-<p>Historical note: the original cutover captured a MySQL baseline before the flip. Do not change production back to MySQL to regenerate it.</p>
-<pre><code>uv run python scripts/perf_baseline.py \
-  --base-url https://neura-backend.up.railway.app \
-  --auth-cookie better-auth.session_token=&lt;session&gt; \
-  --ids project_id=...,chat_id=... \
-  --iterations 30 \
-  --output tests/fixtures/mysql_perf_baseline.json
-
-git add tests/fixtures/mysql_perf_baseline.json && git commit -m "perf: capture MySQL pre-cutover baseline" && git push</code></pre>
-<p>Post-cutover (after flipping <code>DATABASE_DIALECT=postgres</code>):</p>
-<pre><code>uv run python scripts/perf_baseline.py \
-  --base-url https://neura-backend.up.railway.app \
-  --auth-cookie better-auth.session_token=&lt;session&gt; \
-  --ids project_id=...,chat_id=... \
-  --iterations 30 \
-  --output /tmp/postgres_perf_current.json
-
-POSTGRES_PERF_CURRENT=/tmp/postgres_perf_current.json uv run pytest tests/test_spike_postgres_perf.py -v</code></pre>
-<p>The test fails if any endpoint's Postgres p95 exceeds 110% of the MySQL baseline.</p>
-
-<h2 id="rollback">9. Recovery</h2>
-<p>MySQL rollback is not supported after the Postgres-only removal. Use these recovery paths instead:</p>
-<table>
-  <thead><tr><th>If...</th><th>Recover via</th></tr></thead>
-  <tbody>
-    <tr><td>Migrations fail mid-apply</td><td><code>railway run --service backend uv run alembic downgrade -1</code>, fix migration on a PR, redeploy</td></tr>
-    <tr><td>Backend errors after deploy</td><td>Revert the app deploy or roll forward with a fix while keeping <code>DATABASE_DIALECT=postgres</code>; verify Postgres health before re-enabling traffic.</td></tr>
-    <tr><td>Better Auth sign-in broken</td><td>Keep <code>DATABASE_URL=postgres://...</code> on auth-server, revert the auth-server deploy or restore the affected Postgres auth tables from backup.</td></tr>
-    <tr><td>Perf gate (<code>test_spike_postgres_perf</code>) fires</td><td>Investigate slow endpoints via Railway query logs; add indexes/query fixes on a follow-up PR; do not switch services to MySQL.</td></tr>
-  </tbody>
-</table>
-<div class="callout">
-  <strong>Hard rule:</strong> do not set <code>DATABASE_DIALECT=mysql</code>, <code>DATABASE_URL=mysql://...</code>, or <code>AUTH_DATABASE_URL=mysql://...</code> as an operational recovery step.
-</div>
-
-<h2 id="decommission">10. Historical MySQL Decommission</h2>
-<p>The original decommission window has passed. The following steps are historical only and must not be used as a live rollback procedure:</p>
-<ol>
-  <li>Take a final MySQL snapshot via Railway's plugin UI → <strong>Backups</strong> → <strong>Create snapshot</strong>.</li>
-  <li>Download the snapshot to S3 archive (<code>aws s3 cp &lt;snapshot&gt; s3://neura-archive/mysql-final-&lt;date&gt;.sql.gz</code>).</li>
-  <li>Delete the MySQL plugin from Railway.</li>
-  <li>Open a cleanup PR (Step 9 of the cutover plan): remove <code>aiomysql</code> from <code>pyproject.toml</code>, drop the <code>_create_pool_mysql</code> branch in <code>connection.py</code>, drop the dual-write helpers if they were ever added.</li>
-</ol>
-
-</main>
-</div>
-
-<footer>
-  Neura Docs — generated 2026-05-10
-</footer>
-
 </body>
 </html>
