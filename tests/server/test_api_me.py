@@ -290,10 +290,10 @@ class TestRateLimit:
         app, _ = _make_app(inject_user=user, user_repo=repo)
 
         limiter = get_rate_limiter()
-        # Reset and exhaust the bucket for this token key
+        # Reset and exhaust the bucket for this proxied user key
         limiter.reset()
         for _ in range(limiter.max_requests):
-            assert limiter.is_allowed("shared-token") is True
+            assert limiter.is_allowed("user:user-1") is True
 
         try:
             response = _client(app).get("/api/me/api-token")

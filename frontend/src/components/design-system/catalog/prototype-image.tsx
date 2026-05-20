@@ -2,15 +2,15 @@
 
 /**
  * Renders the canonical prototype image for a component card. The image is
- * fetched lazily via the existing `usePrototypes` hook — SWR dedupes
- * across cards that share a target, so we don't pay 56× unless the user
- * actually scrolls through the grid.
+ * fetched lazily via the existing `usePrototypes` hook. Cards are all mounted
+ * in the catalog grid, so we only enable the request once a card is near the
+ * viewport or the user interacts with it.
  *
  * Fallback: a friendly striped placeholder with the component name. We
  * never show a broken image icon.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
 import { usePrototypes } from "@/lib/design-system/hooks";
 import { cn } from "@/lib/utils";
@@ -21,23 +21,56 @@ interface Props {
 }
 
 export function PrototypeImage({ component, className }: Props) {
+  const hasCanonical = !!component.canonical_prototype_id;
+  const [shouldFetch, setShouldFetch] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const { data, isLoading } = usePrototypes(
-    component.canonical_prototype_id ? "component" : null,
-    component.canonical_prototype_id ? component.id : null,
+    hasCanonical && shouldFetch ? "component" : null,
+    hasCanonical && shouldFetch ? component.id : null,
   );
   const [errored, setErrored] = useState(false);
+
+  useEffect(() => {
+    if (!hasCanonical || shouldFetch) return;
+    const node = rootRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldFetch(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasCanonical, shouldFetch]);
+
+  const loadNow = () => {
+    if (hasCanonical) setShouldFetch(true);
+  };
 
   const proto = pickCanonical(data, component.canonical_prototype_id);
   const url = proto?.thumbnail_url || proto?.image_url || null;
 
   if (!component.canonical_prototype_id || !url || errored) {
     return (
-      <Placeholder
-        name={component.name}
-        slug={component.slug}
-        loading={isLoading && !!component.canonical_prototype_id}
-        className={className}
-      />
+      <div
+        ref={rootRef}
+        onMouseEnter={loadNow}
+        onFocus={loadNow}
+        className="h-full w-full"
+      >
+        <Placeholder
+          name={component.name}
+          slug={component.slug}
+          loading={isLoading && hasCanonical}
+          className={className}
+        />
+      </div>
     );
   }
 
@@ -45,6 +78,9 @@ export function PrototypeImage({ component, className }: Props) {
   // in `next.config` and configuring it is outside this lens's scope.
   return (
     <div
+      ref={rootRef}
+      onMouseEnter={loadNow}
+      onFocus={loadNow}
       className={cn(
         "relative flex h-full w-full items-center justify-center overflow-hidden",
         "bg-[repeating-linear-gradient(45deg,var(--muted),var(--muted)_8px,transparent_8px,transparent_16px)]",

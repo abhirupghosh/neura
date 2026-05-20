@@ -60,3 +60,9 @@ curl -fsS https://api.neura.abhirupghosh.com/mcp/agent-memory/ready \
 Both should return `{"status":"ok","r2":{"bucket":"neura-agent-workbench","reachable":true},...}`.
 If `r2.reachable=false`, double-check the access key has object read+write on
 exactly this bucket and that `R2_ENDPOINT_URL` includes the scheme + account ID.
+
+---
+
+## Provisioning log
+
+- 2026-05-20: bucket `neura-agent-workbench` provisioned at account `25b42697427ea6eff54959087201a7dd`; R2 credentials added to Infisical prod; `boto3` list/put/delete probe confirmed working.
