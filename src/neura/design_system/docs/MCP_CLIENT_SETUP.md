@@ -1,9 +1,14 @@
 # Neura Design-System MCP Server — Client Setup
 
 Neura hosts a Model Context Protocol (MCP) server that exposes the
-design-system database to remote AI agents. The server is read-only,
-bearer-auth-gated, and rides on the **Streamable HTTP** transport — the
-current MCP spec (SSE is legacy and is not used here).
+design-system database to remote AI agents. The server is
+bearer-auth-gated and rides on the **Streamable HTTP** transport — the
+current MCP spec (SSE is legacy and is not used here). Read tools
+accept either the shared service token (`API_AUTH_TOKEN`) or a
+per-user bearer; **write tools require a per-user bearer token**.
+58 tools total — 30 reads, 28 writes — covering blocks
+(components → sections → screens → pages → flows), tokens, sequences,
+actions, block code, and AI image generation (`trigger_shotgun`).
 
 > **Reading this as an agent?** This page is the entry point for
 > configuring the Neura design-system MCP server. You need one thing
@@ -11,6 +16,203 @@ current MCP spec (SSE is legacy and is not used here).
 > to visit `https://neura.abhirupghosh.com/settings/api-keys` in their
 > browser, generate a token, and paste it into your environment as
 > `NEURA_API_TOKEN`. Then continue with the Quick start below.
+> Skip to **[Agent quickstart](#agent-quickstart)** for the
+> 30-second tool-inventory orientation.
+
+## Agent quickstart
+
+You're connecting to the canonical design-system database for
+Neura — the single source of truth for **components**,
+**sections**, **screens**, **pages**, **flows**, **sequences**,
+**actions**, and **design tokens**. Every UI surface in the Neura
+product is composed from these primitives. The MCP gives you read +
+write access so you can list/inspect existing blocks, seed new
+drafts, compose them into the hierarchy, attach generated code,
+trigger AI image variants for review, and record approval feedback.
+
+### Auth model in one paragraph
+
+Two bearer flavours work simultaneously:
+
+1. **Shared service token** (`API_AUTH_TOKEN`) — coarse, single
+   rotation point. Grants reads only. Calling any write tool with it
+   returns `client/write_requires_user_token`.
+2. **Per-user token** (`users.api_token`) — minted via
+   `POST /api/me/api-token` after Better Auth sign-in (UI:
+   `https://neura.abhirupghosh.com/settings/api-keys`). Grants reads and
+   writes. Logs as `client_id=user:<uuid>` for grep-able audit
+   trails.
+
+If you have only the shared token, you can still browse the entire
+library. To create, mutate, delete, generate, or refresh, mint a
+per-user token first.
+
+### Tool inventory (58 total)
+
+#### Reads (30) — shared or per-user token
+
+**Blocks (11)** — the canonical hierarchy:
+
+| Tool | What it does |
+|------|--------------|
+| `search_components` | Lexical ILIKE search over a component's prose fields. |
+| `list_components` | Paginated list with `category` filter. |
+| `get_component` | Full `component_full` row (denormalized view). |
+| `list_sections` | Paginated list of sections. |
+| `get_section` | `section_full` with nested components, slot, position. |
+| `list_screens` | Paginated list of screens. |
+| `get_screen` | `screen_full` with sections in order. |
+| `list_pages` | Paginated list of pages. |
+| `get_page` | `page_full` with screens (default first). |
+| `list_flows` | Paginated list of flows. |
+| `get_flow` | `flow_full` with pages in journey order. |
+
+**Tokens (3)**: `list_tokens`, `get_token`, `list_token_families`.
+
+**Sequences (2)**: `list_sequences`, `get_sequence` (returns the
+ordered step tree).
+
+**Actions (2)**: `list_actions` (filter by `(owner_kind,
+owner_slug)`), `get_action` (by UUID).
+
+**Block code (4)** — generated code attached to a block:
+`get_block_code` (current version for a `(target_kind, slug,
+language)`), `list_block_code` (every block that has code in a
+language), `list_block_code_history` (all versions for one block),
+`get_block_code_by_id` (single row by UUID).
+
+**Shotgun runs (2)** — AI image generation runs: `get_shotgun_run`,
+`list_shotgun_runs` (per-block, newest first).
+
+**Prototype feedback (1)**: `list_prototype_feedback` — every
+reviewer's verdict on one prototype variant.
+
+**Canonical image (1)**: `get_canonical_image` resolves the
+`is_live_rendition=TRUE` prototype for any `(kind, slug)`.
+
+**Schema docs (3)** — offline, no DB roundtrip: `search_schema_docs`,
+`get_schema_field` (single `(table, field)`), `fetch_docs` (full
+markdown doc by slug).
+
+**Introspection (1)**: `list_block_schemas` — returns the
+Pydantic-generated JSON Schema (required fields + property types) so
+you can assemble valid `create_*` payloads.
+
+#### Writes (28) — per-user token required
+
+**Block creates (8)** — every create stamps `status='draft'`:
+`create_component`, `create_section`, `create_screen`,
+`create_page`, `create_flow`, `create_sequence`, `create_token`,
+`create_action`.
+
+**Composition adds (5)** — auto-append at `position = max + 1`
+unless `position` is passed explicitly: `add_section_component`,
+`add_screen_section`, `add_flow_page`, `add_flow_flow` (v2.3+, nests
+a child flow under a parent), `add_sequence_step` (tree-shaped via
+`parent_step_id` self-ref).
+
+**Block code write (1)**: `set_block_code(target_kind, slug,
+language, source, status='draft')` — append-only with `is_current`
+flip in one transaction. A partial unique index makes the flip
+atomic.
+
+**Image generation (2)**:
+
+- `trigger_shotgun(target_kind, slug, count=5, focus_prompt?,
+  parent_run_id?, image_size?)` — generates AI image variants for
+  human review. Returns the run id + per-variant prototype ids.
+- `submit_prototype_feedback(prototype_id, vote?, rank?, comment?)`
+  — records a reviewer's verdict so the shotgun loop can converge.
+
+**Block deletes (7)** — soft (`hard=false`, default) sets
+`status='deprecated'`; hard issues `DELETE FROM` with structured FK
+protection. Approved rows require `force=true`:
+`delete_component`, `delete_section`, `delete_screen`,
+`delete_page`, `delete_flow`, `delete_sequence`, `delete_token`
+(tokens have no status column — soft collapses to hard).
+
+**Link removes (4)** — re-densify sibling positions in the same
+transaction so `1..N` invariant holds: `remove_section_component`,
+`remove_screen_section`, `remove_flow_page`, `remove_sequence_step`
+(takes the step's row UUID, not a slug).
+
+**Admin (1)**: `refresh_views` — refreshes the five `*_full`
+materialized views. Per-user gated, accessible to every authenticated
+Neura user (no admin role required). Call it after seeding a batch
+of rows so `list_*` / `search_*` see them immediately instead of
+waiting for the cron tick.
+
+### Things this MCP cannot do
+
+- **DDL / SQL schema migrations.** Adding a column, table, or index
+  is a raw `migrations/NNN_*.sql` file applied manually via `psql
+  "$DESIGN_SYSTEM_DATABASE_URL" -f …`. See the repo's
+  `migrations/README.md`. The MCP can only write rows into existing
+  tables.
+- **Change the Pydantic field set.** Which columns exist on a
+  component vs section is fixed at the model layer in
+  `src/neura/design_system/models.py`. `list_block_schemas` reports
+  the live shape; if a field you need is missing, that's a code
+  change, not an MCP call.
+- **Promote a draft past `status='draft'`.** Every MCP write stamps
+  `draft`. Approval (`draft → approved`) is a human UI action only —
+  there is no `approve_component` tool. This is by design: the
+  status gate is sacred, MCP cannot un-approve or auto-approve rows.
+
+### Worked example: seed → render → review
+
+A minimal session that goes from zero to a reviewer-ready variant:
+
+```jsonc
+// 1. See what already exists in the action category.
+{ "name": "list_components",
+  "arguments": { "category": "action", "include_drafts": true, "limit": 5 } }
+
+// 2. Inspect one to confirm shape.
+{ "name": "get_component", "arguments": { "slug": "button" } }
+
+// 3. Attach code to it (per-user token required from here on).
+{ "name": "set_block_code",
+  "arguments": {
+    "target_kind": "component",
+    "slug": "button",
+    "language": "tsx",
+    "source": "export const Button = (props) => <button {...props} />;"
+  } }
+
+// 4. Fan out 5 AI image variants for human review.
+{ "name": "trigger_shotgun",
+  "arguments": { "target_kind": "component", "slug": "button", "count": 5 } }
+
+// 5. Record a reviewer's verdict on one variant (prototype_id comes
+//    from the trigger_shotgun response).
+{ "name": "submit_prototype_feedback",
+  "arguments": {
+    "prototype_id": "00000000-0000-0000-0000-000000000000",
+    "vote": "approve",
+    "comment": "Hover state pops well."
+  } }
+
+// 6. Make the new draft block surface in the view-backed read tools
+//    without waiting for the cron tick.
+{ "name": "refresh_views", "arguments": { "kinds": ["component"] } }
+```
+
+### Deeper reference
+
+Two MCP resources ship inline with the deployment — no extra HTTP
+call, no live DB read:
+
+- `design-system://agent-guide` (markdown) — opinionated navigation
+  tips: which tool to reach for first, how the slug/kind contract
+  works, the status gate rule, position invariants, common pitfalls.
+- `design-system://schema-doc` (markdown) — every table and column,
+  with descriptions and FK relationships. Pair with `fetch_docs` or
+  `search_schema_docs` to drill into a specific field.
+
+Fetch them via your MCP client's `resources/read` request. They're
+the source of truth for field-level questions; the inventory above
+is the index, the resources are the manual.
 
 ## Quick start (60 seconds)
 
@@ -326,12 +528,20 @@ Body shape:
     "schema_docs": { "status": "healthy", "field_count": 131 }
   },
   "transport": "streamable_http",
-  "tool_count": 48,
+  "tool_count": 58,
   "checked_at": "2026-05-14T04:30:00Z"
 }
 ```
 
-## Tools exposed (48 total — 21 read + 13 write + 7 delete + 4 remove + 2 introspection + 1 refresh)
+## Tools exposed (58 total — 30 reads + 28 writes)
+
+Breakdown of the 28 writes: 8 block creates + 1 action create + 5
+composition adds + 1 `set_block_code` + 2 image generation
+(`trigger_shotgun`, `submit_prototype_feedback`) + 7 block deletes +
+4 link removes + 1 `refresh_views` admin call. The 30 reads cover
+blocks, tokens, sequences, actions, block code, shotgun runs,
+prototype feedback, schema docs, the canonical-image resolver, and
+introspection (`list_block_schemas`).
 
 Read tools accept either the shared `API_AUTH_TOKEN` or a per-user
 bearer. Write tools require a per-user bearer (see "Creating blocks"
