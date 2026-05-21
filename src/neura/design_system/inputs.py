@@ -28,7 +28,7 @@ because we want agents to draft fast and iterate. The upper bounds
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -925,6 +925,162 @@ class FlowFlowPatchInput(_InputBase):
     branch_label: str | None = Field(default=None, max_length=200)
 
 
+# ---------------------------------------------------------------------------
+# Batch composition: set_children
+# ---------------------------------------------------------------------------
+#
+# These power the unified :class:`SetChildrenInput` / ``set_children`` MCP
+# tool. The mental model is "describe the desired children, the server
+# computes the diff": each child carries the natural-key handle (its slug
+# for block-shaped children) plus any per-junction config. Order in the
+# list IS the desired position (1..N maps to index 0..N-1 plus 1).
+#
+# Why per-kind ``*ChildSpec`` instead of one big union: each junction
+# table carries a slightly different shape (``section_components`` adds
+# ``agent_notes``; ``flow_pages`` carries ``is_entry``/``is_exit`` +
+# transitions; ``flow_flows`` carries ``branch_label``). A single shape
+# would either over-permit fields irrelevant to the chosen pair or under-
+# constrain by accepting ``extra="allow"``. Per-kind specs keep the JSON
+# Schema surfaced via ``list_block_schemas``-style introspection tight.
+
+
+class _BaseChildSpec(_InputBase):
+    """Shared shape for every child in a :class:`SetChildrenInput` payload.
+
+    The ``slug`` field is the natural-key handle the diff matches on: a
+    child with the same slug as an existing junction row is treated as an
+    update; a child with a new slug is an insert; an existing row whose
+    slug doesn't appear in the input is removed. Slugs are the **child
+    block's** slug, not the junction row's UUID.
+    """
+
+    slug: str = Field(
+        ...,
+        max_length=SLUG_MAX_LEN,
+        pattern=SLUG_PATTERN,
+        description="Slug of the child block (component, section, page, or flow).",
+    )
+
+
+class SectionComponentChildSpec(_BaseChildSpec):
+    """A component-in-section child for ``set_children(parent_kind='section', ...)``."""
+
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+    agent_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class ScreenSectionChildSpec(_BaseChildSpec):
+    """A section-in-screen child for ``set_children(parent_kind='screen', ...)``."""
+
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+
+
+class FlowPageChildSpec(_BaseChildSpec):
+    """A page-in-flow child for ``set_children(parent_kind='flow', child_kind='page', ...)``."""
+
+    is_entry: bool = False
+    is_exit: bool = False
+    transition_kind: str | None = Field(default=None, max_length=200)
+    transition_params: dict[str, Any] | None = None
+
+
+class FlowFlowChildSpec(_BaseChildSpec):
+    """A flow-in-flow child for ``set_children(parent_kind='flow', child_kind='flow', ...)``.
+
+    ``branch_label`` partitions density per-branch; calls that mix branch
+    labels under the same parent reconcile *one* branch at a time — pass
+    ``branch_label`` consistently across every child in the payload.
+    """
+
+    branch_label: str | None = Field(default=None, max_length=200)
+
+
+# Public mapping consumed by the MCP tool layer to pick the right spec for
+# a given ``(parent_kind, child_kind)`` pair. Kept in one place so the
+# tool, writer, and tests agree on the supported pairs.
+SET_CHILDREN_CHILD_SPECS: dict[tuple[str, str], type[BaseModel]] = {
+    ("section", "component"): SectionComponentChildSpec,
+    ("screen", "section"): ScreenSectionChildSpec,
+    ("flow", "page"): FlowPageChildSpec,
+    ("flow", "flow"): FlowFlowChildSpec,
+}
+
+
+class SetChildrenInput(_InputBase):
+    """Args for the ``set_children`` MCP tool.
+
+    The caller describes the **desired** child list for one parent block;
+    the server computes the diff against the current list and applies
+    inserts / updates / deletes atomically in a single transaction.
+
+    Match key: every child's ``slug``. A child with a slug that already
+    appears under the parent is treated as an update (slot_name /
+    props_override / branch_label / etc. may change). A child with a slug
+    not currently linked is inserted. An existing junction whose child
+    slug doesn't appear in ``children`` is removed. Positions are
+    rewritten 1..N to match the input order in the same transaction.
+
+    Supported ``(parent_kind, child_kind)`` pairs:
+
+    - ``("section", "component")`` → ``section_components``
+    - ``("screen", "section")`` → ``screen_sections``
+    - ``("flow", "page")`` → ``flow_pages``
+    - ``("flow", "flow")`` → ``flow_flows`` (set ``branch_label`` per child)
+
+    **Not supported:** ``("page", "screen")`` — screens point at pages via
+    a FK on the child (``screens.page_id``), not a junction; use
+    ``add_screen`` with ``page_slug`` or the REST PATCH. ``("sequence",
+    "sequence_step")`` — sequence steps are tree-shaped; use the
+    per-step ``add_sequence_step`` / ``remove_sequence_step`` tools.
+
+    Empty ``children`` is a legal payload — it removes every existing
+    link under the parent. Use ``dry_run=True`` to preview the diff
+    without writing.
+    """
+
+    parent_kind: Literal["section", "screen", "flow"] = Field(
+        ...,
+        description="One of: 'section', 'screen', 'flow'.",
+    )
+    parent_slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    child_kind: Literal["component", "section", "page", "flow"] = Field(
+        ...,
+        description="One of: 'component', 'section', 'page', 'flow'.",
+    )
+    children: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description=(
+            "Desired child list. Order is the desired 1..N position. Each "
+            "entry's shape depends on (parent_kind, child_kind): see the "
+            "tool docstring for the full schema per pair."
+        ),
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="When true, compute the diff but skip the writes. The "
+        "result still reports `added` / `updated` / `removed` shapes the "
+        "writer *would* produce.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_pair(self) -> SetChildrenInput:
+        """Reject unsupported ``(parent_kind, child_kind)`` pairs early."""
+        key = (str(self.parent_kind), str(self.child_kind))
+        if key not in SET_CHILDREN_CHILD_SPECS:
+            supported = sorted(SET_CHILDREN_CHILD_SPECS.keys())
+            raise ValueError(
+                f"set_children: unsupported (parent_kind={self.parent_kind!r}, "
+                f"child_kind={self.child_kind!r}) pair. Supported pairs: "
+                f"{supported}. For page→screen, use create_screen with "
+                f"page_slug or REST PATCH /screens/{{slug}}. For "
+                f"sequence→sequence_step, use add_sequence_step / "
+                f"remove_sequence_step (tree-shaped)."
+            )
+        return self
+
+
 class JunctionReorderInput(_InputBase):
     """Body for the ``/reorder`` batch endpoint on every junction.
 
@@ -975,6 +1131,8 @@ __all__ = [
     "FlowPageCreateInput",
     "FlowPagePatchInput",
     "FlowPatchInput",
+    "FlowFlowChildSpec",
+    "FlowPageChildSpec",
     "JunctionReorderInput",
     "LINK_CREATE_INPUTS",
     "PROSE_MAX_LEN",
@@ -989,14 +1147,18 @@ __all__ = [
     "ScreenCreateInput",
     "ScreenPatchInput",
     "ScreenSectionAdd",
+    "ScreenSectionChildSpec",
     "ScreenSectionCreateInput",
     "ScreenSectionPatchInput",
     "ShotgunLaunchInput",
     "SLUG_MAX_LEN",
     "SLUG_PATTERN",
+    "SET_CHILDREN_CHILD_SPECS",
     "SectionComponentAdd",
+    "SectionComponentChildSpec",
     "SectionComponentCreateInput",
     "SectionComponentPatchInput",
+    "SetChildrenInput",
     "SectionCreate",
     "SectionCreateInput",
     "SectionPatchInput",
