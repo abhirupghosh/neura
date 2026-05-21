@@ -12,7 +12,7 @@ design-system Postgres to remote AI agents over Streamable HTTP.
 - **Endpoint:** `https://api.neura.abhirupghosh.com/mcp/design-system/` (trailing slash required).
 - **Auth:** Bearer token in two tiers — shared `API_AUTH_TOKEN` for reads,
   per-user token (from `users.api_token`) for writes and destructive operations.
-- **Surface:** **57** tools (26 read + 16 write + 7 delete + 4 link-remove +
+- **Surface:** **58** tools (26 read + 17 write + 7 delete + 4 link-remove +
   2 introspection + 1 refresh-views) plus **3** documentation resources.
   Sized to compose UI from canonical primitives without writing SQL.
 
@@ -97,28 +97,98 @@ regardless of status.
 
 ### 3.2 Edit the children of a section
 
-**Goal:** change a section's component list — add one, remove one, or
-tweak a child's `slot_name` / `props_override` / `position`.
+**Goal:** change a section's component list — add, remove, reorder, or
+tweak `slot_name` / `props_override` / `agent_notes` on existing
+children. **Use `set_children`.** It's the canonical batch composition
+tool — one round trip, one transaction, diff computed server-side.
 
 ```
-1. add_section_component({ payload: { section_slug, component_slug,
-                                       position, slot_name, props_override } })
-2. remove_section_component({ section_slug, component_slug })
-   → re-densifies sibling positions in the same transaction
+1. set_children({
+     parent_kind: "section", parent_slug: "dashboard-hero",
+     child_kind: "component",
+     children: [
+       { slug: "kpi-card", slot_name: "primary" },
+       { slug: "trend-chart" },
+       { slug: "filter-bar", slot_name: "header", props_override: { dense: true } },
+     ],
+   })
+   → { added: [...], updated: [...], removed: [...], reordered: true,
+       dry_run: false, parent: { id, slug, name, kind } }
 ```
 
-**Gotcha:** there is **no `update_section_component` over MCP today** — to
-change `slot_name` / `props_override` / `position` on an existing junction
-row, agents must remove + re-add, which loses the junction UUID and churns
-positions. The remove tool addresses by `(section_slug, component_slug)`,
-which is ambiguous if the same component appears in two slots.
+**Why `set_children` over `add_section_component` + `remove_section_component`:**
+- One round trip; atomic — no partial states on retry.
+- Diff is computed server-side: caller describes the desired list, server
+  figures out which junctions to INSERT / UPDATE / DELETE.
+- Positions rewrite to match input order for free — no separate reorder call.
+- Idempotent: re-sending the same payload yields `added=updated=removed=[]`.
 
-**Gap (REST escape hatch):** REST has `PATCH
-/api/design-system/section-components/{junction_id}` and `POST
-/api/design-system/sections/{slug}/components/reorder` for partial updates
-and atomic batch reorder. Both are addressable by UUID and survive these
-limitations. Use the REST endpoints directly via `fetch` for now;
-the MCP wrapper is tracked separately (see SAI follow-up below).
+**Worked examples — all three modes, copy-paste:**
+
+```jsonc
+// Add-only: append two new components to an empty section
+{
+  "name": "set_children",
+  "arguments": {
+    "parent_kind": "section", "parent_slug": "dashboard-hero",
+    "child_kind": "component",
+    "children": [
+      { "slug": "kpi-card", "slot_name": "primary" },
+      { "slug": "trend-chart" }
+    ]
+  }
+}
+
+// Reorder-only: same components, new order
+{
+  "name": "set_children",
+  "arguments": {
+    "parent_kind": "section", "parent_slug": "dashboard-hero",
+    "child_kind": "component",
+    "children": [
+      { "slug": "trend-chart" },
+      { "slug": "kpi-card", "slot_name": "primary" }
+    ]
+  }
+}
+
+// Mixed add + update + remove: insert "filter-bar", update kpi-card's slot,
+// drop trend-chart implicitly by leaving it out
+{
+  "name": "set_children",
+  "arguments": {
+    "parent_kind": "section", "parent_slug": "dashboard-hero",
+    "child_kind": "component",
+    "children": [
+      { "slug": "filter-bar", "slot_name": "header" },
+      { "slug": "kpi-card", "slot_name": "secondary", "props_override": { "dense": true } }
+    ]
+  }
+}
+```
+
+**Gotcha:** an empty `children` list **deletes every existing link** under
+the parent. Pass `dry_run: true` first if you're uncertain — the server
+returns the same `added/updated/removed/reordered` shape without
+writing.
+
+**Supported pairs:** `(section, component)`, `(screen, section)`,
+`(flow, page)`, `(flow, flow)`. For `(flow, flow)`, every child must
+share one `branch_label` — call `set_children` per branch.
+
+**Per-step alternatives still exist:** `add_section_component`,
+`remove_section_component`, etc. remain available for incremental edits
+in long-running sessions (e.g. adding one component at a time as the
+user clicks). For any reconcile-style edit, prefer `set_children`.
+
+**Not supported by `set_children`:**
+- `page → screen` — screens point at pages via FK (`screens.page_id`),
+  not a junction. Use `create_screen` with `page_slug` to attach a new
+  screen, or REST `PATCH /api/design-system/screens/{slug}` (body:
+  `{"page_slug": "..."}`) to move an existing screen.
+- `sequence → sequence_step` — sequence steps are tree-shaped
+  (`parent_step_id` self-ref). Use `add_sequence_step` /
+  `remove_sequence_step` for tree operations.
 
 ### 3.3 Publish a new component
 
@@ -248,11 +318,14 @@ Hard limits worth knowing before you try:
 - **No DDL.** Schema migrations live in the design-system Postgres role
   and are not exposed via MCP. New tables / columns require a real
   Alembic migration.
-- **No update tools yet.** `update_<block>`, `update_token`,
-  `update_<junction>`, and `reorder_<junction>` all exist in REST under
-  `PATCH /api/design-system/...` and `POST .../reorder` but are not yet
-  wrapped as MCP tools. Use REST directly for partial updates; the
-  topology question (per-kind explicit vs batch atomic) is deferred.
+- **No `update_<block>` / `update_token` MCP tools yet.** REST has
+  `PATCH /api/design-system/<kind>/{slug}` for partial block updates and
+  `PATCH /api/design-system/tokens/{token_id}` for atomic token swaps.
+  Use REST directly for those.
+- **For junction edits, use `set_children`** (batch composition write —
+  add/update/remove/reorder in one transaction). The previous
+  `update_<junction>` / `reorder_<junction>` REST PATCH endpoints still
+  exist for incremental edits, but `set_children` is the canonical path.
 - **Field schemas are Pydantic-bounded.** Each `create_<kind>` accepts only
   the fields advertised in `list_block_schemas({ kind })`. Extra keys are
   rejected by `extra="forbid"`; status is forced to `'draft'` server-side.
@@ -325,11 +398,26 @@ widen to `('approved', 'draft')` during the bootstrap phase, or
 </details>
 
 <details>
-<summary><strong>16 writes — click to expand</strong></summary>
+<summary><strong>17 writes — click to expand</strong></summary>
 
 All writes require a per-user bearer; shared-token callers receive
 `client/write_requires_user_token`. Every create stamps `status='draft'`
 and writes a paired `revisions` audit row in the same transaction.
+
+### Composition writes (preferred)
+
+| Tool           | Description                                                                            |
+|----------------|----------------------------------------------------------------------------------------|
+| `set_children` | Reconcile a parent's child list to a desired state (add + update + remove + reorder, atomic). |
+
+`set_children` is the **canonical path** for editing a parent block's
+junction children. Per-pair-supported: `(section, component)`,
+`(screen, section)`, `(flow, page)`, `(flow, flow)`. Diff is computed by
+matching input children to existing junctions by the **child block's
+slug** — new slug = INSERT, same slug = UPDATE, missing slug = DELETE.
+Positions rewrite to 1..N from input order. Use `dry_run: true` to
+preview the diff without writing. Empty `children: []` deletes every
+existing link under the parent.
 
 ### Block creates
 
@@ -344,7 +432,12 @@ and writes a paired `revisions` audit row in the same transaction.
 | `create_token`      | Insert a `design_tokens` row by `(family, name)`.        |
 | `create_action`     | Insert an `actions` row (polymorphic owner).             |
 
-### Junctions (link tables)
+### Junctions (link tables, incremental)
+
+For batch composition (add + update + remove + reorder in one call),
+use `set_children` above. The per-step `add_*` tools below stay
+available for incremental edits — useful in long-running sessions that
+add children one at a time as a user interacts.
 
 | Tool                    | Links                                              |
 |-------------------------|----------------------------------------------------|
@@ -534,7 +627,7 @@ view-backed tools without waiting for cron.
     "schema_docs": { "status": "healthy", "field_count": 131 }
   },
   "transport": "streamable_http",
-  "tool_count": 57,
+  "tool_count": 58,
   "checked_at": "2026-05-20T04:30:00Z"
 }
 ```
