@@ -239,7 +239,7 @@ class ConversationRepository(BaseRepository):
     ) -> list[dict]:
         rows = await self._execute(
             f"SELECT * FROM {self.MESSAGE_TABLE} "
-            "WHERE conversation_id = %s AND (%s IS NULL OR id < %s) "
+            "WHERE conversation_id = %s AND (%s::bigint IS NULL OR id < %s::bigint) "
             "ORDER BY created_at ASC, id ASC "
             "LIMIT %s",
             (conversation_id, before_id, before_id, limit),
