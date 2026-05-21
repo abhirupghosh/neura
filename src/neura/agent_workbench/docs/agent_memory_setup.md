@@ -124,3 +124,12 @@ https://api.neura.abhirupghosh.com/.well-known/mcp/agent-memory
 ```
 
 both unauthenticated.
+
+## See also
+
+- `src/neura/agent_workbench/docs/MCP_CLIENT_SETUP.md` — unified setup
+  guide covering both `/mcp/agent-memory` and `/mcp/pr-evidence` with
+  task-oriented playbooks, error reference, and project-scope install.
+- The same per-user token works for `/mcp/pr-evidence` (sibling MCP for
+  PR evidence + Linear linking) and `/mcp/design-system` (canonical UI
+  primitives).

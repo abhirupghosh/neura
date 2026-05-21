@@ -152,3 +152,11 @@ https://api.neura.abhirupghosh.com/.well-known/mcp/pr-evidence
 
 both unauthenticated — agents that don't have a token yet can fetch
 this URL to learn how to mint one.
+
+## See also
+
+- `src/neura/agent_workbench/docs/MCP_CLIENT_SETUP.md` — unified setup
+  guide covering both `/mcp/pr-evidence` and `/mcp/agent-memory` with
+  task-oriented playbooks, error reference, and project-scope install.
+- The same per-user token works for `/mcp/agent-memory` (sibling MCP for
+  cross-PR learnings) and `/mcp/design-system` (canonical UI primitives).
