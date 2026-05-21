@@ -30,9 +30,8 @@ import pytest
 
 from neura.design_system.inputs import (
     ComponentCreateInput,
-    PromotePrototypeToCanonical,
-    SeedBlockGraph,
     SectionCreateInput,
+    SeedBlockGraph,
     SubmitForReview,
     TokenUpdate,
 )
@@ -48,8 +47,7 @@ from neura.design_system.writers import (
 
 if shutil.which("postgres") is None:
     pytest.skip(
-        "postgres binary not on PATH — install postgresql-16 to run "
-        "audit-gap writer tests",
+        "postgres binary not on PATH — install postgresql-16 to run audit-gap writer tests",
         allow_module_level=True,
     )
 
@@ -138,9 +136,7 @@ class TestUpdateTokenWriter:
                 val = _json.loads(val)
             assert val == {"hex": "#fff"}
 
-    async def test_empty_patch_raises_empty_patch(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_empty_patch_raises_empty_patch(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
             await conn.execute(
                 """
@@ -156,9 +152,7 @@ class TestUpdateTokenWriter:
                 )
             assert exc_info.value.code == "empty_patch"
 
-    async def test_unknown_token_raises_not_found(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_unknown_token_raises_not_found(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
             with pytest.raises(WriterError) as exc_info:
                 await UpdateTokenWriter(conn).update(
@@ -190,9 +184,7 @@ class TestSubmitForReviewWriter:
             )
             assert row["status"] == "proposed"
 
-    async def test_re_submit_is_invalid_state(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_re_submit_is_invalid_state(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
             await ComponentWriter(conn).create(
                 ComponentCreateInput(slug="btn", name="Btn", **_PROSE),
@@ -210,9 +202,7 @@ class TestSubmitForReviewWriter:
             assert exc_info.value.code == "invalid_state"
             assert "proposed" in exc_info.value.message
 
-    async def test_approved_cannot_be_submitted(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_approved_cannot_be_submitted(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
             await ComponentWriter(conn).create(
                 ComponentCreateInput(slug="btn", name="Btn", **_PROSE),
@@ -231,9 +221,7 @@ class TestSubmitForReviewWriter:
             assert exc_info.value.code == "invalid_state"
             assert "approved" in exc_info.value.message
 
-    async def test_unknown_slug_raises_not_found(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_unknown_slug_raises_not_found(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
             with pytest.raises(WriterError) as exc_info:
                 await SubmitForReviewWriter(conn).submit(
@@ -249,9 +237,7 @@ class TestSubmitForReviewWriter:
 
 
 class TestPromotePrototypeToCanonical:
-    async def test_three_variant_promotion_round_trip(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_three_variant_promotion_round_trip(self, asyncpg_pool: asyncpg.Pool) -> None:
         """Three variants → promote v1 → v0 → v1; verify canonical flips."""
         async with asyncpg_pool.acquire() as conn:
             # Seed a component to anchor the prototype variants.
@@ -311,15 +297,11 @@ class TestPromotePrototypeToCanonical:
                 await PrototypeWriter(conn).promote_to_canonical(v1_id, "a@b")
             assert (await _is_live(conn, v1_id)) is True
 
-    async def test_unknown_prototype_id_raises_not_found(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_unknown_prototype_id_raises_not_found(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
             with pytest.raises(WriterError) as exc_info:
                 async with conn.transaction():
-                    await PrototypeWriter(conn).promote_to_canonical(
-                        uuid.uuid4(), "a@b"
-                    )
+                    await PrototypeWriter(conn).promote_to_canonical(uuid.uuid4(), "a@b")
             assert exc_info.value.code == "not_found"
 
 
@@ -376,9 +358,7 @@ def _seed_tree_v1() -> SeedBlockGraph:
 class TestSeedBlockGraphWriter:
     async def test_empty_graph(self, asyncpg_pool: asyncpg.Pool) -> None:
         async with asyncpg_pool.acquire() as conn:
-            result = await SeedBlockGraphWriter(conn).seed(
-                SeedBlockGraph(), seeded_by="a@b"
-            )
+            result = await SeedBlockGraphWriter(conn).seed(SeedBlockGraph(), seeded_by="a@b")
             assert result["components"]["added"] == []
             assert result["components"]["updated"] == []
 
@@ -434,9 +414,7 @@ class TestSeedBlockGraphWriter:
             count = await conn.fetchval("SELECT COUNT(*) FROM sections")
             assert count == 0
 
-    async def test_idempotency_key_short_circuit(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_idempotency_key_short_circuit(self, asyncpg_pool: asyncpg.Pool) -> None:
         tree = _seed_tree_v1()
         tree.idempotency_key = "test-key-12345"
         async with asyncpg_pool.acquire() as conn:
@@ -446,9 +424,7 @@ class TestSeedBlockGraphWriter:
             second = await SeedBlockGraphWriter(conn).seed(tree, seeded_by="a@b")
             assert second.get("short_circuited") is True
 
-    async def test_unknown_component_in_section_raises_fk(
-        self, asyncpg_pool: asyncpg.Pool
-    ) -> None:
+    async def test_unknown_component_in_section_raises_fk(self, asyncpg_pool: asyncpg.Pool) -> None:
         tree = SeedBlockGraph(
             sections=[
                 {

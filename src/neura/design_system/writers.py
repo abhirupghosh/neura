@@ -3915,8 +3915,7 @@ class UpdateTokenWriter:
                 category="client",
                 code="not_found",
                 message=(
-                    f"update_token: no token at (family={payload.family!r}, "
-                    f"name={payload.name!r})."
+                    f"update_token: no token at (family={payload.family!r}, name={payload.name!r})."
                 ),
             )
         token_id: UUID = row["id"]
@@ -3924,9 +3923,7 @@ class UpdateTokenWriter:
         # Reuse it so the SET-clause logic and the revision audit row
         # stay in one place.
         patch_input = TokenPatchInput.model_validate(payload.patch)
-        return await TokenWriter(self._conn).patch(
-            token_id, patch_input, updated_by=updated_by
-        )
+        return await TokenWriter(self._conn).patch(token_id, patch_input, updated_by=updated_by)
 
 
 # ---------------------------------------------------------------------------
@@ -4538,9 +4535,7 @@ class SeedBlockGraphWriter:
         seeded_by: str,
     ) -> None:
         for spec in payload.screens:
-            patch = spec.model_dump(
-                exclude_unset=True, exclude={"slug", "sections", "page_slug"}
-            )
+            patch = spec.model_dump(exclude_unset=True, exclude={"slug", "sections", "page_slug"})
             existing = await self._conn.fetchrow(
                 "SELECT * FROM screens WHERE slug = $1 FOR UPDATE",
                 spec.slug,
@@ -4614,9 +4609,7 @@ class SeedBlockGraphWriter:
         seeded_by: str,
     ) -> None:
         for spec in payload.flows:
-            patch = spec.model_dump(
-                exclude_unset=True, exclude={"slug", "pages", "flows"}
-            )
+            patch = spec.model_dump(exclude_unset=True, exclude={"slug", "pages", "flows"})
             existing = await self._conn.fetchrow(
                 "SELECT * FROM flows WHERE slug = $1 FOR UPDATE",
                 spec.slug,
@@ -4776,9 +4769,7 @@ class SeedBlockGraphWriter:
             section_id = await _resolve_slug_to_id(self._conn, "section", sec.slug)
             if section_id is None:  # pragma: no cover — seeded above
                 continue
-            await self._reconcile_section_components(
-                section_id, sec.components, result, seeded_by
-            )
+            await self._reconcile_section_components(section_id, sec.components, result, seeded_by)
 
     async def _reconcile_section_components(
         self,
@@ -4812,13 +4803,10 @@ class SeedBlockGraphWriter:
         # Remove existing rows not in desired_slugs.
         for slug, row in existing_by_slug.items():
             if slug not in desired_slugs:
-                await self._conn.execute(
-                    "DELETE FROM section_components WHERE id = $1", row["id"]
-                )
+                await self._conn.execute("DELETE FROM section_components WHERE id = $1", row["id"])
         # Stage positions to scratch range to dodge the UNIQUE constraint.
         await self._conn.execute(
-            "UPDATE section_components SET position = position + 1000000 "
-            "WHERE section_id = $1",
+            "UPDATE section_components SET position = position + 1000000 WHERE section_id = $1",
             section_id,
         )
         # Apply 1..N positions in input order.
@@ -4896,12 +4884,9 @@ class SeedBlockGraphWriter:
             desired_slugs = {c.slug for c in scr.sections}
             for slug, row in existing_by_slug.items():
                 if slug not in desired_slugs:
-                    await self._conn.execute(
-                        "DELETE FROM screen_sections WHERE id = $1", row["id"]
-                    )
+                    await self._conn.execute("DELETE FROM screen_sections WHERE id = $1", row["id"])
             await self._conn.execute(
-                "UPDATE screen_sections SET position = position + 1000000 "
-                "WHERE screen_id = $1",
+                "UPDATE screen_sections SET position = position + 1000000 WHERE screen_id = $1",
                 screen_id,
             )
             for idx, child in enumerate(scr.sections, start=1):
@@ -4974,9 +4959,7 @@ class SeedBlockGraphWriter:
             desired_slugs = {c.slug for c in flw.pages}
             for slug, row in existing_by_slug.items():
                 if slug not in desired_slugs:
-                    await self._conn.execute(
-                        "DELETE FROM flow_pages WHERE id = $1", row["id"]
-                    )
+                    await self._conn.execute("DELETE FROM flow_pages WHERE id = $1", row["id"])
             await self._conn.execute(
                 "UPDATE flow_pages SET position = position + 1000000 WHERE flow_id = $1",
                 flow_id,
@@ -5056,18 +5039,13 @@ class SeedBlockGraphWriter:
                 "WHERE ff.parent_id = $1 ORDER BY position",
                 parent_id,
             )
-            existing_by_key = {
-                (r["child_slug"], r["branch_label"]): dict(r) for r in existing_rows
-            }
+            existing_by_key = {(r["child_slug"], r["branch_label"]): dict(r) for r in existing_rows}
             desired_keys = {(c.slug, c.branch_label) for c in flw.flows}
             for key, row in existing_by_key.items():
                 if key not in desired_keys:
-                    await self._conn.execute(
-                        "DELETE FROM flow_flows WHERE id = $1", row["id"]
-                    )
+                    await self._conn.execute("DELETE FROM flow_flows WHERE id = $1", row["id"])
             await self._conn.execute(
-                "UPDATE flow_flows SET position = position + 1000000 "
-                "WHERE parent_id = $1",
+                "UPDATE flow_flows SET position = position + 1000000 WHERE parent_id = $1",
                 parent_id,
             )
             for idx, child in enumerate(flw.flows, start=1):

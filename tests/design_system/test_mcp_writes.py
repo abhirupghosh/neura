@@ -779,9 +779,7 @@ class TestUpdateTokenTool:
         )
         _patch_writer(monkeypatch, "UpdateTokenWriter", writer)
         mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "update_token")(
-            _minimal_payload_for("update_token")
-        )
+        result = await _tool_fn(mcp, "update_token")(_minimal_payload_for("update_token"))
         assert result["description"] == "updated"
         writer.update.assert_awaited_once()
 
@@ -791,15 +789,11 @@ class TestUpdateTokenTool:
         _set_user_scope(monkeypatch)
         writer = AsyncMock()
         writer.update = AsyncMock(
-            side_effect=WriterError(
-                category="client", code="empty_patch", message="empty"
-            )
+            side_effect=WriterError(category="client", code="empty_patch", message="empty")
         )
         _patch_writer(monkeypatch, "UpdateTokenWriter", writer)
         mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "update_token")(
-            _minimal_payload_for("update_token")
-        )
+        result = await _tool_fn(mcp, "update_token")(_minimal_payload_for("update_token"))
         _assert_error(result, category="client", code="empty_patch")
 
     async def test_unknown_token_error_translated(
@@ -812,9 +806,7 @@ class TestUpdateTokenTool:
         )
         _patch_writer(monkeypatch, "UpdateTokenWriter", writer)
         mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "update_token")(
-            _minimal_payload_for("update_token")
-        )
+        result = await _tool_fn(mcp, "update_token")(_minimal_payload_for("update_token"))
         _assert_error(result, category="client", code="not_found")
 
 
@@ -833,9 +825,7 @@ class TestSubmitForReviewTool:
         )
         _patch_writer(monkeypatch, "SubmitForReviewWriter", writer)
         mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "submit_for_review")(
-            _minimal_payload_for("submit_for_review")
-        )
+        result = await _tool_fn(mcp, "submit_for_review")(_minimal_payload_for("submit_for_review"))
         assert result["status"] == "proposed"
         writer.submit.assert_awaited_once()
 
@@ -853,9 +843,7 @@ class TestSubmitForReviewTool:
         )
         _patch_writer(monkeypatch, "SubmitForReviewWriter", writer)
         mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "submit_for_review")(
-            _minimal_payload_for("submit_for_review")
-        )
+        result = await _tool_fn(mcp, "submit_for_review")(_minimal_payload_for("submit_for_review"))
         _assert_error(result, category="client", code="invalid_state")
 
     def test_token_kind_rejected_at_input_layer(self) -> None:
@@ -952,9 +940,7 @@ class TestSeedBlockGraphTool:
         )
         _patch_writer(monkeypatch, "SeedBlockGraphWriter", writer)
         mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "seed_block_graph")(
-            _minimal_payload_for("seed_block_graph")
-        )
+        result = await _tool_fn(mcp, "seed_block_graph")(_minimal_payload_for("seed_block_graph"))
         assert result["dry_run"] is False
         writer.seed.assert_awaited_once()
 
@@ -972,9 +958,7 @@ class TestSeedBlockGraphTool:
         )
         _patch_writer(monkeypatch, "SeedBlockGraphWriter", writer)
         mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "seed_block_graph")(
-            _minimal_payload_for("seed_block_graph")
-        )
+        result = await _tool_fn(mcp, "seed_block_graph")(_minimal_payload_for("seed_block_graph"))
         _assert_error(result, category="client", code="foreign_key_not_found")
 
 
