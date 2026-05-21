@@ -81,12 +81,15 @@ from neura.design_system.inputs import (
     SectionCreate,
     SectionCreateInput,
     SectionPatchInput,
+    SeedBlockGraph,
     SequenceCreate,
     SequenceStepAdd,
     SetChildrenInput,
+    SubmitForReview,
     TokenCreate,
     TokenCreateInput,
     TokenPatchInput,
+    TokenUpdate,
 )
 
 if TYPE_CHECKING:  # pragma: no cover — type-only imports
@@ -1887,11 +1890,26 @@ _BLOCK_PATCH_COLUMNS: dict[str, dict[str, str]] = {
         "use_cases": "use_cases = {p}::text[]",
         "actions_summary": "actions_summary = {p}::jsonb",
     },
+    "sequence": {
+        # ``action_sequences`` shares the lifecycle columns with blocks but
+        # carries its own descriptive columns. Listed here so the shared
+        # PATCH builder can drive sequence updates from
+        # :class:`SeedBlockGraphWriter` without a parallel code path.
+        "name": "name = {p}",
+        "status": "status = {p}::block_status",
+        "description": "description = {p}",
+        "user_goal": "user_goal = {p}",
+        "when_used": "when_used = {p}",
+        "feature_area": "feature_area = {p}",
+        "preconditions": "preconditions = {p}",
+        "expected_outcome": "expected_outcome = {p}",
+        "emits_signals": "emits_signals = {p}::signal_kind[]",
+    },
 }
 
 # JSONB / text[] columns whose values need to be json-encoded before bind.
 _BLOCK_JSONB_COLUMNS = {"props_schema", "default_props", "layout_config", "actions_summary"}
-_BLOCK_TEXT_ARRAY_COLUMNS = {"tags", "use_cases"}
+_BLOCK_TEXT_ARRAY_COLUMNS = {"tags", "use_cases", "emits_signals"}
 
 
 def _build_block_patch_sql(
@@ -3848,6 +3866,1251 @@ async def _reorder_generic(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# update_token (NEURA-558)
+# ---------------------------------------------------------------------------
+
+
+class UpdateTokenWriter:
+    """Natural-key wrapper over :meth:`TokenWriter.patch`.
+
+    The MCP surface speaks ``(family, name)`` everywhere it touches tokens;
+    only the REST router accepts UUIDs. This writer resolves the natural
+    key to the token's UUID inside the same transaction as the PATCH and
+    bubbles the writer's structured errors up unchanged so the MCP layer
+    can re-wrap them.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def update(
+        self,
+        payload: TokenUpdate,
+        *,
+        updated_by: str,
+    ) -> dict[str, Any]:
+        """Resolve ``(family, name)`` then apply the patch.
+
+        Raises :class:`WriterError`:
+        * ``code="empty_patch"`` when ``patch`` is empty.
+        * ``code="not_found"`` when ``(family, name)`` doesn't resolve.
+        """
+        if not payload.patch:
+            raise WriterError(
+                category="client",
+                code="empty_patch",
+                message=(
+                    "update_token: patch is empty — supply at least one of "
+                    "value / description / usage_notes."
+                ),
+            )
+        row = await self._conn.fetchrow(
+            "SELECT id FROM design_tokens WHERE family = $1::token_family AND name = $2",
+            payload.family,
+            payload.name,
+        )
+        if row is None:
+            raise WriterError(
+                category="client",
+                code="not_found",
+                message=(
+                    f"update_token: no token at (family={payload.family!r}, "
+                    f"name={payload.name!r})."
+                ),
+            )
+        token_id: UUID = row["id"]
+        # The REST writer already knows how to PATCH a token row by UUID.
+        # Reuse it so the SET-clause logic and the revision audit row
+        # stay in one place.
+        patch_input = TokenPatchInput.model_validate(payload.patch)
+        return await TokenWriter(self._conn).patch(
+            token_id, patch_input, updated_by=updated_by
+        )
+
+
+# ---------------------------------------------------------------------------
+# submit_for_review (NEURA-559)
+# ---------------------------------------------------------------------------
+
+
+# kind → table mapping for the lifecycle writer. Tokens are deliberately
+# excluded: ``design_tokens`` has no ``status`` column.
+_SUBMIT_FOR_REVIEW_TABLES: dict[str, str] = {
+    "component": "components",
+    "section": "sections",
+    "screen": "screens",
+    "page": "pages",
+    "flow": "flows",
+    "sequence": "action_sequences",
+}
+
+
+class SubmitForReviewWriter:
+    """Lift a block's ``status`` from ``draft`` → ``proposed``.
+
+    Per the design-system contract, MCP cannot promote a row past
+    ``proposed`` — approval (proposed → approved / rejected) is a human
+    UI action. This writer enforces that single transition and refuses
+    anything else with an ``invalid_state`` envelope so the caller can
+    see what status the row is currently in.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def submit(
+        self,
+        payload: SubmitForReview,
+        *,
+        updated_by: str,
+    ) -> dict[str, Any]:
+        """Flip the block's status and write a revision row.
+
+        Raises :class:`WriterError`:
+        * ``code="invalid_input"`` if the kind isn't in
+          :data:`SUBMIT_FOR_REVIEW_KINDS` (defensive — the Pydantic
+          model rejects this first).
+        * ``code="not_found"`` if the slug doesn't resolve.
+        * ``code="invalid_state"`` if the current status is anything
+          other than ``draft``. The error carries the actual status in
+          its message so the caller can branch on it.
+        """
+        kind = payload.target_kind
+        table = _SUBMIT_FOR_REVIEW_TABLES.get(kind)
+        if table is None:  # pragma: no cover — Pydantic catches first
+            raise WriterError(
+                category="client",
+                code="invalid_input",
+                message=(
+                    f"submit_for_review: unsupported target_kind={kind!r}. "
+                    f"Supported: {sorted(_SUBMIT_FOR_REVIEW_TABLES)}."
+                ),
+            )
+        try:
+            async with self._conn.transaction():
+                # Lock the row so a concurrent submit can't race past the
+                # status check.
+                existing = await self._conn.fetchrow(
+                    f"SELECT id, status FROM {table} WHERE slug = $1 FOR UPDATE",  # noqa: S608
+                    payload.slug,
+                )
+                if existing is None:
+                    raise WriterError(
+                        category="client",
+                        code="not_found",
+                        message=f"submit_for_review: no {kind} at slug={payload.slug!r}.",
+                    )
+                current_status = existing["status"]
+                if current_status != "draft":
+                    raise WriterError(
+                        category="client",
+                        code="invalid_state",
+                        message=(
+                            f"submit_for_review: {kind}={payload.slug!r} is "
+                            f"status={current_status!r}; can only submit drafts."
+                        ),
+                    )
+                row = await self._conn.fetchrow(
+                    f"""
+                    UPDATE {table}
+                       SET status = 'proposed'::block_status,
+                           updated_at = now()
+                     WHERE id = $1
+                    RETURNING *
+                    """,  # noqa: S608
+                    existing["id"],
+                )
+                await _write_patch_revision(
+                    self._conn,
+                    target_kind=kind,
+                    target_id=row["id"],
+                    payload={"action": "submit_for_review", "status": "proposed"},
+                    proposed_by=updated_by,
+                )
+        except WriterError:
+            raise
+        except asyncpg.PostgresError as exc:
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"submit_for_review failed: {exc}",
+            ) from exc
+        return dict(row)
+
+
+# ---------------------------------------------------------------------------
+# seed_block_graph (NEURA-561)
+# ---------------------------------------------------------------------------
+
+
+# Default prose stub used when a seed entry omits a required prose field.
+# Twenty-plus characters keeps the row legal under the schema's NOT NULL
+# constraint without surfacing as a real string of intent — designers can
+# fill it in later via update flows.
+_SEED_PROSE_STUB = "Seeded via seed_block_graph; awaiting prose."
+
+# The four prose columns shared by component / section / screen / page.
+_SEED_PROSE_KEYS: tuple[str, ...] = (
+    "when_used",
+    "how_behaves",
+    "interactions",
+    "information",
+)
+
+
+def _seed_prose_or_stub(value: str | None) -> str:
+    """Return a non-empty prose string for INSERT.
+
+    Seed payloads frequently omit the four required prose fields because
+    the prose is being written by humans in a separate pass. The schema
+    requires NOT NULL, so we substitute a stub long enough to clear the
+    20-char minimum and the NOT NULL constraint. UPDATEs only touch the
+    fields the caller explicitly set, so a partial seed won't clobber
+    real prose that landed via another path.
+    """
+    if value is None:
+        return _SEED_PROSE_STUB
+    return value
+
+
+def _seed_summary_empty() -> dict[str, list[Any]]:
+    return {"added": [], "updated": [], "unchanged": []}
+
+
+def _seed_block_changed(existing: dict[str, Any], patch: dict[str, Any]) -> bool:
+    """Has any field in ``patch`` got a value different from ``existing``?
+
+    Used by :class:`SeedBlockGraphWriter` to classify a slug match as
+    ``updated`` vs ``unchanged``. JSONB columns may come back as raw text
+    when the connection lacks the codec; we normalise both sides to a
+    Python object via :func:`_normalize_props_for_compare` for the diff.
+    """
+    for key, new in patch.items():
+        old = existing.get(key)
+        # asyncpg may surface jsonb as str when codec isn't registered.
+        if isinstance(new, (dict, list)) or isinstance(old, (dict, list)):
+            old = _normalize_props_for_compare(old)
+            new = _normalize_props_for_compare(new)
+        if isinstance(old, list) and isinstance(new, list):
+            if list(old) != list(new):
+                return True
+        elif old != new:
+            return True
+    return False
+
+
+class SeedBlockGraphWriter:
+    """Bulk-seed a block tree in one transaction.
+
+    Walks the dependency DAG (tokens → components → sections → screens →
+    pages → flows → sequences) and applies INSERTs / UPDATEs per natural
+    key. Junction rows reconcile by ``(parent, child)`` natural keys the
+    same way :class:`SetChildrenWriter` does, but inline so the whole
+    seed lands in one transaction.
+
+    Idempotency is achieved at two layers:
+
+    1. **Per-row natural-key match**: a slug / ``(family, name)`` match
+       becomes an UPDATE with the ``model_dump(exclude_unset=True)`` patch;
+       a miss becomes an INSERT. Re-running the same tree with the same
+       payload returns "all unchanged".
+    2. **Run-level**: if ``idempotency_key`` is supplied, a row in
+       ``seed_runs`` with ``status='success'`` short-circuits before any
+       work begins. Failed runs leave a row with ``status='failed'`` so a
+       retry with the same key is permitted.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def seed(
+        self,
+        payload: SeedBlockGraph,
+        *,
+        seeded_by: str,
+    ) -> dict[str, Any]:
+        """Apply the seed (or compute the dry-run plan) in one transaction."""
+        result: dict[str, Any] = {
+            "tokens": _seed_summary_empty(),
+            "components": _seed_summary_empty(),
+            "sections": _seed_summary_empty(),
+            "screens": _seed_summary_empty(),
+            "pages": _seed_summary_empty(),
+            "flows": _seed_summary_empty(),
+            "sequences": _seed_summary_empty(),
+            "section_components": _seed_summary_empty(),
+            "screen_sections": _seed_summary_empty(),
+            "flow_pages": _seed_summary_empty(),
+            "flow_flows": _seed_summary_empty(),
+            "dry_run": payload.dry_run,
+            "idempotency_key": payload.idempotency_key,
+        }
+
+        # 1. Idempotency short-circuit (only when key supplied and not a dry-run).
+        if payload.idempotency_key is not None and not payload.dry_run:
+            prior = await self._conn.fetchrow(
+                "SELECT status, summary FROM seed_runs WHERE idempotency_key = $1",
+                payload.idempotency_key,
+            )
+            if prior is not None and prior["status"] == "success":
+                # Return the recorded summary unchanged.
+                stored = prior["summary"]
+                if isinstance(stored, str):
+                    stored = json.loads(stored)
+                summary = dict(stored) if isinstance(stored, dict) else result
+                summary["dry_run"] = False
+                summary["idempotency_key"] = payload.idempotency_key
+                summary["short_circuited"] = True
+                return summary
+
+        # 2. Walk the DAG. Each step writes to ``result`` so partial
+        # progress in a dry-run is visible.
+        try:
+            async with self._conn.transaction():
+                await self._seed_tokens(payload, result, seeded_by)
+                await self._seed_components(payload, result, seeded_by)
+                await self._seed_sections(payload, result, seeded_by)
+                await self._seed_pages(payload, result, seeded_by)
+                await self._seed_screens(payload, result, seeded_by)
+                await self._seed_flows(payload, result, seeded_by)
+                await self._seed_sequences(payload, result, seeded_by)
+                # Junctions piggy-back on the parent's children list.
+                await self._seed_section_components(payload, result, seeded_by)
+                await self._seed_screen_sections(payload, result, seeded_by)
+                await self._seed_flow_pages(payload, result, seeded_by)
+                await self._seed_flow_flows(payload, result, seeded_by)
+
+                # Stamp the idempotency-key row inside the same transaction.
+                if payload.idempotency_key is not None and not payload.dry_run:
+                    await self._record_seed_run(
+                        payload.idempotency_key,
+                        status="success",
+                        summary=result,
+                    )
+
+                # Dry-run: roll back at the end so nothing actually lands.
+                if payload.dry_run:
+                    raise _SeedRollback()
+        except _SeedRollback:
+            # Dry-run path — by design.
+            pass
+        except WriterError:
+            if payload.idempotency_key is not None and not payload.dry_run:
+                # Record the failure outside the transaction so retries
+                # against the same key are allowed.
+                await self._record_seed_run(
+                    payload.idempotency_key,
+                    status="failed",
+                    summary=result,
+                )
+            raise
+        except asyncpg.PostgresError as exc:
+            if payload.idempotency_key is not None and not payload.dry_run:
+                await self._record_seed_run(
+                    payload.idempotency_key,
+                    status="failed",
+                    summary=result,
+                )
+            raise WriterError(
+                category="server",
+                code="write_failed",
+                message=f"seed_block_graph failed: {exc}",
+            ) from exc
+        return result
+
+    async def _record_seed_run(
+        self,
+        key: str,
+        *,
+        status: str,
+        summary: dict[str, Any],
+    ) -> None:
+        """Stamp the seed_runs audit row.
+
+        UPSERTs on the idempotency_key so a failed run can be retried
+        in place (the second call rewrites the row with status='success').
+        """
+        await self._conn.execute(
+            """
+            INSERT INTO seed_runs (idempotency_key, executed_at, status, summary)
+            VALUES ($1, now(), $2, $3::jsonb)
+            ON CONFLICT (idempotency_key) DO UPDATE
+               SET executed_at = EXCLUDED.executed_at,
+                   status = EXCLUDED.status,
+                   summary = EXCLUDED.summary
+            """,
+            key,
+            status,
+            json.dumps(summary, default=str),
+        )
+
+    # ------------------------------------------------------------------
+    # Tokens
+    # ------------------------------------------------------------------
+
+    async def _seed_tokens(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for spec in payload.tokens:
+            patch = spec.model_dump(exclude_unset=True, exclude={"family", "name"})
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM design_tokens "
+                "WHERE family = $1::token_family AND name = $2 FOR UPDATE",
+                spec.family,
+                spec.name,
+            )
+            if existing is not None:
+                if patch and _seed_block_changed(dict(existing), patch):
+                    # Build the SET clause from the patch keys we accept.
+                    set_fragments: list[str] = []
+                    params: list[Any] = []
+                    for key, raw in patch.items():
+                        if key == "value":
+                            params.append(_coerce_jsonb(raw))
+                            set_fragments.append(f"value = ${len(params)}::jsonb")
+                        elif key in ("description", "usage_notes"):
+                            params.append(raw)
+                            set_fragments.append(f"{key} = ${len(params)}")
+                        elif key == "alias_of":
+                            params.append(raw)
+                            set_fragments.append(f"alias_of = ${len(params)}")
+                    if set_fragments:
+                        set_fragments.append("updated_at = now()")
+                        params.append(existing["id"])
+                        sql = (
+                            f"UPDATE design_tokens SET {', '.join(set_fragments)} "
+                            f"WHERE id = ${len(params)} RETURNING *"
+                        )
+                        row = await self._conn.fetchrow(sql, *params)
+                        await _write_patch_revision(
+                            self._conn,
+                            target_kind="token",
+                            target_id=row["id"],
+                            payload={**patch, "via": "seed_block_graph"},
+                            proposed_by=seeded_by,
+                        )
+                        result["tokens"]["updated"].append(dict(row))
+                    else:  # pragma: no cover — branch guarded above
+                        result["tokens"]["unchanged"].append(dict(existing))
+                else:
+                    result["tokens"]["unchanged"].append(dict(existing))
+                continue
+            # Insert path
+            row = await self._conn.fetchrow(
+                """
+                INSERT INTO design_tokens (
+                    family, name, value, description, usage_notes, alias_of
+                ) VALUES (
+                    $1::token_family, $2, $3::jsonb, $4, $5, $6
+                )
+                RETURNING *
+                """,
+                spec.family,
+                spec.name,
+                _coerce_jsonb(spec.value or {}),
+                spec.description,
+                spec.usage_notes,
+                spec.alias_of,
+            )
+            await _write_revision(
+                self._conn,
+                target_kind="token",
+                target_id=row["id"],
+                payload=spec.model_dump(mode="json", exclude_none=True),
+                proposed_by=seeded_by,
+                creation_strategy="seed_block_graph",
+            )
+            result["tokens"]["added"].append(dict(row))
+
+    # ------------------------------------------------------------------
+    # Blocks (components, sections, screens, pages, flows, sequences)
+    # ------------------------------------------------------------------
+
+    async def _seed_components(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for spec in payload.components:
+            patch = spec.model_dump(exclude_unset=True, exclude={"slug"})
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM components WHERE slug = $1 FOR UPDATE",
+                spec.slug,
+            )
+            if existing is not None:
+                if patch and _seed_block_changed(dict(existing), patch):
+                    row = await self._patch_block(
+                        kind="component",
+                        table="components",
+                        existing_id=existing["id"],
+                        patch=patch,
+                        seeded_by=seeded_by,
+                    )
+                    result["components"]["updated"].append(dict(row))
+                else:
+                    result["components"]["unchanged"].append(dict(existing))
+                continue
+            row = await self._conn.fetchrow(
+                """
+                INSERT INTO components (
+                    slug, name, when_used, how_behaves, interactions, information,
+                    category, tags, storybook_ref, component_path,
+                    props_schema, default_props, description,
+                    status, version, created_by
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6,
+                    $7::component_category, $8::text[], $9, $10,
+                    $11::jsonb, $12::jsonb, $13,
+                    'draft'::block_status, 1, $14
+                )
+                RETURNING *
+                """,
+                spec.slug,
+                spec.name or spec.slug,
+                _seed_prose_or_stub(spec.when_used),
+                _seed_prose_or_stub(spec.how_behaves),
+                _seed_prose_or_stub(spec.interactions),
+                _seed_prose_or_stub(spec.information),
+                spec.category,
+                list(spec.tags) if spec.tags is not None else [],
+                spec.storybook_ref,
+                spec.component_path,
+                _coerce_jsonb(spec.props_schema),
+                _coerce_jsonb(spec.default_props),
+                spec.description,
+                seeded_by,
+            )
+            await _write_revision(
+                self._conn,
+                target_kind="component",
+                target_id=row["id"],
+                payload=spec.model_dump(mode="json", exclude_none=True),
+                proposed_by=seeded_by,
+                creation_strategy="seed_block_graph",
+            )
+            result["components"]["added"].append(dict(row))
+
+    async def _seed_sections(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for spec in payload.sections:
+            patch = spec.model_dump(
+                exclude_unset=True, exclude={"slug", "components", "parent_section_slug"}
+            )
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM sections WHERE slug = $1 FOR UPDATE",
+                spec.slug,
+            )
+            if existing is not None:
+                if patch and _seed_block_changed(dict(existing), patch):
+                    row = await self._patch_block(
+                        kind="section",
+                        table="sections",
+                        existing_id=existing["id"],
+                        patch=patch,
+                        seeded_by=seeded_by,
+                    )
+                    result["sections"]["updated"].append(dict(row))
+                else:
+                    result["sections"]["unchanged"].append(dict(existing))
+                continue
+            parent_section_id: UUID | None = None
+            if spec.parent_section_slug is not None:
+                parent_section_id = await _resolve_slug_to_id(
+                    self._conn, "section", spec.parent_section_slug
+                )
+                if parent_section_id is None:
+                    raise WriterError(
+                        category="client",
+                        code="foreign_key_not_found",
+                        message=(
+                            f"seed_block_graph: section.parent_section_slug="
+                            f"{spec.parent_section_slug!r} does not resolve."
+                        ),
+                    )
+            row = await self._conn.fetchrow(
+                """
+                INSERT INTO sections (
+                    slug, name, parent_section_id, when_used, how_behaves,
+                    interactions, information, shell_area, layout_config,
+                    storybook_ref, description, status, version, created_by
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6, $7,
+                    $8::shell_area, $9::jsonb, $10, $11,
+                    'draft'::block_status, 1, $12
+                )
+                RETURNING *
+                """,
+                spec.slug,
+                spec.name or spec.slug,
+                parent_section_id,
+                _seed_prose_or_stub(spec.when_used),
+                _seed_prose_or_stub(spec.how_behaves),
+                _seed_prose_or_stub(spec.interactions),
+                _seed_prose_or_stub(spec.information),
+                spec.shell_area,
+                _coerce_jsonb(spec.layout_config),
+                spec.storybook_ref,
+                spec.description,
+                seeded_by,
+            )
+            await _write_revision(
+                self._conn,
+                target_kind="section",
+                target_id=row["id"],
+                payload=spec.model_dump(mode="json", exclude_none=True),
+                proposed_by=seeded_by,
+                creation_strategy="seed_block_graph",
+            )
+            result["sections"]["added"].append(dict(row))
+
+    async def _seed_pages(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for spec in payload.pages:
+            patch = spec.model_dump(exclude_unset=True, exclude={"slug", "screens"})
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM pages WHERE slug = $1 FOR UPDATE",
+                spec.slug,
+            )
+            if existing is not None:
+                if patch and _seed_block_changed(dict(existing), patch):
+                    row = await self._patch_block(
+                        kind="page",
+                        table="pages",
+                        existing_id=existing["id"],
+                        patch=patch,
+                        seeded_by=seeded_by,
+                    )
+                    result["pages"]["updated"].append(dict(row))
+                else:
+                    result["pages"]["unchanged"].append(dict(existing))
+                continue
+            row = await self._conn.fetchrow(
+                """
+                INSERT INTO pages (
+                    slug, name, description, route_path, purpose,
+                    when_used, how_behaves, interactions, information,
+                    status, version, created_by
+                ) VALUES (
+                    $1, $2, $3, $4, $5,
+                    $6, $7, $8, $9,
+                    'draft'::block_status, 1, $10
+                )
+                RETURNING *
+                """,
+                spec.slug,
+                spec.name or spec.slug,
+                spec.description,
+                spec.route_path,
+                spec.purpose,
+                _seed_prose_or_stub(spec.when_used),
+                _seed_prose_or_stub(spec.how_behaves),
+                _seed_prose_or_stub(spec.interactions),
+                _seed_prose_or_stub(spec.information),
+                seeded_by,
+            )
+            await _write_revision(
+                self._conn,
+                target_kind="page",
+                target_id=row["id"],
+                payload=spec.model_dump(mode="json", exclude_none=True),
+                proposed_by=seeded_by,
+                creation_strategy="seed_block_graph",
+            )
+            result["pages"]["added"].append(dict(row))
+
+    async def _seed_screens(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for spec in payload.screens:
+            patch = spec.model_dump(
+                exclude_unset=True, exclude={"slug", "sections", "page_slug"}
+            )
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM screens WHERE slug = $1 FOR UPDATE",
+                spec.slug,
+            )
+            if existing is not None:
+                if patch and _seed_block_changed(dict(existing), patch):
+                    row = await self._patch_block(
+                        kind="screen",
+                        table="screens",
+                        existing_id=existing["id"],
+                        patch=patch,
+                        seeded_by=seeded_by,
+                    )
+                    result["screens"]["updated"].append(dict(row))
+                else:
+                    result["screens"]["unchanged"].append(dict(existing))
+                continue
+            page_id: UUID | None = None
+            if spec.page_slug is not None:
+                page_id = await _resolve_slug_to_id(self._conn, "page", spec.page_slug)
+                if page_id is None:
+                    raise WriterError(
+                        category="client",
+                        code="foreign_key_not_found",
+                        message=(
+                            f"seed_block_graph: screen.page_slug={spec.page_slug!r} "
+                            "does not resolve. Seed the page first."
+                        ),
+                    )
+            row = await self._conn.fetchrow(
+                """
+                INSERT INTO screens (
+                    slug, name, description, page_id, position_in_screen,
+                    is_default_screen, when_used, how_behaves, interactions, information,
+                    purpose, storybook_ref, status, version, created_by
+                ) VALUES (
+                    $1, $2, $3, $4, $5,
+                    $6, $7, $8, $9, $10,
+                    $11, $12, 'draft'::block_status, 1, $13
+                )
+                RETURNING *
+                """,
+                spec.slug,
+                spec.name or spec.slug,
+                spec.description,
+                page_id,
+                spec.position_in_screen,
+                spec.is_default_screen,
+                _seed_prose_or_stub(spec.when_used),
+                _seed_prose_or_stub(spec.how_behaves),
+                _seed_prose_or_stub(spec.interactions),
+                _seed_prose_or_stub(spec.information),
+                spec.purpose,
+                spec.storybook_ref,
+                seeded_by,
+            )
+            await _write_revision(
+                self._conn,
+                target_kind="screen",
+                target_id=row["id"],
+                payload=spec.model_dump(mode="json", exclude_none=True),
+                proposed_by=seeded_by,
+                creation_strategy="seed_block_graph",
+            )
+            result["screens"]["added"].append(dict(row))
+
+    async def _seed_flows(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for spec in payload.flows:
+            patch = spec.model_dump(
+                exclude_unset=True, exclude={"slug", "pages", "flows"}
+            )
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM flows WHERE slug = $1 FOR UPDATE",
+                spec.slug,
+            )
+            if existing is not None:
+                if patch and _seed_block_changed(dict(existing), patch):
+                    row = await self._patch_block(
+                        kind="flow",
+                        table="flows",
+                        existing_id=existing["id"],
+                        patch=patch,
+                        seeded_by=seeded_by,
+                    )
+                    result["flows"]["updated"].append(dict(row))
+                else:
+                    result["flows"]["unchanged"].append(dict(existing))
+                continue
+            row = await self._conn.fetchrow(
+                """
+                INSERT INTO flows (
+                    slug, name, description, user_persona, success_criteria,
+                    design_principles, anti_patterns, use_cases, actions_summary,
+                    status, version, created_by
+                ) VALUES (
+                    $1, $2, $3, $4, $5,
+                    $6, $7, $8::text[], $9::jsonb,
+                    'draft'::block_status, 1, $10
+                )
+                RETURNING *
+                """,
+                spec.slug,
+                spec.name or spec.slug,
+                spec.description,
+                spec.user_persona or "seeded",
+                spec.success_criteria,
+                spec.design_principles,
+                spec.anti_patterns,
+                list(spec.use_cases) if spec.use_cases is not None else [],
+                _coerce_jsonb(spec.actions_summary),
+                seeded_by,
+            )
+            await _write_revision(
+                self._conn,
+                target_kind="flow",
+                target_id=row["id"],
+                payload=spec.model_dump(mode="json", exclude_none=True),
+                proposed_by=seeded_by,
+                creation_strategy="seed_block_graph",
+            )
+            result["flows"]["added"].append(dict(row))
+
+    async def _seed_sequences(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for spec in payload.sequences:
+            patch = spec.model_dump(exclude_unset=True, exclude={"slug", "steps"})
+            existing = await self._conn.fetchrow(
+                "SELECT * FROM action_sequences WHERE slug = $1 FOR UPDATE",
+                spec.slug,
+            )
+            if existing is not None:
+                if patch and _seed_block_changed(dict(existing), patch):
+                    row = await self._patch_block(
+                        kind="sequence",
+                        table="action_sequences",
+                        existing_id=existing["id"],
+                        patch=patch,
+                        seeded_by=seeded_by,
+                    )
+                    result["sequences"]["updated"].append(dict(row))
+                else:
+                    result["sequences"]["unchanged"].append(dict(existing))
+                continue
+            row = await self._conn.fetchrow(
+                """
+                INSERT INTO action_sequences (
+                    slug, name, description, user_goal, when_used,
+                    feature_area, preconditions, expected_outcome,
+                    starts_on_kind, ends_on_kind,
+                    emits_signals, status, version, created_by
+                ) VALUES (
+                    $1, $2, $3, $4, $5,
+                    $6, $7, $8,
+                    $9::block_kind, $10::block_kind,
+                    $11::signal_kind[], 'draft'::block_status, 1, $12
+                )
+                RETURNING *
+                """,
+                spec.slug,
+                spec.name or spec.slug,
+                spec.description or _SEED_PROSE_STUB,
+                spec.user_goal or _SEED_PROSE_STUB,
+                spec.when_used or _SEED_PROSE_STUB,
+                spec.feature_area,
+                spec.preconditions,
+                spec.expected_outcome,
+                spec.starts_on_kind,
+                spec.ends_on_kind,
+                list(spec.emits_signals) if spec.emits_signals is not None else [],
+                seeded_by,
+            )
+            await _write_revision(
+                self._conn,
+                target_kind="sequence",
+                target_id=row["id"],
+                payload=spec.model_dump(mode="json", exclude_none=True),
+                proposed_by=seeded_by,
+                creation_strategy="seed_block_graph",
+            )
+            result["sequences"]["added"].append(dict(row))
+
+    # ------------------------------------------------------------------
+    # Generic block PATCH
+    # ------------------------------------------------------------------
+
+    async def _patch_block(
+        self,
+        *,
+        kind: str,
+        table: str,
+        existing_id: UUID,
+        patch: dict[str, Any],
+        seeded_by: str,
+    ) -> dict[str, Any]:
+        sql, params = _build_block_patch_sql(table=table, kind=kind, values=patch)
+        params[-1] = existing_id
+        # The shared builder uses ``WHERE slug = ${N}``; we want to PATCH
+        # by id here so re-anchor the WHERE clause. Cheaper than building
+        # two parallel implementations.
+        sql = sql.replace("WHERE slug =", "WHERE id =")
+        row = await self._conn.fetchrow(sql, *params)
+        await _write_patch_revision(
+            self._conn,
+            target_kind=kind,
+            target_id=row["id"],
+            payload={**patch, "via": "seed_block_graph"},
+            proposed_by=seeded_by,
+        )
+        return dict(row)
+
+    # ------------------------------------------------------------------
+    # Junctions
+    # ------------------------------------------------------------------
+
+    async def _seed_section_components(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for sec in payload.sections:
+            if not sec.components:
+                continue
+            section_id = await _resolve_slug_to_id(self._conn, "section", sec.slug)
+            if section_id is None:  # pragma: no cover — seeded above
+                continue
+            await self._reconcile_section_components(
+                section_id, sec.components, result, seeded_by
+            )
+
+    async def _reconcile_section_components(
+        self,
+        section_id: UUID,
+        children: list[Any],
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        # Resolve every child component slug → id up front.
+        slug_to_id: dict[str, UUID] = {}
+        for child in children:
+            cid = await _resolve_slug_to_id(self._conn, "component", child.slug)
+            if cid is None:
+                raise WriterError(
+                    category="client",
+                    code="foreign_key_not_found",
+                    message=(
+                        f"seed_block_graph: section→component child "
+                        f"slug={child.slug!r} does not resolve."
+                    ),
+                )
+            slug_to_id[child.slug] = cid
+        existing_rows = await self._conn.fetch(
+            "SELECT sc.*, c.slug AS child_slug FROM section_components sc "
+            "JOIN components c ON c.id = sc.component_id "
+            "WHERE sc.section_id = $1 ORDER BY position",
+            section_id,
+        )
+        existing_by_slug = {r["child_slug"]: dict(r) for r in existing_rows}
+        desired_slugs = {c.slug for c in children}
+        # Remove existing rows not in desired_slugs.
+        for slug, row in existing_by_slug.items():
+            if slug not in desired_slugs:
+                await self._conn.execute(
+                    "DELETE FROM section_components WHERE id = $1", row["id"]
+                )
+        # Stage positions to scratch range to dodge the UNIQUE constraint.
+        await self._conn.execute(
+            "UPDATE section_components SET position = position + 1000000 "
+            "WHERE section_id = $1",
+            section_id,
+        )
+        # Apply 1..N positions in input order.
+        for idx, child in enumerate(children, start=1):
+            cid = slug_to_id[child.slug]
+            if child.slug in existing_by_slug:
+                row = await self._conn.fetchrow(
+                    """
+                    UPDATE section_components
+                       SET position = $1,
+                           slot_name = COALESCE($2, slot_name),
+                           props_override = COALESCE($3::jsonb, props_override),
+                           agent_notes = COALESCE($4, agent_notes)
+                     WHERE id = $5
+                    RETURNING *
+                    """,
+                    idx,
+                    child.slot_name,
+                    _coerce_jsonb(child.props_override),
+                    child.agent_notes,
+                    existing_by_slug[child.slug]["id"],
+                )
+                result["section_components"]["updated"].append(dict(row))
+            else:
+                row = await self._conn.fetchrow(
+                    """
+                    INSERT INTO section_components (
+                        section_id, component_id, position, slot_name,
+                        props_override, agent_notes
+                    ) VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+                    RETURNING *
+                    """,
+                    section_id,
+                    cid,
+                    idx,
+                    child.slot_name,
+                    _coerce_jsonb(child.props_override),
+                    child.agent_notes,
+                )
+                result["section_components"]["added"].append(dict(row))
+        _ = seeded_by  # audit hook for future, intentionally unused
+
+    async def _seed_screen_sections(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for scr in payload.screens:
+            if not scr.sections:
+                continue
+            screen_id = await _resolve_slug_to_id(self._conn, "screen", scr.slug)
+            if screen_id is None:  # pragma: no cover
+                continue
+            slug_to_id: dict[str, UUID] = {}
+            for child in scr.sections:
+                sid = await _resolve_slug_to_id(self._conn, "section", child.slug)
+                if sid is None:
+                    raise WriterError(
+                        category="client",
+                        code="foreign_key_not_found",
+                        message=(
+                            f"seed_block_graph: screen→section child "
+                            f"slug={child.slug!r} does not resolve."
+                        ),
+                    )
+                slug_to_id[child.slug] = sid
+            existing_rows = await self._conn.fetch(
+                "SELECT ss.*, sec.slug AS child_slug FROM screen_sections ss "
+                "JOIN sections sec ON sec.id = ss.section_id "
+                "WHERE ss.screen_id = $1 ORDER BY position",
+                screen_id,
+            )
+            existing_by_slug = {r["child_slug"]: dict(r) for r in existing_rows}
+            desired_slugs = {c.slug for c in scr.sections}
+            for slug, row in existing_by_slug.items():
+                if slug not in desired_slugs:
+                    await self._conn.execute(
+                        "DELETE FROM screen_sections WHERE id = $1", row["id"]
+                    )
+            await self._conn.execute(
+                "UPDATE screen_sections SET position = position + 1000000 "
+                "WHERE screen_id = $1",
+                screen_id,
+            )
+            for idx, child in enumerate(scr.sections, start=1):
+                sid = slug_to_id[child.slug]
+                if child.slug in existing_by_slug:
+                    row = await self._conn.fetchrow(
+                        """
+                        UPDATE screen_sections
+                           SET position = $1,
+                               slot_name = COALESCE($2, slot_name),
+                               props_override = COALESCE($3::jsonb, props_override)
+                         WHERE id = $4
+                        RETURNING *
+                        """,
+                        idx,
+                        child.slot_name,
+                        _coerce_jsonb(child.props_override),
+                        existing_by_slug[child.slug]["id"],
+                    )
+                    result["screen_sections"]["updated"].append(dict(row))
+                else:
+                    row = await self._conn.fetchrow(
+                        """
+                        INSERT INTO screen_sections (
+                            screen_id, section_id, position, slot_name, props_override
+                        ) VALUES ($1, $2, $3, $4, $5::jsonb)
+                        RETURNING *
+                        """,
+                        screen_id,
+                        sid,
+                        idx,
+                        child.slot_name,
+                        _coerce_jsonb(child.props_override),
+                    )
+                    result["screen_sections"]["added"].append(dict(row))
+        _ = seeded_by
+
+    async def _seed_flow_pages(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for flw in payload.flows:
+            if not flw.pages:
+                continue
+            flow_id = await _resolve_slug_to_id(self._conn, "flow", flw.slug)
+            if flow_id is None:  # pragma: no cover
+                continue
+            slug_to_id: dict[str, UUID] = {}
+            for child in flw.pages:
+                pid = await _resolve_slug_to_id(self._conn, "page", child.slug)
+                if pid is None:
+                    raise WriterError(
+                        category="client",
+                        code="foreign_key_not_found",
+                        message=(
+                            f"seed_block_graph: flow→page child slug={child.slug!r} "
+                            "does not resolve."
+                        ),
+                    )
+                slug_to_id[child.slug] = pid
+            existing_rows = await self._conn.fetch(
+                "SELECT fp.*, p.slug AS child_slug FROM flow_pages fp "
+                "JOIN pages p ON p.id = fp.page_id "
+                "WHERE fp.flow_id = $1 ORDER BY position",
+                flow_id,
+            )
+            existing_by_slug = {r["child_slug"]: dict(r) for r in existing_rows}
+            desired_slugs = {c.slug for c in flw.pages}
+            for slug, row in existing_by_slug.items():
+                if slug not in desired_slugs:
+                    await self._conn.execute(
+                        "DELETE FROM flow_pages WHERE id = $1", row["id"]
+                    )
+            await self._conn.execute(
+                "UPDATE flow_pages SET position = position + 1000000 WHERE flow_id = $1",
+                flow_id,
+            )
+            for idx, child in enumerate(flw.pages, start=1):
+                pid = slug_to_id[child.slug]
+                transitions: dict[str, Any] | None = None
+                if child.transition_kind is not None or child.transition_params is not None:
+                    transitions = {
+                        "kind": child.transition_kind,
+                        "params": child.transition_params or {},
+                    }
+                if child.slug in existing_by_slug:
+                    row = await self._conn.fetchrow(
+                        """
+                        UPDATE flow_pages
+                           SET position = $1,
+                               is_entry = $2,
+                               is_exit = $3,
+                               transitions = COALESCE($4::jsonb, transitions)
+                         WHERE id = $5
+                        RETURNING *
+                        """,
+                        idx,
+                        child.is_entry,
+                        child.is_exit,
+                        _coerce_jsonb(transitions),
+                        existing_by_slug[child.slug]["id"],
+                    )
+                    result["flow_pages"]["updated"].append(dict(row))
+                else:
+                    row = await self._conn.fetchrow(
+                        """
+                        INSERT INTO flow_pages (
+                            flow_id, page_id, position, is_entry, is_exit, transitions
+                        ) VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+                        RETURNING *
+                        """,
+                        flow_id,
+                        pid,
+                        idx,
+                        child.is_entry,
+                        child.is_exit,
+                        _coerce_jsonb(transitions),
+                    )
+                    result["flow_pages"]["added"].append(dict(row))
+        _ = seeded_by
+
+    async def _seed_flow_flows(
+        self,
+        payload: SeedBlockGraph,
+        result: dict[str, Any],
+        seeded_by: str,
+    ) -> None:
+        for flw in payload.flows:
+            if not flw.flows:
+                continue
+            parent_id = await _resolve_slug_to_id(self._conn, "flow", flw.slug)
+            if parent_id is None:  # pragma: no cover
+                continue
+            slug_to_id: dict[str, UUID] = {}
+            for child in flw.flows:
+                cid = await _resolve_slug_to_id(self._conn, "flow", child.slug)
+                if cid is None:
+                    raise WriterError(
+                        category="client",
+                        code="foreign_key_not_found",
+                        message=(
+                            f"seed_block_graph: flow→flow child slug={child.slug!r} "
+                            "does not resolve."
+                        ),
+                    )
+                slug_to_id[child.slug] = cid
+            existing_rows = await self._conn.fetch(
+                "SELECT ff.*, f.slug AS child_slug FROM flow_flows ff "
+                "JOIN flows f ON f.id = ff.child_id "
+                "WHERE ff.parent_id = $1 ORDER BY position",
+                parent_id,
+            )
+            existing_by_key = {
+                (r["child_slug"], r["branch_label"]): dict(r) for r in existing_rows
+            }
+            desired_keys = {(c.slug, c.branch_label) for c in flw.flows}
+            for key, row in existing_by_key.items():
+                if key not in desired_keys:
+                    await self._conn.execute(
+                        "DELETE FROM flow_flows WHERE id = $1", row["id"]
+                    )
+            await self._conn.execute(
+                "UPDATE flow_flows SET position = position + 1000000 "
+                "WHERE parent_id = $1",
+                parent_id,
+            )
+            for idx, child in enumerate(flw.flows, start=1):
+                cid = slug_to_id[child.slug]
+                lookup_key = (child.slug, child.branch_label)
+                if lookup_key in existing_by_key:
+                    row = await self._conn.fetchrow(
+                        """
+                        UPDATE flow_flows
+                           SET position = $1, branch_label = $2
+                         WHERE id = $3
+                        RETURNING *
+                        """,
+                        idx,
+                        child.branch_label,
+                        existing_by_key[lookup_key]["id"],
+                    )
+                    result["flow_flows"]["updated"].append(dict(row))
+                else:
+                    row = await self._conn.fetchrow(
+                        """
+                        INSERT INTO flow_flows (parent_id, child_id, branch_label, position)
+                        VALUES ($1, $2, $3, $4)
+                        RETURNING *
+                        """,
+                        parent_id,
+                        cid,
+                        child.branch_label,
+                        idx,
+                    )
+                    result["flow_flows"]["added"].append(dict(row))
+        _ = seeded_by
+
+
+class _SeedRollback(Exception):  # noqa: N818 — internal control-flow sentinel
+    """Internal sentinel: a clean dry-run rollback.
+
+    Raised after the dry-run plan has been computed so the surrounding
+    ``async with self._conn.transaction()`` aborts. Caught immediately
+    by :meth:`SeedBlockGraphWriter.seed` so the caller never sees it.
+    """
+
+
 __all__ = [
     "ActionsWriter",
     "BlockCodeWriter",
@@ -3875,7 +5138,10 @@ __all__ = [
     "SequenceStepWriter",
     "SequencesWriter",
     "SetChildrenWriter",
+    "SeedBlockGraphWriter",
+    "SubmitForReviewWriter",
     "TokenWriter",
     "TokensWriter",
+    "UpdateTokenWriter",
     "WriterError",
 ]

@@ -462,3 +462,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS sequence_steps_uniq_root
 CREATE UNIQUE INDEX IF NOT EXISTS sequence_steps_uniq_nested
   ON sequence_steps (sequence_id, parent_step_id, position)
   WHERE parent_step_id IS NOT NULL;
+
+-- ---------------------------------------------------------------------
+-- seed_runs (migration 010): idempotency audit for seed_block_graph.
+-- ---------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS seed_runs (
+    idempotency_key text PRIMARY KEY,
+    executed_at timestamptz NOT NULL DEFAULT now(),
+    status text NOT NULL CHECK (status IN ('success', 'failed')),
+    summary jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

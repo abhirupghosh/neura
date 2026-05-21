@@ -178,6 +178,10 @@ class TestWriteAuthorizationGate:
             "add_flow_flow",
             "add_sequence_step",
             "set_children",
+            "update_token",
+            "submit_for_review",
+            "promote_prototype_to_canonical",
+            "seed_block_graph",
         ],
     )
     async def test_shared_token_rejected(
@@ -214,6 +218,10 @@ class TestWriteAuthorizationGate:
             "add_flow_flow",
             "add_sequence_step",
             "set_children",
+            "update_token",
+            "submit_for_review",
+            "promote_prototype_to_canonical",
+            "seed_block_graph",
         ],
     )
     async def test_missing_scope_rejected(
@@ -332,6 +340,26 @@ def _minimal_payload_for(tool_name: str) -> Any:
             child_kind="component",
             children=[],
         )
+    if tool_name == "update_token":
+        from neura.design_system.inputs import TokenUpdate
+
+        return TokenUpdate(
+            family="color",
+            name="primary",
+            patch={"description": "x"},
+        )
+    if tool_name == "submit_for_review":
+        from neura.design_system.inputs import SubmitForReview
+
+        return SubmitForReview(target_kind="component", slug="c")
+    if tool_name == "promote_prototype_to_canonical":
+        from neura.design_system.inputs import PromotePrototypeToCanonical
+
+        return PromotePrototypeToCanonical(prototype_id=uuid4())
+    if tool_name == "seed_block_graph":
+        from neura.design_system.inputs import SeedBlockGraph
+
+        return SeedBlockGraph()
     raise AssertionError(f"unhandled tool: {tool_name}")
 
 
@@ -972,8 +1000,8 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 26 read + 17 write + 7 delete + 4 remove + 2 introspection
-        + 1 refresh = 58 tools.
+        """Sanity: 26 read + 21 write + 7 delete + 4 remove + 2 introspection
+        + 1 refresh = 62 tools.
 
         The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
         two writes (``create_action``, ``add_flow_flow``). The deletes/removes
@@ -988,11 +1016,15 @@ class TestRegistration:
         and two writes (``trigger_shotgun``, ``submit_prototype_feedback``).
         NEURA-557 adds one batch composition write (``set_children``) — the
         canonical path for editing a parent's child list.
+        NEURA-558/559/560/561 add four writes: ``update_token`` (natural-key
+        token patch), ``submit_for_review`` (draft → proposed lifecycle),
+        ``promote_prototype_to_canonical`` (shotgun winner promotion), and
+        ``seed_block_graph`` (bulk-seed a block tree in one transaction).
         If a new tool lands without updating this count, the test fires.
         """
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == 58, [t.name for t in tools]
+        assert len(tools) == 62, [t.name for t in tools]
 
     def test_write_tools_carry_write_capability(self) -> None:
         mcp = mcp_module._build_mcp()
@@ -1025,6 +1057,10 @@ class TestRegistration:
             "set_children",
             "trigger_shotgun",
             "submit_prototype_feedback",
+            "update_token",
+            "submit_for_review",
+            "promote_prototype_to_canonical",
+            "seed_block_graph",
         }
         for tool in tools:
             if tool.name in write_names:

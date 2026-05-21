@@ -1113,6 +1113,352 @@ REST_BLOCK_PATCH_INPUTS: dict[str, type[BaseModel]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Token update (NEURA-558)
+# ---------------------------------------------------------------------------
+
+
+class TokenUpdate(_InputBase):
+    """Args for the ``update_token`` MCP tool.
+
+    Mirrors the REST ``PATCH /api/design-system/tokens/{token_id}`` body but
+    targets the token by its **natural key** ``(family, name)`` rather than
+    a UUID — every other write tool in the MCP surface accepts natural keys
+    (slugs / family-name pairs), and tokens are no exception.
+
+    The ``patch`` field is a sub-object: every key inside is optional, and
+    only the keys present are written. An empty patch raises
+    ``empty_patch`` (HTTP 422 equivalent) at the writer because there is
+    nothing to do — surfacing the error helps designer agents notice when
+    their templating dropped fields silently.
+
+    Why no ``id`` field: keeping the surface to one shape avoids the dual
+    code path (UUID *or* natural key) that the REST endpoint has by
+    historical accident. Per-user gated.
+    """
+
+    family: TokenFamily = Field(
+        ...,
+        description="Token family (color / typography / spacing / …).",
+    )
+    name: str = Field(
+        ...,
+        min_length=1,
+        max_length=200,
+        description="Token name within the family.",
+    )
+    patch: dict[str, Any] = Field(
+        ...,
+        description=(
+            "Patch dict — supported keys: ``value`` (jsonb), ``description`` "
+            "(str), ``usage_notes`` (str). Empty raises ``empty_patch``."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_patch(self) -> TokenUpdate:
+        allowed = {"value", "description", "usage_notes"}
+        extra = set(self.patch.keys()) - allowed
+        if extra:
+            raise ValueError(
+                f"update_token: unsupported patch keys {sorted(extra)!r}. "
+                f"Allowed: {sorted(allowed)!r}."
+            )
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle (NEURA-559)
+# ---------------------------------------------------------------------------
+
+
+# Kinds that have a ``status`` column and therefore support the
+# draft → proposed lifecycle move. Tokens lack the column (append-only
+# registry per AGENT_DB_GUIDE §14) and are rejected at the input layer.
+SUBMIT_FOR_REVIEW_KINDS: tuple[str, ...] = (
+    "component",
+    "section",
+    "screen",
+    "page",
+    "flow",
+    "sequence",
+)
+
+
+class SubmitForReview(_InputBase):
+    """Args for the ``submit_for_review`` MCP tool.
+
+    Lifts the named block's ``status`` from ``draft`` → ``proposed``.
+    Approval past ``proposed`` (to ``approved`` / ``rejected``) stays a
+    human UI action — MCP cannot promote a row that far. Per-user gated.
+
+    Tokens are intentionally not supported: ``design_tokens`` is an
+    append-only registry and has no ``status`` column. Passing
+    ``target_kind='token'`` raises ``invalid_input``.
+    """
+
+    target_kind: Literal[
+        "component",
+        "section",
+        "screen",
+        "page",
+        "flow",
+        "sequence",
+    ] = Field(
+        ...,
+        description=(
+            "Block kind. One of: component / section / screen / page / "
+            "flow / sequence. Tokens are not supported (no status column)."
+        ),
+    )
+    slug: str = Field(
+        ...,
+        max_length=SLUG_MAX_LEN,
+        pattern=SLUG_PATTERN,
+        description="Slug of the block to submit for review.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Prototype promotion (NEURA-560)
+# ---------------------------------------------------------------------------
+
+
+class PromotePrototypeToCanonical(_InputBase):
+    """Args for the ``promote_prototype_to_canonical`` MCP tool.
+
+    Thin wrapper over the existing REST ``PATCH /prototypes/{id}`` —
+    flips the named row to ``is_live_rendition=TRUE`` and demotes the
+    previous canonical for the same ``(target_kind, target_id)`` in one
+    transaction. Per-user gated.
+    """
+
+    prototype_id: UUID = Field(
+        ...,
+        description="UUID of the prototype variant to promote.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Bulk seed (NEURA-561)
+# ---------------------------------------------------------------------------
+
+
+class _SeedComponentSpec(_InputBase):
+    """One component entry inside :class:`SeedBlockGraph`.
+
+    Mirrors :class:`ComponentCreate` but every prose field is optional —
+    the writer fills required prose with the same minimum-length stub on
+    INSERT so partial seed payloads stay legal. Updates only touch keys
+    that are explicitly present (``model_dump(exclude_unset=True)``).
+    """
+
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    category: ComponentCategory | None = None
+    tags: list[str] | None = Field(default=None, max_length=50)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    component_path: str | None = Field(default=None, max_length=512)
+    props_schema: dict[str, Any] | None = None
+    default_props: dict[str, Any] | None = None
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    when_used: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    how_behaves: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    interactions: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    information: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class _SeedSectionComponentChild(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+    agent_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class _SeedSectionSpec(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    shell_area: ShellArea | None = None
+    layout_config: dict[str, Any] | None = None
+    parent_section_slug: str | None = Field(
+        default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
+    )
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    when_used: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    how_behaves: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    interactions: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    information: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    components: list[_SeedSectionComponentChild] = Field(default_factory=list)
+
+
+class _SeedScreenSectionChild(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    slot_name: str | None = Field(default=None, max_length=200)
+    props_override: dict[str, Any] | None = None
+
+
+class _SeedScreenSpec(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    page_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position_in_screen: str | None = Field(default=None, max_length=64)
+    is_default_screen: bool = False
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    storybook_ref: str | None = Field(default=None, max_length=512)
+    when_used: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    how_behaves: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    interactions: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    information: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    sections: list[_SeedScreenSectionChild] = Field(default_factory=list)
+
+
+class _SeedPageSpec(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    route_path: str | None = Field(default=None, max_length=512)
+    purpose: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    when_used: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    how_behaves: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    interactions: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    information: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    # Convenience: a page may declare its screens by slug. The writer
+    # patches each screen's ``page_id`` to point at this page once both
+    # rows exist. Optional — order matters for entry-point selection but
+    # is not enforced here.
+    screens: list[str] = Field(default_factory=list, max_length=50)
+
+
+class _SeedFlowPageChild(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    position: int | None = Field(default=None, ge=1)
+    is_entry: bool = False
+    is_exit: bool = False
+    transition_kind: str | None = Field(default=None, max_length=200)
+    transition_params: dict[str, Any] | None = None
+
+
+class _SeedFlowFlowChild(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    branch_label: str | None = Field(default=None, max_length=200)
+    position: int | None = Field(default=None, ge=1)
+
+
+class _SeedFlowSpec(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    user_persona: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    success_criteria: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    design_principles: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    anti_patterns: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    use_cases: list[str] | None = Field(default=None, max_length=50)
+    actions_summary: dict[str, Any] | None = None
+    pages: list[_SeedFlowPageChild] = Field(default_factory=list)
+    flows: list[_SeedFlowFlowChild] = Field(default_factory=list)
+
+
+class _SeedSequenceStepSpec(_InputBase):
+    """One step inside a seeded sequence.
+
+    Steps form a tree via ``parent_step_id`` — but the seed layer uses
+    ``parent_position`` (the parent step's position number within the
+    same sequence) so seeds remain natural-key driven. ``position``
+    within the parent is required; the writer rewrites the tree in input
+    order if ``position`` is omitted.
+    """
+
+    signal_kind: SequenceSignal | None = None
+    action_id: UUID | None = None
+    on_kind: str | None = None
+    on_id: UUID | None = None
+    parent_position: int | None = Field(default=None, ge=1)
+    position: int | None = Field(default=None, ge=1)
+    precondition_state_id: UUID | None = None
+    postcondition_state_id: UUID | None = None
+    branch_label: str | None = Field(default=None, max_length=200)
+    branch_condition: dict[str, Any] | None = None
+    emits_signal: SequenceSignal | None = None
+    input_example: dict[str, Any] | None = None
+    notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+
+
+class _SeedSequenceSpec(_InputBase):
+    slug: str = Field(..., max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    user_goal: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    when_used: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    feature_area: str | None = Field(default=None, max_length=200)
+    starts_on_kind: str | None = None
+    starts_on_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    ends_on_kind: str | None = None
+    ends_on_slug: str | None = Field(default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN)
+    preconditions: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    expected_outcome: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    emits_signals: list[SequenceSignal] | None = Field(default=None, max_length=10)
+    steps: list[_SeedSequenceStepSpec] = Field(default_factory=list)
+
+
+class _SeedTokenSpec(_InputBase):
+    family: TokenFamily
+    name: str = Field(..., min_length=1, max_length=200)
+    value: dict[str, Any] | None = None
+    description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    usage_notes: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
+    alias_of: UUID | None = None
+
+
+class SeedBlockGraph(_InputBase):
+    """Args for the ``seed_block_graph`` MCP tool.
+
+    Bulk-seed a full block tree in one transaction. The order of writes
+    walks the dependency DAG so an entry in one section can name a
+    component that lives in the same payload:
+
+        tokens → components → sections (+ section_components)
+            → screens (+ screen_sections + page_id back-fills)
+            → pages → flows (+ flow_pages + flow_flows)
+            → sequences (+ sequence_steps)
+
+    Idempotency:
+
+    - Each block matches an existing row by **natural key** (slug for
+      blocks; ``(family, name)`` for tokens). A match becomes an UPDATE
+      whose patch is ``model_dump(exclude_unset=True)``; a miss becomes
+      an INSERT stamped with ``status='draft'``.
+    - Junction rows reconcile by ``(parent, child)`` natural keys the
+      same way :class:`SetChildrenInput` does.
+    - Re-running with the same ``idempotency_key`` short-circuits via
+      the ``seed_runs`` table: if a row already exists with the same
+      key and ``status='success'``, the writer returns the recorded
+      summary without touching the schema.
+
+    ``dry_run=True``: compute the full plan (added / updated / unchanged
+    per block kind) and return it without writing. Useful for previewing
+    a seed PR before merging.
+    """
+
+    tokens: list[_SeedTokenSpec] = Field(default_factory=list, max_length=500)
+    components: list[_SeedComponentSpec] = Field(default_factory=list, max_length=500)
+    sections: list[_SeedSectionSpec] = Field(default_factory=list, max_length=500)
+    screens: list[_SeedScreenSpec] = Field(default_factory=list, max_length=500)
+    pages: list[_SeedPageSpec] = Field(default_factory=list, max_length=500)
+    flows: list[_SeedFlowSpec] = Field(default_factory=list, max_length=500)
+    sequences: list[_SeedSequenceSpec] = Field(default_factory=list, max_length=500)
+    dry_run: bool = Field(default=False)
+    idempotency_key: str | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "Optional idempotency token. Re-running with the same value "
+            "short-circuits to the recorded summary."
+        ),
+    )
+
+
 __all__ = [
     "ALL_CREATE_INPUTS",
     "ActionCreate",
@@ -1168,4 +1514,9 @@ __all__ = [
     "TokenCreate",
     "TokenCreateInput",
     "TokenPatchInput",
+    "TokenUpdate",
+    "SubmitForReview",
+    "SUBMIT_FOR_REVIEW_KINDS",
+    "PromotePrototypeToCanonical",
+    "SeedBlockGraph",
 ]

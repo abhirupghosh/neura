@@ -76,16 +76,20 @@ from neura.design_system.inputs import (
     FlowFlowAdd,
     FlowPageAdd,
     PageCreate,
+    PromotePrototypeToCanonical,
     PrototypeFeedbackInput,
     ScreenCreate,
     ScreenSectionAdd,
     SectionComponentAdd,
     SectionCreate,
+    SeedBlockGraph,
     SequenceCreate,
     SequenceStepAdd,
     SetChildrenInput,
     ShotgunLaunchInput,
+    SubmitForReview,
     TokenCreate,
+    TokenUpdate,
 )
 from neura.design_system.pool import (
     DesignSystemNotConfiguredError,
@@ -115,14 +119,18 @@ from neura.design_system.writers import (
     FlowsWriter,
     PagesWriter,
     PrototypeFeedbackWriter,
+    PrototypeWriter,
     ScreenSectionWriter,
     ScreensWriter,
     SectionComponentWriter,
     SectionsWriter,
+    SeedBlockGraphWriter,
     SequenceStepWriter,
     SequencesWriter,
     SetChildrenWriter,
+    SubmitForReviewWriter,
     TokensWriter,
+    UpdateTokenWriter,
     WriterError,
 )
 
@@ -1830,6 +1838,150 @@ def _build_mcp() -> FastMCP:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)
 
+    @mcp.tool(
+        description=(
+            "Patch a design token by natural key (family, name). Per-user "
+            "token required. Supports the same fields as the REST PATCH: "
+            "value / description / usage_notes. Empty patch raises "
+            "``empty_patch``; unknown (family, name) raises ``not_found``. "
+            "Mirrors REST ``PATCH /api/design-system/tokens/{token_id}`` but "
+            "keeps the natural-key shape consistent with every other MCP "
+            "write tool."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("update_token")
+    async def update_token(payload: TokenUpdate) -> dict[str, Any]:
+        """Apply a partial update to a design_tokens row.
+
+        Raises:
+            client/empty_patch: ``patch`` is empty.
+            client/not_found: no token at (family, name).
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await UpdateTokenWriter(conn).update(payload, updated_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Lifecycle (NEURA-559): draft → proposed
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Move a block from status='draft' to status='proposed' (submitted "
+            "for human review). Per-user token required. Approval past "
+            "'proposed' (to 'approved' / 'rejected') stays a human UI action — "
+            "MCP cannot promote a row that far. Supported target_kinds: "
+            "component / section / screen / page / flow / sequence. Tokens "
+            "are NOT supported (no status column — they're an append-only "
+            "registry). Re-submitting a row that's already past 'draft' "
+            "raises ``invalid_state`` with the current status named in the "
+            "message."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("submit_for_review")
+    async def submit_for_review(payload: SubmitForReview) -> dict[str, Any]:
+        """Lift the named block's status from draft → proposed.
+
+        Raises:
+            client/not_found: no block at (target_kind, slug).
+            client/invalid_state: current status is not 'draft'. The message
+                names the actual status so the caller can branch on it.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                row = await SubmitForReviewWriter(conn).submit(payload, updated_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Prototype promotion (NEURA-560): wrapper over REST PATCH
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Promote a prototype variant to is_live_rendition=TRUE for its "
+            "block. Per-user token required. Inside one transaction: demote "
+            "any existing canonical row for the same (target_kind, target_id) "
+            "and flip the named row to canonical. Idempotent — re-promoting "
+            "the same row is a no-op for the demote step. Unknown "
+            "``prototype_id`` raises ``not_found``."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("promote_prototype_to_canonical")
+    async def promote_prototype_to_canonical(
+        payload: PromotePrototypeToCanonical,
+    ) -> dict[str, Any]:
+        """Flip is_live_rendition=TRUE on one row, demote the prior canonical.
+
+        Raises:
+            client/not_found: unknown prototype_id.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn, conn.transaction():
+            try:
+                row = await PrototypeWriter(conn).promote_to_canonical(
+                    payload.prototype_id, ctx["email"]
+                )
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(row)
+
+    # ------------------------------------------------------------------
+    # Bulk seed (NEURA-561)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        description=(
+            "Bulk-seed a block tree in one transaction. Per-user token "
+            "required. Tree shape: ``{tokens, components, sections, "
+            "screens, pages, flows, sequences}`` — each entry carries "
+            "the same fields its individual ``create_*`` tool accepts, "
+            "plus per-kind ``components`` / ``sections`` / ``pages`` / "
+            "``flows`` / ``steps`` arrays that drive junction reconciliation. "
+            "Idempotency: every block matches on natural key (slug; or "
+            "(family, name) for tokens). A match becomes an UPDATE; a miss "
+            "becomes an INSERT stamped ``status='draft'``. Re-running with "
+            "the same ``idempotency_key`` short-circuits via the ``seed_runs`` "
+            "table. ``dry_run=True`` returns the plan without writing. "
+            "Supersedes the pre-PR-157 'deferred' bulk-seed workaround."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("seed_block_graph")
+    async def seed_block_graph(payload: SeedBlockGraph) -> dict[str, Any]:
+        """Apply (or dry-run) a full block-graph seed.
+
+        Raises:
+            client/foreign_key_not_found: any junction child slug doesn't
+                resolve. The error names the offending pair.
+            server/write_failed: an unexpected DB error rolled back the
+                whole transaction.
+        """
+        ctx = _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                result = await SeedBlockGraphWriter(conn).seed(payload, seeded_by=ctx["email"])
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(result)
+
     # ------------------------------------------------------------------
     # Write tools — link tables
     # ------------------------------------------------------------------
@@ -2702,17 +2854,26 @@ def _stringify_uuids(row: dict[str, Any]) -> dict[str, Any]:
     cares about JSON safety).
 
     Mirrors the read-path convention where Pydantic models go through
-    ``model_dump(mode="json")``.
+    ``model_dump(mode="json")``. Recurses into nested dicts and lists so
+    seed-style aggregate responses (``{"tokens": {"added": [...]}, ...}``)
+    serialise cleanly.
     """
-    out: dict[str, Any] = {}
-    for k, v in row.items():
-        if isinstance(v, uuid.UUID):
-            out[k] = str(v)
-        elif hasattr(v, "isoformat"):
-            out[k] = v.isoformat()
-        else:
-            out[k] = v
-    return out
+    return _coerce_json_safe(row)
+
+
+def _coerce_json_safe(value: Any) -> Any:
+    """Recursive JSON-safe coercion (UUID/datetime → str)."""
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _coerce_json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_coerce_json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return [_coerce_json_safe(item) for item in value]
+    return value
 
 
 def _not_found(kind: str, slug: str) -> MCPToolError:
