@@ -11,11 +11,66 @@ import structlog
 
 log = structlog.get_logger(__name__)
 
-LINEAR_TOOLS = {"linear_search", "linear_get_issue", "linear_list_team"}
-GITHUB_TOOLS = {"github_search", "github_get_file", "github_list_repo_files"}
+LINEAR_TOOLS = {
+    "linear_search",
+    "linear_get_issue",
+    "linear_list_team",
+    "list_issues",
+    "get_issue",
+    "list_comments",
+    "list_documents",
+    "get_document",
+}
+GITHUB_TOOLS = {
+    "github_search",
+    "github_get_file",
+    "github_list_repo_files",
+    "search_code",
+    "search_repositories",
+    "get_file_contents",
+    "list_commits",
+    "list_issues",
+    "get_issue",
+    "list_pull_requests",
+    "get_pull_request",
+}
+GREPTILE_TOOLS = {"search_custom_context", "list_pull_requests"}
+SENTRY_TOOLS = {"search_issues", "get_issue_details"}
 NOTION_TOOL_ALIASES = {
     "search": "notion_query",
     "get_page": "notion_get_page",
+    "get_block_children": "notion_get_block_children",
+}
+DESIGN_SYSTEM_TOOLS = {
+    "search_components",
+    "get_component",
+    "list_components",
+    "get_section",
+    "list_sections",
+    "get_screen",
+    "list_screens",
+    "get_page",
+    "list_pages",
+    "get_flow",
+    "list_flows",
+    "list_tokens",
+    "get_token",
+    "list_token_families",
+    "search_schema_docs",
+    "get_schema_field",
+    "fetch_docs",
+}
+AGENT_MEMORY_TOOLS = {"search_learnings", "list_learnings_for_pr", "get_learning"}
+PR_EVIDENCE_TOOLS = {"get_pr_context", "list_evidence", "get_evidence"}
+READ_SOURCE_TOOLS_BY_SERVER = {
+    "linear": LINEAR_TOOLS,
+    "github": GITHUB_TOOLS,
+    "notion": set(NOTION_TOOL_ALIASES),
+    "greptile": GREPTILE_TOOLS,
+    "sentry": SENTRY_TOOLS,
+    "design-system": DESIGN_SYSTEM_TOOLS,
+    "agent-memory": AGENT_MEMORY_TOOLS,
+    "pr-evidence": PR_EVIDENCE_TOOLS,
 }
 
 
@@ -73,10 +128,16 @@ class MCPToolsetSelector:
         user_id: str,
     ) -> list[ToolDescriptor]:
         """Return OpenRouter-ready tool descriptors for a project."""
-        _ = user_id
-        if project_id is None or self._mcp_manager is None:
+        if self._mcp_manager is None:
             return []
 
+        selected: list[ToolDescriptor] = []
+        if project_id is not None:
+            selected.extend(await self._select_project_integrations(project_id))
+        selected.extend(await self._select_connected_source_tools())
+        return _dedupe_tools(selected)
+
+    async def _select_project_integrations(self, project_id: str) -> list[ToolDescriptor]:
         rows = await self._integration_repo.get_by_project(project_id)
         selected: list[ToolDescriptor] = []
         for row in rows:
@@ -90,6 +151,20 @@ class MCPToolsetSelector:
                 selected.extend(await self._select_notion_tools(config))
             else:
                 log.warning("chat.toolset_unknown_integration", integration_type=integration_type)
+        return selected
+
+    async def _select_connected_source_tools(self) -> list[ToolDescriptor]:
+        if self._mcp_manager is None or not hasattr(self._mcp_manager, "list_servers"):
+            return []
+        selected: list[ToolDescriptor] = []
+        for server_name in self._mcp_manager.list_servers():
+            allowed = READ_SOURCE_TOOLS_BY_SERVER.get(server_name)
+            if not allowed:
+                continue
+            if server_name == "notion":
+                selected.extend(await self._select_global_notion_tools())
+            else:
+                selected.extend(await self._select_passthrough_tools(server_name, allowed))
         return selected
 
     async def _is_healthy(self, server_name: str) -> bool:
@@ -172,6 +247,26 @@ class MCPToolsetSelector:
             for tool in tools
         ]
 
+    async def _select_global_notion_tools(self) -> list[ToolDescriptor]:
+        tools = await self._tools_for_server("notion", set(NOTION_TOOL_ALIASES))
+
+        def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
+            async def _inner(args: dict[str, Any]) -> Any:
+                return await self._mcp_manager.call_tool("notion", tool_name, args)
+
+            return _inner
+
+        return [
+            ToolDescriptor(
+                name=NOTION_TOOL_ALIASES[tool.get("name", "")],
+                description=tool.get("description", ""),
+                parameters=tool.get("inputSchema", {}),
+                invoke=_invoke(tool.get("name", "")),
+                server_name="notion",
+            )
+            for tool in tools
+        ]
+
     async def _select_github_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
         repo_full_name = config.get("repo_full_name") or config.get("repo") or ""
         owner, _, repo = repo_full_name.partition("/")
@@ -196,3 +291,38 @@ class MCPToolsetSelector:
             )
             for tool in tools
         ]
+
+    async def _select_passthrough_tools(
+        self,
+        server_name: str,
+        allowed: set[str],
+    ) -> list[ToolDescriptor]:
+        tools = await self._tools_for_server(server_name, allowed)
+
+        def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
+            async def _inner(args: dict[str, Any]) -> Any:
+                return await self._mcp_manager.call_tool(server_name, tool_name, args)
+
+            return _inner
+
+        return [
+            ToolDescriptor(
+                name=f"{server_name.replace('-', '_')}_{tool.get('name', '')}",
+                description=tool.get("description", ""),
+                parameters=tool.get("inputSchema", {}),
+                invoke=_invoke(tool.get("name", "")),
+                server_name=server_name,
+            )
+            for tool in tools
+        ]
+
+
+def _dedupe_tools(tools: list[ToolDescriptor]) -> list[ToolDescriptor]:
+    seen: set[str] = set()
+    deduped: list[ToolDescriptor] = []
+    for tool in tools:
+        if tool.name in seen:
+            continue
+        seen.add(tool.name)
+        deduped.append(tool)
+    return deduped

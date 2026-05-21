@@ -23,7 +23,8 @@ class TestNotionMcpConfig:
     def test_env_vars_documented(self):
         data = yaml.safe_load((CONFIGS_DIR / "notion.yaml").read_text())
         env = data.get("env", {})
-        assert "NOTION_API_KEY" in env
+        assert "NOTION_TOKEN" in env
+        assert "NOTION_API_KEY" not in env
 
     def test_always_loaded_tools_defined(self):
         data = yaml.safe_load((CONFIGS_DIR / "notion.yaml").read_text())

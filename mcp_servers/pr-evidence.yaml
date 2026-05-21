@@ -1,0 +1,14 @@
+name: pr-evidence
+description: "Neura PR evidence MCP read tools"
+transport: http
+url: "http://127.0.0.1:${BACKEND_PORT:-7892}/mcp/pr-evidence"
+headers:
+  Authorization: "Bearer ${API_AUTH_TOKEN}"
+  Accept: "application/json, text/event-stream"
+categories:
+  - evidence
+  - documentation
+always_loaded_tools:
+  - get_pr_context
+  - list_evidence
+  - get_evidence

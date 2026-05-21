@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     # API Keys
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
+    NOTION_TOKEN: str = ""
 
     # Database URL (composite — alternative to individual POSTGRES_* fields).
     # Postgres is the only supported app database.

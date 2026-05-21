@@ -30,6 +30,21 @@ logger = structlog.get_logger(__name__)
 # When installed as a wheel (Docker), __file__ is under site-packages/ — fall back to cwd.
 _SRC_ROOT = Path(__file__).resolve().parent.parent.parent
 _AGENTS_DIR = _SRC_ROOT / "agents" if (_SRC_ROOT / "agents").is_dir() else Path.cwd() / "agents"
+_MCP_SERVERS_DIR = (
+    _SRC_ROOT / "mcp_servers"
+    if (_SRC_ROOT / "mcp_servers").is_dir()
+    else Path.cwd() / "mcp_servers"
+)
+_CHAT_MCP_SERVER_NAMES = {
+    "linear",
+    "github",
+    "notion",
+    "greptile",
+    "sentry",
+    "design-system",
+    "agent-memory",
+    "pr-evidence",
+}
 
 
 @dataclass
@@ -52,6 +67,7 @@ class AppContext:
 
     # MCP — populated when MCP servers are configured (NEURA-276)
     mcp_manager: Any | None = None
+    mcp_configs: list[Any] | None = None
 
     # PR Workflow (NEURA-287-291)
     pr_tracker: PRTracker | None = None
@@ -234,6 +250,23 @@ def create_app_context(settings: Settings) -> AppContext:
     from neura.queue.manager import QueueManager
 
     queue_manager = QueueManager()
+
+    # 9b. MCP source tools for the persisted chat harness.
+    mcp_manager = None
+    mcp_configs: list[Any] = []
+    if _MCP_SERVERS_DIR.is_dir():
+        from neura.mcp.client_manager import MCPClientManager
+        from neura.mcp.server_config import load_mcp_configs
+
+        mcp_configs = [
+            config
+            for config in load_mcp_configs(_MCP_SERVERS_DIR)
+            if config.name in _CHAT_MCP_SERVER_NAMES
+            and _mcp_config_has_required_auth(config)
+        ]
+        if mcp_configs:
+            mcp_manager = MCPClientManager()
+            logger.info("bootstrap.mcp_configs_loaded", count=len(mcp_configs))
 
     # 10. Validate browser test encryption key at startup
     if settings.BROWSER_TEST_ENCRYPTION_KEY:
@@ -429,6 +462,8 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client=slack_client,
         pr_tracker=pr_tracker,
         github_client=github_client,
+        mcp_manager=mcp_manager,
+        mcp_configs=mcp_configs,
         orchestrator=orchestrator,
         queue_manager=queue_manager,
         db_pool=db_pool,
@@ -473,3 +508,13 @@ def _is_database_configured(settings: Settings) -> bool:
         or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE and not default_local)
         or settings.POSTGRES_DATABASE != "neura"
     )
+
+
+def _mcp_config_has_required_auth(config: Any) -> bool:
+    """Skip chat MCP configs whose auth placeholders resolved empty."""
+    values = [*config.resolve_env().values(), *config.resolve_headers().values()]
+    for value in values:
+        stripped = value.strip()
+        if stripped in {"", "Bearer"} or stripped.endswith("Bearer"):
+            return False
+    return True

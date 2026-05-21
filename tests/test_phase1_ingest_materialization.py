@@ -13,9 +13,11 @@ from neura.ingest.materializer import _WINDOWS_TIMEZONE_ALIASES, SourceEventMate
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.figma import build_figma_ingest_event
 from neura.server.adapters.github import build_github_ingest_event
+from neura.server.adapters.notion import build_notion_ingest_event
 from neura.server.adapters.outlook_calendar import build_outlook_calendar_ingest_event
 from neura.server.adapters.outlook_mailbox import build_outlook_mailbox_ingest_event
 from neura.server.adapters.railway import build_railway_ingest_event
+from neura.server.adapters.slack import build_slack_ingest_event
 from neura.server.adapters.teams import build_teams_ingest_event
 from neura.server.app import _safe_enqueue_ingest_event
 
@@ -411,7 +413,7 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
 
 
 @pytest.mark.asyncio
-async def test_phase_3_materializer_ignores_notion_action_tracker_without_meeting_evidence() -> (
+async def test_phase_3_materializer_keeps_notion_action_tracker_as_page_artifact() -> (
     None
 ):
     db = RecordingDb()
@@ -435,8 +437,47 @@ async def test_phase_3_materializer_ignores_notion_action_tracker_without_meetin
 
     await SourceEventMaterializer(db).materialize(_record(draft))
 
-    assert _entity_args(db) == []
+    entities = _entity_args(db)
     assert _edge_args(db) == []
+    assert [args[2] for args in entities] == ["artifact"]
+    assert json.loads(entities[0][6])["subtype"] == "notion_page"
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_notion_page_artifact_for_accessible_page() -> None:
+    db = RecordingDb()
+    draft = build_notion_ingest_event(
+        {
+            "id": "page-1",
+            "url": "https://notion.so/page-1",
+            "workspace_id": "ws-1",
+            "properties": {
+                "Name": {
+                    "type": "title",
+                    "title": [{"plain_text": "Product plan"}],
+                }
+            },
+        },
+        blocks=[
+            {
+                "type": "paragraph",
+                "paragraph": {"rich_text": [{"plain_text": "All shared page text."}]},
+            }
+        ],
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    artifact = next(args for args in entities if args[2] == "artifact")
+    properties = json.loads(artifact[6])
+    visibility_scope = json.loads(artifact[11])
+    assert artifact[8] == "notion"
+    assert artifact[9] == "notion:ws-1:page-1"
+    assert properties["subtype"] == "notion_page"
+    assert properties["page_id"] == "page-1"
+    assert properties["text"] == "All shared page text."
+    assert visibility_scope["scope"] == "notion_integration_access"
 
 
 @pytest.mark.asyncio
@@ -480,6 +521,36 @@ async def test_phase_3_materializer_creates_slack_canvas_meeting_with_channel_sc
     assert visibility_scope == {"scope": "slack_channel", "channel": "C123"}
     assert [args[2] for args in entities].count("person") == 2
     assert {args[4] for args in edges} == {"ATTENDED"}
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_slack_message_artifact_and_chat_container() -> None:
+    db = RecordingDb()
+    draft = build_slack_ingest_event(
+        {
+            "type": "message",
+            "text": "Can Neura remember this?",
+            "channel": "G001",
+            "channel_type": "mpim",
+            "user": "U123",
+            "team": "T001",
+            "ts": "1710000000.000001",
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    subtypes = {json.loads(args[6])["subtype"] for args in entities}
+    message = next(args for args in entities if json.loads(args[6])["subtype"] == "slack_message")
+    message_properties = json.loads(message[6])
+    visibility_scope = json.loads(message[11])
+    assert subtypes == {"slack_message", "slack_group_chat"}
+    assert message_properties["text"] == "Can Neura remember this?"
+    assert message_properties["channel_type"] == "mpim"
+    assert visibility_scope["scope"] == "slack_group_chat"
+    assert {args[4] for args in edges} == {"SLACK_MESSAGE_IN"}
 
 
 @pytest.mark.asyncio

@@ -368,9 +368,9 @@ def _materialized_rows(
     if event.source == "github":
         return _github_rows(event, payload)
     if event.source == "notion":
-        return _notion_meeting_rows(event, payload)
+        return _notion_rows(event, payload)
     if event.source == "slack":
-        return _slack_meeting_rows(event, payload)
+        return _slack_rows(event, payload)
     return (), ()
 
 
@@ -461,6 +461,42 @@ def _outlook_calendar_rows(
     return (meeting, *people), edges
 
 
+def _notion_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if _looks_like_meeting_notes(payload):
+        return _notion_meeting_rows(event, payload)
+    page_id = str(payload.get("page_id") or payload.get("notion_page_id") or event.source_event_id)
+    visibility_scope = _visibility_scope(event, payload) or {
+        "scope": "notion_integration_access",
+        "workspace_id": str(payload.get("workspace_id") or ""),
+        "page_id": page_id,
+        "restricted": True,
+    }
+    title = _meeting_title(payload, fallback=f"Notion page {page_id}")
+    page = _source_entity(
+        event,
+        entity_type="artifact",
+        slug_prefix="notion-page",
+        source_key=page_id,
+        display_name=title,
+        subtype="notion_page",
+        visibility_scope=visibility_scope,
+    )
+    properties = {
+        **page.properties,
+        "source_system": "notion",
+        "page_id": page_id,
+        "title": title,
+        "url": payload.get("url") or event.source_ref,
+        "text": payload.get("text") if isinstance(payload.get("text"), str) else "",
+        "last_edited_time": payload.get("last_edited_time"),
+        "created_time": payload.get("created_time"),
+    }
+    return (MaterializedEntity(**{**page.__dict__, "properties": properties}),), ()
+
+
 def _notion_meeting_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
@@ -480,6 +516,66 @@ def _notion_meeting_rows(
         source_system="notion",
         edge_type="ATTENDED",
     )
+
+
+def _slack_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if _looks_like_slack_canvas_meeting(event, payload):
+        return _slack_meeting_rows(event, payload)
+    channel = str(payload.get("channel") or event.provenance.get("channel") or "")
+    ts = str(payload.get("ts") or event.source_event_id)
+    message_key = f"{channel}:{ts}" if channel else event.source_event_id
+    visibility_scope = _visibility_scope(event, payload) or _slack_message_visibility_scope(
+        event,
+        payload,
+    )
+    text = str(payload.get("text") or payload.get("raw_text") or "").strip()
+    normalized = event.payload.get("normalized_event")
+    action = normalized.get("action") if isinstance(normalized, dict) else None
+    message = _source_entity(
+        event,
+        entity_type="artifact",
+        slug_prefix="slack-message",
+        source_key=message_key,
+        display_name=(text[:80] or f"Slack message {ts}"),
+        subtype="slack_message",
+        visibility_scope=visibility_scope,
+    )
+    properties = {
+        **message.properties,
+        "source_system": "slack",
+        "channel": channel,
+        "channel_type": payload.get("channel_type") or event.provenance.get("channel_type"),
+        "user": payload.get("user"),
+        "text": text,
+        "raw_text": payload.get("raw_text"),
+        "ts": ts,
+        "thread_ts": payload.get("thread_ts"),
+        "action": action,
+    }
+    entities: tuple[MaterializedEntity, ...] = (
+        MaterializedEntity(**{**message.__dict__, "properties": properties}),
+    )
+    if not channel:
+        return entities, ()
+    container = _container_entity(
+        event,
+        slug_prefix=_slack_container_slug_prefix(payload),
+        source_key=channel,
+        display_name=_slack_container_display_name(payload, channel),
+        subtype=_slack_container_subtype(payload),
+        visibility_scope=visibility_scope,
+    )
+    edge = _edge(
+        event,
+        message.id,
+        container.id,
+        "SLACK_MESSAGE_IN",
+        {"visibility_scope": visibility_scope},
+    )
+    return (*entities, container), (edge,)
 
 
 def _slack_meeting_rows(
@@ -1531,6 +1627,54 @@ def _meeting_visibility_scope(event: IngestEventRecord, payload: dict[str, Any])
             "restricted": True,
         }
     return {"scope": "source_acl_unavailable", "source": event.source, "restricted": True}
+
+
+def _slack_message_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    channel = str(payload.get("channel") or event.provenance.get("channel") or "")
+    channel_type = str(payload.get("channel_type") or event.provenance.get("channel_type") or "")
+    user = str(payload.get("user") or "")
+    if payload.get("is_dm") or channel_type == "im":
+        return {
+            "scope": "slack_dm",
+            "channel": channel,
+            "slack_user_ids": [user] if user else [],
+            "restricted": True,
+        }
+    if payload.get("is_group_chat") or channel_type == "mpim":
+        return {"scope": "slack_group_chat", "channel": channel, "restricted": True}
+    if channel:
+        return {"scope": "slack_channel", "channel": channel}
+    return {"scope": "source_acl_unavailable", "source": "slack", "restricted": True}
+
+
+def _slack_container_slug_prefix(payload: dict[str, Any]) -> str:
+    channel_type = str(payload.get("channel_type") or "")
+    if channel_type == "im":
+        return "slack-dm"
+    if channel_type == "mpim":
+        return "slack-group-chat"
+    return "slack-channel"
+
+
+def _slack_container_subtype(payload: dict[str, Any]) -> str:
+    channel_type = str(payload.get("channel_type") or "")
+    if channel_type == "im":
+        return "slack_dm"
+    if channel_type == "mpim":
+        return "slack_group_chat"
+    return "slack_channel"
+
+
+def _slack_container_display_name(payload: dict[str, Any], channel: str) -> str:
+    channel_type = str(payload.get("channel_type") or "")
+    if channel_type == "im":
+        return f"Slack DM {channel}"
+    if channel_type == "mpim":
+        return f"Slack group chat {channel}"
+    return f"Slack channel {channel}"
 
 
 def _meeting_attendees(payload: dict[str, Any]) -> list[dict[str, Any]]:
