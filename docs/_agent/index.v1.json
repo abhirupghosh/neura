@@ -1,0 +1,1130 @@
+{
+  "documents": [
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/adr.0001.agent-workbench-mcp.jsonl",
+      "chunk_hashes": [
+        "3d74d255a8e36b467d565dcdc618c8652023f01c0084018b9edd98635a6c4051"
+      ],
+      "content_hash": "b74245ec2e18b0b2df5152b52c8c40ed994a2134b5b89205ab6b8070e9c5c123",
+      "disclosure_group": "decisions",
+      "doc_id": "adr.0001.agent-workbench-mcp",
+      "doc_kind": "adr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0001 Agent Workbench MCP Status: Accepted Date: 2026 05 18 Deciders: @abhirup Linear: Shipped surface: src/neura/agent workbench/ Decision Neura exposes PR workflow state through two separate Streamable HTTP FastMCP servers: /mcp/pr evidence stores PR to Linear links and binary evidence metadata. /mcp/agent memory stores durable agent learnings, gotchas, root causes, decisions, and references. Both endpoints are moun",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Accepted Agent Workbench ADR for /mcp/pr-evidence and /mcp/agent-memory, documenting shipped FastMCP tools, bearer-token auth, Postgres agent_workbench schema, R2 upload semantics, and tsvector learning search.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "runbook.agent-e2e-testing"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": [
+          "runbook.agent-workbench-r2-setup"
+        ]
+      },
+      "review_due_at": "2026-06-20",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0001-agent-workbench-mcp.html",
+        "md": "docs/decisions/0001-agent-workbench-mcp.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "agent-workbench",
+        "mcp",
+        "postgres",
+        "r2"
+      ],
+      "title": "0001 - Agent Workbench MCP",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/architecture.neura-tenant-context-propagation.jsonl",
+      "chunk_hashes": [
+        "fbdcaf56cbde1108b6742a279593feb3c338023deb4524fcf9b24034aea23d83"
+      ],
+      "content_hash": "46a4020f4ded514fbdfb3accb972b7aa91cc3bd8dcc535b5e548e71a3f6f694b",
+      "disclosure_group": "architecture",
+      "doc_id": "architecture.neura-tenant-context-propagation",
+      "doc_kind": "architecture_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Neura Tenant Context Propagation Neura's org brain RLS boundary is implemented with transaction local Postgres settings: app.current tenant id: required for tenant scoped org brain tables. app.current owner user id: required for personal tier org brain tables that carry owner user id. These settings must be bound in the same transaction as the protected SQL. Binding them outside a transaction is a bug: tenant scope a",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Tenant context propagation guidance for app.current_tenant_id, app.current_owner_user_id, tenant_scope, owner_user_scope, with_tenant, TenantContextMiddleware, org-brain RLS policies, ingest repositories, and admin purge paths.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "code inspection of src/neura/db/tenant_context.py",
+          "code inspection of src/neura/server/middleware.py",
+          "code inspection of org-brain migrations",
+          "tenant context tests inspected on 2026-05-20"
+        ],
+        "review_required_fields": [
+          "human signoff on future multi-tenant identity source",
+          "human signoff on admin bypass policy"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design.neura-postgres-cutover",
+          "design.neura-org-brain"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/designs/neura-tenant-context-propagation.html",
+        "md": "docs/designs/neura-tenant-context-propagation.md"
+      },
+      "status": "active",
+      "systems": [
+        "tenant-isolation",
+        "database",
+        "rls",
+        "org-brain"
+      ],
+      "title": "Neura Tenant Context Propagation",
+      "type": "architecture"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "product"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/design.neura-connector-readiness.jsonl",
+      "chunk_hashes": [
+        "bdbf41a32223dc54e0f9fa1fc9d7901249bc214efc413cac89c8dca507442bd3"
+      ],
+      "content_hash": "fed4df8fe05e09b58798b18ccdf2b6c4d5621897d00d17ef2b833965e00d29c4",
+      "disclosure_group": "designs",
+      "doc_id": "design.neura-connector-readiness",
+      "doc_kind": "readiness_report",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Neura Connector Readiness This report is the source connector gate for org brain work. It combines the Phase 0 read only probe from 2026 05 10 with the current code paths present in this worktree on 2026 05 20. Verdict Connector readiness is partially green . Green enough for implementation: GitHub App install and GitHub webhook adapter. Linear OAuth/API and webhook normalization. Slack OAuth scope defaults and Slack",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Neura connector readiness report mapping Phase 1 org-brain connectors to implementation files, live probes, blocker status, OAuth scopes, ingest adapters, and test coverage.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design.neura-org-brain",
+          "runbook.agent-e2e-testing"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "designs",
+      "source_paths": {
+        "html": "docs/designs/neura-connector-readiness.html",
+        "md": "docs/designs/neura-connector-readiness.md"
+      },
+      "status": "active",
+      "systems": [
+        "connectors",
+        "org-brain",
+        "integrations"
+      ],
+      "title": "Neura Connector Readiness",
+      "type": "design"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "product",
+        "design"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/design.neura-org-brain.jsonl",
+      "chunk_hashes": [
+        "040a54cf5200d6b8e1afaefc8eb8441e6099b24cd6b8f0cf6a6f90e42c1aa3b3"
+      ],
+      "content_hash": "0c2b031d5db5674e012d8dee3738c2f58bb1582663e78e602ef25c6b9b58d547",
+      "disclosure_group": "designs",
+      "doc_id": "design.neura-org-brain",
+      "doc_kind": "product_architecture_plan",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "CEO Plan: Neura \u2014 Organizational Brain Platform Generated by /plan ceo review on 2026 05 09 (rev 5 \u2014 adopts gbrain principles); /plan eng review on 2026 05 09 (rev 6 \u2014 locks 14 architecture/quality/test/perf decisions + 4 cross model resolutions, see \" /plan eng review Decisions\" section); /plan design review on 2026 05 10 (rev 7 \u2014 adds 11 UI spec sections covering 9 missing surface IAs + 6 cross surface design contr",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Neura org-brain plan covering entity graph, source connectors, ACL-filtered retrieval, UI surfaces, phased implementation, validation gates, and review decisions.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "existing document content"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "created_at",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design.neura-postgres-cutover",
+          "design.neura-connector-readiness",
+          "runbook.agent-e2e-testing"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "designs",
+      "source_paths": {
+        "html": "docs/designs/neura-org-brain.html",
+        "md": "docs/designs/neura-org-brain.md"
+      },
+      "status": "active",
+      "systems": [
+        "org-brain",
+        "entity-graph",
+        "retrieval",
+        "connectors"
+      ],
+      "title": "CEO Plan: Neura - Organizational Brain Platform",
+      "type": "design"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/design.neura-postgres-cutover.jsonl",
+      "chunk_hashes": [
+        "53f99c3ac28fb76cfd1fc4f57d2c8e3f889466d7f95b512c0d476bd5216d9cb2"
+      ],
+      "content_hash": "a9ced952f39773867c36ddf774750aeaf1efdca7d9da6f919c2106a527937d39",
+      "disclosure_group": "designs",
+      "doc_id": "design.neura-postgres-cutover",
+      "doc_kind": "implementation_plan",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Postgres Cutover Design: Current State and Historical Plan This page is the current, code grounded version of the Phase 0a MySQL to Postgres cutover plan. The original 2026 05 10 plan was a sequencing document; the repository has since moved to a Postgres only runtime. Treat older \"dual dialect\" and MySQL rollback language in historical PR docs as context, not as current operating guidance. Current State As of 2026 0",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Current Neura Postgres cutover design covering Postgres-only settings, asyncpg DatabasePool, Alembic SSL handling, pgvector migration, org-brain RLS, repository SQL helpers, Better Auth Postgres wiring, and validation tests.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "code inspection of src/neura/config.py",
+          "code inspection of src/neura/db/",
+          "code inspection of auth-server/src/",
+          "repository tests inspected on 2026-05-20"
+        ],
+        "review_required_fields": [
+          "human signoff on production Railway resource state",
+          "human signoff on historical PR metadata"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design.neura-org-brain",
+          "architecture.neura-tenant-context-propagation",
+          "initiative.postgres-cutover-changelog",
+          "runbook.railway-postgres-cutover"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "designs",
+      "source_paths": {
+        "html": "docs/designs/neura-postgres-cutover.html",
+        "md": "docs/designs/neura-postgres-cutover.md"
+      },
+      "status": "active",
+      "systems": [
+        "postgres-cutover",
+        "database",
+        "railway",
+        "auth",
+        "tenant-isolation"
+      ],
+      "title": "Postgres Cutover Design: Current State and Historical Plan",
+      "type": "design"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/docs.docs-cli-agent-index.jsonl",
+      "chunk_hashes": [
+        "fcbd4220d623055d2e375e784471108c1bb5fa3635e0c8dc5ef55a0d11ebfa64"
+      ],
+      "content_hash": "64f1399406b541b537507292bcdb520da82be54d8afbabf635f514b4009791be",
+      "disclosure_group": "docs",
+      "doc_id": "docs.docs-cli-agent-index",
+      "doc_kind": "operator_guide",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Neura Docs CLI and Agent Index The neura docs command is the contract between Neura's human documentation and future code agents. It keeps every meaningful page paired as Markdown and HTML, indexes the Markdown surface into docs/ agent, and exposes retrieval commands that agents can use without knowing the repo structure in advance. When To Use Each Command Need Command What It Reads Or Writes Validate docs before a ",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Use this guide to operate `neura docs`: validate paired docs, create new pairs, build/check `docs/_agent`, retrieve/read indexed docs, plan a reading sequence, inspect staleness, and understand the Ollama embedding install path.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "docs.index"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "reviews.pr.index"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "docs",
+      "source_paths": {
+        "html": "docs/operations/docs-cli-agent-index.html",
+        "md": "docs/operations/docs-cli-agent-index.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "docs-governance",
+        "docs-cli",
+        "agent-index",
+        "embeddings"
+      ],
+      "title": "Neura Docs CLI and Agent Index",
+      "type": "guide"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/docs.index.jsonl",
+      "chunk_hashes": [
+        "44d3de584458e2bf83e415202aca97bf9f8e6bd818b37a5300a660daf16ad967"
+      ],
+      "content_hash": "9a023ae16711ccde4af70a331f35a2c7a9e3b206c065da10b327aecf2d44eec3",
+      "disclosure_group": "docs",
+      "doc_id": "docs.index",
+      "doc_kind": "section_index",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Neura Documentation This is the entry point for Neura's paired documentation corpus. Use it to route from a codebase question to the right Markdown/HTML pair before reading source. Start Here Question Read How do I query or rebuild the docs index? What shipped in the Postgres cutover stack? How does Neura choose MySQL vs Postgres and run migrations? How should tenant context be set for RLS protected SQL? How do I ope",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Use this page to choose the right Neura document by code area: docs CLI and agent index, Postgres cutover, tenant context, agent workbench MCP, connector readiness, frontend E2E testing, PR archive, and operational runbooks.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "docs.docs-cli-agent-index",
+          "reviews.pr.index",
+          "design.neura-org-brain",
+          "runbook.agent-e2e-testing"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "docs",
+      "source_paths": {
+        "html": "docs/index.html",
+        "md": "docs/index.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "docs-governance",
+        "agents",
+        "postgres-cutover",
+        "integrations",
+        "agent-workbench"
+      ],
+      "title": "Neura Documentation",
+      "type": "index"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/initiative.postgres-cutover-changelog.jsonl",
+      "chunk_hashes": [
+        "7e694d71e993ea0042adecefa6d21f56882b594123683b39587bf650935acf9d"
+      ],
+      "content_hash": "493821b0251ba899cece96f97a285c73cfcfd35aef2108b77ccd77c8b64f8d9d",
+      "disclosure_group": "projects",
+      "doc_id": "initiative.postgres-cutover-changelog",
+      "doc_kind": "initiative_changelog",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Postgres Cutover Changelog (Phase 0a) This document records the historical Phase 0a Postgres cutover stack and the current corrections needed when reading those PR era notes. Current reader warning: the app runtime is no longer dialect switchable. The current code accepts Postgres only for the application database, Alembic, and auth server. Any MySQL fallback, rollback, or dual runtime language below is historical. C",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Phase 0a Postgres cutover changelog summarizing PRs 66-69, current Postgres-only corrections, config and Alembic changes, repository SQL helpers, org-brain RLS, auth-server pg Pool wiring, tests, and operational follow-up state.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "historical PR docs",
+          "current source code inspection",
+          "current test inspection"
+        ],
+        "review_required_fields": [
+          "human signoff on PR aggregate counts",
+          "human signoff on production cutover dates"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design.neura-postgres-cutover",
+          "architecture.neura-tenant-context-propagation",
+          "runbook.railway-postgres-cutover"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/postgres-cutover-changelog.html",
+        "md": "docs/postgres-cutover-changelog.md"
+      },
+      "status": "historical",
+      "systems": [
+        "postgres-cutover",
+        "database",
+        "railway",
+        "ci",
+        "tenant-isolation"
+      ],
+      "title": "Postgres Cutover Changelog (Phase 0a)",
+      "type": "project"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/reviews.pr.66-driver-config.jsonl",
+      "chunk_hashes": [
+        "db7acb15c02c3a35c7b16de3aee3052927078194a2e15408016a84481ec961d5"
+      ],
+      "content_hash": "c86c84e5546e005cad95022616077ed683f64c9c32f78c88826316f71983f702",
+      "disclosure_group": "reviews",
+      "doc_id": "reviews.pr.66-driver-config",
+      "doc_kind": "review",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "PR 66 \u2014 Driver + URL + Alembic config PR 66 is the first Phase 0a cutover step. It makes Neura capable of recognizing Postgres configuration without moving any runtime path away from MySQL yet. What Landed pyproject.toml adds asyncpg while retaining the MySQL driver for the cutover window. src/neura/config.py derives database dialect, async database url, and sync database url from explicit env or the DATABASE URL sch",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "PR 66 introduced the additive Postgres entry points: asyncpg dependency, dialect-aware Settings URL derivation, DatabasePool Postgres connect/health branches, Alembic asyncpg normalization, and env documentation while preserving MySQL behavior.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "existing document content"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/66-driver-config.html",
+        "md": "docs/pr/66-driver-config.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "database",
+        "postgres-cutover",
+        "migrations"
+      ],
+      "title": "PR #66 \u2014 Driver + URL + Alembic config",
+      "type": "review"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/reviews.pr.67-migrations-and-repos.jsonl",
+      "chunk_hashes": [
+        "5158f727b72d5708141af5df997653d21ca52ad5ebda173a9b4884e6ba67d06c"
+      ],
+      "content_hash": "b108291f1229f4660b5c5d66f13cc8e203fa7e22bb1625786aeb9eb2e04f3dd6",
+      "disclosure_group": "reviews",
+      "doc_id": "reviews.pr.67-migrations-and-repos",
+      "doc_kind": "review",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "PR 67 \u2014 Dialect aware migrations + repository audit PR 67 is the heavy code path PR in the Phase 0a stack. It converts the existing schema and repository layer from \"MySQL only\" to \"MySQL or Postgres\" without collapsing migration history. What Landed src/neura/db/migrations/dialect helpers.py centralizes type/default/index differences so the historical Alembic revisions can emit valid DDL for both engines. Existing r",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "PR 67 made the existing migration history and core repository writes dialect-aware across MySQL and Postgres, adding pgvector/pg_trgm extension setup, SQL dialect helpers, asyncpg execute paths, and repository upsert rewrites.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "existing document content"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/67-migrations-and-repos.html",
+        "md": "docs/pr/67-migrations-and-repos.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "database",
+        "postgres-cutover",
+        "repositories",
+        "migrations"
+      ],
+      "title": "PR #67 \u2014 Dialect-aware migrations + repository audit",
+      "type": "review"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/reviews.pr.68-rls-ci-perf-auth.jsonl",
+      "chunk_hashes": [
+        "214e794f88f1ee9ffd0756f85c01d78e3fa604ac160362f7ed9b9bd84377e6fb"
+      ],
+      "content_hash": "a1698883df56c8fbe4ef55f3716afceb6d36de53fa1f88b315e0da261f9c6e68",
+      "disclosure_group": "reviews",
+      "doc_id": "reviews.pr.68-rls-ci-perf-auth",
+      "doc_kind": "review",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "PR 68 \u2014 RLS scaffolding + CI + perf gate + Better Auth PR 68 bundles the infrastructure pieces that make the Postgres cutover governable: tenant scoped SQL, CI coverage, performance regression checks, and auth server dialect selection. What Landed src/neura/db/tenant context.py adds tenant scope/with tenant helpers that set transaction local Postgres GUCs for tenant and owner context. src/neura/server/middleware.py s",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "PR 68 added tenant context helpers, request middleware tenant defaults, Postgres CI services, a p95 performance regression harness, and Better Auth MySQL/Postgres dialect selection.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "existing document content"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/68-rls-ci-perf-auth.html",
+        "md": "docs/pr/68-rls-ci-perf-auth.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "auth",
+        "database",
+        "tenant-isolation",
+        "ci"
+      ],
+      "title": "PR #68 \u2014 RLS scaffolding + CI + perf gate + Better Auth",
+      "type": "review"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/reviews.pr.69-railway-ssl.jsonl",
+      "chunk_hashes": [
+        "ca3772ef85e90607125e4e9f5d2cae1b3c5bac93d6717b6b3ee66f478070c7df"
+      ],
+      "content_hash": "8596e77347297c25dc94e9c64dae811e63dfe94c558019811d17026e42d84135",
+      "disclosure_group": "reviews",
+      "doc_id": "reviews.pr.69-railway-ssl",
+      "doc_kind": "review",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "PR 69 \u2014 Railway SSL support + cutover runbook + auth server fix PR 69 closes the production specific gap in the Postgres cutover stack: Railway managed Postgres requires SSL, and the auth server's startup bootstrap also needed to stop assuming MySQL DDL. What Landed src/neura/config.py and src/neura/db/connection.py understand POSTGRES SSL and Postgres URL SSL query parameters. src/neura/db/migrations/env.py strips r",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "PR 69 added Railway Postgres SSL handling, the production cutover runbook, and dialect-aware auth-server verification-table bootstrap so Better Auth can boot against Postgres.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "existing document content"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/69-railway-ssl.html",
+        "md": "docs/pr/69-railway-ssl.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "auth",
+        "infrastructure",
+        "railway",
+        "postgres-cutover"
+      ],
+      "title": "PR #69 \u2014 Railway SSL support + cutover runbook + auth-server fix",
+      "type": "review"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/reviews.pr.index.jsonl",
+      "chunk_hashes": [
+        "5a46dda0a01506528d42a337a01f9aaef988a1634c0b68bc196462b3fded92d2"
+      ],
+      "content_hash": "70d304941e40f26bf315b80909ad03d984c6c0af185e3413c611c329932ec959",
+      "disclosure_group": "reviews",
+      "doc_id": "reviews.pr.index",
+      "doc_kind": "section_index",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Pull Request Documentation This archive records PRs whose operational or architectural context is useful after merge. It is not a changelog for every commit; it is a retrieval surface for future agents and reviewers who need to answer \"why did this exist?\", \"what changed?\", and \"how was it verified?\" Phase 0a \u2014 Postgres Cutover PR Purpose Read When Add the Postgres configuration seam: asyncpg dependency, dialect awar",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Index of documented Neura PRs, currently covering the Phase 0a Postgres cutover stack from driver configuration through Railway SSL production readiness.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "existing document content"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "reviews",
+      "source_paths": {
+        "html": "docs/pr/index.html",
+        "md": "docs/pr/index.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "docs-governance",
+        "postgres-cutover",
+        "reviews"
+      ],
+      "title": "Pull Request Documentation",
+      "type": "index"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbook.agent-e2e-testing.jsonl",
+      "chunk_hashes": [
+        "e4dfbd415b12d6c308ff388f95986a2d11229d0c1d33f416fe0595648732dd2c"
+      ],
+      "content_hash": "1e52b0e1f6af45eac2bbb11a7b343e9adccc624158493252ad4c354ba0108413",
+      "disclosure_group": "runbooks",
+      "doc_id": "runbook.agent-e2e-testing",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Agent End to End Frontend Testing Use this runbook when a PR changes frontend/, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph grounding display, model/reasoning controls, or any user visible workflow. The canonical current flow is implemented in frontend/e2e/project and personal chat.spec.ts: create a disposable user, create a project without Linear/GitHub, open project chat, exe",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Agent E2E frontend testing runbook for Neura project chat and personal chat flows, covering local HTTPS harness, Better Auth forwarded headers, Playwright video capture, API persistence assertions, mobile device matrix, and PR/Linear evidence.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design.neura-connector-readiness",
+          "adr.0001.agent-workbench-mcp"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/agent-e2e-testing.html",
+        "md": "docs/agent-e2e-testing.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "frontend",
+        "auth",
+        "api",
+        "browser-testing"
+      ],
+      "title": "Agent End-to-End Frontend Testing",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbook.agent-workbench-r2-setup.jsonl",
+      "chunk_hashes": [
+        "beaecd08170a28609fa3dc16fdea44e4fd2d935493bcac3c2ac1721a4edd7256"
+      ],
+      "content_hash": "2124aaf41820e4f2431071fd36f4c82847010eea734b5fac9d374f12843a2908",
+      "disclosure_group": "runbooks",
+      "doc_id": "runbook.agent-workbench-r2-setup",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Agent Workbench R2 + Infisical Setup Use this runbook when provisioning or repairing the object storage side of Agent Workbench. The code path is: src/neura/agent workbench/storage.py builds R2 keys, decodes base64, enforces upload caps, and calls S3. src/neura/storage/s3.py uses aioboto3 with S3v4 path style addressing. src/neura/agent workbench/evidence mcp.py calls storage from upload evidence and get evidence. sr",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Agent Workbench R2 setup runbook covering R2 bucket provisioning, scoped Cloudflare credentials, Infisical prod secrets, agent_workbench database settings, MCP readiness probes, and rollback.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [
+          "adr.0001.agent-workbench-mcp"
+        ],
+        "implements": [],
+        "related_to": [
+          "runbook.infisical-railway-sync"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/ops/agent-workbench-r2-setup.html",
+        "md": "docs/ops/agent-workbench-r2-setup.md"
+      },
+      "status": "validated",
+      "systems": [
+        "agent-workbench",
+        "r2",
+        "infisical",
+        "mcp"
+      ],
+      "title": "Agent Workbench - R2 + Infisical Setup",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbook.infisical-railway-sync.jsonl",
+      "chunk_hashes": [
+        "a2a7edfcc2f32147ca1129c54261b90ad1a92a471b5a5c615d2c8f3e0e4d0b3b"
+      ],
+      "content_hash": "2cfb91a5826a814f20c254a811040e42e566ea715e16d41ecd7ba1fa065a4381",
+      "disclosure_group": "runbooks",
+      "doc_id": "runbook.infisical-railway-sync",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Infisical to Railway Secret Sync Infisical prod is the source of truth for Neura secrets. Railway services still need their own environment variables, so this runbook covers the steady state native integration and the repo fallback script at scripts/sync secrets to railway.sh. Use it when a new secret was added, a Railway service is missing a value, or a deployment fails because Railway drifted from Infisical. Prereq",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, drift verification, and rollback.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "runbook.agent-workbench-r2-setup"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/operations/infisical-railway-sync.html",
+        "md": "docs/operations/infisical-railway-sync.md"
+      },
+      "status": "maintained",
+      "systems": [
+        "secrets-management",
+        "infisical",
+        "railway"
+      ],
+      "title": "Infisical to Railway Secret Sync",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbook.railway-postgres-cutover.jsonl",
+      "chunk_hashes": [
+        "51674042a0906be1b3f4fad10b5b200ef822d30899a6bf8c04550d447ed66a5b"
+      ],
+      "content_hash": "31e2874fb3f8d052b8b59e39153e6ca225cb7956809dcbe8cb8282da3ba11568",
+      "disclosure_group": "runbooks",
+      "doc_id": "runbook.railway-postgres-cutover",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Railway Postgres Cutover Runbook Operational runbook for Neura's Railway Postgres and pgvector deployment. Current status: Postgres is the application source of truth. MySQL rollback is not a supported recovery path. If production breaks, roll forward, revert the application deploy while keeping Postgres, or restore from a Postgres backup. Preconditions Railway CLI is installed and authenticated with production acces",
+      "last_reviewed_at": "2026-05-20",
+      "last_updated": "2026-05-20",
+      "machine_summary": "Railway Postgres runbook for Neura covering pgvector provisioning, DATABASE_URL and POSTGRES_SSL wiring, asyncpg Alembic migrations, Better Auth pg Pool setup, seed users, smoke tests, perf checks, recovery, and MySQL service deletion gates.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "code inspection of Railway-facing settings",
+          "code inspection of auth-server Postgres setup",
+          "current runbook content"
+        ],
+        "review_required_fields": [
+          "human validation of production Railway service names",
+          "human validation of current backup/snapshot availability"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design.neura-postgres-cutover",
+          "architecture.neura-tenant-context-propagation",
+          "initiative.postgres-cutover-changelog"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-20",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/railway-postgres-cutover.html",
+        "md": "docs/railway-postgres-cutover.md"
+      },
+      "status": "validated",
+      "systems": [
+        "postgres-cutover",
+        "railway",
+        "database",
+        "auth"
+      ],
+      "title": "Railway Postgres Cutover Runbook",
+      "type": "runbook"
+    }
+  ],
+  "embedding": {
+    "dimensions": 384,
+    "model": "all-minilm",
+    "params": {
+      "endpoint": "/api/embed",
+      "max_chars": 80,
+      "round_digits": 8,
+      "service": "ollama",
+      "truncate": true
+    },
+    "path": "docs/_agent/embeddings.v1.jsonl",
+    "provider": "ollama",
+    "status": "ready",
+    "stored_rows": 17
+  },
+  "schema": "neura.docs.agent-index.v1",
+  "version": 1
+}

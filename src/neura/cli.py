@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+from neura.docs_cli import register_docs_parser, run_docs_command
 from neura.eval.brainbench import EvalThresholds, evaluate_cases, load_qrels, misses_thresholds
 
 
@@ -38,11 +39,14 @@ def main(argv: list[str] | None = None) -> None:
             "useful for leak-rate canaries"
         ),
     )
+    register_docs_parser(subparsers)
     args = parser.parse_args(argv)
 
     if args.command == "eval":
         exit_code = asyncio.run(_run_eval(args))
         raise SystemExit(exit_code)
+    if args.command == "docs":
+        raise SystemExit(run_docs_command(args))
 
 
 async def _run_eval(args: argparse.Namespace) -> int:

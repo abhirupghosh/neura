@@ -1,3 +1,76 @@
+<!---
+doc_id: runbook.agent-e2e-testing
+title: Agent End-to-End Frontend Testing
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: maintained
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-10'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Runbook for agent-led browser validation of Neura frontend changes
+  using local HTTPS frontend builds, production auth/API services, disposable Better
+  Auth users, persisted chat assertions, and video evidence.
+machine_summary: Agent E2E frontend testing runbook for Neura project chat and personal
+  chat flows, covering local HTTPS harness, Better Auth forwarded headers, Playwright
+  video capture, API persistence assertions, mobile device matrix, and PR/Linear evidence.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- frontend
+- auth
+- api
+- browser-testing
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - design.neura-connector-readiness
+  - adr.0001.agent-workbench-mcp
+disclosure_group: runbooks
+source_paths:
+  md: docs/agent-e2e-testing.md
+  html: docs/agent-e2e-testing.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Rewrote the E2E runbook around current chat API/frontend tests, persisted
+    message assertions, local HTTPS auth headers, mobile config, and evidence handoff
+    rules.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 20
+summary: Runbook for agent-led browser validation of Neura frontend changes using
+  local HTTPS frontend builds, production auth/API services, disposable Better Auth
+  users, persisted chat assertions, and video evidence.
+--->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7,214 +80,71 @@
 <link rel="stylesheet" href="_assets/style.css">
 </head>
 <body>
-
-<nav class="topbar">
-  <div class="inner">
-    <a href="index.html" class="brand">Neura Docs</a>
-    <span class="crumbs">
-      <span class="sep">›</span><a href="index.html">Home</a>
-      <span class="sep">›</span> Agent E2E Testing
-    </span>
-  </div>
-</nav>
-
+<nav class="topbar"><div class="inner"><a href="index.html" class="brand">Neura Docs</a><span class="crumbs"><span class="sep">›</span><a href="index.html">Home</a><span class="sep">›</span> Agent E2E Testing</span></div></nav>
 <header class="hero">
   <div class="inner">
-    <div style="margin-bottom: 12px;">
-      <span class="pill">RUNBOOK</span>
-      <span class="pill pill-blue">FRONTEND</span>
-    </div>
+    <div style="margin-bottom: 12px;"><span class="pill">RUNBOOK</span> <span class="pill pill-blue">FRONTEND</span></div>
     <h1>Agent End-to-End Frontend Testing</h1>
-    <p class="subtitle">Smoke harness for Codex, Claude Code, and other agents validating Neura UI changes. Local frontend pointed at production neura-auth + neura-api with an ephemeral Better Auth user.</p>
-    <div class="meta">
-      <span>Owner: Platform</span>
-      <span class="sep">·</span>
-      <span>Estimated: 30m</span>
-      <span class="sep">·</span>
-      <span><a href="agent-e2e-testing.md">Markdown view</a></span>
-    </div>
+    <p class="subtitle">Validate branch frontend behavior with local HTTPS, production auth/API, disposable Better Auth users, persisted chat assertions, and video evidence.</p>
+    <div class="meta"><span>Owner: Platform</span><span class="sep">·</span><span>Reviewed 2026-05-20</span><span class="sep">·</span><span><a href="agent-e2e-testing.md">Markdown view</a></span></div>
   </div>
 </header>
-
 <div class="layout">
-
 <aside class="sidebar">
   <h3>Contents</h3>
   <ul>
-    <li><a href="#evidence">Evidence Standard</a></li>
-    <li><a href="#prerequisites">Prerequisites</a></li>
-    <li><a href="#harness">Recommended Harness</a></li>
-    <li><a href="#start-frontend">Start Local Frontend</a></li>
-    <li><a href="#test-users">Better Auth Test Users</a></li>
-    <li><a href="#min-flow">Minimum UI Flow</a></li>
-    <li><a href="#video">Recording Video</a></li>
-    <li><a href="#pr-comment">PR Comment Template</a></li>
-    <li><a href="#full-prod">When To Use Full Production</a></li>
+    <li><a href="#surfaces">Code Surfaces</a></li>
+    <li><a href="#harness">Harness</a></li>
+    <li><a href="#chat">Chat Flow</a></li>
+    <li><a href="#mobile">Mobile</a></li>
+    <li><a href="#comment">PR Comment</a></li>
   </ul>
 </aside>
-
 <main>
-
-<p>This runbook is for Codex, Claude Code, and other agents validating Neura UI changes. Use it when a PR touches <code>frontend/</code>, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, or any user-visible workflow.</p>
-
-<h2 id="evidence">Evidence Standard</h2>
-<p>For frontend changes, the agent should leave a PR comment that includes:</p>
-<ul>
-  <li>What environment was tested: production, local backend, or local frontend against production services.</li>
-  <li>Test account email prefix, never the password.</li>
-  <li>The user flow covered.</li>
-  <li>The assertion that proved success.</li>
-  <li>A link to the video artifact, or a same-machine video path when no PR artifact host exists yet.</li>
-</ul>
-<p>Do not commit generated screenshots, Playwright traces, WebM files, or MP4 files. Write them under <code>/tmp/neura-e2e/&lt;run-id&gt;/</code>.</p>
-
-<h2 id="prerequisites">Prerequisites</h2>
-<ul>
-  <li><code>railway</code> CLI logged in to the Neura Railway workspace.</li>
-  <li><code>gh</code> CLI logged in to <code>abhirupghosh/neura</code>.</li>
-  <li><code>bun</code>, Node.js, <code>ffmpeg</code>, and Playwright Chromium installed.</li>
-  <li>A feature branch. Do not test destructive flows against real customer or integration data.</li>
-</ul>
-<p>Quick access checks:</p>
-<pre><code>railway whoami
-railway link --project neura --environment production
-railway service status --all
-gh auth status</code></pre>
-
-<h2 id="harness">Recommended Harness</h2>
-<p>For the current internal app, the most reliable agent test harness is:</p>
-<ol>
-  <li>Run the local Next.js frontend from the branch under test.</li>
-  <li>Point it at production <code>neura-auth</code> and production <code>neura-api</code>.</li>
-  <li>Create an ephemeral Better Auth user with a unique <code>@abhirupghosh.com</code> email.</li>
-  <li>Exercise the UI in Playwright with video recording enabled.</li>
-  <li>Convert Playwright's WebM recording to H.264 MP4.</li>
-  <li>Comment on the PR with the results and video location.</li>
-</ol>
-<p>This catches branch-specific frontend regressions while using real auth, real backend behavior, real model calls, and the same proxy contract production uses.</p>
-
-<h2 id="start-frontend">Start Local Frontend Against Production Services</h2>
-<p>Better Auth uses secure cookies, so run the local frontend over HTTPS when testing production auth.</p>
-<pre><code>RUN_DIR="/tmp/neura-e2e/$(date -u +%Y%m%d%H%M%S)"
-mkdir -p "$RUN_DIR/certs"
-
-openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
-  -keyout "$RUN_DIR/certs/localhost-key.pem" \
-  -out "$RUN_DIR/certs/localhost.pem" \
-  -subj "/CN=localhost" \
-  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
-
-API_AUTH_TOKEN="$(
-  railway variable list --service neura-frontend --environment production --kv \
-    | awk -F= '/^API_AUTH_TOKEN=/{print $2}'
-)"
-
-cd frontend
-BACKEND_URL=https://neura-api.up.railway.app \
+<h2 id="surfaces">Code Surfaces</h2>
+<table>
+<thead><tr><th>Surface</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>Chat API</td><td><code>src/neura/server/api_chats.py</code></td></tr>
+<tr><td>Chat agent</td><td><code>src/neura/agents/chat_agent.py</code></td></tr>
+<tr><td>Tool selection</td><td><code>src/neura/mcp/toolset_selector.py</code></td></tr>
+<tr><td>Frontend chat</td><td><code>frontend/src/components/chat/</code></td></tr>
+<tr><td>E2E specs</td><td><code>frontend/e2e/project-and-personal-chat.spec.ts</code>, <code>frontend/e2e/chat-grounding.spec.ts</code></td></tr>
+</tbody>
+</table>
+<h2 id="harness">Harness</h2>
+<p>Run the local frontend from the PR branch over HTTPS against production <code>neura-auth</code> and <code>neura-api</code>. Create a disposable <code>codex-e2e-*</code> Better Auth user and add forwarded production headers to auth requests.</p>
+<pre><code>BACKEND_URL=https://neura-api.up.railway.app \
 AUTH_SERVER_URL=https://neura-auth.up.railway.app \
-NEXTAUTH_SECRET=dev-secret-for-testing \
 API_AUTH_TOKEN="$API_AUTH_TOKEN" \
 PORT=7893 \
-bun run dev --hostname localhost --port 7893 \
-  --experimental-https \
-  --experimental-https-key "$RUN_DIR/certs/localhost-key.pem" \
-  --experimental-https-cert "$RUN_DIR/certs/localhost.pem"</code></pre>
-<div class="callout">
-  <strong>Security:</strong> do not print <code>API_AUTH_TOKEN</code> in logs or PR comments.
-</div>
-
-<h2 id="test-users">Better Auth Test Users</h2>
-<p>Use a unique test email and password per run:</p>
-<pre><code>codex-e2e-&lt;yyyymmddhhmmss&gt;@abhirupghosh.com
-CodexE2E-&lt;yyyymmddhhmmss&gt;-Neura!</code></pre>
-<p>When creating users through the local frontend proxy, production <code>neura-auth</code> validates the origin. In Playwright, route auth requests with production forwarded headers while keeping the browser on local HTTPS:</p>
-<pre><code>await page.route("**/api/auth/**", async (route) =&gt; {
-  await route.continue({
-    headers: {
-      ...route.request().headers(),
-      "x-forwarded-host": "neura.abhirupghosh.com",
-      "x-forwarded-proto": "https",
-    },
-  });
-});
-
-await context.request.post("https://localhost:7893/api/auth/sign-up/email", {
-  headers: {
-    "x-forwarded-host": "neura.abhirupghosh.com",
-    "x-forwarded-proto": "https",
-  },
-  data: { email, password, name: "Codex E2E" },
-});</code></pre>
-<p>Never reuse a human user's session for automated E2E.</p>
-
-<h2 id="min-flow">Minimum UI Flow For Chat Changes</h2>
-<p>For chat or project frontend changes, record and assert this flow:</p>
+bun run dev --hostname localhost --port 7893 --experimental-https</code></pre>
+<h2 id="chat">Minimum Chat Flow</h2>
 <ol>
-  <li>Sign in as the ephemeral test user.</li>
-  <li>Open <code>/projects</code>.</li>
-  <li>Create a new project with no Linear integration and no GitHub repository.</li>
-  <li>Open the new project card.</li>
-  <li>Open the project <code>Chat</code> tab.</li>
-  <li>Open and close the artifact picker.</li>
-  <li>Open the model/reasoning picker and choose the expected reasoning level.</li>
-  <li>Send a deterministic prompt whose expected answer is not already visible on the page.</li>
-  <li>Wait for the assistant response.</li>
-  <li>Verify persisted chat messages through <code>/api/proxy/chats/:id/messages</code>.</li>
+  <li>Create a project with no Linear and no GitHub integration.</li>
+  <li>Open the project Chat tab.</li>
+  <li>Open artifact and model/reasoning controls.</li>
+  <li>Send the deterministic <code>BETA</code> prompt and assert visible output.</li>
+  <li>Fetch <code>/api/proxy/chats/:id/messages</code> and assert the assistant message is complete and persisted.</li>
+  <li>Repeat on Personal Chat and assert the conversation has <code>project_id=null</code>.</li>
 </ol>
-<p>Example deterministic prompt:</p>
-<pre><code>Answer with the word formed by joining the first letters of: Bravo, Echo, Tango, Alpha. Output only that word.</code></pre>
-<p>Expected assistant response: <code>BETA</code>.</p>
-<p>The assertion should check both DOM visibility and persisted backend state:</p>
-<pre><code>await page.getByText("BETA", { exact: true }).waitFor({ timeout: 120000 });
-
-const messages = await page.evaluate(async (conversationId) =&gt; {
-  const res = await fetch(`/api/proxy/chats/${conversationId}/messages`);
-  if (!res.ok) throw new Error(`messages ${res.status}`);
-  return res.json();
-}, conversationId);
-
-const assistant = [...messages].reverse().find((m) =&gt; m.role === "assistant");
-if (!assistant || assistant.status !== "complete" || assistant.content !== "BETA") {
-  throw new Error("assistant response did not persist correctly");
-}</code></pre>
-
-<h2 id="video">Recording Video</h2>
-<p>Use Playwright's built-in video recorder:</p>
-<pre><code>const context = await browser.newContext({
-  ignoreHTTPSErrors: true,
-  viewport: { width: 1440, height: 950 },
-  recordVideo: { dir: runDir, size: { width: 1440, height: 950 } },
-});</code></pre>
-<p>After <code>context.close()</code>, convert the generated WebM to MP4:</p>
-<pre><code>WEBM="$(find "$RUN_DIR" -maxdepth 1 -name '*.webm' | head -1)"
-MP4="$RUN_DIR/neura-e2e.mp4"
-ffmpeg -y -i "$WEBM" -movflags +faststart -pix_fmt yuv420p "$MP4"
-ffprobe -v error -select_streams v:0 \
-  -show_entries stream=codec_name,width,height,duration \
-  -of default=noprint_wrappers=1 "$MP4"</code></pre>
-
-<h2 id="pr-comment">PR Comment Template</h2>
-<p>If the test ran in GitHub Actions, upload the video with <code>actions/upload-artifact</code> and link the workflow run. If the test ran locally, use the MP4 path and say it is a local artifact until a hosted artifact exists.</p>
+<h2 id="mobile">Mobile</h2>
+<p>Run <code>cd frontend &amp;&amp; bun run e2e:mobile</code> for unauthenticated CI parity. For auth-gated mobile coverage, use <code>E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile</code>. Always report skip counts.</p>
+<h2 id="comment">PR Comment</h2>
 <pre><code>E2E frontend validation completed.
 
 Environment: local frontend on this branch against production neura-auth and neura-api
 Test user: codex-e2e-&lt;timestamp&gt;@abhirupghosh.com
-Flow: sign in -&gt; create project -&gt; open project chat -&gt; artifact picker -&gt; model/reasoning picker -&gt; send deterministic prompt
-Assertion: assistant response persisted as complete with expected content `BETA`
-Video: /tmp/neura-e2e/&lt;run-id&gt;/neura-e2e.mp4</code></pre>
-<p>Post it with:</p>
-<pre><code>gh pr comment &lt;PR_NUMBER_OR_URL&gt; --body-file /tmp/neura-e2e/&lt;run-id&gt;/pr-comment.md</code></pre>
-
-<h2 id="full-prod">When To Use Full Production</h2>
-<p>Use <code>https://neura.abhirupghosh.com</code> directly only when validating an already-deployed change. For branch PR testing, prefer the local frontend against production services so the video proves the PR code path.</p>
-<p>Do not connect real Linear, GitHub, or Slack integrations in routine smoke tests. Cover those only when the PR explicitly changes that integration, and state exactly what account/workspace/repo/channel was touched.</p>
-
+Flow: sign in -&gt; create project -&gt; project chat -&gt; controls -&gt; prompt -&gt; personal chat
+Assertion: project response persisted as BETA; personal response persisted with project_id=null
+Video: /tmp/neura-e2e/&lt;run-id&gt;/neura-e2e.mp4
+Skips: &lt;none / explicit list&gt;</code></pre>
+<div class="stack-nav">
+  <a href="designs/neura-connector-readiness.html"><span class="label">RELATED</span><span>Connector readiness</span></a>
+  <a class="next" href="decisions/0001-agent-workbench-mcp.html"><span class="label">RELATED</span><span>Agent Workbench MCP</span></a>
+</div>
 </main>
 </div>
-
-<footer>
-  Neura Docs — generated 2026-05-10
-</footer>
-
+<footer>Neura Docs - reviewed 2026-05-20</footer>
 </body>
 </html>

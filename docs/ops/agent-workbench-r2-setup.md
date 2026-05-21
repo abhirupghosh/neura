@@ -1,68 +1,248 @@
-# Agent Workbench — R2 + Infisical Setup
+---
+doc_id: runbook.agent-workbench-r2-setup
+title: Agent Workbench - R2 + Infisical Setup
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: validated
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-20'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: One-time operations runbook for provisioning Cloudflare R2 and Infisical
+  secrets used by Agent Workbench MCP evidence uploads.
+machine_summary: Agent Workbench R2 setup runbook covering R2 bucket provisioning,
+  scoped Cloudflare credentials, Infisical prod secrets, agent_workbench database
+  settings, MCP readiness probes, and rollback.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- agent-workbench
+- r2
+- infisical
+- mcp
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by:
+  - adr.0001.agent-workbench-mcp
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - runbook.infisical-railway-sync
+disclosure_group: runbooks
+source_paths:
+  md: docs/ops/agent-workbench-r2-setup.md
+  html: docs/ops/agent-workbench-r2-setup.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Corrected the runbook against shipped Agent Workbench code, including actual
+    readiness response shape, migration command, R2 key behavior, and rollback.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 60
+summary: One-time operations runbook for provisioning Cloudflare R2 and Infisical
+  secrets used by Agent Workbench MCP evidence uploads.
+---
+# Agent Workbench - R2 + Infisical Setup
 
-One-time ops bring-up for the `/mcp/pr-evidence` and `/mcp/agent-memory` servers.
-Code in `src/neura/storage/s3.py` + Settings keys (`R2_*`, `AGENT_WORKBENCH_*`)
-ship in T0; this runbook covers the manual side: bucket creation + secret
-hydration. Repeat the verify step after every Railway deploy that touches these
-keys.
+Use this runbook when provisioning or repairing the object-storage side of Agent Workbench. The code path is:
 
-## 1. Create the bucket
+- `src/neura/agent_workbench/storage.py` builds R2 keys, decodes base64, enforces upload caps, and calls S3.
+- `src/neura/storage/s3.py` uses `aioboto3` with S3v4 path-style addressing.
+- `src/neura/agent_workbench/evidence_mcp.py` calls storage from `upload_evidence` and `get_evidence`.
+- `src/neura/agent_workbench/pool.py` reads the Postgres DSN independently from R2 settings.
 
-In the Cloudflare dashboard -> R2 -> "Create bucket":
+## Prerequisites
 
-- **Name:** `neura-agent-workbench` (matches `R2_BUCKET` default — change in both places if you rename)
-- **Location hint:** automatic
-- **Default storage class:** Standard
-- **Public access:** disabled (objects opt in via the MCP `public=true` flag; `R2_PUBLIC_BY_DEFAULT` stays `false`)
+- Cloudflare account access with permission to create R2 buckets and scoped R2 API tokens.
+- Infisical access to project `neura`, environment `prod`.
+- Railway access to the production Neura project.
+- A per-user Neura API key for write-tool smoke tests, or shared `API_AUTH_TOKEN` for read-only `/ready` checks.
+- `infisical`, `railway`, `jq`, and `curl` installed locally.
 
-Leave object-lock and lifecycle rules off for v1.
+## Current Defaults In Code
 
-## 2. Mint an API token scoped to that bucket
+| Setting | Default / behavior |
+|---|---|
+| `R2_BUCKET` | `neura-agent-workbench` |
+| `R2_REGION` | `auto` |
+| `R2_PUBLIC_BY_DEFAULT` | `false`; upload callers still pass `public` per artifact |
+| `AGENT_WORKBENCH_MAX_UPLOAD_BYTES` | `25 * 1024 * 1024` decoded bytes |
+| `AGENT_WORKBENCH_DATABASE_URL` | Preferred asyncpg DSN for the `agent_workbench` schema |
+| `DESIGN_SYSTEM_DATABASE_URL` | Fallback DSN when `AGENT_WORKBENCH_DATABASE_URL` is blank |
 
-Cloudflare dashboard -> R2 -> "Manage API tokens" -> "Create API token":
+## Procedure
 
-- **Permission:** Object Read & Write
-- **Specify bucket:** `neura-agent-workbench` only (do NOT grant account-wide)
-- **TTL:** non-expiring is fine; rotate yearly
-- **Allowed IPs:** leave blank (Railway egress IPs are dynamic)
+### 1. Create The R2 Bucket
 
-Copy `Access Key ID`, `Secret Access Key`, and the **S3 API endpoint** (looks
-like `https://<account-id>.r2.cloudflarestorage.com`). The endpoint is NOT the
-public dev URL — the dev URL is optional and only goes in `R2_PUBLIC_BASE_URL`
-if you later enable a public dev hostname for the bucket.
+In Cloudflare: R2 -> Create bucket.
 
-## 3. Populate Infisical `prod`
+- Name: `neura-agent-workbench`
+- Location hint: automatic
+- Default storage class: Standard
+- Public access: disabled
+
+Leave object lock and lifecycle rules off for v1. Evidence rows can be hard-deleted by the MCP tool; a lifecycle policy would make deletion semantics harder to reason about.
+
+### 2. Create A Scoped R2 API Token
+
+In Cloudflare: R2 -> Manage API tokens -> Create API token.
+
+- Permission: Object Read & Write
+- Bucket scope: `neura-agent-workbench` only
+- TTL: non-expiring is acceptable for v1; rotate at least yearly
+- Allowed IPs: leave blank unless Railway egress IPs are pinned later
+
+Copy the Access Key ID, Secret Access Key, and S3 API endpoint. The endpoint should look like:
+
+```text
+https://<account-id>.r2.cloudflarestorage.com
+```
+
+Do not use the public R2 dev URL as `R2_ENDPOINT_URL`.
+
+### 3. Store Secrets In Infisical `prod`
 
 ```bash
 infisical secrets set --env=prod R2_ACCESS_KEY_ID=<access-key-id>
 infisical secrets set --env=prod R2_SECRET_ACCESS_KEY=<secret-access-key>
 infisical secrets set --env=prod R2_ENDPOINT_URL=https://<account-id>.r2.cloudflarestorage.com
-# Optional — only if you turn on R2's public dev hostname for the bucket:
+```
+
+Set `R2_PUBLIC_BASE_URL` only if the bucket later gets an approved public hostname:
+
+```bash
 infisical secrets set --env=prod R2_PUBLIC_BASE_URL=https://pub-<hash>.r2.dev
 ```
 
-`R2_BUCKET`, `R2_REGION`, and `R2_PUBLIC_BY_DEFAULT` keep their defaults from
-`src/neura/config.py`; set them in Infisical only if you need to override.
+Do not set duplicate values in `dev` or `staging`; this repo treats `prod` as the imported source of truth for shared secrets.
 
-Do **not** set values on the `dev`/`staging` Infisical envs — they import from
-`prod` per the repo convention.
+### 4. Confirm The Database DSN
 
-## 4. Verify (after T2 lands)
+Agent Workbench health depends on Postgres before it depends on R2. Ensure one of these is available to the API service:
 
 ```bash
-# Reads (shared bearer):
-curl -fsS https://api.neura.abhirupghosh.com/mcp/pr-evidence/ready \
-  -H "Authorization: Bearer $API_AUTH_TOKEN"
-curl -fsS https://api.neura.abhirupghosh.com/mcp/agent-memory/ready \
-  -H "Authorization: Bearer $API_AUTH_TOKEN"
+infisical secrets get --env=prod AGENT_WORKBENCH_DATABASE_URL --plain
+infisical secrets get --env=prod DESIGN_SYSTEM_DATABASE_URL --plain
 ```
 
-Both should return `{"status":"ok","r2":{"bucket":"neura-agent-workbench","reachable":true},...}`.
-If `r2.reachable=false`, double-check the access key has object read+write on
-exactly this bucket and that `R2_ENDPOINT_URL` includes the scheme + account ID.
+`AGENT_WORKBENCH_DATABASE_URL` should point at the Postgres instance that hosts schema `agent_workbench`. If it is blank, `DESIGN_SYSTEM_DATABASE_URL` is the code-level fallback.
 
----
+### 5. Apply Agent Workbench Migrations
 
-## Provisioning log
+Run the forward-only migration runner through Infisical:
 
-- 2026-05-20: bucket `neura-agent-workbench` provisioned at account `25b42697427ea6eff54959087201a7dd`; R2 credentials added to Infisical prod; `boto3` list/put/delete probe confirmed working.
+```bash
+infisical run --env=prod -- uv run python -m neura.agent_workbench.migrations.runner
+```
+
+Expected output is either:
+
+```text
+Applied agent_workbench migrations:
+  - 001_init
+```
+
+or:
+
+```text
+agent_workbench: already up to date.
+```
+
+The migration creates `agent_workbench.pr_link`, `agent_workbench.pr_evidence`, `agent_workbench.agent_learning`, and `agent_workbench.schema_migrations`.
+
+### 6. Sync Infisical Into Railway
+
+Use the native Infisical -> Railway integration when it is enabled. If it is not enabled or appears stale, run the fallback script from the repo root:
+
+```bash
+scripts/sync-secrets-to-railway.sh --service=neura-api --dry-run
+scripts/sync-secrets-to-railway.sh --service=neura-api
+```
+
+The Agent Workbench MCP servers run in the API service, so `neura-api` is the required service for R2 and DB settings. Sync worker/frontend only if another deployed process starts using these variables.
+
+### 7. Verify Readiness
+
+Readiness is bearer-authenticated. With the shared token loaded:
+
+```bash
+curl -fsS https://api.neura.abhirupghosh.com/mcp/pr-evidence/ready \
+  -H "Authorization: Bearer $API_AUTH_TOKEN" | jq .
+
+curl -fsS https://api.neura.abhirupghosh.com/mcp/agent-memory/ready \
+  -H "Authorization: Bearer $API_AUTH_TOKEN" | jq .
+```
+
+Expected healthy shape:
+
+```json
+{
+  "status": "healthy",
+  "checks": {
+    "db_pool": {
+      "status": "healthy",
+      "pool_status": {
+        "state": "connected"
+      }
+    }
+  },
+  "transport": "streamable_http"
+}
+```
+
+If `status` is `degraded`, inspect `checks.db_pool.error`. The most common causes are missing `AGENT_WORKBENCH_DATABASE_URL`/`DESIGN_SYSTEM_DATABASE_URL`, unapplied migrations, or a DB connection failure.
+
+### 8. Optional Write Smoke Test
+
+Use a per-user token, not the shared service token. Write tools intentionally reject shared-token writes.
+
+1. Call `record_learning` against `/mcp/agent-memory` with a test tag such as `ops:smoke`.
+2. Call `upload_evidence` against `/mcp/pr-evidence` with a small base64 text file and `public=false`.
+3. Call `get_evidence` and confirm it returns a presigned URL.
+4. Delete the evidence row with `delete_evidence`.
+
+Do not upload production secrets, raw tokens, or customer data as evidence.
+
+## Rollback
+
+For a bad R2 credential rollout:
+
+1. Revert the R2 values in Infisical `prod`.
+2. Sync `neura-api` using the native integration or `scripts/sync-secrets-to-railway.sh --service=neura-api`.
+3. Recheck `/mcp/pr-evidence/ready`.
+
+For a broken database migration:
+
+1. Stop write traffic to the MCP endpoints if possible.
+2. Restore the Postgres schema from backup or apply a reviewed forward fix.
+3. Re-run the migration runner to confirm the `schema_migrations` state.
+
+## Validation History
+
+- 2026-05-20: R2 bucket `neura-agent-workbench` was provisioned, credentials were added to Infisical `prod`, and a list/put/delete probe confirmed the S3-compatible path.

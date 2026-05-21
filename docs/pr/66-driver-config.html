@@ -1,3 +1,77 @@
+<!---
+doc_id: reviews.pr.66-driver-config
+title: "PR #66 \u2014 Driver + URL + Alembic config"
+section: reviews
+type: review
+doc_kind: review
+status: maintained
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-20'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: "PR 66 \u2014 Driver + URL + Alembic config Neura Docs \u203A Home\
+  \ \u203A PR Archive \u203A 66 PHASE 0a STEP 1 PR 66 \u2014 Driver + URL + Alembic\
+  \ config Purely additive scaffolding: asyncpg dependency, dialect-aware Settings\
+  \ , DatabasePool Postg."
+machine_summary: 'PR 66 introduced the additive Postgres entry points: asyncpg dependency,
+  dialect-aware Settings URL derivation, DatabasePool Postgres connect/health branches,
+  Alembic asyncpg normalization, and env documentation while preserving MySQL behavior.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- database
+- postgres-cutover
+- migrations
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: reviews
+source_paths:
+  md: docs/pr/66-driver-config.md
+  html: docs/pr/66-driver-config.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from:
+  - .docs-pairs.yaml
+  - existing document content
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+changelog:
+- date: '2026-05-20'
+  author: codex-docs-pass
+  change_type: updated
+  summary: Replaced generated snippet text with code-grounded PR summary, surfaces,
+    verification, and follow-up guidance.
+  content_changed: true
+  reviewers: []
+  related_pr: '153'
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, paired documentation surface, and initialized
+    the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 110
+summary: PR 66 added the first Postgres cutover seam without changing production MySQL
+  behavior.
+--->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -108,6 +182,9 @@
 </table>
 
 <div class="callout"><strong>What this PR doesn't do:</strong> the asyncpg <code>execute()</code> path is stubbed with <code>NotImplementedError</code>. Repositories continue to work against MySQL. PR #67 implements the Postgres execute path and rewrites repos to be dialect-aware.</div>
+
+<h2 id="agent-notes">Agent retrieval notes</h2>
+<p>Use this page when you need the origin of Neura's dialect selection contract. It explains the safe additive seam: configuration and connection lifecycle understand Postgres, but repository execution intentionally waits for PR #67.</p>
 
 <div class="stack-nav">
   <a href="index.html">

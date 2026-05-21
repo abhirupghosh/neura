@@ -1,299 +1,182 @@
+---
+doc_id: design.neura-connector-readiness
+title: Neura Connector Readiness
+section: designs
+type: design
+doc_kind: readiness_report
+status: active
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-10'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Readiness report for Neura source connectors, covering live access
+  status, code paths, blockers, and residual work for Slack, Linear, GitHub, Outlook,
+  Figma, Railway, Notion, Microsoft Graph, OpenRouter, OpenAI, and Better Auth.
+machine_summary: Neura connector readiness report mapping Phase 1 org-brain connectors
+  to implementation files, live probes, blocker status, OAuth scopes, ingest adapters,
+  and test coverage.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- product
+systems:
+- connectors
+- org-brain
+- integrations
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - design.neura-org-brain
+  - runbook.agent-e2e-testing
+disclosure_group: designs
+source_paths:
+  md: docs/designs/neura-connector-readiness.md
+  html: docs/designs/neura-connector-readiness.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Replaced the generated readiness dump with a code-grounded connector matrix,
+    current blocker list, source-file map, and verification references.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 30
+summary: Readiness report for Neura source connectors, covering live access status,
+  code paths, blockers, and residual work.
+---
 # Neura Connector Readiness
 
-Phase 0 TODO 19 evidence, captured on 2026-05-10 from the `docs/neura-org-brain-vision`
-branch. This spike used read-only metadata/list probes only. No secret values are printed
-or stored here.
+This report is the source-connector gate for org-brain work. It combines the Phase 0 read-only probe from 2026-05-10 with the current code paths present in this worktree on 2026-05-20.
 
 ## Verdict
 
-Phase 1+ connector readiness is **not yet green**.
+Connector readiness is **partially green**.
 
-Hard blockers:
+Green enough for implementation:
 
-1. Microsoft Graph client-credentials admin consent is not actually usable for app-level
-   Graph reads. The token request succeeds, but the access token has no app roles and
-   Graph organization/user probes return 403.
-2. Microsoft Teams readiness is not granted in the delegated token cache. Existing delegated
-   scopes cover Outlook calendar and mail, but `/me/chats` and `/me/onlineMeetings` return
-   403.
-3. Slack bot access is missing `mpim:read`. The bot can read users, public channels, private
-   channels, and DMs, but multi-person DM listing returns `missing_scope`.
-4. `RAILWAY_API_TOKEN` is present but not valid for Railway CLI/API access. CLI auth is valid
-   via the local user session, but token-based ingest readiness is not.
-5. OpenRouter is usable for chat/model metadata, but OpenRouter embedding readiness is not
-   confirmed. The public models endpoint returned 367 models and zero embedding-like model
-   IDs, while the Phase 0 plan expects OpenRouter-backed embeddings.
+- GitHub App install and GitHub webhook adapter.
+- Linear OAuth/API and webhook normalization.
+- Slack OAuth scope defaults and Slack event normalization once the production bot token is re-consented.
+- Outlook calendar/mailbox backfill code for delegated-token reads.
+- Figma PAT polling skeleton for known file keys.
+- Notion scoped helpers and E2E Notion chat tests.
+- OpenAI fallback embeddings.
 
-Items that are acceptable but still config/admin-confirmed rather than fully live-proven:
+Still blocked or manually gated:
 
-- Linear workspace-admin access is manually confirmed and the API key can read the workspace,
-  teams, and users. The Linear API probe did not expose an admin-role bit to verify.
-- Figma PAT is valid and `NEURA_FIGMA_TEAM_ACCESS_CONFIRMED=true`, but no `FIGMA_TEAM_ID`,
-  project, or file probe exists. This is enough to say the personal token works, not enough
-  to prove durable team-level ingest coverage.
-- Better Auth E2E user creation and `agent@abhirupghosh.com` admin readiness are manually
-  confirmed. This spike did not create a production E2E user because the task constrained
-  external checks to non-mutating reads.
+- Microsoft Graph app-token admin consent is not proven for app-level org reads.
+- Teams chat and online-meeting reads are blocked until delegated or app scopes return 200.
+- Slack production token must include `mpim:read`; code defaults include it, but deployed token readiness is an external admin action.
+- Railway token-based ingest is blocked until `RAILWAY_API_TOKEN` can read production project metadata non-interactively.
+- Figma team-level ingest needs a configured `FIGMA_TEAM_ID`, project ID, or sandbox file key for a durable probe.
+- OpenRouter embeddings are not confirmed; use direct OpenAI embeddings or pause customer corpus embedding until policy and endpoint support are proven.
 
-## Live-Verified Evidence
+## Connector Matrix
 
-| Surface | Live read probe | Result | Readiness classification |
+| Connector | Code path | Current status | Next gate |
 |---|---|---|---|
-| Microsoft Graph app token | OAuth client credentials to `https://graph.microsoft.com/.default`; decoded roles; `organization` and `users` metadata probes | Token request 200, app roles empty, required roles missing, Graph probes 403 | Blocked |
-| Microsoft Graph delegated cache | Existing MSAL cache at `OUTLOOK_TOKEN_CACHE_PATH`; `/me`, `/me/calendar/events`, `/me/messages`, `/me/chats`, `/me/onlineMeetings` | Delegated scopes: `Calendars.Read`, `Mail.Read`, `Mail.Send`, `User.Read`, `email`; calendar/mail 200; chats/onlineMeetings 403 | Outlook ready, Teams blocked |
-| Slack bot token | `auth.test`, `users.list`, `conversations.list` for public/private/DM/MPIM | Auth/users/public/private/DM OK; MPIM failed with `missing_scope` | Blocked until `mpim:read` is granted |
-| Linear API key | GraphQL `viewer`, `teams(first:1)`, `users(first:1)` using API-key auth | 200; org visible; at least one team and user visible | Config-confirmed for admin role |
-| GitHub App | `gh api orgs/abhirupghosh/installations`; sandbox repo visibility and permissions | `neura` installed with `repository_selection=all`; contents/issues/pull_requests write; statuses read; sandbox repo visible with admin/push/pull | Ready |
-| Figma PAT | `GET https://api.figma.com/v1/me` | 200 with user identity present | PAT ready, team access residual |
-| Railway CLI | `railway whoami`; `railway status` | Local CLI session authenticated and linked to `neura` production | CLI ready |
-| Railway API token | `RAILWAY_TOKEN=$RAILWAY_API_TOKEN railway whoami/status`; Railway GraphQL `me` | CLI token path unauthorized/invalid; GraphQL 403 | Blocked |
-| OpenRouter key | `/api/v1/key`; `/api/v1/models` | Key 200; model metadata 200 with 367 models | Key ready |
-| OpenRouter embeddings | `/api/v1/models` filtered for embedding-like model IDs | 0 embedding-like models | Residual risk |
-| OpenAI fallback | `/v1/models` with `OPENAI_API_KEY` | `text-embedding-3-large` and `text-embedding-3-small` visible | Fallback key ready |
-| Notion install | `GET https://api.notion.com/v1/users?page_size=1` | 200; at least one user visible | Basic workspace install ready |
-| Better Auth E2E | `NEURA_BETTER_AUTH_TEST_USER_CREATION_CONFIRMED`, `NEURA_BETTER_AUTH_AGENT_ADMIN_CONFIRMED` | Both markers set true | Config-confirmed |
+| Slack | `src/neura/server/adapters/slack.py`, `src/neura/slack/oauth.py`, `scripts/slack-reconsent-url.sh` | Code-ready; production token scope needs confirmation. | Re-consent Slack app and rerun prerequisite check through `mpim:read`. |
+| Linear | `src/neura/server/adapters/linear.py`, `src/neura/linear/oauth.py`, `src/neura/linear/client.py` | Ready for API and webhook reads; admin role remains a manual marker. | Keep `NEURA_LINEAR_WORKSPACE_ADMIN_CONFIRMED=true` until a reliable admin-read probe exists. |
+| GitHub | `src/neura/server/adapters/github.py`, `src/neura/server/api_github_app.py`, `src/neura/github/app_auth.py` | Ready for GitHub App ingest and PR companion metadata. | Add an installation-token smoke test when production GitHub App credentials are present. |
+| Outlook Calendar | `src/neura/server/adapters/outlook_calendar.py`, `src/neura/outlook/calendar_backfill.py` | Delegated calendar reads are implemented. | Decide delegated vs app-permission model for org-wide ingest. |
+| Outlook Mailbox | `src/neura/server/adapters/outlook_mailbox.py`, `src/neura/outlook_mailbox/backfill.py` | Delegated mailbox partition runner is implemented. | Same Graph consent decision as calendar. |
+| Microsoft Teams | `scripts/backfill.py` Teams partition handling, Microsoft Graph probe expectations | Blocked by Graph scopes. | Get `/me/chats` and `/me/onlineMeetings` or app equivalents returning 200. |
+| Figma | `src/neura/server/adapters/figma.py`, `src/neura/figma/polling.py` | PAT can be validated; team/file target is not durable. | Configure known team/project/file and add a read-only probe. |
+| Railway | `src/neura/server/adapters/railway.py`, `src/neura/railway/client.py`, `src/neura/railway/polling.py` | Adapter exists; token-based API readiness blocked. | Replace or re-scope `RAILWAY_API_TOKEN`, then add project metadata probe. |
+| Notion | `src/neura/notion/scoped.py`, `src/neura/notion/guard.py`, `src/neura/notion/scaffold.py` | Basic workspace install and scoped helper tests exist. | Keep workspace install marker fresh and avoid broad workspace reads. |
+| OpenRouter | `src/neura/agents/openrouter_chat.py`, `src/neura/agents/openrouter_proxy.py` | Chat/model path ready; embeddings not ready. | Pin provider policy (`data_collection: deny`, ZDR where supported) and embedding fallback. |
+| OpenAI | `src/neura/retrieval/providers.py`, config `OPENAI_API_KEY` | Embedding fallback ready when key can see `text-embedding-3-*`. | Store embedding model/version per chunk and reindex on change. |
+| Better Auth | frontend auth proxy + `frontend/e2e/project-and-personal-chat.spec.ts` | E2E user harness is documented and tested. | Live E2E runs should create disposable `codex-e2e-*` users only. |
 
-## Required Scopes and Residuals
+## Source Adapter Contract
 
-### Microsoft Graph / Outlook / Teams
+Connector adapters should terminate in normalized, provenance-bearing ingest events. Current source adapters follow this shape:
 
-Required by the org-brain plan:
+- Slack: `build_slack_ingest_event()` writes source, source event ID, stable source ref, normalized event, raw event, team, channel, and timestamp provenance.
+- Linear: `build_linear_ingest_event()` preserves action, object type, URL/source ref, organization ID, data ID, and raw payload.
+- GitHub: `parse_github_event()` and ingest helpers normalize PR/comment/review events by repository and sender.
+- Railway: `build_railway_ingest_event()` records project/environment/service/deployment IDs, commit payload, repository payload, actor, and a restricted visibility scope.
 
-- `User.ReadBasic.All`
-- `Calendars.Read`
-- `Mail.Read`
-- `Chat.Read.All`
-- `OnlineMeetings.Read`
+The org-brain plan requires later phases to add ACL snapshots, entity extraction, enrichment, and projection invalidation on top of these normalized events. Do not treat adapter normalization alone as full org-brain readiness.
 
-Observed:
-
-- App-token/client-credentials path has no app roles. Missing:
-  `User.ReadBasic.All`, `Calendars.Read`, `Mail.Read`, `Chat.Read.All`,
-  `OnlineMeetings.Read.All`.
-- Delegated cache can read the current user's Outlook calendar and mail.
-- Delegated cache cannot read Teams chats or online meetings.
-
-Human/admin action required:
-
-- Decide whether Phase 1 Microsoft ingest is app-permission based or delegated-user based.
-- If app-permission based, grant tenant admin consent for application roles:
-  `User.ReadBasic.All`, `Calendars.Read`, `Mail.Read`, `Chat.Read.All`,
-  `OnlineMeetings.Read.All` or the exact Microsoft-supported app-role equivalent.
-- If delegated-user based, re-consent the Neura Microsoft app for Teams scopes and
-  refresh the MSAL cache. Phase 1 should treat Teams as blocked until the live 403 probes
-  turn into 200s.
+## Scope Details
 
 ### Slack
 
-Required by the org-brain plan:
+Required bot scopes for Phase 1 ingest are code-defined in `src/neura/slack/oauth.py` and `scripts/slack-reconsent-url.sh`:
 
-- `users:read`
-- `channels:read`
-- `groups:read`
-- `im:read`
-- `mpim:read`
+```text
+channels:read,chat:write,groups:read,im:history,im:read,im:write,mpim:read,reactions:write,users:read,users:read.email
+```
 
-Observed:
+`scripts/check-prerequisites.sh` checks Slack auth, users, public channels, private channels, DMs, and MPIM visibility. A missing `mpim:read` remains a blocker even though repo defaults now include it.
 
-- `users:read`, `channels:read`, `groups:read`, and `im:read` pass.
-- `mpim:read` fails with `missing_scope`.
-- The repo Slack manifest and OAuth helper defaults have been updated to include the
-  Phase 1 ingest scopes, including `groups:read` and `mpim:read`.
+### Microsoft Graph
 
-Change made:
+The codebase has Outlook calendar and mailbox backfill helpers, but product readiness still depends on the auth model:
 
-- `scripts/check-prerequisites.sh` now verifies `users:read`, public/private channel
-  visibility, DM visibility, and MPIM visibility directly. It now fails until `mpim:read`
-  is granted.
-
-Human/admin action required:
-
-- Reinstall or re-consent the Neura Slack app from the updated manifest/OAuth scopes so
-  the production bot token is reissued with `mpim:read`.
-- To generate the exact re-consent URL from local non-secret config, run
-  `scripts/slack-reconsent-url.sh`. The helper prints an OAuth URL using the repo's Phase 1
-  ingest scopes and does not read or print the Slack client secret.
-- After Slack redirects back to the configured callback URL, copy either the full callback
-  URL or the `code` query parameter and run
-  `scripts/slack-reconsent-url.sh --exchange-code <code-or-callback-url>`. The helper extracts
-  the code, exchanges it with Slack, verifies `mpim:read` is present, and updates
-  `SLACK_BOT_TOKEN` in the local env file without printing the token value.
-
-### Linear
-
-Required:
-
-- API access to the Neura workspace.
-- Workspace/admin readiness for creating reviewed tickets later.
-
-Observed:
-
-- API key can read the viewer organization, teams, and users.
-- `NEURA_LINEAR_WORKSPACE_ADMIN_CONFIRMED=true`.
-- The probe could not independently verify admin role because the tested GraphQL fields do
-  not expose a simple admin boolean for this API key.
-
-Residual:
-
-- Keep the manual marker as a gate unless a known Linear admin-read endpoint is added to
-  the readiness script.
-
-### GitHub
-
-Required:
-
-- GitHub App installed across Neura repos.
-- Read PR, commit, review metadata.
-- E2E sandbox access.
-
-Observed:
-
-- `neura` GitHub App is installed in `abhirupghosh` with `repository_selection=all`.
-- Permissions include `contents:write`, `issues:write`, `pull_requests:write`,
-  `metadata:read`, and `statuses:read`, which exceed the read-only PR Companion ingest
-  requirement and allow planned bot comments.
-- Events include `issue_comment`, `pull_request`, `pull_request_review`,
-  `pull_request_review_comment`, and `push`.
-- `abhirupghosh/neura-e2e-sandbox` is visible to the authenticated `gh` user with
-  admin, push, and pull permissions.
-
-Residual:
-
-- App installation is ready. If Phase 2a requires using the app identity rather than the
-  human `gh` identity for sandbox PR creation, add an installation-token smoke test after
-  GitHub App credentials are present in production config or DB.
+- Delegated cache can support current-user calendar/mail reads.
+- Teams chats and online meetings require additional delegated or app permissions.
+- App-token client credentials need tenant admin consent with actual app roles before org-wide reads are possible.
 
 ### Figma
 
-Required:
-
-- Personal/team access for Phase 1 Figma ingest.
-
-Observed:
-
-- `FIGMA_ACCESS_TOKEN` is present and `/v1/me` returns 200.
-- `NEURA_FIGMA_TEAM_ACCESS_CONFIRMED=true`.
-- No `FIGMA_TEAM_ID`, `FIGMA_PROJECT_ID`, or known test file key is configured.
-
-Verdict:
-
-- `NEURA_FIGMA_TEAM_ACCESS_CONFIRMED` is not sufficient by itself. It proves a human
-  confirmation exists, but the live check only proves the PAT belongs to a valid Figma
-  user. Team access can drift when the token owner loses access, when files move, or when
-  the target team changes.
-
-Human/admin action required:
-
-- Add a non-secret `FIGMA_TEAM_ID` or known sandbox file key, then add a read-only probe
-  for `/v1/teams/{team_id}/projects` or `/v1/files/{file_key}`.
+`FIGMA_ACCESS_TOKEN` plus `/v1/me` proves only that the PAT belongs to a valid user. Durable team ingest requires a stable configured target such as `FIGMA_TEAM_ID` or a sandbox file key, then a read-only probe against teams/projects/files.
 
 ### Railway
 
-Required:
+The adapter records deployment provenance and restricted visibility scope, but token-based polling is not green until `RAILWAY_API_TOKEN` works without relying on a local CLI session.
 
-- API token/project readiness for Railway deploy ingest as an artifact source.
+### Model Providers
 
-Observed:
+OpenRouter is acceptable for chat experiments, but customer corpus embedding should not depend on unproven provider routing. Until OpenRouter embedding support is proven with provider-policy controls, use direct OpenAI embeddings or keep enrichment paused.
 
-- Local Railway CLI session is authenticated and linked to project `neura`,
-  environment `production`.
-- `RAILWAY_API_TOKEN` is present, but using it as `RAILWAY_TOKEN` fails with unauthorized
-  or invalid-token errors. Railway GraphQL `me` also returned 403.
+## Verification References
 
-Human/admin action required:
+Useful tests and scripts:
 
-- Replace or re-scope `RAILWAY_API_TOKEN` with a valid token that can read the Neura
-  Neura production project metadata non-interactively.
-- Add a token-based project metadata probe before Phase 1 Railway ingest starts.
+- `scripts/check-prerequisites.sh`
+- `scripts/slack-reconsent-url.sh`
+- `tests/test_slack_adapter.py`
+- `tests/test_linear_adapter.py`
+- `tests/test_github_adapter.py`
+- `tests/test_outlook_calendar_adapter.py`
+- `tests/test_outlook_mailbox_adapter.py`
+- `tests/test_figma_adapter.py`
+- `tests/test_railway_client.py`
+- `tests/test_railway_polling.py`
+- `tests/test_e2e_notion_chat.py`
+- `frontend/e2e/project-and-personal-chat.spec.ts`
 
-### OpenRouter
+## Acceptance Before Phase 1 Is Green
 
-Sources checked on 2026-05-10:
-
-- https://openrouter.ai/docs/guides/privacy/data-collection
-- https://openrouter.ai/docs/guides/privacy/provider-logging
-- https://openrouter.ai/docs/guides/features/zdr
-- https://openrouter.ai/docs/guides/routing/provider-selection
-
-Observed:
-
-- OpenRouter key is valid.
-- OpenRouter docs say prompt/response content is not stored by OpenRouter unless private
-  input/output logging or input/output product-improvement use is opted in.
-- OpenRouter still stores request metadata such as token counts and latency.
-- Provider policies vary by endpoint. OpenRouter exposes provider filtering with
-  `data_collection: "deny"` and ZDR filtering with `provider: { "zdr": true }`.
-- OpenRouter's default routing uses provider fallbacks unless disabled. This helps uptime,
-  but it also means provider/data-policy controls must be explicit for customer content.
-- `/api/v1/models` did not expose embedding-like models in this probe.
-
-Verdict:
-
-- Chat/model routing readiness is good enough for Phase 0 experiments.
-- Customer-content embedding readiness is not green until the implementation either:
-  1. proves OpenRouter supports the selected embedding endpoint with ZDR/data-collection
-     filtering, or
-  2. changes the plan to use direct OpenAI for embeddings first, with OpenRouter only for
-     chat/completion workloads.
-
-Required implementation policy:
-
-- For ACL-governed org-brain corpus calls, set provider preferences explicitly:
-  `data_collection: "deny"` and `zdr: true` where supported.
-- Log the exact model/provider returned by OpenRouter per request.
-- Pin embedding model names and store embedding model/version on every embedded chunk.
-- Trigger reindex on explicit model change, provider policy change, or measurable retrieval
-  eval drift. Do not silently float to "latest" for embeddings.
-- Fallback policy: if OpenRouter embedding support is unavailable or fails policy checks,
-  use direct OpenAI `text-embedding-3-large`/`text-embedding-3-small` via `OPENAI_API_KEY`
-  or pause the enrichment queue. The OpenAI fallback key can see both embedding models.
-
-### Better Auth E2E
-
-Required:
-
-- Production `neura-auth` allows disposable `codex-e2e-<timestamp>@abhirupghosh.com` users.
-- `agent@abhirupghosh.com` exists with admin role.
-
-Observed:
-
-- `NEURA_BETTER_AUTH_TEST_USER_CREATION_CONFIRMED=true`.
-- `NEURA_BETTER_AUTH_AGENT_ADMIN_CONFIRMED=true`.
-- No live user creation was attempted in this spike because the task required non-mutating
-  read/list checks only.
-
-Residual:
-
-- The next actual E2E gate should create and clean up a disposable Better Auth user using
-  `docs/agent-e2e-testing.md`. This document only confirms that the readiness markers are set.
-
-## Linear-Ready TODO Text
-
-Not posted to Linear because this spike is constrained to non-destructive read/list checks
-and no target issue was supplied.
-
-Title:
-
-```text
-Phase 0 TODO 19 connector readiness blockers
-```
-
-Description:
-
-```text
-Connector readiness is not green for org-brain Phase 1+.
-
-Blockers:
-- Microsoft Graph app-token admin consent is not usable yet: client-credentials token has no app roles; Graph organization/users probes return 403. Delegated cache reads Outlook calendar/mail, but Teams chats and online meetings return 403.
-- Slack bot is missing mpim:read. users:read, channels:read, groups:read, and im:read pass, but MPIM listing returns missing_scope. scripts/check-prerequisites.sh now fails on this gap.
-- RAILWAY_API_TOKEN is present but invalid/unauthorized for token-based Railway CLI/API access. Local CLI session is linked, but non-interactive ingest token readiness is blocked.
-- Figma PAT is valid, but NEURA_FIGMA_TEAM_ACCESS_CONFIRMED is only a manual marker. Add FIGMA_TEAM_ID or a sandbox file key and verify a read-only team/file probe.
-- OpenRouter key is valid and docs expose ZDR/data_collection routing controls, but embedding readiness is unproven. /api/v1/models exposed no embedding-like model IDs. Use direct OpenAI embeddings or prove OpenRouter embedding endpoint + ZDR/data_collection enforcement before customer corpus ingestion.
-
-Acceptance:
-- Graph app/delegated consent probe returns 200 for Outlook + Teams required reads.
-- Slack prerequisite script passes including mpim:read.
-- Railway token probe succeeds without relying on local CLI login.
-- Figma team/file read probe exists and passes.
-- OpenRouter embedding provider decision is documented and tested with fallback behavior.
-```
+- Slack prerequisite script passes, including MPIM listing.
+- Microsoft Graph chosen auth model is documented and live probes return 200 for Outlook and Teams reads needed by the phase.
+- Railway token probe succeeds in a non-interactive shell.
+- Figma team/project/file read probe exists and passes.
+- Embedding provider decision is documented with model/version persistence and reindex triggers.
+- E2E test user creation is exercised through `docs/agent-e2e-testing.md` for UI-facing changes.

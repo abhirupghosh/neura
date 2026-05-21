@@ -1,3 +1,156 @@
+<!---
+doc_id: design.neura-org-brain
+title: 'CEO Plan: Neura - Organizational Brain Platform'
+section: designs
+type: design
+doc_kind: product_architecture_plan
+status: active
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-09'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Comprehensive product and architecture plan for expanding Neura into
+  an organizational memory system with personalized graph projections.
+machine_summary: Neura org-brain plan covering entity graph, source connectors, ACL-filtered
+  retrieval, UI surfaces, phased implementation, validation gates, and review decisions.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- product
+- design
+systems:
+- org-brain
+- entity-graph
+- retrieval
+- connectors
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - design.neura-postgres-cutover
+  - design.neura-connector-readiness
+  - runbook.agent-e2e-testing
+disclosure_group: designs
+source_paths:
+  md: docs/designs/neura-org-brain.md
+  html: docs/designs/neura-org-brain.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - existing document content
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - created_at
+  - machine_summary
+changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Added a current-code reality check that maps org-brain assumptions to shipped
+    chat, connector, Agent Workbench, R2, and MCP implementation files.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 10
+summary: Comprehensive product and architecture plan for expanding Neura into an organizational
+  memory system with personalized graph projections.
+revision: '8.1'
+--->
+<!---
+doc_id: "design.neura-org-brain"
+title: "CEO Plan: Neura - Organizational Brain Platform"
+section: "designs"
+type: "design"
+doc_kind: "product_architecture_plan"
+status: "active"
+sync_mode: manual
+owners:
+- team: "platform"
+created_at: '2026-05-09'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: "Comprehensive product and architecture plan for expanding Neura into an organizational memory system with personalized graph projections."
+machine_summary: "Neura org-brain plan covering entity graph, source connectors, ACL-filtered retrieval, UI surfaces, phased implementation, validation gates, and review decisions."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- "engineer"
+- "agent"
+- "product"
+- "design"
+systems:
+- "org-brain"
+- "entity-graph"
+- "retrieval"
+- "connectors"
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - "design.neura-postgres-cutover"
+  - "design.neura-connector-readiness"
+  - "runbook.agent-e2e-testing"
+disclosure_group: "designs"
+source_paths:
+  md: "docs/designs/neura-org-brain.md"
+  html: "docs/designs/neura-org-brain.html"
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - ".docs-pairs.yaml"
+  - "existing document content"
+  review_required_fields:
+  - "owners"
+  - "systems"
+  - "related_docs"
+  - "created_at"
+  - "machine_summary"
+changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: "Added a current-code reality check that maps org-brain assumptions to shipped chat, connector, Agent Workbench, R2, and MCP implementation files."
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: "Added required metadata, review ownership, typed relationship fields, and initialized the page changelog."
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 10
+summary: "Comprehensive product and architecture plan for expanding Neura into an organizational memory system with personalized graph projections."
+revision: '8.1'
+-->
 <!doctype html>
 <html lang="en">
 <head>
@@ -413,6 +566,31 @@
           <li>Source-ACL snapshots + crypto-shred + tier-tagged edges</li>
         </ul>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========== CURRENT CODE REALITY CHECK ========== -->
+<section>
+  <div class="container">
+    <div class="section-eyebrow">Current implementation · 2026-05-20</div>
+    <h2>Reality check against the worktree</h2>
+    <p class="section-lede">This plan remains the architecture target. The shipped code already provides chat, connector, MCP, R2, and E2E substrate, but not yet the full compiled-truth entity graph.</p>
+
+    <table class="scope-table">
+      <thead><tr><th>Plan assumption</th><th>Current code evidence</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Project and personal chat are real workflows</td><td><code>server/api_chats.py</code>, <code>agents/chat_agent.py</code>, <code>frontend/e2e/project-and-personal-chat.spec.ts</code></td><td>Implemented for persisted conversations, SSE turns, artifact attachments, model/reasoning prefs, and project/personal scoping.</td></tr>
+        <tr><td>Graph-grounded chat has a UI contract</td><td><code>frontend/e2e/chat-grounding.spec.ts</code>, chat grounding metadata extraction</td><td>Implemented as deterministic metadata and rendering tests; not yet backed by the complete org-brain graph.</td></tr>
+        <tr><td>PR Companion evidence needs durable storage</td><td><code>agent_workbench/evidence_mcp.py</code>, <code>memory_mcp.py</code>, <code>migrations/001_init.sql</code>, <code>storage/s3.py</code></td><td>Implemented as two FastMCP servers with Postgres metadata and R2 object storage.</td></tr>
+        <tr><td>Connectors normalize source events</td><td><code>server/adapters/slack.py</code>, <code>linear.py</code>, <code>github.py</code>, <code>figma.py</code>, <code>railway.py</code>, Outlook adapters</td><td>Partially implemented. Raw payload/provenance exists; ACL snapshots, enrichment, and projection invalidation remain future work.</td></tr>
+        <tr><td>Chat tools are scoped by project integrations</td><td><code>mcp/toolset_selector.py</code></td><td>Implemented for Linear, GitHub, and Notion tool selection/scoping.</td></tr>
+        <tr><td>Connector gates are known</td><td><code>docs/designs/neura-connector-readiness.md</code>, <code>scripts/check-prerequisites.sh</code>, <code>scripts/slack-reconsent-url.sh</code></td><td>Documented; Slack, Graph/Teams, Railway token, Figma target, and embedding policy gates still remain.</td></tr>
+      </tbody>
+    </table>
+
+    <div style="margin-top: 24px; padding: 16px 18px; border: 1px solid rgba(251,191,36,.25); border-left: 4px solid var(--warn); border-radius: 8px; background: rgba(251,191,36,.08); color: var(--text-2);">
+      <strong>Critical gap:</strong> the missing layer is first-class entities/edges with ACL snapshots, identity resolution, compiled-truth generation, projection caches, and retrieval evaluation. Connector and MCP work is substrate, not completion.
     </div>
   </div>
 </section>

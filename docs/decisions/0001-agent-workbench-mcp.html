@@ -1,0 +1,143 @@
+<!---
+doc_id: adr.0001.agent-workbench-mcp
+title: 0001 - Agent Workbench MCP
+section: decisions
+type: adr
+doc_kind: adr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-18'
+last_updated: '2026-05-20'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Architecture decision to expose PR evidence artifacts and agent memory
+  as separate FastMCP endpoints backed by Postgres and Cloudflare R2.
+machine_summary: Accepted Agent Workbench ADR for /mcp/pr-evidence and /mcp/agent-memory,
+  documenting shipped FastMCP tools, bearer-token auth, Postgres agent_workbench schema,
+  R2 upload semantics, and tsvector learning search.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- agent-workbench
+- mcp
+- postgres
+- r2
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by:
+  - runbook.agent-workbench-r2-setup
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - runbook.agent-e2e-testing
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0001-agent-workbench-mcp.md
+  html: docs/decisions/0001-agent-workbench-mcp.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Rewrote the ADR from planning language to shipped-code documentation for
+    the agent_workbench package, MCP tools, auth rules, R2 storage path, and repository
+    tests.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and
+    initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 10
+summary: Architecture decision to expose PR evidence artifacts and agent memory as
+  separate FastMCP endpoints backed by Postgres and Cloudflare R2.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0001 - Agent Workbench MCP</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<nav class="topbar">
+  <div class="inner">
+    <a href="../index.html" class="brand">Neura Docs</a>
+    <span class="crumbs"><span class="sep">›</span><a href="../index.html">Home</a><span class="sep">›</span> Decisions</span>
+  </div>
+</nav>
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;"><span class="pill">ADR</span> <span class="pill pill-green">ACCEPTED</span></div>
+    <h1>0001 - Agent Workbench MCP</h1>
+    <p class="subtitle">Separate MCP endpoints for PR evidence and agent memory, backed by the shipped <code>agent_workbench</code> Postgres schema and Cloudflare R2.</p>
+    <div class="meta"><span>Owner: Platform</span><span class="sep">·</span><span>Reviewed 2026-05-20</span><span class="sep">·</span><span><a href="0001-agent-workbench-mcp.md">Markdown view</a></span></div>
+  </div>
+</header>
+<div class="layout">
+<aside class="sidebar">
+  <h3>Contents</h3>
+  <ul>
+    <li><a href="#decision">Decision</a></li>
+    <li><a href="#contract">Implementation Contract</a></li>
+    <li><a href="#tools">Tool Surface</a></li>
+    <li><a href="#storage">Storage</a></li>
+    <li><a href="#verification">Verification</a></li>
+  </ul>
+</aside>
+<main>
+<h2 id="decision">Decision</h2>
+<p>Neura exposes PR workflow state through two Streamable HTTP FastMCP servers: <code>/mcp/pr-evidence</code> for PR links and binary evidence metadata, and <code>/mcp/agent-memory</code> for durable learnings.</p>
+<div class="callout"><strong>Current state:</strong> This is no longer just a plan. The endpoints are mounted from <code>src/neura/main.py</code> and implemented under <code>src/neura/agent_workbench/</code>.</div>
+<h2 id="contract">Implementation Contract</h2>
+<table>
+<thead><tr><th>Area</th><th>Current code</th></tr></thead>
+<tbody>
+<tr><td>Mounts</td><td><code>register_pr_evidence_mcp(app)</code> and <code>register_agent_memory_mcp(app)</code> in <code>src/neura/main.py</code>.</td></tr>
+<tr><td>Transport</td><td>FastMCP Streamable HTTP, stateless JSON responses.</td></tr>
+<tr><td>Auth</td><td>Reads accept shared or per-user bearer tokens. Writes require a per-user token through <code>authorize_write_or_raise()</code>.</td></tr>
+<tr><td>DB</td><td><code>agent_workbench</code> schema with asyncpg pool fallback from <code>AGENT_WORKBENCH_DATABASE_URL</code> to <code>DESIGN_SYSTEM_DATABASE_URL</code>.</td></tr>
+<tr><td>Storage</td><td>Evidence bytes are stored in R2 through <code>AgentWorkbenchStorage</code> and <code>S3Storage</code>.</td></tr>
+</tbody>
+</table>
+<h2 id="tools">Tool Surface</h2>
+<div class="card">
+  <h3><code>/mcp/pr-evidence</code></h3>
+  <p>Tools: <code>link_pr_ticket</code>, <code>unlink_pr_ticket</code>, <code>get_pr_context</code>, <code>upload_evidence</code>, <code>list_evidence</code>, <code>get_evidence</code>, <code>delete_evidence</code>.</p>
+</div>
+<div class="card">
+  <h3><code>/mcp/agent-memory</code></h3>
+  <p>Tools: <code>record_learning</code>, <code>search_learnings</code>, <code>list_learnings_for_pr</code>, <code>get_learning</code>, <code>delete_learning</code>, <code>tag_learning</code>.</p>
+</div>
+<h2 id="storage">Storage</h2>
+<p>Evidence upload is base64-through-MCP in v1. The server decodes, enforces the 25 MiB default cap, writes R2, computes sha256, and inserts the DB row. Object keys use <code>agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{sanitized_filename}</code>.</p>
+<p>Agent memory search is Postgres full-text search over a stored weighted <code>tsvector</code>; semantic embeddings remain deferred until usage data proves the need.</p>
+<h2 id="verification">Verification</h2>
+<p>Coverage lives in <code>tests/agent_workbench/</code>: MCP tool contracts, auth behavior, repository SQL, storage facade, size caps, health checks, and public setup routes.</p>
+<div class="stack-nav">
+  <a href="../ops/agent-workbench-r2-setup.html"><span class="label">OPERATED BY</span><span>Agent Workbench R2 setup</span></a>
+  <a class="next" href="../agent-e2e-testing.html"><span class="label">RELATED</span><span>Agent E2E testing</span></a>
+</div>
+</main>
+</div>
+<footer>Neura Docs - reviewed 2026-05-20</footer>
+</body>
+</html>
