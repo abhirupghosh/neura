@@ -303,13 +303,14 @@ class TestDualUserMCPSession:
             assert body["id"] == 2
             tools = body["result"]["tools"]
             tool_names = [t["name"] for t in tools]
-            # 27 read + 16 write + 7 delete + 4 remove + 2 introspection +
-            # 1 refresh = 58 tools (migration 007 adds 4 block_code reads +
-            # 1 block_code write; migration 008 adds 3 shotgun reads +
-            # 2 shotgun writes). The write / delete / remove / refresh
-            # tools are advertised here even though they require a per-user
-            # token at call time; tool-listing is open to all authenticated
-            # callers.
+            # 26 read + 17 write + 7 delete + 4 remove + 2 introspection +
+            # 1 refresh = 58 tools (migration 007 adds 3 block_code reads —
+            # the audit-dropped get_block_code_by_id is no longer registered —
+            # + 1 block_code write; migration 008 adds 3 shotgun reads +
+            # 2 shotgun writes; NEURA-557 adds set_children batch composition
+            # write). The write / delete / remove / refresh tools are
+            # advertised here even though they require a per-user token at
+            # call time; tool-listing is open to all authenticated callers.
             assert len(tools) == 58, f"expected 58 tools, got {len(tools)}: {tool_names}"
             # Spot-check a representative slice across the surface.
             assert {
@@ -354,10 +355,11 @@ class TestDualUserMCPSession:
             status, body = await _post(client, TOKEN_B, _list_tools_body(req_id=11))
             assert status == 200
             assert body["id"] == 11
-            # 27 read + 16 write + 7 delete + 4 remove + 2 introspection +
-            # 1 refresh = 58 tools advertised (migration 007 adds 4
+            # 26 read + 17 write + 7 delete + 4 remove + 2 introspection +
+            # 1 refresh = 58 tools advertised (migration 007 adds 3
             # block_code reads + 1 block_code write; migration 008 adds
-            # 3 shotgun reads + 2 shotgun writes).
+            # 3 shotgun reads + 2 shotgun writes; NEURA-557 adds set_children
+            # batch composition write).
             assert len(body["result"]["tools"]) == 58
 
         accepted_b = [e for e in recording_logger.auth_events() if e.get("user_id") == USER_B.id]

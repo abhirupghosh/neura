@@ -141,3 +141,100 @@ def test_critical_handler_is_inside_lifespan_closure(handler_name: str) -> None:
         f"If this fails, FastAPI is again silently ignoring the on_event handler "
         f"and production will 500 with 'Database pool not connected' (NEURA-539)."
     )
+
+
+# ---------------------------------------------------------------------------
+# NEURA-562: NEURA_SKIP_DB_LIFESPAN regression coverage
+# ---------------------------------------------------------------------------
+
+
+def test_db_lifespan_skipped_when_flag_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With ``NEURA_SKIP_DB_LIFESPAN=1`` (Railway PR preview env), the lifespan
+    must NOT call ``db_pool.connect()`` — that's the call that raises
+    ``socket.gaierror`` on ``postgres.railway.internal`` in preview envs and
+    crashes the whole app before ``/health`` can answer."""
+    from neura.main import create_app
+
+    monkeypatch.setenv("NEURA_SKIP_DB_LIFESPAN", "1")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    # Clear cached settings so the new env var is picked up.
+    from neura.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+
+        connect_calls: list[str] = []
+        disconnect_calls: list[str] = []
+
+        class _FakePool:
+            async def connect(self) -> None:
+                connect_calls.append("connect")
+
+            async def disconnect(self) -> None:
+                disconnect_calls.append("disconnect")
+
+        app.state.ctx.db_pool = _FakePool()
+
+        async def drive() -> None:
+            async with app.router.lifespan_context(app):
+                pass
+
+        asyncio.run(drive())
+
+        assert connect_calls == [], (
+            "NEURA_SKIP_DB_LIFESPAN=1 must skip db_pool.connect() — got "
+            f"{connect_calls}. Preview envs would crash on socket.gaierror otherwise."
+        )
+        assert disconnect_calls == [], (
+            "NEURA_SKIP_DB_LIFESPAN=1 must also skip disconnect to match (no pool was opened)."
+        )
+    finally:
+        get_settings.cache_clear()
+
+
+def test_db_lifespan_runs_when_flag_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default behaviour (production): the flag is off, the lifespan must
+    still call ``db_pool.connect()``. This is the NEURA-539 contract that
+    NEURA-562's gate must not regress."""
+    from neura.main import create_app
+
+    monkeypatch.delenv("NEURA_SKIP_DB_LIFESPAN", raising=False)
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    from neura.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+
+        connect_calls: list[str] = []
+
+        class _FakePool:
+            async def connect(self) -> None:
+                connect_calls.append("connect")
+
+            async def disconnect(self) -> None:
+                pass
+
+        app.state.ctx.db_pool = _FakePool()
+
+        async def drive() -> None:
+            async with app.router.lifespan_context(app):
+                pass
+
+        # The full lifespan touches Slack / MCP / openrouter shutdown handlers
+        # that don't tolerate a missing DB. We only need to assert that
+        # connect() WAS called before the first downstream handler explodes,
+        # so we suppress the inevitable mid-lifespan error and assert on
+        # connect_calls regardless.
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            asyncio.run(drive())
+
+        assert connect_calls == ["connect"], (
+            "When NEURA_SKIP_DB_LIFESPAN is unset, the lifespan MUST call "
+            f"db_pool.connect() (got {connect_calls}). Regression of NEURA-539."
+        )
+    finally:
+        get_settings.cache_clear()

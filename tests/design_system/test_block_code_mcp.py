@@ -244,26 +244,12 @@ class TestListBlockCodeHistory:
         assert args[2] is None
 
 
-class TestGetBlockCodeById:
-    async def test_returns_row(self, monkeypatch: pytest.MonkeyPatch, patched_pool: object) -> None:
-        code = _block_code()
-        repo = AsyncMock()
-        repo.get_by_id = AsyncMock(return_value=code)
-        _patch_repo(monkeypatch, repo)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_block_code_by_id")(str(code.id))
-        assert result is not None
-        assert UUID(result["id"]) == code.id
-
-    async def test_returns_none_on_invalid_uuid(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: object
-    ) -> None:
-        repo = AsyncMock()
-        _patch_repo(monkeypatch, repo)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_block_code_by_id")("not-a-uuid")
-        assert result is None
-        repo.get_by_id.assert_not_called()
+# NOTE: `get_block_code_by_id` was removed in the MCP setup README cleanup PR
+# after both the Codex and Opus 4.7 audits flagged it as dead surface. Callers
+# now use `get_block_code(target_kind, slug, language)` for the current row,
+# `list_block_code_history(...)` for historical rows, or the REST endpoint
+# `/api/design-system/code/{code_id}` for UUID-keyed lookups. No MCP-side
+# replacement is intended.
 
 
 # ---------------------------------------------------------------------------

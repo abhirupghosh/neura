@@ -177,6 +177,7 @@ class TestWriteAuthorizationGate:
             "add_flow_page",
             "add_flow_flow",
             "add_sequence_step",
+            "set_children",
         ],
     )
     async def test_shared_token_rejected(
@@ -212,6 +213,7 @@ class TestWriteAuthorizationGate:
             "add_flow_page",
             "add_flow_flow",
             "add_sequence_step",
+            "set_children",
         ],
     )
     async def test_missing_scope_rejected(
@@ -263,6 +265,7 @@ def _minimal_payload_for(tool_name: str) -> Any:
         SectionCreate,
         SequenceCreate,
         SequenceStepAdd,
+        SetChildrenInput,
         TokenCreate,
     )
 
@@ -320,6 +323,14 @@ def _minimal_payload_for(tool_name: str) -> Any:
             action_id=uuid4(),
             on_kind="component",
             on_id=uuid4(),
+        )
+    if tool_name == "set_children":
+        # Minimal valid payload: empty children for a supported pair.
+        return SetChildrenInput(
+            parent_kind="section",
+            parent_slug="s",
+            child_kind="component",
+            children=[],
         )
     raise AssertionError(f"unhandled tool: {tool_name}")
 
@@ -661,6 +672,64 @@ class TestAddSequenceStepTool:
         assert result["position"] == 1
 
 
+class TestSetChildrenTool:
+    """``set_children`` is the batch composition write — same auth gate, but
+    its writer surface is different (one ``reconcile`` method, not the
+    ``create`` shape that the per-step tools use)."""
+
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.reconcile = AsyncMock(
+            return_value={
+                "added": [{"id": "00000000-0000-0000-0000-000000000001", "position": 1}],
+                "updated": [],
+                "removed": [],
+                "reordered": True,
+                "dry_run": False,
+                "parent": {"id": "00000000-0000-0000-0000-000000000002", "slug": "sec"},
+            }
+        )
+        _patch_writer(monkeypatch, "SetChildrenWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "set_children")(_minimal_payload_for("set_children"))
+        assert result["dry_run"] is False
+        assert len(result["added"]) == 1
+        writer.reconcile.assert_awaited_once()
+
+    async def test_unknown_parent_error_translated(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.reconcile = AsyncMock(
+            side_effect=WriterError(
+                category="client",
+                code="foreign_key_not_found",
+                message="No section found for slug='ghost'.",
+            )
+        )
+        _patch_writer(monkeypatch, "SetChildrenWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "set_children")(_minimal_payload_for("set_children"))
+        _assert_error(result, category="client", code="foreign_key_not_found")
+
+    async def test_invalid_pair_at_input_layer(self) -> None:
+        """Pydantic validator on SetChildrenInput rejects unsupported pairs
+        BEFORE the tool body runs — the writer is never reached."""
+        from pydantic import ValidationError
+
+        from neura.design_system.inputs import SetChildrenInput
+
+        with pytest.raises(ValidationError):
+            SetChildrenInput(
+                parent_kind="page",  # type: ignore[arg-type]
+                parent_slug="p",
+                child_kind="screen",  # type: ignore[arg-type]
+                children=[],
+            )
+
+
 # ===========================================================================
 # Pydantic input validation
 # ===========================================================================
@@ -903,18 +972,22 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 27 read + 16 write + 7 delete + 4 remove + 2 introspection
+        """Sanity: 26 read + 17 write + 7 delete + 4 remove + 2 introspection
         + 1 refresh = 58 tools.
 
         The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
         two writes (``create_action``, ``add_flow_flow``). The deletes/removes
         cohort adds 7 delete + 4 remove tools. ``refresh_views`` is the lone
-        operational tool. Migration 007 (block_code) adds four reads
-        (``get_block_code``, ``list_block_code``, ``list_block_code_history``,
-        ``get_block_code_by_id``) and one write (``set_block_code``).
-        Migration 008 (prototype shotgun) adds three reads
+        operational tool. Migration 007 (block_code) adds three reads
+        (``get_block_code``, ``list_block_code``, ``list_block_code_history``)
+        and one write (``set_block_code``). The audit-dropped
+        ``get_block_code_by_id`` is no longer registered; callers that need
+        UUID-keyed access use the REST `/api/design-system/code/{code_id}`
+        endpoint. Migration 008 (prototype shotgun) adds three reads
         (``get_shotgun_run``, ``list_shotgun_runs``, ``list_prototype_feedback``)
         and two writes (``trigger_shotgun``, ``submit_prototype_feedback``).
+        NEURA-557 adds one batch composition write (``set_children``) — the
+        canonical path for editing a parent's child list.
         If a new tool lands without updating this count, the test fires.
         """
         mcp = mcp_module._build_mcp()
@@ -949,6 +1022,7 @@ class TestRegistration:
             "remove_screen_section",
             "remove_flow_page",
             "remove_sequence_step",
+            "set_children",
             "trigger_shotgun",
             "submit_prototype_feedback",
         }
