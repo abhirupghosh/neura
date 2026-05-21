@@ -91,6 +91,20 @@ def create_slack_bolt_app(
                 await event_callback(normalized, {"say": say})  # type: ignore[misc]
             return
 
+        # Group DMs include Neura by definition when delivered to the bot.
+        # Ingest them, but do not force a response unless a flow chooses to match.
+        if channel_type == "mpim":
+            normalized = parse_slack_event(event, is_group_chat=True)
+            logger.info(
+                "slack.group_message",
+                channel=normalized.payload.get("channel"),
+                user=normalized.payload.get("user"),
+                text=normalized.payload.get("text", "")[:100],
+            )
+            if event_callback is not None:
+                await event_callback(normalized, {"say": say})  # type: ignore[misc]
+            return
+
         # Only handle thread replies (not top-level channel messages)
         if not thread_ts or thread_ts == ts:
             return

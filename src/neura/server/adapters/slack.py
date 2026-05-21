@@ -18,6 +18,7 @@ def parse_slack_event(
     event: dict[str, Any],
     *,
     is_dm: bool = False,
+    is_group_chat: bool = False,
 ) -> NormalizedEvent:
     """Parse a Slack app_mention (or message) event into a NormalizedEvent.
 
@@ -43,17 +44,21 @@ def parse_slack_event(
         action = "direct_message"
         # For DMs, use app_mention event_type so existing flows match
         event_type = "app_mention"
+    elif is_group_chat:
+        action = "group_message"
     elif event_type == "message" and event.get("thread_ts") and event.get("thread_ts") != ts:
         action = "thread_reply"
     else:
         action = "mention"
 
+    channel_type = event.get("channel_type", "")
     return NormalizedEvent(
         source="slack",
         event_type=event_type,
         action=action,
         payload={
             "channel": event.get("channel", ""),
+            "channel_type": channel_type,
             "user": event.get("user", ""),
             "text": clean_text,
             "ts": ts,
@@ -61,6 +66,7 @@ def parse_slack_event(
             "team": event.get("team", ""),
             "raw_text": text,
             "is_dm": is_dm,
+            "is_group_chat": is_group_chat,
         },
     )
 
@@ -94,7 +100,9 @@ def build_slack_ingest_event(
             "source_ref": source_ref,
             "team": team,
             "channel": channel,
+            "channel_type": normalized.payload.get("channel_type", event.get("channel_type", "")),
             "ts": ts,
+            "visibility_scope": _slack_visibility_scope(normalized),
         },
     )
 
@@ -122,6 +130,29 @@ def _slack_source_event_id(event: dict[str, Any], normalized: NormalizedEvent) -
     if channel or ts:
         return stable_event_id("slack", team, channel, ts)
     return payload_fingerprint("slack", event)
+
+
+def _slack_visibility_scope(normalized: NormalizedEvent) -> dict[str, Any]:
+    payload = normalized.payload
+    channel = str(payload.get("channel") or "")
+    channel_type = str(payload.get("channel_type") or "")
+    user = str(payload.get("user") or "")
+    if payload.get("is_dm"):
+        return {
+            "scope": "slack_dm",
+            "channel": channel,
+            "slack_user_ids": [user] if user else [],
+            "restricted": True,
+        }
+    if payload.get("is_group_chat") or channel_type == "mpim":
+        return {
+            "scope": "slack_group_chat",
+            "channel": channel,
+            "restricted": True,
+        }
+    if channel:
+        return {"scope": "slack_channel", "channel": channel}
+    return {"scope": "source_acl_unavailable", "source": "slack", "restricted": True}
 
 
 # ---------------------------------------------------------------------------

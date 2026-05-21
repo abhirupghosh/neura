@@ -1,0 +1,13 @@
+name: agent-memory
+description: "Neura agent learnings MCP read tools"
+transport: http
+url: "http://127.0.0.1:${BACKEND_PORT:-7892}/mcp/agent-memory"
+headers:
+  Authorization: "Bearer ${API_AUTH_TOKEN}"
+  Accept: "application/json, text/event-stream"
+categories:
+  - learnings
+  - documentation
+always_loaded_tools:
+  - search_learnings
+  - get_learning

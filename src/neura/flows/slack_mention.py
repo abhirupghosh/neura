@@ -27,11 +27,13 @@ class SlackMentionFlow(FlowDefinition):
 
     @property
     def description(self) -> str:
-        return "Handles @Neura mentions in Slack channels"
+        return "Handles @Neura mentions, DMs, and group chats in Slack"
 
     def matches(self, event: NormalizedEvent) -> bool:
-        """Match Slack app_mention events."""
-        return event.source == "slack" and event.event_type == "app_mention"
+        """Match Slack app mentions, DMs normalized as mentions, and group chats."""
+        return event.source == "slack" and (
+            event.event_type == "app_mention" or event.action == "group_message"
+        )
 
     async def execute(self, event: NormalizedEvent, context: dict[str, Any]) -> FlowResult:
         """Execute the Slack mention flow with streaming agent output."""
@@ -55,6 +57,22 @@ class SlackMentionFlow(FlowDefinition):
 
         slack_client = context.get("slack_client")
         lifecycle_manager = context.get("lifecycle_manager")
+        conversation_repo = context.get("conversation_repo")
+
+        if slack_client and conversation_repo:
+            from neura.slack.chat_harness import SlackChatHarness
+
+            return await SlackChatHarness(
+                slack_client=slack_client,
+                conversation_repo=conversation_repo,
+                project_integration_repo=context.get("project_integration_repo"),
+                artifact_repo=context.get("artifact_repo"),
+                mcp_manager=context.get("mcp_manager"),
+                llm_usage_repo=context.get("llm_usage_repo"),
+                graph_grounding_service=context.get("graph_grounding_service"),
+                user_slack_tokens_repo=context.get("user_slack_tokens_repo"),
+                user_repo=context.get("user_repo"),
+            ).run(payload)
 
         # Fallback: if no lifecycle manager, post a simple message
         if not lifecycle_manager or not slack_client:

@@ -98,6 +98,15 @@ class TestSettings:
         settings = Settings(_env_file=None)
         assert settings.LINEAR_API_KEY == ""
         assert settings.LINEAR_TEAM_ID == ""
+
+    def test_notion_token_uses_canonical_env_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Notion uses NOTION_TOKEN as the canonical environment variable."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("NOTION_TOKEN", "ntn_test")
+        monkeypatch.setenv("NOTION_API_KEY", "legacy")
+        settings = Settings(_env_file=None)
+        assert settings.NOTION_TOKEN == "ntn_test"
+        assert "NOTION_API_KEY" not in Settings.model_fields
         assert settings.LINEAR_WEBHOOK_SECRET == ""
 
     def test_sentry_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:

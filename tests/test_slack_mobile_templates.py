@@ -187,6 +187,23 @@ SLACK_TEMPLATE_CONTRACTS: tuple[SlackTemplateContract, ...] = (
         source_refs=("src/neura/slack/renderer.py::SlackMessageRenderer.on_error",),
     ),
     SlackTemplateContract(
+        template_id="slack_chat_harness_unconnected_user",
+        phase="current",
+        blocks=(
+            _block(
+                "section",
+                """
+                I can read this thread, but I cannot answer with user-specific Neura
+                context until this Slack user is connected to a Neura account.
+                """,
+            ),
+        ),
+        preview="I can read this thread, but I cannot answer with user-specific Neura context.",
+        max_blocks=1,
+        max_mobile_lines=4,
+        source_refs=("src/neura/slack/chat_harness.py::SlackChatHarness.run",),
+    ),
+    SlackTemplateContract(
         template_id="agent_system_unavailable",
         phase="current",
         blocks=(_block("section", "Agent system not available. Please try again later."),),
@@ -508,6 +525,7 @@ EXPECTED_SNAPSHOT_DIGESTS: dict[str, str] = {
     "slack_message_renderer_tool_result": "ff48868a22977437e22b531e9f3d827b",
     "slack_message_renderer_complete": "9a2391bb05f25849ec668f1827d2cbb2",
     "slack_message_renderer_error": "bb5edcd32e716012aa6c4dcffba9ca86",
+    "slack_chat_harness_unconnected_user": "712a32d312b860d021d233c17ae6b3e1",
     "agent_system_unavailable": "cd2de0c1c796e04e3e26137cddc4e9d2",
     "cli_coding_task_start": "9fe3d688ae5b65bf447fbf02b5eda56e",
     "cli_coding_task_error": "95babd7df2414b1f39c0f70c8acebec4",

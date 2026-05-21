@@ -180,6 +180,12 @@ def create_app() -> FastAPI:
             "slack_client": ctx.slack_client,
             "lifecycle_manager": ctx.lifecycle_manager,
             "work_dir": str(settings.WORK_DIR),
+            "conversation_repo": ctx.conversation_repo,
+            "project_integration_repo": ctx.project_integration_repo,
+            "artifact_repo": ctx.artifact_repo,
+            "mcp_manager": ctx.mcp_manager,
+            "llm_usage_repo": ctx.llm_usage_repo,
+            "graph_grounding_service": ctx.graph_grounding_service,
             "user_slack_tokens_repo": ctx.user_slack_tokens_repo,
             "user_repo": ctx.user_repo,
         }
@@ -218,6 +224,11 @@ def create_app() -> FastAPI:
             return
         if ctx.db_pool:
             await ctx.db_pool.connect()
+
+    @application.on_event("startup")
+    async def _start_chat_mcp_servers() -> None:
+        if ctx.mcp_manager and ctx.mcp_configs:
+            await ctx.mcp_manager.start_all(ctx.mcp_configs)
 
     @application.on_event("startup")
     async def _load_workspace_tokens() -> None:
@@ -305,6 +316,11 @@ def create_app() -> FastAPI:
             return
         if ctx.db_pool:
             await ctx.db_pool.disconnect()
+
+    @application.on_event("shutdown")
+    async def _stop_chat_mcp_servers() -> None:
+        if ctx.mcp_manager:
+            await ctx.mcp_manager.stop_all()
 
     @application.on_event("shutdown")
     async def _close_design_system_pool() -> None:
