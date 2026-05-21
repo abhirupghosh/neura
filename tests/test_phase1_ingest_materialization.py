@@ -413,9 +413,7 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
 
 
 @pytest.mark.asyncio
-async def test_phase_3_materializer_keeps_notion_action_tracker_as_page_artifact() -> (
-    None
-):
+async def test_phase_3_materializer_keeps_notion_action_tracker_as_page_artifact() -> None:
     db = RecordingDb()
     draft = IngestEventDraft(
         source="notion",

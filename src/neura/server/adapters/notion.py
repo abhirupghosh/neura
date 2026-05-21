@@ -128,7 +128,5 @@ def _rich_text_plain(value: Any) -> str:
     if not isinstance(value, list):
         return ""
     return "".join(
-        str(item.get("plain_text") or "")
-        for item in value
-        if isinstance(item, dict)
+        str(item.get("plain_text") or "") for item in value if isinstance(item, dict)
     ).strip()

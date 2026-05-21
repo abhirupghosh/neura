@@ -261,8 +261,7 @@ def create_app_context(settings: Settings) -> AppContext:
         mcp_configs = [
             config
             for config in load_mcp_configs(_MCP_SERVERS_DIR)
-            if config.name in _CHAT_MCP_SERVER_NAMES
-            and _mcp_config_has_required_auth(config)
+            if config.name in _CHAT_MCP_SERVER_NAMES and _mcp_config_has_required_auth(config)
         ]
         if mcp_configs:
             mcp_manager = MCPClientManager()
