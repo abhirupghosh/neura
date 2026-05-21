@@ -77,3 +77,14 @@ async def test_list_messages_decodes_json_columns() -> None:
 
     assert rows[0]["tool_calls"] == [{"type": "tool.start"}]
     assert rows[0]["attachments"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_messages_casts_nullable_before_id_for_postgres() -> None:
+    repo = RecordingConversationRepository()
+
+    await repo.list_messages(1)
+
+    query, args = repo.queries[0]
+    assert "%s::bigint IS NULL OR id < %s::bigint" in query
+    assert args == (1, None, None, 100)
