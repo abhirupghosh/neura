@@ -178,6 +178,10 @@ class TestWriteAuthorizationGate:
             "add_flow_flow",
             "add_sequence_step",
             "set_children",
+            "update_token",
+            "submit_for_review",
+            "promote_prototype_to_canonical",
+            "seed_block_graph",
         ],
     )
     async def test_shared_token_rejected(
@@ -214,6 +218,10 @@ class TestWriteAuthorizationGate:
             "add_flow_flow",
             "add_sequence_step",
             "set_children",
+            "update_token",
+            "submit_for_review",
+            "promote_prototype_to_canonical",
+            "seed_block_graph",
         ],
     )
     async def test_missing_scope_rejected(
@@ -332,6 +340,26 @@ def _minimal_payload_for(tool_name: str) -> Any:
             child_kind="component",
             children=[],
         )
+    if tool_name == "update_token":
+        from neura.design_system.inputs import TokenUpdate
+
+        return TokenUpdate(
+            family="color",
+            name="primary",
+            patch={"description": "x"},
+        )
+    if tool_name == "submit_for_review":
+        from neura.design_system.inputs import SubmitForReview
+
+        return SubmitForReview(target_kind="component", slug="c")
+    if tool_name == "promote_prototype_to_canonical":
+        from neura.design_system.inputs import PromotePrototypeToCanonical
+
+        return PromotePrototypeToCanonical(prototype_id=uuid4())
+    if tool_name == "seed_block_graph":
+        from neura.design_system.inputs import SeedBlockGraph
+
+        return SeedBlockGraph()
     raise AssertionError(f"unhandled tool: {tool_name}")
 
 
@@ -731,6 +759,210 @@ class TestSetChildrenTool:
 
 
 # ===========================================================================
+# Audit-gap MCP tools (NEURA-558/559/560/561)
+# ===========================================================================
+
+
+class TestUpdateTokenTool:
+    """``update_token`` — natural-key wrapper over the REST token PATCH."""
+
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.update = AsyncMock(
+            return_value={
+                "id": "00000000-0000-0000-0000-000000000001",
+                "family": "color",
+                "name": "primary-500",
+                "description": "updated",
+            }
+        )
+        _patch_writer(monkeypatch, "UpdateTokenWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "update_token")(_minimal_payload_for("update_token"))
+        assert result["description"] == "updated"
+        writer.update.assert_awaited_once()
+
+    async def test_empty_patch_error_translated(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.update = AsyncMock(
+            side_effect=WriterError(category="client", code="empty_patch", message="empty")
+        )
+        _patch_writer(monkeypatch, "UpdateTokenWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "update_token")(_minimal_payload_for("update_token"))
+        _assert_error(result, category="client", code="empty_patch")
+
+    async def test_unknown_token_error_translated(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.update = AsyncMock(
+            side_effect=WriterError(category="client", code="not_found", message="x")
+        )
+        _patch_writer(monkeypatch, "UpdateTokenWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "update_token")(_minimal_payload_for("update_token"))
+        _assert_error(result, category="client", code="not_found")
+
+
+class TestSubmitForReviewTool:
+    """``submit_for_review`` — draft → proposed lifecycle move."""
+
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.submit = AsyncMock(
+            return_value={
+                "id": "00000000-0000-0000-0000-000000000001",
+                "slug": "btn",
+                "status": "proposed",
+            }
+        )
+        _patch_writer(monkeypatch, "SubmitForReviewWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "submit_for_review")(_minimal_payload_for("submit_for_review"))
+        assert result["status"] == "proposed"
+        writer.submit.assert_awaited_once()
+
+    async def test_invalid_state_translated(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.submit = AsyncMock(
+            side_effect=WriterError(
+                category="client",
+                code="invalid_state",
+                message="status='proposed'",
+            )
+        )
+        _patch_writer(monkeypatch, "SubmitForReviewWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "submit_for_review")(_minimal_payload_for("submit_for_review"))
+        _assert_error(result, category="client", code="invalid_state")
+
+    def test_token_kind_rejected_at_input_layer(self) -> None:
+        """``target_kind='token'`` is rejected by Pydantic before the writer."""
+        from pydantic import ValidationError
+
+        from neura.design_system.inputs import SubmitForReview
+
+        with pytest.raises(ValidationError):
+            SubmitForReview(target_kind="token", slug="primary-500")  # type: ignore[arg-type]
+
+
+class TestPromotePrototypeToCanonicalTool:
+    """``promote_prototype_to_canonical`` — wrapper over the existing writer."""
+
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.promote_to_canonical = AsyncMock(
+            return_value={
+                "id": "00000000-0000-0000-0000-000000000001",
+                "is_live_rendition": True,
+            }
+        )
+        _patch_writer(monkeypatch, "PrototypeWriter", writer)
+        # The handler opens a ``conn.transaction()`` — give the fake conn one.
+        from contextlib import asynccontextmanager
+
+        class _FakeConn:
+            def transaction(self) -> Any:
+                @asynccontextmanager
+                async def _tx() -> Any:
+                    yield None
+
+                return _tx()
+
+        patched_pool._conn = _FakeConn()  # type: ignore[attr-defined]
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "promote_prototype_to_canonical")(
+            _minimal_payload_for("promote_prototype_to_canonical")
+        )
+        assert result["is_live_rendition"] is True
+        writer.promote_to_canonical.assert_awaited_once()
+
+    async def test_not_found_translated(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.promote_to_canonical = AsyncMock(
+            side_effect=WriterError(category="client", code="not_found", message="x")
+        )
+        _patch_writer(monkeypatch, "PrototypeWriter", writer)
+        from contextlib import asynccontextmanager
+
+        class _FakeConn:
+            def transaction(self) -> Any:
+                @asynccontextmanager
+                async def _tx() -> Any:
+                    yield None
+
+                return _tx()
+
+        patched_pool._conn = _FakeConn()  # type: ignore[attr-defined]
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "promote_prototype_to_canonical")(
+            _minimal_payload_for("promote_prototype_to_canonical")
+        )
+        _assert_error(result, category="client", code="not_found")
+
+
+class TestSeedBlockGraphTool:
+    """``seed_block_graph`` — bulk seed with idempotency."""
+
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.seed = AsyncMock(
+            return_value={
+                "tokens": {"added": [], "updated": [], "unchanged": []},
+                "components": {"added": [], "updated": [], "unchanged": []},
+                "sections": {"added": [], "updated": [], "unchanged": []},
+                "screens": {"added": [], "updated": [], "unchanged": []},
+                "pages": {"added": [], "updated": [], "unchanged": []},
+                "flows": {"added": [], "updated": [], "unchanged": []},
+                "sequences": {"added": [], "updated": [], "unchanged": []},
+                "section_components": {"added": [], "updated": [], "unchanged": []},
+                "screen_sections": {"added": [], "updated": [], "unchanged": []},
+                "flow_pages": {"added": [], "updated": [], "unchanged": []},
+                "flow_flows": {"added": [], "updated": [], "unchanged": []},
+                "dry_run": False,
+                "idempotency_key": None,
+            }
+        )
+        _patch_writer(monkeypatch, "SeedBlockGraphWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "seed_block_graph")(_minimal_payload_for("seed_block_graph"))
+        assert result["dry_run"] is False
+        writer.seed.assert_awaited_once()
+
+    async def test_fk_error_translated(
+        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
+    ) -> None:
+        _set_user_scope(monkeypatch)
+        writer = AsyncMock()
+        writer.seed = AsyncMock(
+            side_effect=WriterError(
+                category="client",
+                code="foreign_key_not_found",
+                message="ghost",
+            )
+        )
+        _patch_writer(monkeypatch, "SeedBlockGraphWriter", writer)
+        mcp = mcp_module._build_mcp()
+        result = await _tool_fn(mcp, "seed_block_graph")(_minimal_payload_for("seed_block_graph"))
+        _assert_error(result, category="client", code="foreign_key_not_found")
+
+
+# ===========================================================================
 # Pydantic input validation
 # ===========================================================================
 
@@ -972,8 +1204,8 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 26 read + 17 write + 7 delete + 4 remove + 2 introspection
-        + 1 refresh = 58 tools.
+        """Sanity: 26 read + 21 write + 7 delete + 4 remove + 2 introspection
+        + 1 refresh = 62 tools.
 
         The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
         two writes (``create_action``, ``add_flow_flow``). The deletes/removes
@@ -988,11 +1220,15 @@ class TestRegistration:
         and two writes (``trigger_shotgun``, ``submit_prototype_feedback``).
         NEURA-557 adds one batch composition write (``set_children``) — the
         canonical path for editing a parent's child list.
+        NEURA-558/559/560/561 add four writes: ``update_token`` (natural-key
+        token patch), ``submit_for_review`` (draft → proposed lifecycle),
+        ``promote_prototype_to_canonical`` (shotgun winner promotion), and
+        ``seed_block_graph`` (bulk-seed a block tree in one transaction).
         If a new tool lands without updating this count, the test fires.
         """
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == 58, [t.name for t in tools]
+        assert len(tools) == 62, [t.name for t in tools]
 
     def test_write_tools_carry_write_capability(self) -> None:
         mcp = mcp_module._build_mcp()
@@ -1025,6 +1261,10 @@ class TestRegistration:
             "set_children",
             "trigger_shotgun",
             "submit_prototype_feedback",
+            "update_token",
+            "submit_for_review",
+            "promote_prototype_to_canonical",
+            "seed_block_graph",
         }
         for tool in tools:
             if tool.name in write_names:

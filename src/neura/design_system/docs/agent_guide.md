@@ -375,6 +375,85 @@ as the user interacts). For any reconcile-style edit, prefer
 
 ---
 
+## Bulk seeding with `seed_block_graph`
+
+`set_children` reconciles one parent's children. `seed_block_graph`
+extends the same "diff-by-natural-key" mental model to a **full block
+tree**: tokens, components, sections, screens, pages, flows, sequences,
+plus every junction between them — all in one transaction.
+
+```
+seed_block_graph({
+  tree: {
+    tokens:     [{ family: "color", name: "brand-500", value: {hex:"#abc"} }],
+    components: [{ slug: "stat-card", name: "Stat Card", when_used: "...", ... }],
+    sections:   [{ slug: "metrics", name: "Metrics", ...,
+                   components: [{ slug: "stat-card", slot_name: "main" }] }],
+    screens:    [{ slug: "dashboard", name: "Dashboard", ...,
+                   sections: [{ slug: "metrics" }] }],
+    pages:      [{ slug: "home", screens: ["dashboard"] }],
+    flows:      [{ slug: "onboard", pages: [{ slug: "home", is_entry: true }] }],
+  },
+  dry_run: false,
+  idempotency_key: "seed-onboard-2026-05-21"
+})
+```
+
+**Same diff rules as `set_children`:**
+
+- Match by **natural key** — slug for blocks, `(family, name)` for tokens.
+- Same slug = UPDATE (only the fields you set); new slug = INSERT
+  stamped `status='draft'`; junction rows reconcile by `(parent, child)`.
+- Re-running the same payload returns "all unchanged" — idempotent at
+  the row level.
+- `dry_run: true` returns the plan (`added` / `updated` / `unchanged` per
+  kind) and rolls the transaction back at the end.
+- `idempotency_key: "..."` short-circuits a successful re-run via the
+  `seed_runs` audit table. A failed run records `status='failed'` and
+  is retryable.
+
+**Order doesn't matter in your input.** The writer walks the DAG: tokens
+→ components → sections (+ section_components) → screens (+
+screen_sections) → pages → flows (+ flow_pages + flow_flows) →
+sequences. A child can reference a sibling that lives earlier in the
+same payload; unknown slugs raise `foreign_key_not_found`.
+
+**When to reach for it:** any time you're seeding more than ~3 blocks at
+once or hooking up a flow's worth of junctions from one designer-agent
+prompt. The single-transaction guarantee means no orphan rows on
+partial failure.
+
+---
+
+## Lifecycle: `submit_for_review`
+
+Every MCP create stamps `status='draft'` because the surface explicitly
+keeps approval a human action. `submit_for_review` is the one transition
+MCP owns — it lifts a block from `draft` → `proposed`, which is the
+signal a designer agent hands a row off for human review.
+
+```
+submit_for_review({ target_kind: "component", slug: "stat-card" })
+→ { ..., status: "proposed" }
+```
+
+**What MCP cannot do:** the `proposed → approved` / `proposed → rejected`
+transitions stay human UI actions. There is no MCP tool that promotes
+past `proposed`.
+
+**Supported `target_kind`s:** component, section, screen, page, flow,
+sequence. **Tokens are not supported** — `design_tokens` has no `status`
+column (it's an append-only registry per §14).
+
+**Errors:**
+
+- Already `proposed` / `approved` / `rejected` / `deprecated` →
+  `client/invalid_state` with the current status named in the message,
+  so the caller can branch on what they got back.
+- Unknown slug → `client/not_found`.
+
+---
+
 ## How writes happen (if you're an editor-tier agent)
 
 Single-row update flow:
