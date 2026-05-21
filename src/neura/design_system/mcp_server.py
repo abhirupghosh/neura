@@ -83,6 +83,7 @@ from neura.design_system.inputs import (
     SectionCreate,
     SequenceCreate,
     SequenceStepAdd,
+    SetChildrenInput,
     ShotgunLaunchInput,
     TokenCreate,
 )
@@ -120,6 +121,7 @@ from neura.design_system.writers import (
     SectionsWriter,
     SequenceStepWriter,
     SequencesWriter,
+    SetChildrenWriter,
     TokensWriter,
     WriterError,
 )
@@ -1955,6 +1957,62 @@ def _build_mcp() -> FastMCP:
             except WriterError as exc:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)
+
+    @mcp.tool(
+        description=(
+            "Reconcile a parent block's child list to a desired state in "
+            "one transaction. **The preferred composition write** — covers "
+            "add + update + remove + reorder atomically. The caller "
+            "describes the desired children, the server computes the diff. "
+            "Per-user token required.\n\n"
+            "Supported (parent_kind, child_kind) pairs:\n"
+            "  - ('section', 'component') → section_components\n"
+            "  - ('screen', 'section') → screen_sections\n"
+            "  - ('flow', 'page') → flow_pages\n"
+            "  - ('flow', 'flow') → flow_flows (one branch_label per call)\n\n"
+            "Match key: child slug. New slug → INSERT; same slug → UPDATE "
+            "(slot_name, props_override, etc.); existing slug missing from "
+            "input → DELETE. Position rewrites 1..N from the input order. "
+            "Empty children list deletes every existing link under the "
+            "parent. Use ``dry_run=True`` to preview the diff."
+        ),
+        meta=_CAPS_WRITE_META,
+    )
+    @_instrumented("set_children")
+    async def set_children(payload: SetChildrenInput) -> dict[str, Any]:
+        """Batch reconcile a parent's children to a desired state.
+
+        Args:
+            payload: ``SetChildrenInput`` carrying ``parent_kind``,
+                ``parent_slug``, ``child_kind``, ``children`` (the desired
+                list, ordered), and ``dry_run`` (default False).
+
+        Returns:
+            ``{added, updated, removed, reordered, dry_run, parent}``
+            where ``added`` and ``updated`` are lists of full junction
+            rows, ``removed`` is a list of UUID strings for deleted
+            junctions, ``reordered`` is True when any position changed
+            (including positions implicitly shifted by inserts / deletes),
+            and ``parent`` carries the parent block's id / slug / name /
+            kind for caller convenience.
+
+        Raises:
+            client/write_requires_user_token: shared-token caller.
+            client/foreign_key_not_found: parent slug or any child slug unknown.
+            client/invalid_input: unsupported (parent_kind, child_kind) pair,
+                duplicate child slug, or per-child shape failed Pydantic
+                validation. Also raised when flow→flow children mix
+                branch_label values.
+        """
+        _authorize_write_or_raise()
+        await _check_pool_breaker()
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            try:
+                result = await SetChildrenWriter(conn).reconcile(payload)
+            except WriterError as exc:
+                raise _writer_error_to_tool_error(exc) from exc
+        return _stringify_uuids(result)
 
     # ------------------------------------------------------------------
     # Actions (read + write) — needed so sequence_steps can reference

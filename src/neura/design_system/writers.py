@@ -51,6 +51,7 @@ from uuid import UUID
 import asyncpg
 
 from neura.design_system.inputs import (
+    SET_CHILDREN_CHILD_SPECS,
     ActionCreate,
     BlockCodeWriteInput,
     ComponentCreate,
@@ -82,6 +83,7 @@ from neura.design_system.inputs import (
     SectionPatchInput,
     SequenceCreate,
     SequenceStepAdd,
+    SetChildrenInput,
     TokenCreate,
     TokenCreateInput,
     TokenPatchInput,
@@ -3167,6 +3169,612 @@ class FlowFlowRestWriter:
             )
 
 
+# ---------------------------------------------------------------------------
+# Batch composition: set_children
+# ---------------------------------------------------------------------------
+
+
+# Static mapping of supported pair → (junction table, parent FK column,
+# child FK column, child block table, optional branch column). Branch is
+# only set for ``flow_flows`` where density buckets per ``branch_label``.
+_SET_CHILDREN_TABLE_MAP: dict[tuple[str, str], dict[str, str | None]] = {
+    ("section", "component"): {
+        "table": "section_components",
+        "parent_col": "section_id",
+        "child_col": "component_id",
+        "child_table": "components",
+        "branch_col": None,
+    },
+    ("screen", "section"): {
+        "table": "screen_sections",
+        "parent_col": "screen_id",
+        "child_col": "section_id",
+        "child_table": "sections",
+        "branch_col": None,
+    },
+    ("flow", "page"): {
+        "table": "flow_pages",
+        "parent_col": "flow_id",
+        "child_col": "page_id",
+        "child_table": "pages",
+        "branch_col": None,
+    },
+    ("flow", "flow"): {
+        "table": "flow_flows",
+        "parent_col": "parent_id",
+        "child_col": "child_id",
+        "child_table": "flows",
+        "branch_col": "branch_label",
+    },
+}
+
+
+def _normalize_props_for_compare(value: Any) -> Any:
+    """Decode a DB-fetched JSONB so it compares ``==`` to the input dict.
+
+    asyncpg returns JSONB as a JSON-encoded string by default unless a
+    codec is registered. Test connections (and prod connections that
+    haven't been through ``set_type_codec``) may return either str or
+    dict — normalize to dict for the diff comparison.
+    """
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except (ValueError, TypeError):
+            return value
+    return value
+
+
+class SetChildrenWriter:
+    """Reconcile a parent's child list to a desired state in one transaction.
+
+    Implements the batch-composition contract for the ``set_children`` MCP
+    tool. The diff is computed by matching input children to existing
+    junction rows by the **child block's slug**: same slug = update;
+    new slug = insert; existing slug not in input = remove. Positions are
+    rewritten 1..N from input order at the end of the same transaction.
+
+    Concurrency: takes ``SELECT ... FOR UPDATE`` on the parent row before
+    reading children. Two concurrent ``set_children`` calls on the same
+    parent serialise at that lock; the second waits, then re-reads the
+    children fresh and diffs against the new state.
+
+    Constraint backstop: each junction has a ``UNIQUE(parent_id, position)``
+    (or per-branch variant on ``flow_flows``). We work around it inside
+    the transaction by first shifting every kept row's position into a
+    high "scratch" range (``position + 1_000_000``), then setting the
+    final 1..N positions one by one. Same trick used by
+    :func:`_reorder_generic`.
+    """
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    async def reconcile(self, payload: SetChildrenInput) -> dict[str, Any]:
+        """Diff + apply (or dry-run) in one transaction.
+
+        Returns a dict with keys ``added`` / ``updated`` / ``removed`` /
+        ``reordered`` / ``dry_run`` / ``parent``. Raises :class:`WriterError`
+        with ``foreign_key_not_found`` for any unknown parent or child
+        slug, and ``invalid_input`` for malformed per-child shapes.
+        """
+        key = (payload.parent_kind, payload.child_kind)
+        meta = _SET_CHILDREN_TABLE_MAP.get(key)
+        if meta is None:  # pragma: no cover — the input validator rejects first
+            raise WriterError(
+                category="client",
+                code="invalid_input",
+                message=f"Unsupported set_children pair: {key!r}.",
+            )
+        spec_model = SET_CHILDREN_CHILD_SPECS[key]
+        # Validate each child entry against the kind-specific Pydantic model.
+        # We do this here (not at Pydantic time) because the parent input
+        # uses ``list[dict]`` to keep one tool signature across all pairs.
+        validated: list[Any] = []
+        for idx, raw in enumerate(payload.children):
+            try:
+                validated.append(spec_model.model_validate(raw))
+            except Exception as exc:  # noqa: BLE001 — wrap any validation err
+                raise WriterError(
+                    category="client",
+                    code="invalid_input",
+                    message=(
+                        f"children[{idx}] failed validation against {spec_model.__name__}: {exc}"
+                    ),
+                ) from exc
+
+        # Reject duplicate child slugs in the input — the diff matches by
+        # slug so duplicates would cause the second occurrence to update
+        # the row inserted by the first, silently.
+        seen: set[str] = set()
+        for idx, spec in enumerate(validated):
+            if spec.slug in seen:
+                raise WriterError(
+                    category="client",
+                    code="invalid_input",
+                    message=(
+                        f"children[{idx}].slug={spec.slug!r} is duplicated in the "
+                        f"payload. Each child slug must appear at most once."
+                    ),
+                )
+            seen.add(spec.slug)
+
+        return await self._reconcile_within_txn(payload, meta, validated)
+
+    async def _reconcile_within_txn(
+        self,
+        payload: SetChildrenInput,
+        meta: dict[str, str | None],
+        validated: list[Any],
+    ) -> dict[str, Any]:
+        """Run the diff + writes (or dry-run) inside one DB transaction."""
+        table = meta["table"]
+        parent_col = meta["parent_col"]
+        child_col = meta["child_col"]
+        child_table = meta["child_table"]
+        branch_col = meta["branch_col"]
+        assert table and parent_col and child_col and child_table  # appease mypy
+        # For (flow, flow) we honour the spec's "one branch at a time"
+        # rule by reading only the bucket whose branch_label matches the
+        # first child's value. Validate that every child shares it.
+        branch_value: Any = None
+        if branch_col is not None:
+            branch_value = self._extract_branch(validated)
+
+        async with self._conn.transaction():
+            # 1. Lock the parent row.
+            parent_table = _BLOCK_TABLE_BY_KIND[payload.parent_kind]
+            parent_row = await self._conn.fetchrow(
+                f"SELECT id, slug, name FROM {parent_table} "  # noqa: S608
+                f"WHERE slug = $1 FOR UPDATE",
+                payload.parent_slug,
+            )
+            if parent_row is None:
+                raise _fk_not_found(payload.parent_kind, payload.parent_slug)
+            parent_id = parent_row["id"]
+
+            # 2. Resolve every input child slug → UUID. Reject unknown slugs
+            #    eagerly so the diff doesn't waste a write on a no-op.
+            child_id_by_slug = await self._resolve_child_ids(
+                child_table=child_table,
+                child_kind=payload.child_kind,
+                slugs=[c.slug for c in validated],
+            )
+
+            # 3. Read the current children under this parent (and branch,
+            #    if applicable).
+            current_rows = await self._read_current(
+                table=table,
+                parent_col=parent_col,
+                child_col=child_col,
+                child_table=child_table,
+                parent_id=parent_id,
+                branch_col=branch_col,
+                branch_value=branch_value,
+            )
+            current_by_slug = {r["child_slug"]: r for r in current_rows}
+
+            # 4. Diff.
+            input_slugs = [c.slug for c in validated]
+            input_slug_set = set(input_slugs)
+            removed_rows = [r for slug, r in current_by_slug.items() if slug not in input_slug_set]
+
+            added: list[dict[str, Any]] = []
+            updated: list[dict[str, Any]] = []
+            removed: list[str] = [str(r["id"]) for r in removed_rows]
+            any_position_change = False
+
+            # 5. Apply (or dry-run).
+            if payload.dry_run:
+                # Predict the result shape WITHOUT writing.
+                for idx, spec in enumerate(validated, start=1):
+                    expected_field_payload = self._junction_payload(
+                        payload.child_kind,
+                        spec,
+                    )
+                    if spec.slug in current_by_slug:
+                        row = current_by_slug[spec.slug]
+                        # Decide whether anything would change.
+                        changed = self._would_change(
+                            row=row,
+                            new_payload=expected_field_payload,
+                            new_position=idx,
+                            branch_col=branch_col,
+                            new_branch=branch_value,
+                        )
+                        if changed:
+                            updated.append(
+                                self._predict_updated(
+                                    row,
+                                    expected_field_payload,
+                                    idx,
+                                    branch_col,
+                                    branch_value,
+                                )
+                            )
+                            if int(row["position"]) != idx:
+                                any_position_change = True
+                    else:
+                        added.append(
+                            self._predict_added(
+                                parent_id=parent_id,
+                                child_id=child_id_by_slug[spec.slug],
+                                child_col=child_col,
+                                parent_col=parent_col,
+                                payload=expected_field_payload,
+                                position=idx,
+                                branch_col=branch_col,
+                                branch_value=branch_value,
+                            )
+                        )
+                # Track reorder vs add/remove implied moves: any insert or
+                # delete shifts positions of later siblings.
+                if not any_position_change and (added or removed):
+                    any_position_change = True
+                return {
+                    "added": added,
+                    "updated": updated,
+                    "removed": removed,
+                    "reordered": any_position_change,
+                    "dry_run": True,
+                    "parent": {
+                        "id": str(parent_row["id"]),
+                        "slug": parent_row["slug"],
+                        "name": parent_row["name"],
+                        "kind": payload.parent_kind,
+                    },
+                }
+
+            # 5a. DELETE removed rows.
+            if removed_rows:
+                ids = [r["id"] for r in removed_rows]
+                await self._conn.execute(
+                    f"DELETE FROM {table} WHERE id = ANY($1::uuid[])",  # noqa: S608
+                    ids,
+                )
+
+            # 5b. Shift kept rows out of the way to dodge UNIQUE(position).
+            keep_ids = [
+                r["id"] for r in current_by_slug.values() if r["child_slug"] in input_slug_set
+            ]
+            if keep_ids:
+                await self._conn.execute(
+                    f"UPDATE {table} SET position = position + 1000000 "  # noqa: S608
+                    f"WHERE id = ANY($1::uuid[])",
+                    keep_ids,
+                )
+
+            # 5c. Walk the input list: UPDATE (kept) or INSERT (new). Position
+            #     becomes 1..N from input order.
+            for idx, spec in enumerate(validated, start=1):
+                field_payload = self._junction_payload(payload.child_kind, spec)
+                if spec.slug in current_by_slug:
+                    old_row = current_by_slug[spec.slug]
+                    new_row = await self._update_junction(
+                        table=table,
+                        junction_id=old_row["id"],
+                        field_payload=field_payload,
+                        new_position=idx,
+                        branch_col=branch_col,
+                        new_branch=branch_value,
+                    )
+                    if int(old_row["position"]) != idx or self._field_changed(
+                        old_row, field_payload, branch_col, branch_value
+                    ):
+                        updated.append(dict(new_row))
+                        if int(old_row["position"]) != idx:
+                            any_position_change = True
+                else:
+                    new_row = await self._insert_junction(
+                        table=table,
+                        parent_col=parent_col,
+                        child_col=child_col,
+                        parent_id=parent_id,
+                        child_id=child_id_by_slug[spec.slug],
+                        field_payload=field_payload,
+                        position=idx,
+                        branch_col=branch_col,
+                        branch_value=branch_value,
+                    )
+                    added.append(dict(new_row))
+
+            if removed_rows or added:
+                # Adds/removes always imply a position shuffle even if no
+                # explicit "move" happened — index changes for everything
+                # after the affected slot. Flag it so the caller knows the
+                # client cache should re-render.
+                any_position_change = True
+
+            return {
+                "added": [_stringify_dict(r) for r in added],
+                "updated": [_stringify_dict(r) for r in updated],
+                "removed": removed,
+                "reordered": any_position_change,
+                "dry_run": False,
+                "parent": {
+                    "id": str(parent_row["id"]),
+                    "slug": parent_row["slug"],
+                    "name": parent_row["name"],
+                    "kind": payload.parent_kind,
+                },
+            }
+
+    # ---- helpers ------------------------------------------------------
+
+    @staticmethod
+    def _extract_branch(validated: list[Any]) -> str | None:
+        """Return the shared branch_label for a flow→flow payload, or raise.
+
+        Empty children → no branch. Non-empty → first child's value is
+        the bucket; every other child must match (or be ``None`` when
+        the first is None).
+        """
+        if not validated:
+            return None
+        first = getattr(validated[0], "branch_label", None)
+        for idx, child in enumerate(validated[1:], start=1):
+            other = getattr(child, "branch_label", None)
+            if other != first:
+                raise WriterError(
+                    category="client",
+                    code="invalid_input",
+                    message=(
+                        f"flow→flow set_children reconciles one branch_label "
+                        f"at a time; children[0].branch_label={first!r} but "
+                        f"children[{idx}].branch_label={other!r}. Split the "
+                        f"call per-branch."
+                    ),
+                )
+        return first
+
+    async def _resolve_child_ids(
+        self,
+        *,
+        child_table: str,
+        child_kind: str,
+        slugs: list[str],
+    ) -> dict[str, UUID]:
+        """Bulk-resolve every slug to its UUID; raise on any missing."""
+        if not slugs:
+            return {}
+        rows = await self._conn.fetch(
+            f"SELECT id, slug FROM {child_table} WHERE slug = ANY($1::text[])",  # noqa: S608
+            slugs,
+        )
+        by_slug = {r["slug"]: r["id"] for r in rows}
+        for slug in slugs:
+            if slug not in by_slug:
+                raise _fk_not_found(child_kind, slug)
+        return by_slug
+
+    async def _read_current(
+        self,
+        *,
+        table: str,
+        parent_col: str,
+        child_col: str,
+        child_table: str,
+        parent_id: UUID,
+        branch_col: str | None,
+        branch_value: Any,
+    ) -> list[dict[str, Any]]:
+        """Return current junction rows + the child slug, in position order.
+
+        For flow_flows we only return rows in the chosen branch bucket;
+        rows in other branches are invisible to this reconcile and stay
+        untouched.
+        """
+        if branch_col is None:
+            sql = (
+                f"SELECT j.*, c.slug AS child_slug "  # noqa: S608
+                f"FROM {table} j JOIN {child_table} c ON c.id = j.{child_col} "
+                f"WHERE j.{parent_col} = $1 ORDER BY j.position"
+            )
+            return [dict(r) for r in await self._conn.fetch(sql, parent_id)]
+        if branch_value is None:
+            sql = (
+                f"SELECT j.*, c.slug AS child_slug "  # noqa: S608
+                f"FROM {table} j JOIN {child_table} c ON c.id = j.{child_col} "
+                f"WHERE j.{parent_col} = $1 AND j.{branch_col} IS NULL "
+                f"ORDER BY j.position"
+            )
+            return [dict(r) for r in await self._conn.fetch(sql, parent_id)]
+        sql = (
+            f"SELECT j.*, c.slug AS child_slug "  # noqa: S608
+            f"FROM {table} j JOIN {child_table} c ON c.id = j.{child_col} "
+            f"WHERE j.{parent_col} = $1 AND j.{branch_col} = $2 "
+            f"ORDER BY j.position"
+        )
+        return [dict(r) for r in await self._conn.fetch(sql, parent_id, branch_value)]
+
+    @staticmethod
+    def _junction_payload(child_kind: str, spec: Any) -> dict[str, Any]:
+        """Project the per-kind child spec into a flat dict of column → value.
+
+        We fold the ``flow_pages`` transition pair into a single
+        ``transitions`` JSONB blob here so the writer's INSERT/UPDATE
+        statements stay flat.
+        """
+        data = spec.model_dump()
+        # Drop slug — it's the join key, not a column on the junction.
+        data.pop("slug", None)
+        if child_kind == "page":
+            transitions: dict[str, Any] | None = None
+            kind = data.pop("transition_kind", None)
+            params = data.pop("transition_params", None)
+            if kind is not None or params is not None:
+                transitions = {"kind": kind, "params": params}
+            data["transitions"] = transitions
+        return data
+
+    @staticmethod
+    def _field_changed(
+        old_row: dict[str, Any],
+        new_payload: dict[str, Any],
+        branch_col: str | None,
+        new_branch: Any,
+    ) -> bool:
+        """True if any non-position field on the junction would change."""
+        for key, new_val in new_payload.items():
+            if key == "branch_label":
+                continue  # handled below
+            old_val = old_row.get(key)
+            if key in {"props_override", "transitions"} or isinstance(new_val, dict):
+                if _normalize_props_for_compare(old_val) != new_val:
+                    return True
+            elif old_val != new_val:
+                return True
+        return branch_col is not None and old_row.get(branch_col) != new_branch
+
+    @staticmethod
+    def _would_change(
+        *,
+        row: dict[str, Any],
+        new_payload: dict[str, Any],
+        new_position: int,
+        branch_col: str | None,
+        new_branch: Any,
+    ) -> bool:
+        """Dry-run helper — true if any field, including position, would change."""
+        if int(row["position"]) != new_position:
+            return True
+        return SetChildrenWriter._field_changed(row, new_payload, branch_col, new_branch)
+
+    async def _update_junction(
+        self,
+        *,
+        table: str,
+        junction_id: UUID,
+        field_payload: dict[str, Any],
+        new_position: int,
+        branch_col: str | None,
+        new_branch: Any,
+    ) -> dict[str, Any]:
+        """UPDATE one junction row to its desired state."""
+        set_fragments: list[str] = []
+        params: list[Any] = []
+        for key, value in field_payload.items():
+            if key == "branch_label":
+                continue  # handled below
+            if key in {"props_override", "transitions"}:
+                params.append(_coerce_jsonb(value))
+                set_fragments.append(f"{key} = ${len(params)}::jsonb")
+            else:
+                params.append(value)
+                set_fragments.append(f"{key} = ${len(params)}")
+        params.append(new_position)
+        set_fragments.append(f"position = ${len(params)}")
+        if branch_col is not None:
+            params.append(new_branch)
+            set_fragments.append(f"{branch_col} = ${len(params)}")
+        params.append(junction_id)
+        sql = (
+            f"UPDATE {table} SET {', '.join(set_fragments)} "  # noqa: S608
+            f"WHERE id = ${len(params)} RETURNING *"
+        )
+        row = await self._conn.fetchrow(sql, *params)
+        return dict(row) if row else {}
+
+    async def _insert_junction(
+        self,
+        *,
+        table: str,
+        parent_col: str,
+        child_col: str,
+        parent_id: UUID,
+        child_id: UUID,
+        field_payload: dict[str, Any],
+        position: int,
+        branch_col: str | None,
+        branch_value: Any,
+    ) -> dict[str, Any]:
+        """INSERT one junction row."""
+        columns = [parent_col, child_col, "position"]
+        values = [parent_id, child_id, position]
+        placeholders = ["$1", "$2", "$3"]
+        next_param = 4
+        for key, raw in field_payload.items():
+            if key == "branch_label":
+                continue
+            columns.append(key)
+            if key in {"props_override", "transitions"}:
+                values.append(_coerce_jsonb(raw))
+                placeholders.append(f"${next_param}::jsonb")
+            else:
+                values.append(raw)
+                placeholders.append(f"${next_param}")
+            next_param += 1
+        if branch_col is not None:
+            columns.append(branch_col)
+            values.append(branch_value)
+            placeholders.append(f"${next_param}")
+            next_param += 1
+        sql = (
+            f"INSERT INTO {table} ({', '.join(columns)}) "  # noqa: S608
+            f"VALUES ({', '.join(placeholders)}) RETURNING *"
+        )
+        row = await self._conn.fetchrow(sql, *values)
+        return dict(row) if row else {}
+
+    @staticmethod
+    def _predict_updated(
+        old_row: dict[str, Any],
+        new_payload: dict[str, Any],
+        new_position: int,
+        branch_col: str | None,
+        new_branch: Any,
+    ) -> dict[str, Any]:
+        """Dry-run: synthesise what the UPDATE'd row would look like."""
+        merged = dict(old_row)
+        merged.pop("child_slug", None)
+        merged["position"] = new_position
+        for key, value in new_payload.items():
+            if key == "branch_label":
+                continue
+            merged[key] = value
+        if branch_col is not None:
+            merged[branch_col] = new_branch
+        return _stringify_dict(merged)
+
+    @staticmethod
+    def _predict_added(
+        *,
+        parent_id: UUID,
+        child_id: UUID,
+        child_col: str,
+        parent_col: str,
+        payload: dict[str, Any],
+        position: int,
+        branch_col: str | None,
+        branch_value: Any,
+    ) -> dict[str, Any]:
+        """Dry-run: synthesise what the INSERT'd row would look like."""
+        row: dict[str, Any] = {
+            "id": None,  # not assigned until insert
+            parent_col: parent_id,
+            child_col: child_id,
+            "position": position,
+        }
+        for key, value in payload.items():
+            if key == "branch_label":
+                continue
+            row[key] = value
+        if branch_col is not None:
+            row[branch_col] = branch_value
+        return _stringify_dict(row)
+
+
+def _stringify_dict(row: dict[str, Any]) -> dict[str, Any]:
+    """Convert UUIDs in a row dict to strings for JSON return."""
+    out: dict[str, Any] = {}
+    for k, v in row.items():
+        if isinstance(v, UUID):
+            out[k] = str(v)
+        else:
+            out[k] = v
+    return out
+
+
 async def _reorder_generic(
     conn: asyncpg.Connection,
     *,
@@ -3266,6 +3874,7 @@ __all__ = [
     "SectionsWriter",
     "SequenceStepWriter",
     "SequencesWriter",
+    "SetChildrenWriter",
     "TokenWriter",
     "TokensWriter",
     "WriterError",

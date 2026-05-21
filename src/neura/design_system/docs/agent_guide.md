@@ -310,6 +310,71 @@ SELECT slug, name, when_used FROM sections   WHERE status = 'draft' ORDER BY slu
 
 ---
 
+## Editing composition with `set_children`
+
+If you're calling the MCP server (not raw SQL), use **`set_children`** for
+junction reconciliation. The mental model is different from REST
+PATCH/POST: you describe the **desired** state, the server computes the
+diff.
+
+```
+set_children({
+  parent_kind: "section",
+  parent_slug: "dashboard-hero",
+  child_kind: "component",
+  children: [
+    { slug: "kpi-card", slot_name: "primary" },
+    { slug: "trend-chart" },
+    { slug: "filter-bar", slot_name: "header", props_override: { dense: true } },
+  ],
+})
+→ { added, updated, removed, reordered, dry_run, parent }
+```
+
+Match key is the **child block's slug**. The server reads the current
+children, diffs against the input, and applies inserts / updates /
+deletes in one transaction. Positions rewrite to 1..N from the input
+order — reorder is free.
+
+Supported `(parent_kind, child_kind)` pairs:
+
+- `(section, component)` → `section_components`
+- `(screen, section)` → `screen_sections`
+- `(flow, page)` → `flow_pages`
+- `(flow, flow)` → `flow_flows` (one `branch_label` per call)
+
+**Footguns to internalize:**
+
+- **An empty `children` list deletes every existing child** under the
+  parent. If you mean "leave it alone", don't call `set_children` at all.
+- **Match is by slug.** A typo in `slug` creates a *new* junction row
+  pointing at the wrong child — it doesn't fail loudly.
+- **`dry_run: true` previews the diff** without writing. Use it when
+  uncertain; the result still reports `added` / `updated` / `removed`
+  in the shape the writer *would* produce.
+- **flow→flow reconciles one branch at a time.** Pass the same
+  `branch_label` on every child. Mixing branches in one call raises
+  `invalid_input` (split into per-branch calls instead).
+
+**Not supported by `set_children`** (use these instead):
+
+- `page → screen` — screens point at pages via FK (`screens.page_id`),
+  not a junction. Use `create_screen` with `page_slug` to attach, or
+  REST `PATCH /api/design-system/screens/{slug}` (body
+  `{"page_slug": ...}`) to move.
+- `sequence → sequence_step` — steps are tree-shaped (`parent_step_id`
+  self-ref). Use `add_sequence_step` / `remove_sequence_step`.
+
+The per-step tools `add_section_component`, `remove_section_component`,
+`add_screen_section`, `remove_screen_section`, `add_flow_page`,
+`remove_flow_page`, `add_flow_flow`, `add_sequence_step`, and
+`remove_sequence_step` remain available for **incremental** edits in
+long-running sessions (e.g. an agent appending children one at a time
+as the user interacts). For any reconcile-style edit, prefer
+`set_children`.
+
+---
+
 ## How writes happen (if you're an editor-tier agent)
 
 Single-row update flow:
