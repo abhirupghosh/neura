@@ -184,6 +184,17 @@ class Settings(BaseSettings):
     RAILWAY_ENVIRONMENT_ID: str = ""
     RAILWAY_SERVICE_IDS: str = ""
 
+    # NEURA-562: Skip the FastAPI lifespan handlers that connect to Postgres
+    # (the main ``db_pool`` plus the design-system + agent-workbench pools).
+    # Used by Railway PR-preview envs, which are duplicated from production
+    # but do NOT spin up their own Postgres service. With this flag set, the
+    # app boots, ``/health`` answers 200, and any route that hits the DB
+    # returns ``external/db_not_configured`` (or the per-pool equivalent)
+    # instead of crashing the lifespan with ``socket.gaierror`` on
+    # ``postgres.railway.internal``. Default is False — production and any
+    # env with a reachable Postgres must NOT set this.
+    NEURA_SKIP_DB_LIFESPAN: bool = False
+
     # Codex / ChatGPT subscription
     CODEX_API_KEY: str = ""
     CODEX_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting ChatGPT JWTs
