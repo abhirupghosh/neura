@@ -252,16 +252,12 @@ class DocMetadata(BaseModel):
     @classmethod
     def _require_stable_doc_id(cls, value: str) -> str:
         if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", value):
-            raise ValueError(
-                "must use lowercase letters, numbers, dots, underscores, and dashes"
-            )
+            raise ValueError("must use lowercase letters, numbers, dots, underscores, and dashes")
         return value
 
     @field_validator("related_docs")
     @classmethod
-    def _require_typed_relationships(
-        cls, value: dict[str, list[str]]
-    ) -> dict[str, list[str]]:
+    def _require_typed_relationships(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
         unknown = sorted(set(value) - ALLOWED_RELATIONSHIP_TYPES)
         if unknown:
             allowed = ", ".join(sorted(ALLOWED_RELATIONSHIP_TYPES))
@@ -345,9 +341,7 @@ def _load_manifest(repo_root: Path) -> Manifest:
     seen_paths: set[Path] = set()
     for index, pair in enumerate(config.pairs):
         if pair.section not in sections:
-            raise ValueError(
-                f"pairs[{index}] references unknown section: {pair.section}"
-            )
+            raise ValueError(f"pairs[{index}] references unknown section: {pair.section}")
         for path in (pair.md_path, pair.html_path):
             if path in seen_paths:
                 raise ValueError(f"duplicate docs pair path: {path.as_posix()}")
@@ -523,9 +517,7 @@ def _validate_metadata_pair(
         return False
 
     try:
-        html_metadata = DocMetadata.model_validate(
-            _load_metadata_file(repo_root, pair.html_path)
-        )
+        html_metadata = DocMetadata.model_validate(_load_metadata_file(repo_root, pair.html_path))
     except Exception as exc:
         _add_validation_failure(
             failures,
@@ -543,9 +535,7 @@ def _validate_metadata_pair(
         elif pair.md_path == Path("CONSTITUTION.md"):
             md_metadata = html_metadata
         else:
-            md_metadata = DocMetadata.model_validate(
-                _load_metadata_file(repo_root, pair.md_path)
-            )
+            md_metadata = DocMetadata.model_validate(_load_metadata_file(repo_root, pair.md_path))
     except Exception as exc:
         _add_validation_failure(
             failures,
@@ -595,9 +585,7 @@ def _validate_metadata_pair(
         )
         return False
 
-    if _metadata_without_source_paths(md_metadata) != _metadata_without_source_paths(
-        html_metadata
-    ):
+    if _metadata_without_source_paths(md_metadata) != _metadata_without_source_paths(html_metadata):
         _add_validation_failure(
             failures,
             code="metadata_parity",
@@ -626,11 +614,7 @@ def _changed_paths(repo_root: Path, since: str) -> list[str]:
             text=True,
         )
         if completed.returncode == 0:
-            changed = {
-                line.strip()
-                for line in completed.stdout.splitlines()
-                if line.strip()
-            }
+            changed = {line.strip() for line in completed.stdout.splitlines() if line.strip()}
             for worktree_command in (
                 ["git", "diff", "--name-only"],
                 ["git", "diff", "--name-only", "--cached"],
@@ -646,9 +630,7 @@ def _changed_paths(repo_root: Path, since: str) -> list[str]:
                 if worktree_completed.returncode != 0:
                     continue
                 changed.update(
-                    line.strip()
-                    for line in worktree_completed.stdout.splitlines()
-                    if line.strip()
+                    line.strip() for line in worktree_completed.stdout.splitlines() if line.strip()
                 )
             return sorted(changed)
         last_error = completed.stderr.strip() or completed.stdout.strip()
@@ -766,13 +748,9 @@ def _render_check(result: CheckResult, output: _Format) -> None:
     print("Docs Pair Check Failures")
     print("Code\tPath\tPaired Path\tHint")
     for failure in result.failures:
-        print(
-            f"{failure.code}\t{failure.path}\t{failure.paired_path or '-'}\t{failure.hint}"
-        )
+        print(f"{failure.code}\t{failure.path}\t{failure.paired_path or '-'}\t{failure.hint}")
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            print(
-                f"::error file={failure.path}::{failure.message} {failure.hint}"
-            )
+            print(f"::error file={failure.path}::{failure.message} {failure.hint}")
 
 
 def _slug_path(section: str, slug: str, suffix: str) -> Path:
@@ -1250,11 +1228,7 @@ def _load_embedding_rows(repo_root: Path) -> list[dict[str, Any]]:
 
 
 def _embedding_rows_by_chunk(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {
-        str(row.get("chunk_id")): row
-        for row in rows
-        if isinstance(row.get("chunk_id"), str)
-    }
+    return {str(row.get("chunk_id")): row for row in rows if isinstance(row.get("chunk_id"), str)}
 
 
 def _embedding_failures(
@@ -1712,8 +1686,7 @@ def _retrieve_payload(
         else:
             scores = _lexical_scores(query, chunks)
             scores = {
-                chunk_id: score + boosts.get(chunk_id, 0.0)
-                for chunk_id, score in scores.items()
+                chunk_id: score + boosts.get(chunk_id, 0.0) for chunk_id, score in scores.items()
             }
     except Exception:
         scores = _lexical_scores(query, chunks)
@@ -1864,9 +1837,7 @@ def _query_facets(
     documents_by_id: dict[str, dict[str, Any]],
 ) -> list[str]:
     indexed_tokens = {
-        token
-        for document in documents_by_id.values()
-        for token in _document_facet_tokens(document)
+        token for document in documents_by_id.values() for token in _document_facet_tokens(document)
     }
     facets = [
         token
@@ -1933,8 +1904,7 @@ def _best_document_for_facet(
     facet: str,
 ) -> dict[str, Any] | None:
     candidates = [
-        (document, _document_facet_score(document, facet))
-        for document in documents_by_id.values()
+        (document, _document_facet_score(document, facet)) for document in documents_by_id.values()
     ]
     candidates = [(document, score) for document, score in candidates if score > 0]
     if not candidates:
@@ -2187,16 +2157,10 @@ def cmd_explain(*, path_or_doc_id: str, output: _Format, repo_root: Path) -> int
         documents = index["documents"]
         document = _find_index_document(index, path_or_doc_id)
         chunks = [
-            chunk
-            for chunk in _load_chunks(repo_root)
-            if chunk.get("doc_id") == document["doc_id"]
+            chunk for chunk in _load_chunks(repo_root) if chunk.get("doc_id") == document["doc_id"]
         ]
-        outbound = [
-            edge for edge in graph["edges"] if edge["from"] == document["doc_id"]
-        ]
-        inbound = [
-            edge for edge in graph["edges"] if edge["to"] == document["doc_id"]
-        ]
+        outbound = [edge for edge in graph["edges"] if edge["from"] == document["doc_id"]]
+        inbound = [edge for edge in graph["edges"] if edge["to"] == document["doc_id"]]
         documents_by_id = {item["doc_id"]: item for item in documents}
         payload = {
             "status": "ok",
@@ -2332,10 +2296,7 @@ def cmd_reading_plan(*, task: str, output: _Format, top: int, model: str, repo_r
                 continue
             seen.add(hit["doc_id"])
             score = hit["score"]
-            if (
-                ".schema." in hit["doc_id"]
-                and not ({"database", "table", "column"} & query_tokens)
-            ):
+            if ".schema." in hit["doc_id"] and not ({"database", "table", "column"} & query_tokens):
                 score -= 0.2
             document = documents_by_id[hit["doc_id"]]
             documents.append(
@@ -2376,9 +2337,7 @@ def cmd_reading_plan(*, task: str, output: _Format, top: int, model: str, repo_r
             "embedding_model": retrieval["embedding_model"],
             "reading_plan": documents,
             "coverage_by_term": coverage_by_term,
-            "uncovered_terms": [
-                term for term, covered in coverage_by_term.items() if not covered
-            ],
+            "uncovered_terms": [term for term, covered in coverage_by_term.items() if not covered],
             "workflow": [
                 "Start with the first explain command.",
                 (

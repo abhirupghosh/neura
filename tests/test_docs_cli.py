@@ -42,15 +42,11 @@ def _metadata(
         "review_cadence": "30d" if generated else "90d",
         "human_summary": "Harness.",
         "machine_summary": "Harness.",
-        "source_of_truth": (
-            "manifest_generated_metadata" if generated else "markdown_frontmatter"
-        ),
+        "source_of_truth": ("manifest_generated_metadata" if generated else "markdown_frontmatter"),
         "generated_from": "generated schema source" if generated else None,
         "audiences": ["engineer", "agent"],
         "systems": (
-            ["architecture", "database", "docs-governance"]
-            if generated
-            else ["docs-governance"]
+            ["architecture", "database", "docs-governance"] if generated else ["docs-governance"]
         ),
         "related_docs": {
             "implements": [],
@@ -272,9 +268,7 @@ def test_docs_check_duplicate_doc_id_fails(
     )
     duplicate["doc_id"] = "docs.projects.005-agent-runtime-architecture"
     block = yaml.safe_dump(duplicate, sort_keys=False)
-    (tmp_path / "docs/projects/006-duplicate.md").write_text(
-        f"---\n{block}---\n\n# Harness\n"
-    )
+    (tmp_path / "docs/projects/006-duplicate.md").write_text(f"---\n{block}---\n\n# Harness\n")
     (tmp_path / "docs/projects/006-duplicate.html").write_text(
         f"<!---\n{block}--->\n<article>Harness</article>\n"
     )
@@ -310,13 +304,13 @@ def test_docs_check_generated_schema_pair_skips_one_sided_edit(
                 "version": 1,
                 "sections": [
                     {
-                            "id": "schema",
-                            "title": "Generated Schema",
-                            "order": 30,
-                            "md_root": "docs/schema",
-                            "html_root": "docs/schema",
-                            "summary": "Generated schema reference.",
-                        }
+                        "id": "schema",
+                        "title": "Generated Schema",
+                        "order": 30,
+                        "md_root": "docs/schema",
+                        "html_root": "docs/schema",
+                        "summary": "Generated schema reference.",
+                    }
                 ],
                 "pairs": [
                     {
