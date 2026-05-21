@@ -213,23 +213,25 @@ work with the shared token.
 
 ### 3.4 Update a token value
 
-**Goal:** change the `value` of an existing design token (e.g. tweak a
-brand color from `#4f46e5` to `#5b52f0`).
+**Goal:** change the `value` (or `description` / `usage_notes`) of an
+existing design token in place. The row UUID and audit lineage are
+preserved.
 
 ```
-1. delete_token({ family: "color", name: "brand/500" })
-   → physical DELETE; tokens have no soft-deprecate path
-2. create_token({ payload: { family: "color", name: "brand/500",
-                              value: { hex: "#5b52f0" } } })
+1. update_token({
+     family: "color",
+     name: "brand/500",
+     patch: { value: { hex: "#5b52f0" }, description: "warmer indigo" }
+   })
+   → returns the updated row
 ```
 
-**Gotcha:** the in-between window means any reader between steps 1 and 2
-will not see the token at all. There is no atomic edit path over MCP.
-
-**Gap (REST escape hatch):** REST has `PATCH
-/api/design-system/tokens/{token_id}` for an atomic value swap that
-preserves the row UUID and writes a single revision. Use it directly for
-production work; MCP `update_token` is tracked separately.
+**Gotcha:** `patch` must carry at least one of `value` / `description` /
+`usage_notes`. An empty `{}` raises `client/empty_patch` so a templating
+slip doesn't silently no-op. Unknown `(family, name)` raises
+`client/not_found`. The natural-key shape matches every other MCP write
+that touches tokens; the UUID-keyed REST `PATCH
+/api/design-system/tokens/{token_id}` still exists for legacy callers.
 
 ### 3.5 Regenerate variants with feedback
 
@@ -288,44 +290,70 @@ see what's been generated.
 ### 3.8 Bulk seed (Pepper-style)
 
 **Goal:** seed a new flow tree — components, then sections, then screens,
-then a page, then a flow with all its junctions — in dependency order.
+then a page, then a flow with all its junctions — in one transaction.
 
 ```
-1. create_component(...) × N           (leaves first)
-2. create_section(...) × M
-3. add_section_component(...) × K        (link components into sections)
-4. create_screen(..., page_slug: ...)  (screens point at a page slug)
-5. create_page(..., route_path: ...)
-6. add_screen_section(...)              (link sections into screens)
-7. create_flow(..., surface: ...)
-8. add_flow_page(...) × P               (link pages into the flow)
+1. seed_block_graph({
+     tree: {
+       tokens:     [{ family: "color", name: "brand-500", value: {hex: "#abc"} }],
+       components: [{ slug: "stat-card", name: "Stat Card", when_used: "...", ... }],
+       sections:   [{ slug: "metrics", name: "Metrics", ...,
+                      components: [{ slug: "stat-card", slot_name: "main" }] }],
+       screens:    [{ slug: "dashboard", name: "Dashboard", ...,
+                      sections: [{ slug: "metrics" }] }],
+       pages:      [{ slug: "home", screens: ["dashboard"] }],
+       flows:      [{ slug: "onboard", pages: [{ slug: "home", is_entry: true }] }],
+     },
+     dry_run: true,        // preview the plan
+     idempotency_key: "seed-onboard-2026-05-21"
+   })
+   → { tokens: { added: [...], updated: [], unchanged: [] }, ... }
+2. seed_block_graph({ ...same tree, dry_run: false })
+   → actually writes; second call with same idempotency_key short-circuits.
 ```
 
-**Gotcha:** there is no transactional bulk-seed tool. If step 7 fails
-after 6 succeeded, orphan rows stay in the DB. Sequence creates carefully
-in dependency order — leaves first, parents last.
+**How matching works:** every block matches by **natural key** — slug for
+blocks, `(family, name)` for tokens. A match becomes an UPDATE with the
+patch fields you set; a miss becomes an INSERT stamped `status='draft'`.
+Junction rows reconcile by `(parent, child)` like `set_children` does:
+new pairing = INSERT, existing pairing = UPDATE, missing pairing = DELETE,
+positions rewrite to 1..N from input order.
 
-**Gap:** `seed_block_graph(tree, dry_run, idempotency_key)` is on the
-roadmap as a transactional one-shot. Tracked separately.
+**Idempotency:** if you pass `idempotency_key: "..."`, a row lands in the
+`seed_runs` audit table at the end of the transaction. A second call with
+the same key returns the recorded summary without touching the schema. A
+failed run records `status='failed'` and is retryable.
+
+**`dry_run: true`:** returns the full plan (added / updated / unchanged
+per kind) and rolls the transaction back at the end — nothing is written.
+Useful for reviewing a seed PR before it lands.
+
+**Order doesn't matter** in the input — the writer walks the dependency
+DAG itself: tokens → components → sections (+ section_components) →
+screens (+ screen_sections) → pages → flows (+ flow_pages + flow_flows)
+→ sequences. A child can reference a sibling that lives earlier in the
+same payload; unknown slugs raise `foreign_key_not_found` with the
+offending name in the message.
 
 ## 4. What MCP can't do
 
 Hard limits worth knowing before you try:
 
-- **No status promotion past `draft`.** Every MCP write stamps `status='draft'`;
-  the `proposed`/`approved` transitions are human UI actions only. There is
-  no `submit_for_review` tool today (tracked).
+- **No status promotion past `proposed`.** `submit_for_review` lifts a
+  block from `draft` → `proposed`. The `proposed → approved` /
+  `proposed → rejected` transitions stay human UI actions; no MCP tool
+  exists for them.
 - **No DDL.** Schema migrations live in the design-system Postgres role
   and are not exposed via MCP. New tables / columns require a real
   Alembic migration.
-- **No `update_<block>` / `update_token` MCP tools yet.** REST has
-  `PATCH /api/design-system/<kind>/{slug}` for partial block updates and
-  `PATCH /api/design-system/tokens/{token_id}` for atomic token swaps.
-  Use REST directly for those.
-- **For junction edits, use `set_children`** (batch composition write —
-  add/update/remove/reorder in one transaction). The previous
-  `update_<junction>` / `reorder_<junction>` REST PATCH endpoints still
-  exist for incremental edits, but `set_children` is the canonical path.
+- **No `update_<block>` MCP tools yet.** REST has `PATCH
+  /api/design-system/<kind>/{slug}` for partial block updates.
+  `update_token` exists (natural-key), but block-level updates still go
+  through REST.
+- **For junction edits, use `set_children` or `seed_block_graph`** (batch
+  composition writes — both add/update/remove/reorder in one transaction).
+  The per-step `add_*` / `remove_*` tools stay available for incremental
+  edits in long-running sessions but are no longer the recommended path.
 - **Field schemas are Pydantic-bounded.** Each `create_<kind>` accepts only
   the fields advertised in `list_block_schemas({ kind })`. Extra keys are
   rejected by `extra="forbid"`; status is forced to `'draft'` server-side.
@@ -398,25 +426,36 @@ widen to `('approved', 'draft')` during the bootstrap phase, or
 </details>
 
 <details>
-<summary><strong>17 writes — click to expand</strong></summary>
+<summary><strong>21 writes — click to expand</strong></summary>
 
 All writes require a per-user bearer; shared-token callers receive
 `client/write_requires_user_token`. Every create stamps `status='draft'`
 and writes a paired `revisions` audit row in the same transaction.
 
-### Composition writes (preferred)
+### Bulk composition (preferred)
 
-| Tool           | Description                                                                            |
-|----------------|----------------------------------------------------------------------------------------|
-| `set_children` | Reconcile a parent's child list to a desired state (add + update + remove + reorder, atomic). |
+| Tool                | Description                                                                                                  |
+|---------------------|--------------------------------------------------------------------------------------------------------------|
+| `seed_block_graph`  | Bulk-seed a full block tree in one transaction (tokens → components → … → sequences + every junction).       |
+| `set_children`      | Reconcile a parent's child list to a desired state (add + update + remove + reorder, atomic).                |
 
-`set_children` is the **canonical path** for editing a parent block's
-junction children. Per-pair-supported: `(section, component)`,
-`(screen, section)`, `(flow, page)`, `(flow, flow)`. Diff is computed by
-matching input children to existing junctions by the **child block's
-slug** — new slug = INSERT, same slug = UPDATE, missing slug = DELETE.
-Positions rewrite to 1..N from input order. Use `dry_run: true` to
-preview the diff without writing. Empty `children: []` deletes every
+`seed_block_graph` is the new **canonical path** for spinning up a flow's
+worth of blocks from one payload — tokens, components, sections, screens,
+pages, flows, sequences, plus every junction between them, all under one
+`async with conn.transaction()`. Each block matches an existing row by
+natural key (slug; or `(family, name)` for tokens) so re-running the same
+tree is a no-op. `dry_run: true` prints the plan without writing.
+`idempotency_key: "..."` short-circuits a successful re-run via the
+`seed_runs` audit table.
+
+`set_children` is the canonical path for editing a parent block's
+junction children in isolation (after the initial seed). Per-pair-supported:
+`(section, component)`, `(screen, section)`, `(flow, page)`, `(flow, flow)`.
+Diff is computed by matching input children to existing junctions by the
+**child block's slug** — new slug = INSERT, same slug = UPDATE, missing
+slug = DELETE. Positions rewrite to 1..N from input order. Use
+`dry_run: true` to preview the diff without writing. Empty `children: []`
+deletes every
 existing link under the parent.
 
 ### Block creates
@@ -430,6 +469,7 @@ existing link under the parent.
 | `create_flow`       | Insert a `flows` row (no prose fields).                  |
 | `create_sequence`   | Insert an `action_sequences` row.                        |
 | `create_token`      | Insert a `design_tokens` row by `(family, name)`.        |
+| `update_token`      | Patch a token by natural key (family, name). Empty patch → `empty_patch`. Mirrors REST `PATCH /tokens/{id}`. |
 | `create_action`     | Insert an `actions` row (polymorphic owner).             |
 
 ### Junctions (link tables, incremental)
@@ -449,11 +489,28 @@ add children one at a time as a user interacts.
 
 ### Block code & prototypes
 
-| Tool                        | Description                                       |
-|-----------------------------|---------------------------------------------------|
-| `set_block_code`            | Upsert new current version of `(block, language)`.|
-| `trigger_shotgun`           | Kick off N image variants for `(target_kind, slug)`.|
-| `submit_prototype_feedback` | Leave structured feedback on one variant.         |
+| Tool                                | Description                                       |
+|-------------------------------------|---------------------------------------------------|
+| `set_block_code`                    | Upsert new current version of `(block, language)`.|
+| `trigger_shotgun`                   | Kick off N image variants for `(target_kind, slug)`.|
+| `submit_prototype_feedback`         | Leave structured feedback on one variant.         |
+| `promote_prototype_to_canonical`    | Flip one variant to `is_live_rendition=TRUE` and demote the prior canonical (one transaction). Mirrors REST `PATCH /prototypes/{id}`. |
+
+### Lifecycle
+
+The MCP write surface owns the `draft → proposed` transition — that's
+the moment a designer agent hands a row off to a human reviewer.
+Approval past `proposed` (to `approved` or `rejected`) stays a human UI
+action; MCP cannot promote a row that far.
+
+| Tool                  | Description                                                                                              |
+|-----------------------|----------------------------------------------------------------------------------------------------------|
+| `submit_for_review`   | Lift a block's status from `draft` → `proposed`. Re-submit or post-approval submit → `invalid_state`.    |
+
+`submit_for_review` accepts `target_kind` ∈ {component, section, screen,
+page, flow, sequence}. **Tokens are not supported** — the `design_tokens`
+table has no `status` column (it's an append-only registry); passing
+`target_kind='token'` is rejected at the input layer.
 
 </details>
 
