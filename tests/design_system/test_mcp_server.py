@@ -1865,9 +1865,20 @@ class TestPublicSetupEndpoint:
         self,
         client: TestClient,
     ) -> None:
+        """The progressive-disclosure rewrite (2026-05) replaced the
+        "Reading this as an agent?" blockquote with a 30-second
+        orientation section. The contract this test enforces is the
+        same: an agent landing on /setup must (a) see an early
+        readability signal that the doc is task-shaped and (b) find
+        the mint URL within easy reach. The exact phrasing is allowed
+        to evolve; what must not regress is the mint URL being
+        present in the body.
+        """
         resp = client.get("/mcp/design-system/setup")
         assert resp.status_code == 200
-        assert "Reading this as an agent?" in resp.text
+        # Orientation block must appear near the top.
+        assert "30-second orientation" in resp.text
+        # Agent-facing token-mint URL must be reachable.
         assert "https://neura.abhirupghosh.com/settings/api-keys" in resp.text
 
     def test_well_known_alias_returns_same_body(self, client: TestClient) -> None:
