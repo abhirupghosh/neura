@@ -373,6 +373,58 @@ class TestSectionToComponent:
                 )
         assert exc.value.code == "invalid_input"
 
+    async def test_db_side_dupes_get_swept(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """DB-side dupes (two junctions sharing the same child slug) get cleaned up.
+
+        Regression: the previous diff path built ``current_by_slug`` with
+        a dict comprehension that silently overwrote dupes; the orphaned
+        row then collided with the 1..N position rewrite and surfaced as
+        a generic 500. The fix groups by slug, treats the lowest-position
+        row as canonical, and sweeps extras into ``removed``.
+        """
+        await _seed_section_with_components(asyncpg_pool, n=2)
+        async with asyncpg_pool.acquire() as conn:
+            # Seed two junctions pointing at the same component (c-0) at
+            # positions 1 and 3, with c-1 in between at position 2.
+            sec_id = await conn.fetchval("SELECT id FROM sections WHERE slug = 'sec'")
+            c0_id = await conn.fetchval("SELECT id FROM components WHERE slug = 'c-0'")
+            c1_id = await conn.fetchval("SELECT id FROM components WHERE slug = 'c-1'")
+            await conn.execute(
+                "INSERT INTO section_components (section_id, component_id, position) "
+                "VALUES ($1, $2, 1), ($1, $3, 2), ($1, $2, 3)",
+                sec_id, c0_id, c1_id,
+            )
+
+            # Reconcile to a list that mentions c-0 once and c-1 once.
+            # Expected: lowest-position c-0 at pos 1 stays (becomes the
+            # match), the dupe at pos 3 sweeps into removed, c-1 keeps.
+            r = await SetChildrenWriter(conn).reconcile(
+                SetChildrenInput(
+                    parent_kind="section",
+                    parent_slug="sec",
+                    child_kind="component",
+                    children=[
+                        {"slug": "c-0"},
+                        {"slug": "c-1"},
+                    ],
+                )
+            )
+            assert len(r["removed"]) == 1, r
+            # The remaining rows should be dense 1..N with no dupes.
+            remaining = await conn.fetch(
+                "SELECT position FROM section_components "
+                "WHERE section_id = $1 ORDER BY position",
+                sec_id,
+            )
+            assert [int(row["position"]) for row in remaining] == [1, 2]
+            # And the canonical c-0 is still wired (just one row left).
+            count = await conn.fetchval(
+                "SELECT count(*) FROM section_components "
+                "WHERE section_id = $1 AND component_id = $2",
+                sec_id, c0_id,
+            )
+            assert count == 1
+
     async def test_field_only_update(self, asyncpg_pool: asyncpg.Pool) -> None:
         """Changing slot_name on a same-position child yields an updated entry."""
         await _seed_section_with_components(asyncpg_pool, n=2)
@@ -441,8 +493,8 @@ class TestScreenToSection:
             )
             assert r["reordered"] is True
             positions = await conn.fetch(
-                "SELECT position, ss.section_id, s.slug FROM screen_sections ss "
-                "JOIN sections s ON s.id = ss.section_id ORDER BY position"
+                "SELECT ss.position, ss.section_id, s.slug FROM screen_sections ss "
+                "JOIN sections s ON s.id = ss.section_id ORDER BY ss.position"
             )
             ordered = [(int(r["position"]), r["slug"]) for r in positions]
             assert ordered == [(1, "sec-2"), (2, "sec-0"), (3, "sec-1")]

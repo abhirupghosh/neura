@@ -333,6 +333,25 @@ class SectionsWriter:
     def __init__(self, conn: asyncpg.Connection) -> None:
         self._conn = conn
 
+    async def _next_subsection_position(self, parent_section_id: UUID) -> int:
+        """Return the next dense position (1..N+1) under a parent section.
+
+        Sub-sections share a position space with ``section_components`` for
+        the same parent — the disjoint-position trigger enforces it — so the
+        "next free" calculation has to consider both tables. We take
+        ``MAX(position) + 1`` across both, treating an empty parent as
+        position 1.
+        """
+        row = await self._conn.fetchrow(
+            "SELECT COALESCE(MAX(position), 0) AS max_pos FROM ("
+            "  SELECT position FROM section_components WHERE section_id = $1 "
+            "  UNION ALL "
+            "  SELECT position FROM sections WHERE parent_section_id = $1 "
+            ") combined",
+            parent_section_id,
+        )
+        return int(row["max_pos"]) + 1 if row else 1
+
     async def create(self, payload: SectionCreate, *, created_by: str) -> dict[str, Any]:
         parent_section_id: UUID | None = None
         if payload.parent_section_slug is not None:
@@ -344,20 +363,41 @@ class SectionsWriter:
                 # an agent can self-correct (typo, wrong table) without
                 # parsing a raw PG error.
                 raise _fk_not_found("section", payload.parent_section_slug)
+        # Sub-section composition invariant: parent_section_id and position
+        # are coupled — both NULL (top-level section) or both non-NULL
+        # (sub-section). When a parent is named but no explicit position is
+        # given, auto-assign the next dense position under that parent so
+        # legacy callers that didn't track position keep working. The
+        # reverse (position given without parent) is rejected — that's
+        # almost certainly a typo.
+        sub_position: int | None = payload.position
+        if parent_section_id is not None and sub_position is None:
+            sub_position = await self._next_subsection_position(parent_section_id)
+        elif parent_section_id is None and sub_position is not None:
+            raise WriterError(
+                category="client",
+                code="invalid_input",
+                message=(
+                    "position is only meaningful when parent_section_slug is "
+                    f"set; got parent_section_slug=None, position={payload.position!r}."
+                ),
+            )
         try:
             async with self._conn.transaction():
                 row = await self._conn.fetchrow(
                     """
                     INSERT INTO sections (
-                        slug, name, parent_section_id, when_used, how_behaves,
+                        slug, name, parent_section_id, position, slot_name,
+                        config_override, when_used, how_behaves,
                         interactions, information, shell_area, layout_config,
                         storybook_ref, description, status, version, created_by
                     ) VALUES (
-                        $1, $2, $3, $4, $5, $6, $7,
-                        $8::shell_area, $9::jsonb, $10, $11,
-                        'draft'::block_status, 1, $12
+                        $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10,
+                        $11::shell_area, $12::jsonb, $13, $14,
+                        'draft'::block_status, 1, $15
                     )
-                    RETURNING id, slug, name, parent_section_id, when_used,
+                    RETURNING id, slug, name, parent_section_id, position,
+                              slot_name, config_override, when_used,
                               how_behaves, interactions, information, shell_area,
                               layout_config, storybook_ref, description, status,
                               version, created_by, created_at, updated_at,
@@ -366,6 +406,9 @@ class SectionsWriter:
                     payload.slug,
                     payload.name,
                     parent_section_id,
+                    sub_position,
+                    payload.slot_name,
+                    json.dumps(payload.config_override) if payload.config_override else None,
                     payload.when_used,
                     payload.how_behaves,
                     payload.interactions,
@@ -1854,6 +1897,13 @@ _BLOCK_PATCH_COLUMNS: dict[str, dict[str, str]] = {
         "layout_config": "layout_config = {p}::jsonb",
         "storybook_ref": "storybook_ref = {p}",
         "description": "description = {p}",
+        # Sub-section composition fields. parent_section_slug is resolved
+        # to parent_section_id in SectionWriter.patch before reaching
+        # this whitelist; the slug key itself never appears here.
+        "parent_section_id": "parent_section_id = {p}",
+        "position": "position = {p}",
+        "slot_name": "slot_name = {p}",
+        "config_override": "config_override = {p}::jsonb",
     },
     "screen": {
         "name": "name = {p}",
@@ -1908,7 +1958,13 @@ _BLOCK_PATCH_COLUMNS: dict[str, dict[str, str]] = {
 }
 
 # JSONB / text[] columns whose values need to be json-encoded before bind.
-_BLOCK_JSONB_COLUMNS = {"props_schema", "default_props", "layout_config", "actions_summary"}
+_BLOCK_JSONB_COLUMNS = {
+    "props_schema",
+    "default_props",
+    "layout_config",
+    "actions_summary",
+    "config_override",
+}
 _BLOCK_TEXT_ARRAY_COLUMNS = {"tags", "use_cases", "emits_signals"}
 
 
@@ -2112,24 +2168,45 @@ class SectionWriter(_RestBlockWriterBase):
             )
             if parent_section_id is None:
                 raise _fk_not_found("section", payload.parent_section_slug)
+        # Same sub-section composition invariant as SectionsWriter.create
+        # (the MCP path). See that method for the rationale; this mirrors
+        # the auto-assign rule so REST callers see the same behavior.
+        sub_position: int | None = payload.position
+        if parent_section_id is not None and sub_position is None:
+            sub_position = await SectionsWriter(self._conn)._next_subsection_position(
+                parent_section_id
+            )
+        elif parent_section_id is None and sub_position is not None:
+            raise WriterError(
+                category="client",
+                code="invalid_input",
+                message=(
+                    "position is only meaningful when parent_section_slug is "
+                    f"set; got parent_section_slug=None, position={payload.position!r}."
+                ),
+            )
         try:
             async with self._conn.transaction():
                 row = await self._conn.fetchrow(
                     """
                     INSERT INTO sections (
-                        slug, name, parent_section_id, when_used, how_behaves,
+                        slug, name, parent_section_id, position, slot_name,
+                        config_override, when_used, how_behaves,
                         interactions, information, shell_area, layout_config,
                         storybook_ref, description, status, version, created_by
                     ) VALUES (
-                        $1, $2, $3, $4, $5, $6, $7,
-                        $8::shell_area, $9::jsonb, $10, $11,
-                        $12::block_status, 1, $13
+                        $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10,
+                        $11::shell_area, $12::jsonb, $13, $14,
+                        $15::block_status, 1, $16
                     )
                     RETURNING *
                     """,
                     payload.slug,
                     payload.name,
                     parent_section_id,
+                    sub_position,
+                    payload.slot_name,
+                    _coerce_jsonb(payload.config_override),
                     payload.when_used,
                     payload.how_behaves,
                     payload.interactions,
@@ -2157,6 +2234,21 @@ class SectionWriter(_RestBlockWriterBase):
         self, slug: str, payload: SectionPatchInput, *, updated_by: str
     ) -> dict[str, Any]:
         values = payload.model_dump(exclude_unset=True)
+        # Translate ``parent_section_slug`` → ``parent_section_id`` so the
+        # generic ``_patch`` UPDATE has a column to write to. ``None``
+        # (explicit null) means "promote this section back to top-level"
+        # — pass through unchanged; the DB CHECK
+        # ``sections_subsection_position_required`` enforces coherence
+        # with ``position``. Reject unknown parent slugs eagerly.
+        if "parent_section_slug" in values:
+            parent_slug = values.pop("parent_section_slug")
+            if parent_slug is None:
+                values["parent_section_id"] = None
+            else:
+                parent_id = await _resolve_slug_to_id(self._conn, "section", parent_slug)
+                if parent_id is None:
+                    raise _fk_not_found("section", parent_slug)
+                values["parent_section_id"] = parent_id
         return await self._patch(slug, values, updated_by=updated_by)
 
 
@@ -3263,6 +3355,21 @@ class SetChildrenWriter:
     high "scratch" range (``position + 1_000_000``), then setting the
     final 1..N positions one by one. Same trick used by
     :func:`_reorder_generic`.
+
+    **Dupe handling.** The schema's ``UNIQUE(parent_id, position)`` does
+    NOT enforce uniqueness on ``(parent_id, child_id)`` — a parent can
+    legitimately reference the same child block multiple times (e.g.
+    two ``label`` junctions in a form, one above each input). For the
+    diff-by-slug match this is ambiguous: which DB row does the input's
+    single ``label`` correspond to? The writer's rule is "lowest-
+    positioned DB row wins". If the input names a slug that exists once
+    in the DB, no change. If the input names a slug that exists N>1
+    times in the DB, the lowest-positioned row is kept (and updated to
+    the input's payload + position) and the remaining N-1 rows are
+    swept into ``removed`` so dupes can't survive a reconcile. The
+    older path silently overwrote dupes in a dict comprehension and then
+    crashed when the orphan row collided with a 1..N rewrite — see the
+    inline comment at the grouping step in ``_reconcile_within_txn``.
     """
 
     def __init__(self, conn: asyncpg.Connection) -> None:
@@ -3370,12 +3477,38 @@ class SetChildrenWriter:
                 branch_col=branch_col,
                 branch_value=branch_value,
             )
-            current_by_slug = {r["child_slug"]: r for r in current_rows}
+            # Group by slug; sort siblings within each group by position so
+            # the lowest-positioned row is the canonical "kept" representative
+            # when an input child slug matches more than one DB row. Earlier
+            # versions of this method built ``current_by_slug`` with a dict
+            # comprehension that silently dropped the second occurrence of a
+            # dupe slug, leaving the extra DB row neither in ``removed`` nor
+            # in ``keep_ids`` — the 1..N position rewrite later then collided
+            # with the orphan's stale position and raised UniqueViolation,
+            # surfacing to callers as a generic 500. The grouping below
+            # preserves every row so dupes can be cleaned up correctly
+            # (see "Dupe handling" in the SetChildrenWriter docstring).
+            current_rows_by_slug: dict[str, list[asyncpg.Record]] = {}
+            for r in current_rows:
+                current_rows_by_slug.setdefault(r["child_slug"], []).append(r)
+            for rows in current_rows_by_slug.values():
+                rows.sort(key=lambda x: int(x["position"]))
+            matched_by_slug: dict[str, asyncpg.Record] = {
+                slug: rows[0] for slug, rows in current_rows_by_slug.items()
+            }
 
             # 4. Diff.
             input_slugs = [c.slug for c in validated]
             input_slug_set = set(input_slugs)
-            removed_rows = [r for slug, r in current_by_slug.items() if slug not in input_slug_set]
+            # Removed = every DB row whose slug isn't in the input, PLUS the
+            # extras (positions [1:]) for any slug that does match — the
+            # match keeps the lowest-positioned row, dupes get swept.
+            removed_rows: list[asyncpg.Record] = []
+            for slug, rows in current_rows_by_slug.items():
+                if slug not in input_slug_set:
+                    removed_rows.extend(rows)
+                else:
+                    removed_rows.extend(rows[1:])
 
             added: list[dict[str, Any]] = []
             updated: list[dict[str, Any]] = []
@@ -3390,8 +3523,8 @@ class SetChildrenWriter:
                         payload.child_kind,
                         spec,
                     )
-                    if spec.slug in current_by_slug:
-                        row = current_by_slug[spec.slug]
+                    if spec.slug in matched_by_slug:
+                        row = matched_by_slug[spec.slug]
                         # Decide whether anything would change.
                         changed = self._would_change(
                             row=row,
@@ -3453,7 +3586,7 @@ class SetChildrenWriter:
 
             # 5b. Shift kept rows out of the way to dodge UNIQUE(position).
             keep_ids = [
-                r["id"] for r in current_by_slug.values() if r["child_slug"] in input_slug_set
+                r["id"] for r in matched_by_slug.values() if r["child_slug"] in input_slug_set
             ]
             if keep_ids:
                 await self._conn.execute(
@@ -3466,8 +3599,8 @@ class SetChildrenWriter:
             #     becomes 1..N from input order.
             for idx, spec in enumerate(validated, start=1):
                 field_payload = self._junction_payload(payload.child_kind, spec)
-                if spec.slug in current_by_slug:
-                    old_row = current_by_slug[spec.slug]
+                if spec.slug in matched_by_slug:
+                    old_row = matched_by_slug[spec.slug]
                     new_row = await self._update_junction(
                         table=table,
                         junction_id=old_row["id"],

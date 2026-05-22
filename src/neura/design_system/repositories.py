@@ -247,7 +247,7 @@ _SECTION_FULL_SELECT = """
 SELECT
   s.id, s.slug, s.name, s.shell_area, s.status, s.version,
   to_jsonb(s.*) AS section,
-  (SELECT jsonb_agg(jsonb_build_object(
+  COALESCE((SELECT jsonb_agg(jsonb_build_object(
             'id',             sc.id,
             'position',       sc.position,
             'slot_name',      sc.slot_name,
@@ -256,9 +256,15 @@ SELECT
             'component',      to_jsonb(c.*))
           ORDER BY sc.position)
      FROM section_components sc JOIN components c ON c.id = sc.component_id
-     WHERE sc.section_id = s.id) AS components,
-  (SELECT jsonb_agg(to_jsonb(child.*)) FROM sections child
-     WHERE child.parent_section_id = s.id) AS child_sections,
+     WHERE sc.section_id = s.id), '[]'::jsonb) AS components,
+  -- Recursive sub-section tree. Each entry in nested_sections is itself a
+  -- full section payload (components + recursive nested_sections), so the
+  -- renderer can walk arbitrarily deep without re-querying. Mirrors
+  -- section_full matview body (see migration 011). Field name matches the
+  -- legacy matview body so existing consumers keep working.
+  COALESCE((SELECT jsonb_agg(section_tree_jsonb(child.id) ORDER BY child.position)
+     FROM sections child
+     WHERE child.parent_section_id = s.id), '[]'::jsonb) AS nested_sections,
   (SELECT jsonb_agg(to_jsonb(bs.*)) FROM block_states bs
      WHERE bs.owner_kind = 'section' AND bs.owner_id = s.id) AS states,
   (SELECT jsonb_agg(to_jsonb(pt.*) ORDER BY pt.is_live_rendition DESC, pt.created_at DESC)

@@ -168,6 +168,14 @@ class SectionCreate(_SlugMixin, _ProseMixin):
     """Args for the ``create_section`` MCP tool.
 
     ``parent_section_slug`` is a slug, not a UUID — the writer resolves it.
+
+    Sub-section composition. When a section is created with
+    ``parent_section_slug`` set, it joins the parent's child stream at
+    ``position`` (required for sub-sections, rejected otherwise — see
+    the DB-level CHECK constraint ``sections_subsection_position_required``).
+    ``slot_name`` and ``config_override`` mirror the same-named columns
+    on ``section_components`` / ``screen_sections`` and ride the parent
+    renderer's interleaved layout.
     """
 
     name: str = Field(..., min_length=1, max_length=200)
@@ -176,6 +184,9 @@ class SectionCreate(_SlugMixin, _ProseMixin):
     parent_section_slug: str | None = Field(
         default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
     )
+    position: int | None = Field(default=None, ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    config_override: dict[str, Any] | None = None
     storybook_ref: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
 
@@ -658,13 +669,20 @@ class ComponentCreateInput(_RestBlockCreateBase, _RestProseMixin):
 
 
 class SectionCreateInput(_RestBlockCreateBase, _RestProseMixin):
-    """Body for ``POST /api/design-system/sections``."""
+    """Body for ``POST /api/design-system/sections``.
+
+    See :class:`SectionCreate` for the sub-section composition fields
+    (``position``, ``slot_name``, ``config_override``).
+    """
 
     shell_area: ShellArea | None = None
     layout_config: dict[str, Any] | None = None
     parent_section_slug: str | None = Field(
         default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
     )
+    position: int | None = Field(default=None, ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    config_override: dict[str, Any] | None = None
     storybook_ref: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
 
@@ -752,10 +770,24 @@ class ComponentPatchInput(_RestBlockPatchBase, _RestProsePatchMixin):
 
 
 class SectionPatchInput(_RestBlockPatchBase, _RestProsePatchMixin):
-    """Body for ``PATCH /api/design-system/sections/{slug}``."""
+    """Body for ``PATCH /api/design-system/sections/{slug}``.
+
+    Sub-section composition fields (``parent_section_slug``, ``position``,
+    ``slot_name``, ``config_override``) can be patched here too.
+    Re-parenting a section sets / clears these together. The DB CHECK
+    ``sections_subsection_position_required`` keeps them coherent: a
+    section either has ``parent_section_id IS NOT NULL`` AND
+    ``position IS NOT NULL``, or both are NULL.
+    """
 
     shell_area: ShellArea | None = None
     layout_config: dict[str, Any] | None = None
+    parent_section_slug: str | None = Field(
+        default=None, max_length=SLUG_MAX_LEN, pattern=SLUG_PATTERN
+    )
+    position: int | None = Field(default=None, ge=1)
+    slot_name: str | None = Field(default=None, max_length=200)
+    config_override: dict[str, Any] | None = None
     storybook_ref: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, max_length=PROSE_MAX_LEN)
 

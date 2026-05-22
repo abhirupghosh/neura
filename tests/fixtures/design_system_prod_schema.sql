@@ -97,6 +97,12 @@ CREATE TABLE sections (
     slug text NOT NULL UNIQUE,
     name text NOT NULL,
     parent_section_id uuid,
+    -- Sub-section composition (migration 010). NULL on top-level sections;
+    -- NOT NULL when parent_section_id IS NOT NULL (per CHECK constraint
+    -- sections_subsection_position_required).
+    position int,
+    slot_name text,
+    config_override jsonb,
     when_used text NOT NULL,
     how_behaves text NOT NULL,
     interactions text NOT NULL,
@@ -111,8 +117,13 @@ CREATE TABLE sections (
     created_by text,
     created_at timestamptz DEFAULT now(),
     updated_at timestamptz DEFAULT now(),
-    description text
+    description text,
+    CONSTRAINT sections_subsection_position_required
+      CHECK ((parent_section_id IS NULL) = (position IS NULL))
 );
+CREATE UNIQUE INDEX sections_parent_position_uniq
+  ON sections (parent_section_id, position)
+  WHERE parent_section_id IS NOT NULL;
 
 CREATE TABLE pages (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
