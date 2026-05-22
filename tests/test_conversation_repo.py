@@ -66,7 +66,30 @@ async def test_list_for_user_includes_project_member_chats() -> None:
     assert "project_members" in query
     assert ") accessible_conversations " in query
     assert ") accessible " not in query
+    assert "%s::timestamptz IS NULL OR updated_at < %s::timestamptz" in query
     assert repo.queries[0][1] == ("u1", "u1", None, None, 50)
+
+
+@pytest.mark.asyncio
+async def test_list_personal_for_user_casts_nullable_cursor_for_postgres() -> None:
+    repo = RecordingConversationRepository()
+
+    await repo.list_personal_for_user("u1")
+
+    query, args = repo.queries[0]
+    assert "%s::timestamptz IS NULL OR updated_at < %s::timestamptz" in query
+    assert args == ("u1", None, None, 50)
+
+
+@pytest.mark.asyncio
+async def test_list_for_project_casts_nullable_cursor_for_postgres() -> None:
+    repo = RecordingConversationRepository()
+
+    await repo.list_for_project("p1")
+
+    query, args = repo.queries[0]
+    assert "%s::timestamptz IS NULL OR updated_at < %s::timestamptz" in query
+    assert args == ("p1", None, None, 50)
 
 
 @pytest.mark.asyncio

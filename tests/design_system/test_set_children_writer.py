@@ -392,7 +392,9 @@ class TestSectionToComponent:
             await conn.execute(
                 "INSERT INTO section_components (section_id, component_id, position) "
                 "VALUES ($1, $2, 1), ($1, $3, 2), ($1, $2, 3)",
-                sec_id, c0_id, c1_id,
+                sec_id,
+                c0_id,
+                c1_id,
             )
 
             # Reconcile to a list that mentions c-0 once and c-1 once.
@@ -412,8 +414,7 @@ class TestSectionToComponent:
             assert len(r["removed"]) == 1, r
             # The remaining rows should be dense 1..N with no dupes.
             remaining = await conn.fetch(
-                "SELECT position FROM section_components "
-                "WHERE section_id = $1 ORDER BY position",
+                "SELECT position FROM section_components WHERE section_id = $1 ORDER BY position",
                 sec_id,
             )
             assert [int(row["position"]) for row in remaining] == [1, 2]
@@ -421,7 +422,8 @@ class TestSectionToComponent:
             count = await conn.fetchval(
                 "SELECT count(*) FROM section_components "
                 "WHERE section_id = $1 AND component_id = $2",
-                sec_id, c0_id,
+                sec_id,
+                c0_id,
             )
             assert count == 1
 

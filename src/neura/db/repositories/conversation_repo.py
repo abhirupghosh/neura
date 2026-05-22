@@ -98,7 +98,7 @@ class ConversationRepository(BaseRepository):
             f"FROM {self.TABLE} c "
             "JOIN project_members pm ON pm.project_id = c.project_id AND pm.user_id = %s"
             ") accessible_conversations "
-            "WHERE %s IS NULL OR updated_at < %s "
+            "WHERE %s::timestamptz IS NULL OR updated_at < %s::timestamptz "
             "ORDER BY updated_at DESC "
             "LIMIT %s",
             (user_id, user_id, cursor, cursor, limit),
@@ -112,7 +112,8 @@ class ConversationRepository(BaseRepository):
     ) -> list[dict]:
         return await self._execute(
             f"SELECT id, user_id, project_id, title, created_at, updated_at FROM {self.TABLE} "
-            "WHERE user_id = %s AND project_id IS NULL AND (%s IS NULL OR updated_at < %s) "
+            "WHERE user_id = %s AND project_id IS NULL "
+            "AND (%s::timestamptz IS NULL OR updated_at < %s::timestamptz) "
             "ORDER BY updated_at DESC "
             "LIMIT %s",
             (user_id, cursor, cursor, limit),
@@ -137,7 +138,7 @@ class ConversationRepository(BaseRepository):
     ) -> list[dict]:
         return await self._execute(
             f"SELECT * FROM {self.TABLE} "
-            "WHERE project_id = %s AND (%s IS NULL OR updated_at < %s) "
+            "WHERE project_id = %s AND (%s::timestamptz IS NULL OR updated_at < %s::timestamptz) "
             "ORDER BY updated_at DESC LIMIT %s",
             (project_id, cursor, cursor, limit),
         )
