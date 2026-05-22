@@ -14,6 +14,8 @@ from neura.llm_usage import LLMUsage
 log = structlog.get_logger(__name__)
 REDACTION_PLACEHOLDER = "[REDACTED]"
 MAX_REDACTION_DEPTH = 8
+LANGFUSE_APPLICATION_NAME = "neura"
+LANGFUSE_APPLICATION_TAGS = ("app:neura", "project:neura")
 LANGFUSE_USER_THUMBS_SCORE_NAME = "user-thumbs"
 _CLIENTS: dict[tuple[Any, ...], Any] = {}
 
@@ -132,7 +134,7 @@ def start_langfuse_observation(
             as_type=as_type,
             input=input,
             output=output,
-            metadata=metadata,
+            metadata=with_neura_langfuse_metadata(metadata),
             model=model,
             model_parameters=model_parameters,
             usage_details=usage_details,
@@ -148,6 +150,8 @@ def update_langfuse_observation(observation: Any | None, **fields: Any) -> None:
     if observation is None:
         return
     try:
+        if "metadata" in fields:
+            fields = {**fields, "metadata": with_neura_langfuse_metadata(fields["metadata"])}
         observation.update(**{key: value for key, value in fields.items() if value is not None})
     except Exception:
         log.warning("langfuse.observation_update_failed", exc_info=True)
@@ -249,13 +253,50 @@ def submit_langfuse_user_thumbs_score(
             score_id=score_id,
             data_type="BOOLEAN",
             comment=comment,
-            metadata=metadata,
+            metadata=with_neura_langfuse_metadata(metadata),
         )
         client.flush()
         return True
     except Exception:
         log.warning("langfuse.score_create_failed", trace_id=trace_id, exc_info=True)
         return False
+
+
+def with_neura_langfuse_metadata(metadata: Any | None) -> dict[str, Any]:
+    """Attach Neura-wide identifiers used to filter traces across shared Langfuse."""
+    defaults: dict[str, Any] = {
+        "application": LANGFUSE_APPLICATION_NAME,
+        "neura_app": LANGFUSE_APPLICATION_NAME,
+        "langfuse_project": LANGFUSE_APPLICATION_NAME,
+        "langfuse_tags": list(LANGFUSE_APPLICATION_TAGS),
+    }
+    if metadata is None:
+        return defaults
+    if not isinstance(metadata, Mapping):
+        return {**defaults, "original_metadata": metadata}
+
+    merged = dict(metadata)
+    for key, value in defaults.items():
+        if key != "langfuse_tags":
+            merged.setdefault(key, value)
+    merged["langfuse_tags"] = _merge_langfuse_tags(metadata.get("langfuse_tags"))
+    return merged
+
+
+def _merge_langfuse_tags(existing: Any | None) -> list[str]:
+    tags = list(LANGFUSE_APPLICATION_TAGS)
+    if isinstance(existing, str):
+        candidates: list[Any] = [existing]
+    elif isinstance(existing, Sequence) and not isinstance(existing, bytes | bytearray):
+        candidates = list(existing)
+    else:
+        candidates = []
+
+    for tag in candidates:
+        tag_value = str(tag)
+        if tag_value not in tags:
+            tags.append(tag_value)
+    return tags
 
 
 def mask_langfuse_payload(data: Any, **_: Any) -> Any:

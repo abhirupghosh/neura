@@ -11,7 +11,10 @@ from neura.observability.langfuse import (
     feedback_value_to_score,
     get_langfuse_client,
     redact_secrets,
+    start_langfuse_observation,
     submit_langfuse_user_thumbs_score,
+    update_langfuse_observation,
+    with_neura_langfuse_metadata,
 )
 
 
@@ -90,6 +93,55 @@ def test_feedback_value_mappings() -> None:
     )
 
 
+def test_with_neura_langfuse_metadata_adds_filtering_fields() -> None:
+    metadata = with_neura_langfuse_metadata(
+        {"source": "chat", "langfuse_tags": ["workflow:web-chat"]}
+    )
+
+    assert metadata["source"] == "chat"
+    assert metadata["application"] == "neura"
+    assert metadata["neura_app"] == "neura"
+    assert metadata["langfuse_project"] == "neura"
+    assert metadata["langfuse_tags"] == [
+        "app:neura",
+        "project:neura",
+        "workflow:web-chat",
+    ]
+
+
+def test_start_and_update_langfuse_observation_apply_neura_metadata() -> None:
+    class FakeObservation:
+        def __init__(self) -> None:
+            self.updates: list[dict] = []
+
+        def update(self, **kwargs) -> None:
+            self.updates.append(kwargs)
+
+    class FakeOwner:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+            self.observation = FakeObservation()
+
+        def start_observation(self, **kwargs) -> FakeObservation:
+            self.calls.append(kwargs)
+            return self.observation
+
+    owner = FakeOwner()
+
+    observation = start_langfuse_observation(
+        owner,
+        name="neura.test",
+        metadata={"source": "unit-test"},
+    )
+    update_langfuse_observation(observation, metadata={"stage": "complete"})
+
+    assert owner.calls[0]["metadata"]["application"] == "neura"
+    assert owner.calls[0]["metadata"]["source"] == "unit-test"
+    assert owner.calls[0]["metadata"]["langfuse_tags"] == ["app:neura", "project:neura"]
+    assert owner.observation.updates[0]["metadata"]["application"] == "neura"
+    assert owner.observation.updates[0]["metadata"]["stage"] == "complete"
+
+
 def test_submit_langfuse_user_thumbs_score(monkeypatch) -> None:
     class FakeClient:
         def __init__(self) -> None:
@@ -123,7 +175,13 @@ def test_submit_langfuse_user_thumbs_score(monkeypatch) -> None:
             "score_id": "score-1",
             "data_type": "BOOLEAN",
             "comment": None,
-            "metadata": {"source": "neura_chat"},
+            "metadata": {
+                "source": "neura_chat",
+                "application": "neura",
+                "neura_app": "neura",
+                "langfuse_project": "neura",
+                "langfuse_tags": ["app:neura", "project:neura"],
+            },
         }
     ]
     assert client.flushed is True
