@@ -120,6 +120,65 @@ class TestSettings:
         assert settings.SENTRY_ORG == ""
         assert settings.SENTRY_AUTH_TOKEN == ""
 
+    def test_langfuse_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Langfuse defaults are disabled until credentials and a host are configured."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        for var in (
+            "LANGFUSE_ENABLED",
+            "LANGFUSE_PUBLIC_KEY",
+            "LANGFUSE_SECRET_KEY",
+            "LANGFUSE_HOST",
+            "LANGFUSE_BASE_URL",
+            "LANGFUSE_TRACING_ENVIRONMENT",
+            "LANGFUSE_RELEASE",
+            "LANGFUSE_SAMPLE_RATE",
+            "LANGFUSE_TIMEOUT_SECONDS",
+        ):
+            monkeypatch.delenv(var, raising=False)
+        settings = Settings(_env_file=None)
+        assert settings.LANGFUSE_ENABLED is True
+        assert settings.LANGFUSE_PUBLIC_KEY == ""
+        assert settings.LANGFUSE_SECRET_KEY == ""
+        assert settings.langfuse_base_url == ""
+        assert settings.LANGFUSE_TRACING_ENVIRONMENT == "development"
+        assert settings.LANGFUSE_SAMPLE_RATE == 1.0
+        assert settings.langfuse_configured is False
+
+    def test_langfuse_settings_configured(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Langfuse is configured when keys and host are present."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+        monkeypatch.setenv("LANGFUSE_BASE_URL", "https://langfuse.neura.internal")
+        monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", "production")
+        monkeypatch.setenv("LANGFUSE_RELEASE", "abc123")
+        settings = Settings(_env_file=None)
+        assert settings.langfuse_base_url == "https://langfuse.neura.internal"
+        assert settings.LANGFUSE_TRACING_ENVIRONMENT == "production"
+        assert settings.LANGFUSE_RELEASE == "abc123"
+        assert settings.langfuse_configured is True
+
+    def test_langfuse_host_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """LANGFUSE_HOST remains accepted as a compatibility alias."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("LANGFUSE_BASE_URL", raising=False)
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+        monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.com")
+        settings = Settings(_env_file=None)
+        assert settings.langfuse_base_url == "https://langfuse.example.com"
+        assert settings.langfuse_configured is True
+
+    def test_langfuse_disabled_overrides_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """LANGFUSE_ENABLED=false prevents runtime initialization."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+        monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.com")
+        settings = Settings(_env_file=None)
+        assert settings.langfuse_configured is False
+
     def test_openrouter_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """OpenRouter settings have sensible defaults."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")

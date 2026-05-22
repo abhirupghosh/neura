@@ -19,6 +19,7 @@ class FakeRepo:
     def __init__(self) -> None:
         self.conversations: dict[int, dict[str, Any]] = {}
         self.messages: dict[int, list[dict[str, Any]]] = {}
+        self.feedback: list[dict[str, Any]] = []
 
     async def create(self, user_id: str, project_id: str | None, title: str) -> dict[str, Any]:
         row = {
@@ -49,6 +50,18 @@ class FakeRepo:
 
     async def list_messages(self, conversation_id: int, **_: Any) -> list[dict[str, Any]]:
         return self.messages.get(conversation_id, [])
+
+    async def get_message(self, message_id: int) -> dict[str, Any] | None:
+        for messages in self.messages.values():
+            for message in messages:
+                if message["id"] == message_id:
+                    return message
+        return None
+
+    async def record_message_feedback(self, **kwargs: Any) -> dict[str, Any]:
+        row = {"id": len(self.feedback) + 1, **kwargs, "created_at": None}
+        self.feedback.append(row)
+        return row
 
     async def update_title(self, conversation_id: int, title: str) -> None:
         self.conversations[conversation_id]["title"] = title
@@ -398,6 +411,60 @@ def test_messages_expose_graph_grounding_metadata() -> None:
     assert message["graph_context"]["entities"][0]["label"] == "Sapna G"
     assert message["per_asker_addenda"][0]["text"] == "Visible only to this asker."
     assert message["suggested_followups"] == ["Trace Sapna's comments"]
+
+
+def test_submit_message_feedback_records_row_and_langfuse_score(monkeypatch) -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Mine"}
+    repo.messages[1] = [
+        {
+            "id": 10,
+            "conversation_id": 1,
+            "role": "assistant",
+            "content": "Answer",
+            "status": "complete",
+            "langfuse_trace_id": "trace-1",
+            "langfuse_observation_id": "obs-1",
+        }
+    ]
+    submitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        api_chats,
+        "submit_langfuse_user_thumbs_score",
+        lambda **kwargs: submitted.append(kwargs) or True,
+    )
+    client = _client(repo)
+
+    response = client.post("/api/chats/1/messages/10/feedback", json={"value": "thumbs_down"})
+
+    assert response.status_code == 201
+    assert response.json()["value"] == "thumbs_down"
+    assert response.json()["score"] == -1
+    assert repo.feedback[0]["source"] == "neura_chat"
+    assert repo.feedback[0]["user_id"] == "u1"
+    assert repo.feedback[0]["langfuse_trace_id"] == "trace-1"
+    assert submitted[0]["trace_id"] == "trace-1"
+    assert submitted[0]["observation_id"] == "obs-1"
+    assert submitted[0]["value"] == "thumbs_down"
+
+
+def test_submit_message_feedback_rejects_user_message() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Mine"}
+    repo.messages[1] = [
+        {
+            "id": 10,
+            "conversation_id": 1,
+            "role": "user",
+            "content": "Question",
+            "status": "complete",
+        }
+    ]
+    client = _client(repo)
+
+    response = client.post("/api/chats/1/messages/10/feedback", json={"value": "thumbs_up"})
+
+    assert response.status_code == 400
 
 
 def test_send_message_persists_selected_model_reasoning(monkeypatch) -> None:

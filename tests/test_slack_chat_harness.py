@@ -134,3 +134,9 @@ async def test_slack_chat_harness_persists_and_replies(
     assert conversations.messages[0]["content"] == "What does Neura know?"
     assert slack.posts[0]["text"] == "Thinking..."
     assert slack.updates[-1]["text"] == "From the chat harness."
+    assert conversations.updated == {
+        "id": 2,
+        "slack_channel": "C1",
+        "slack_message_ts": "reply-1",
+        "slack_thread_ts": "123.456",
+    }

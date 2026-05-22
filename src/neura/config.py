@@ -166,6 +166,32 @@ class Settings(BaseSettings):
     SENTRY_ORG: str = ""
     SENTRY_AUTH_TOKEN: str = ""
 
+    # Langfuse
+    LANGFUSE_ENABLED: bool = True
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: str = ""
+    LANGFUSE_HOST: str = ""
+    LANGFUSE_BASE_URL: str = ""
+    LANGFUSE_TRACING_ENVIRONMENT: str = "development"
+    LANGFUSE_RELEASE: str = ""
+    LANGFUSE_SAMPLE_RATE: float = 1.0
+    LANGFUSE_TIMEOUT_SECONDS: int = 10
+
+    @property
+    def langfuse_base_url(self) -> str:
+        """Return the configured Langfuse host/base URL."""
+        return self.LANGFUSE_BASE_URL or self.LANGFUSE_HOST
+
+    @property
+    def langfuse_configured(self) -> bool:
+        """Return whether Langfuse tracing can be initialized."""
+        return bool(
+            self.LANGFUSE_ENABLED
+            and self.LANGFUSE_PUBLIC_KEY
+            and self.LANGFUSE_SECRET_KEY
+            and self.langfuse_base_url
+        )
+
     # Greptile
     GREPTILE_API_KEY: str = ""
 

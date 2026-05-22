@@ -32,6 +32,7 @@ def create_slack_bolt_app(
     bot_token: str,
     signing_secret: str,
     event_callback: object | None = None,
+    reaction_callback: object | None = None,
 ) -> AsyncApp:
     """Create and configure a Slack Bolt async app.
 
@@ -40,6 +41,7 @@ def create_slack_bolt_app(
         signing_secret: The Slack signing secret for request verification.
         event_callback: Optional async callable invoked with (NormalizedEvent, dict)
                         for each app_mention event. If None, events are logged only.
+        reaction_callback: Optional async callable invoked with raw Slack reaction events.
 
     Returns:
         A configured AsyncApp instance.
@@ -124,6 +126,20 @@ def create_slack_bolt_app(
         )
         if event_callback is not None:
             await event_callback(normalized, {"say": say})  # type: ignore[misc]
+
+    @bolt.event("reaction_added")
+    async def handle_reaction_added(event: dict) -> None:
+        """Handle thumbs feedback reactions on Neura Slack responses."""
+        reaction = str(event.get("reaction") or "")
+        item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        logger.info(
+            "slack.reaction_added_event",
+            reaction=reaction,
+            channel=item.get("channel") if isinstance(item, dict) else None,
+            ts=item.get("ts") if isinstance(item, dict) else None,
+        )
+        if reaction_callback is not None:
+            await reaction_callback(event, {"action": "reaction_added"})  # type: ignore[misc]
 
     _bolt_app = bolt
     return bolt

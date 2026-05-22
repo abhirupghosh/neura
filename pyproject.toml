@@ -28,6 +28,7 @@ dependencies = [
     "greenlet>=3.0.0",
     "mcp>=1.26.0",
     "aioboto3>=13.0.0",
+    "langfuse>=4.0.0",
 ]
 
 [project.scripts]

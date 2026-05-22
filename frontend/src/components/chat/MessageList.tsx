@@ -1,14 +1,18 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { ConversationMessage } from "@/lib/api";
+import type { ConversationMessage, ConversationMessageFeedbackValue } from "@/lib/api";
 import { MessageBubble } from "./MessageBubble";
 
 export function MessageList({
   messages,
+  feedbackByMessageId = {},
+  onFeedback,
   onFollowupSelect,
 }: {
   messages: ConversationMessage[];
+  feedbackByMessageId?: Record<number, ConversationMessageFeedbackValue>;
+  onFeedback?: (message: ConversationMessage, value: ConversationMessageFeedbackValue) => void;
   onFollowupSelect?: (text: string) => void;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -23,6 +27,8 @@ export function MessageList({
           <MessageBubble
             key={message.id}
             message={message}
+            feedbackValue={feedbackByMessageId[message.id]}
+            onFeedback={onFeedback}
             onFollowupSelect={onFollowupSelect}
           />
         ))}

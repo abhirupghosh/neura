@@ -28,7 +28,7 @@ def upgrade() -> None:
             "bot_scopes",
             sa.String(1000),
             nullable=False,
-            server_default="channels:read,chat:write,groups:read,im:history,im:read,im:write,mpim:read,reactions:write,users:read,users:read.email",
+            server_default="channels:read,chat:write,groups:read,im:history,im:read,im:write,mpim:read,reactions:read,reactions:write,users:read,users:read.email",
         ),
         sa.Column(
             "user_scopes",

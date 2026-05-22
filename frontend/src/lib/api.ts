@@ -385,6 +385,24 @@ export interface ConversationMessage {
   graph_context?: ConversationGraphContext | null;
   per_asker_addenda?: ConversationPerAskerAddendum[] | null;
   suggested_followups?: string[] | null;
+  langfuse_trace_id?: string | null;
+  langfuse_observation_id?: string | null;
+  created_at?: string | null;
+}
+
+export type ConversationMessageFeedbackValue = "thumbs_up" | "thumbs_down";
+
+export interface ConversationMessageFeedback {
+  id: number;
+  conversation_id: number;
+  message_id: number;
+  user_id?: string | null;
+  source: string;
+  value: ConversationMessageFeedbackValue;
+  score: number;
+  langfuse_trace_id?: string | null;
+  langfuse_observation_id?: string | null;
+  langfuse_score_id?: string | null;
   created_at?: string | null;
 }
 
@@ -453,6 +471,20 @@ export async function sendConversationMessage(
     throw new Error(errBody || `API error ${res.status}`);
   }
   return res;
+}
+
+export async function submitConversationMessageFeedback(
+  conversationId: number,
+  messageId: number,
+  value: ConversationMessageFeedbackValue
+): Promise<ConversationMessageFeedback> {
+  return apiFetch<ConversationMessageFeedback>(
+    `/api/chats/${conversationId}/messages/${messageId}/feedback`,
+    {
+      method: "POST",
+      body: JSON.stringify({ value }),
+    }
+  );
 }
 
 export async function patchConversation(

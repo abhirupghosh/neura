@@ -19,8 +19,10 @@ import {
   getConversationMessages,
   listConversations,
   sendConversationMessage,
+  submitConversationMessageFeedback,
   type Conversation,
   type ConversationMessage,
+  type ConversationMessageFeedbackValue,
   type ConversationSSEEvent,
 } from "@/lib/api";
 import type { Artifact } from "@/lib/types";
@@ -57,6 +59,9 @@ export function ChatWorkspace({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(DEFAULT_REASONING);
   const [reasoningEffortDirty, setReasoningEffortDirty] = useState(false);
   const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
+  const [feedbackByMessageId, setFeedbackByMessageId] = useState<
+    Record<number, ConversationMessageFeedbackValue>
+  >({});
   const [defaultsApplied, setDefaultsApplied] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<{ type: string; message?: string } | null>(null);
@@ -104,6 +109,7 @@ export function ChatWorkspace({
     }
     if (activeId) {
       let cancelled = false;
+      setFeedbackByMessageId({});
       getConversationMessages(activeId)
         .then((loaded) => {
           if (!cancelled) {
@@ -116,6 +122,7 @@ export function ChatWorkspace({
       };
     } else {
       setMessages([]);
+      setFeedbackByMessageId({});
     }
   }, [activeId, isSending]);
 
@@ -266,6 +273,26 @@ export function ChatWorkspace({
     document.querySelector<HTMLTextAreaElement>("[aria-label='Message composer']")?.focus();
   }, []);
 
+  const handleFeedback = useCallback(
+    async (message: ConversationMessage, value: ConversationMessageFeedbackValue) => {
+      if (feedbackByMessageId[message.id] === value) {
+        return;
+      }
+      setFeedbackByMessageId((current) => ({ ...current, [message.id]: value }));
+      try {
+        await submitConversationMessageFeedback(message.conversation_id, message.id, value);
+      } catch (err) {
+        setFeedbackByMessageId((current) => {
+          const next = { ...current };
+          delete next[message.id];
+          return next;
+        });
+        setError({ type: "bad_request", message: String(err) });
+      }
+    },
+    [feedbackByMessageId]
+  );
+
   return (
     <div className="flex h-full w-full min-w-0 overflow-hidden">
       {sidebar}
@@ -318,7 +345,12 @@ export function ChatWorkspace({
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
             {activeId ? (
-              <MessageList messages={messages} onFollowupSelect={handleFollowupSelect} />
+              <MessageList
+                messages={messages}
+                feedbackByMessageId={feedbackByMessageId}
+                onFeedback={handleFeedback}
+                onFollowupSelect={handleFollowupSelect}
+              />
             ) : (
               <div className="flex flex-1 items-center justify-center px-4 pb-safe">
                 <div className="w-full max-w-3xl">

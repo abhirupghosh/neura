@@ -207,6 +207,23 @@ def create_app() -> FastAPI:
             duration=result.duration_seconds,
         )
 
+    async def _on_slack_reaction(event: dict, context: dict) -> None:
+        """Record Slack thumbs reactions against persisted chat responses."""
+        if context.get("action") != "reaction_added":
+            return
+        if ctx.conversation_repo is None:
+            logger.info("slack.feedback_skipped", reason="conversation_repo_unavailable")
+            return
+        try:
+            from neura.slack.feedback import record_slack_reaction_feedback
+
+            await record_slack_reaction_feedback(
+                event=event,
+                conversation_repo=ctx.conversation_repo,
+            )
+        except Exception:
+            logger.warning("slack.feedback_record_failed", exc_info=True)
+
     @application.on_event("startup")
     async def _connect_db_pool() -> None:
         # NEURA-562: Railway PR-preview envs inherit ``DATABASE_URL`` from
@@ -289,6 +306,7 @@ def create_app() -> FastAPI:
             bot_token=bot_token,
             signing_secret=signing_secret,
             event_callback=_on_slack_event,
+            reaction_callback=_on_slack_reaction,
         )
 
         mount_slack(application, bolt)

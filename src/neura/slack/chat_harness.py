@@ -105,6 +105,7 @@ class SlackChatHarness:
         )
 
         response_ts: str | None = None
+        assistant_message_id: int | None = None
         content_parts: list[str] = []
         error: str | None = None
         async for event in agent.run_chat_turn(
@@ -115,6 +116,7 @@ class SlackChatHarness:
             reasoning_effort=reasoning_effort,
         ):
             if isinstance(event, MessageCreatedEvent):
+                assistant_message_id = int(event.message_id) if event.message_id.isdigit() else None
                 posted = await self._slack_client.post_message(
                     channel=channel,
                     thread_ts=thread_ts,
@@ -132,8 +134,17 @@ class SlackChatHarness:
                     f"Error: {event.message}",
                 )
             elif isinstance(event, DoneEvent):
+                assistant_message_id = int(event.message_id) if event.message_id.isdigit() else None
                 final = "".join(content_parts).strip() or "Done."
                 await self._update_or_post(channel, thread_ts, response_ts, final)
+
+        if assistant_message_id is not None and response_ts:
+            await self._conversation_repo.update_message(
+                assistant_message_id,
+                slack_channel=channel,
+                slack_message_ts=response_ts,
+                slack_thread_ts=thread_ts,
+            )
 
         output = "".join(content_parts).strip()
         success = error is None

@@ -10,6 +10,12 @@ import structlog
 
 from neura.agents.base import AgentBackend, AgentResult, AgentStatus
 from neura.config import get_settings
+from neura.observability.langfuse import (
+    end_langfuse_observation,
+    get_langfuse_client,
+    start_langfuse_observation,
+    update_langfuse_observation,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -55,6 +61,14 @@ class CodexAppServerAgent(AgentBackend):
             "model": model,
             "input": instructions,
         }
+        observation = start_langfuse_observation(
+            get_langfuse_client(),
+            name="neura.openai.responses",
+            as_type="generation",
+            input=payload,
+            model=model,
+            metadata={"backend": self.name, "working_dir": str(working_dir)},
+        )
 
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -73,6 +87,12 @@ class CodexAppServerAgent(AgentBackend):
 
             if response.status_code != 200:
                 self._status = AgentStatus.FAILED
+                update_langfuse_observation(
+                    observation,
+                    output={"status": response.status_code, "body": response.text},
+                    level="ERROR",
+                    status_message=f"API error {response.status_code}",
+                )
                 return AgentResult(
                     output="",
                     exit_code=response.status_code,
@@ -85,6 +105,10 @@ class CodexAppServerAgent(AgentBackend):
             output_text = _extract_output(body)
 
             self._status = AgentStatus.COMPLETED
+            update_langfuse_observation(
+                observation,
+                output={"body": body, "output_text": output_text},
+            )
             return AgentResult(
                 output=output_text,
                 exit_code=0,
@@ -95,6 +119,12 @@ class CodexAppServerAgent(AgentBackend):
         except httpx.TimeoutException:
             elapsed = time.monotonic() - start
             self._status = AgentStatus.FAILED
+            update_langfuse_observation(
+                observation,
+                output={"error": f"Request timed out after {self._timeout}s"},
+                level="ERROR",
+                status_message=f"Request timed out after {self._timeout}s",
+            )
             return AgentResult(
                 output="",
                 exit_code=-1,
@@ -105,6 +135,12 @@ class CodexAppServerAgent(AgentBackend):
         except httpx.HTTPError as exc:
             elapsed = time.monotonic() - start
             self._status = AgentStatus.FAILED
+            update_langfuse_observation(
+                observation,
+                output={"error": str(exc)},
+                level="ERROR",
+                status_message=f"HTTP error: {exc}",
+            )
             return AgentResult(
                 output="",
                 exit_code=-1,
@@ -113,6 +149,7 @@ class CodexAppServerAgent(AgentBackend):
                 error=f"HTTP error: {exc}",
             )
         finally:
+            end_langfuse_observation(observation)
             await self._client.aclose()
             self._client = None
 

@@ -19,6 +19,13 @@ import logging
 
 import httpx
 
+from neura.observability.langfuse import (
+    end_langfuse_observation,
+    get_langfuse_client,
+    start_langfuse_observation,
+    update_langfuse_observation,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -99,6 +106,15 @@ class OpenAIImageClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
+        observation = start_langfuse_observation(
+            get_langfuse_client(),
+            name="neura.openai.image_generation",
+            as_type="generation",
+            input=payload,
+            model=model,
+            model_parameters={"size": size, "n": n},
+            metadata={"source": "design_system_shotgun"},
+        )
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 resp = await client.post(
@@ -107,6 +123,13 @@ class OpenAIImageClient:
                     json=payload,
                 )
         except httpx.HTTPError as exc:
+            update_langfuse_observation(
+                observation,
+                output={"error": str(exc)},
+                level="ERROR",
+                status_message=f"{type(exc).__name__}: {exc}",
+            )
+            end_langfuse_observation(observation)
             raise ShotgunGenerationError(
                 f"OpenAI Images API request failed: {type(exc).__name__}: {exc}"
             ) from exc
@@ -119,6 +142,13 @@ class OpenAIImageClient:
                 detail = resp.json().get("error", {}).get("message") or resp.text
             except ValueError:
                 detail = resp.text
+            update_langfuse_observation(
+                observation,
+                output={"status": resp.status_code, "body": resp.text[:2000]},
+                level="ERROR",
+                status_message=f"OpenAI Images API returned {resp.status_code}",
+            )
+            end_langfuse_observation(observation)
             raise ShotgunGenerationError(
                 f"OpenAI Images API returned {resp.status_code}: {detail[:500]}"
             )
@@ -126,25 +156,62 @@ class OpenAIImageClient:
         try:
             body = resp.json()
         except ValueError as exc:
+            update_langfuse_observation(
+                observation,
+                output={"status": resp.status_code, "body": resp.text[:2000]},
+                level="ERROR",
+                status_message="OpenAI Images API returned non-JSON body",
+            )
+            end_langfuse_observation(observation)
             raise ShotgunGenerationError(
                 f"OpenAI Images API returned non-JSON body: {resp.text[:500]}"
             ) from exc
 
         data = body.get("data") or []
         if not isinstance(data, list) or len(data) == 0:
+            update_langfuse_observation(
+                observation,
+                output={"body": body},
+                level="ERROR",
+                status_message="OpenAI Images API returned no images",
+            )
+            end_langfuse_observation(observation)
             raise ShotgunGenerationError(f"OpenAI Images API returned no images: {body!r}")
 
         images: list[bytes] = []
         for idx, item in enumerate(data):
             b64 = item.get("b64_json") if isinstance(item, dict) else None
             if not isinstance(b64, str) or not b64:
+                update_langfuse_observation(
+                    observation,
+                    output={"variant_index": idx, "body": body},
+                    level="ERROR",
+                    status_message=f"Variant {idx} missing b64_json",
+                )
+                end_langfuse_observation(observation)
                 raise ShotgunGenerationError(
                     f"OpenAI Images API variant {idx} is missing b64_json: {item!r}"
                 )
             try:
                 images.append(base64.b64decode(b64))
             except (ValueError, TypeError) as exc:
+                update_langfuse_observation(
+                    observation,
+                    output={"variant_index": idx, "body": body},
+                    level="ERROR",
+                    status_message=f"Invalid base64 image: {exc}",
+                )
+                end_langfuse_observation(observation)
                 raise ShotgunGenerationError(
                     f"OpenAI Images API variant {idx} has invalid base64: {exc}"
                 ) from exc
+        update_langfuse_observation(
+            observation,
+            output={
+                "status": resp.status_code,
+                "image_count": len(images),
+                "response_keys": sorted(body.keys()),
+            },
+        )
+        end_langfuse_observation(observation)
         return images

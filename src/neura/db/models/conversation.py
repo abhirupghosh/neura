@@ -39,4 +39,33 @@ class ConversationMessage:
     error_message: str | None
     tool_calls: list[dict[str, Any]] | None
     attachments: list[dict[str, Any]] | None
+    langfuse_trace_id: str | None
+    langfuse_observation_id: str | None
+    slack_channel: str | None
+    slack_message_ts: str | None
+    slack_thread_ts: str | None
+    created_at: datetime
+
+
+@dataclass
+class ConversationMessageFeedback:
+    """Represents one explicit response feedback row."""
+
+    id: int
+    conversation_id: int
+    message_id: int
+    user_id: str | None
+    external_user_id: str | None
+    source: str
+    value: str
+    score: int
+    comment: str | None
+    slack_channel: str | None
+    slack_message_ts: str | None
+    slack_thread_ts: str | None
+    slack_reaction: str | None
+    langfuse_trace_id: str | None
+    langfuse_observation_id: str | None
+    langfuse_score_id: str | None
+    metadata: dict[str, Any] | None
     created_at: datetime
