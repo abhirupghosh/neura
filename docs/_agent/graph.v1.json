@@ -1,111 +1,435 @@
 {
   "edges": [
     {
-      "from": "adr.0001.agent-workbench-mcp",
-      "target_state": "external_or_missing",
-      "to": "runbook.agent-e2e-testing",
-      "type": "related_to"
-    },
-    {
-      "from": "adr.0001.agent-workbench-mcp",
-      "target_state": "external_or_missing",
-      "to": "runbook.agent-workbench-r2-setup",
-      "type": "verified_by"
+      "from": "api.admin-orchestration",
+      "target_state": "known",
+      "to": "encyclopedia.db.entities",
+      "type": "depends_on"
     },
     {
       "from": "api.admin-orchestration",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.linear-issues",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.admin-orchestration",
+      "target_state": "known",
+      "to": "encyclopedia.db.meeting-user-preferences",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.admin-orchestration",
+      "target_state": "known",
+      "to": "api.admin-purge",
+      "type": "related_to"
+    },
+    {
+      "from": "api.admin-orchestration",
+      "target_state": "known",
+      "to": "api.entities",
       "type": "related_to"
     },
     {
       "from": "api.admin-purge",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.entities",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.admin-purge",
+      "target_state": "known",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.admin-purge",
+      "target_state": "known",
+      "to": "api.admin-orchestration",
       "type": "related_to"
     },
     {
       "from": "api.artifacts",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.artifacts",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.artifacts",
+      "target_state": "known",
+      "to": "api.chats",
       "type": "related_to"
     },
     {
       "from": "api.auth",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.auth",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.auth",
+      "target_state": "known",
+      "to": "api.me",
       "type": "related_to"
     },
     {
       "from": "api.browser-tests",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.browser-test-credentials",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.browser-tests",
+      "target_state": "known",
+      "to": "encyclopedia.db.browser-test-runs",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.browser-tests",
+      "target_state": "known",
+      "to": "encyclopedia.db.browser-tests",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.browser-tests",
+      "target_state": "known",
+      "to": "reference.flows.coding-task",
       "type": "related_to"
     },
     {
       "from": "api.chats",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.conversation-message-feedback",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.chats",
+      "target_state": "known",
+      "to": "encyclopedia.db.conversation-messages",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.chats",
+      "target_state": "known",
+      "to": "encyclopedia.db.conversations",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.chats",
+      "target_state": "known",
+      "to": "reference.agents.registry",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.chats",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.chats",
+      "target_state": "known",
+      "to": "api.artifacts",
+      "type": "related_to"
+    },
+    {
+      "from": "api.chats",
+      "target_state": "known",
+      "to": "reference.memory",
       "type": "related_to"
     },
     {
       "from": "api.cli-sessions",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.agent-sessions",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.cli-sessions",
+      "target_state": "known",
+      "to": "reference.agents.claude-cli",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.cli-sessions",
+      "target_state": "known",
+      "to": "reference.agents.codex",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.cli-sessions",
+      "target_state": "known",
+      "to": "reference.agents.session-manager",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.cli-sessions",
+      "target_state": "known",
+      "to": "reference.agents.session-manager",
+      "type": "related_to"
+    },
+    {
+      "from": "api.cli-sessions",
+      "target_state": "known",
+      "to": "reference.flows.cli-coding-task",
       "type": "related_to"
     },
     {
       "from": "api.codex-oauth",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.user-chatgpt-tokens",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.codex-oauth",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-chatgpt-tokens",
+      "type": "related_to"
+    },
+    {
+      "from": "api.codex-oauth",
+      "target_state": "known",
+      "to": "reference.agents.codex",
       "type": "related_to"
     },
     {
       "from": "api.design-system",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.design-system",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.design-system",
+      "target_state": "known",
+      "to": "decisions.0010-design-system-nested-sections",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.design-system",
+      "target_state": "known",
+      "to": "reference.mcp.hosted-design-system",
       "type": "related_to"
     },
     {
       "from": "api.devin",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "encyclopedia.db.user-devin-tokens",
+      "type": "depends_on"
     },
     {
       "from": "api.entities",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.entities",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.entities",
+      "target_state": "known",
+      "to": "encyclopedia.db.entities-personal",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.entities",
+      "target_state": "known",
+      "to": "api.admin-orchestration",
       "type": "related_to"
     },
     {
       "from": "api.github-app",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.github-app-config",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.github-app",
+      "target_state": "known",
+      "to": "encyclopedia.db.github-app-installations",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.github-app",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-github-installations",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.github-app",
+      "target_state": "known",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.github-app",
+      "target_state": "known",
+      "to": "api.webhook-github",
+      "type": "related_to"
+    },
+    {
+      "from": "api.github-app",
+      "target_state": "known",
+      "to": "reference.mcp.consumed-github",
       "type": "related_to"
     },
     {
       "from": "api.linear",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.linear-issues",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.linear",
+      "target_state": "known",
+      "to": "encyclopedia.db.linear-oauth-config",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.linear",
+      "target_state": "known",
+      "to": "encyclopedia.db.linear-teams",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.linear",
+      "target_state": "known",
+      "to": "encyclopedia.db.linear-workflow-states",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.linear",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-linear-tokens",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.linear",
+      "target_state": "known",
+      "to": "api.webhook-linear",
+      "type": "related_to"
+    },
+    {
+      "from": "api.linear",
+      "target_state": "known",
+      "to": "reference.mcp.consumed-linear",
       "type": "related_to"
     },
     {
       "from": "api.me",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.me",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.me",
+      "target_state": "known",
+      "to": "api.auth",
+      "type": "related_to"
+    },
+    {
+      "from": "api.me",
+      "target_state": "known",
+      "to": "reference.mcp.hosted-agent-memory",
+      "type": "related_to"
+    },
+    {
+      "from": "api.me",
+      "target_state": "known",
+      "to": "reference.mcp.hosted-design-system",
+      "type": "related_to"
+    },
+    {
+      "from": "api.me",
+      "target_state": "known",
+      "to": "reference.mcp.hosted-pr-evidence",
       "type": "related_to"
     },
     {
       "from": "api.project-members",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.project-members",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.project-members",
+      "target_state": "known",
+      "to": "encyclopedia.db.projects",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.project-members",
+      "target_state": "known",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.project-members",
+      "target_state": "known",
+      "to": "api.projects",
+      "type": "related_to"
+    },
+    {
+      "from": "api.project-members",
+      "target_state": "known",
+      "to": "encyclopedia.db.project-members",
       "type": "related_to"
     },
     {
       "from": "api.projects",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.project-integrations",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.projects",
+      "target_state": "known",
+      "to": "encyclopedia.db.project-members",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.projects",
+      "target_state": "known",
+      "to": "encyclopedia.db.projects",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.projects",
+      "target_state": "known",
+      "to": "api.github-app",
+      "type": "related_to"
+    },
+    {
+      "from": "api.projects",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "api.projects",
+      "target_state": "known",
+      "to": "api.project-members",
+      "type": "related_to"
+    },
+    {
+      "from": "api.projects",
+      "target_state": "known",
+      "to": "api.slack-oauth",
       "type": "related_to"
     },
     {
@@ -129,121 +453,469 @@
     {
       "from": "api.slack-oauth",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.slack-oauth-config",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.slack-oauth",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-slack-tokens",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.slack-oauth",
+      "target_state": "known",
+      "to": "reference.flows.slack-mention",
+      "type": "related_to"
+    },
+    {
+      "from": "api.slack-oauth",
+      "target_state": "known",
+      "to": "reference.mcp.consumed-slack",
       "type": "related_to"
     },
     {
       "from": "api.webhook-github",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.github-app-installations",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.webhook-github",
+      "target_state": "known",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.webhook-github",
+      "target_state": "known",
+      "to": "reference.flows.merge-cleanup",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-github",
+      "target_state": "known",
+      "to": "reference.flows.pr-comment-reviewer",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-github",
+      "target_state": "known",
+      "to": "reference.webhooks",
       "type": "related_to"
     },
     {
       "from": "api.webhook-linear",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.linear-issues",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.webhook-linear",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-linear",
+      "target_state": "known",
+      "to": "reference.webhooks",
       "type": "related_to"
     },
     {
       "from": "architecture.agent-backends",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.agent-backends",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.agent-backends",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-backends",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-backends",
+      "target_state": "known",
+      "to": "architecture.tool-budget",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-backends",
+      "target_state": "known",
+      "to": "encyclopedia.agents",
       "type": "related_to"
     },
     {
       "from": "architecture.connector-readiness",
-      "target_state": "external_or_missing",
-      "to": "design.neura-org-brain",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.connector-readiness",
+      "target_state": "known",
+      "to": "decisions.0015-slack-socket-mode-opt-in",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.connector-readiness",
+      "target_state": "known",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.connector-readiness",
+      "target_state": "known",
+      "to": "architecture.org-brain",
       "type": "related_to"
     },
     {
       "from": "architecture.connector-readiness",
-      "target_state": "external_or_missing",
-      "to": "runbook.agent-e2e-testing",
+      "target_state": "known",
+      "to": "architecture.webhook-fanout",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.connector-readiness",
+      "target_state": "known",
+      "to": "encyclopedia.webhooks",
       "type": "related_to"
     },
     {
       "from": "architecture.deployment",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.deployment",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.deployment",
+      "target_state": "known",
+      "to": "decisions.0013-postgres-cutover-from-mysql",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.deployment",
+      "target_state": "known",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.deployment",
+      "target_state": "known",
+      "to": "architecture.connector-readiness",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.deployment",
+      "target_state": "known",
+      "to": "architecture.security",
       "type": "related_to"
     },
     {
       "from": "architecture.flow-runner",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.flow-runner",
+      "target_state": "known",
+      "to": "architecture.webhook-fanout",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.flow-runner",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.flow-runner",
+      "target_state": "known",
+      "to": "architecture.observability",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.flow-runner",
+      "target_state": "known",
+      "to": "encyclopedia.flows",
       "type": "related_to"
     },
     {
       "from": "architecture.mcp-transport",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.mcp-transport",
+      "target_state": "known",
+      "to": "architecture.security",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.mcp-transport",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.mcp-transport",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.mcp-transport",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.mcp-transport",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.mcp-transport",
+      "target_state": "known",
+      "to": "encyclopedia.mcp",
       "type": "related_to"
     },
     {
       "from": "architecture.memory-architecture",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.memory-architecture",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.memory-architecture",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.memory-architecture",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.memory-architecture",
+      "target_state": "known",
+      "to": "encyclopedia.memory",
       "type": "related_to"
     },
     {
       "from": "architecture.observability",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.observability",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.observability",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.observability",
+      "target_state": "known",
+      "to": "encyclopedia.observability",
       "type": "related_to"
     },
     {
       "from": "architecture.org-brain",
-      "target_state": "external_or_missing",
-      "to": "design.neura-connector-readiness",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.org-brain",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.org-brain",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.org-brain",
+      "target_state": "known",
+      "to": "architecture.connector-readiness",
       "type": "related_to"
     },
     {
       "from": "architecture.org-brain",
-      "target_state": "external_or_missing",
-      "to": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
       "type": "related_to"
     },
     {
       "from": "architecture.org-brain",
-      "target_state": "external_or_missing",
-      "to": "runbook.agent-e2e-testing",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.org-brain",
+      "target_state": "known",
+      "to": "encyclopedia.org-brain",
       "type": "related_to"
     },
     {
       "from": "architecture.overview",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.overview",
+      "target_state": "known",
+      "to": "architecture.request-lifecycle",
       "type": "related_to"
     },
     {
       "from": "architecture.postgres-cutover",
-      "target_state": "external_or_missing",
-      "to": "architecture.neura-tenant-context-propagation",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.postgres-cutover",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.postgres-cutover",
+      "target_state": "known",
+      "to": "decisions.0013-postgres-cutover-from-mysql",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.deployment",
       "type": "related_to"
     },
     {
       "from": "architecture.postgres-cutover",
-      "target_state": "external_or_missing",
-      "to": "design.neura-org-brain",
+      "target_state": "known",
+      "to": "architecture.org-brain",
       "type": "related_to"
     },
     {
       "from": "architecture.postgres-cutover",
-      "target_state": "external_or_missing",
-      "to": "initiative.postgres-cutover-changelog",
-      "type": "related_to"
-    },
-    {
-      "from": "architecture.postgres-cutover",
-      "target_state": "external_or_missing",
-      "to": "runbook.railway-postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
       "type": "related_to"
     },
     {
       "from": "architecture.request-lifecycle",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.request-lifecycle",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.request-lifecycle",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.request-lifecycle",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.request-lifecycle",
+      "target_state": "known",
+      "to": "architecture.security",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.request-lifecycle",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
       "type": "related_to"
     },
     {
@@ -267,121 +939,319 @@
     {
       "from": "architecture.security",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.security",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.security",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.security",
+      "target_state": "known",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.security",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.security",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.security",
+      "target_state": "known",
+      "to": "encyclopedia.auth",
       "type": "related_to"
     },
     {
       "from": "architecture.tenant-context-propagation",
-      "target_state": "external_or_missing",
-      "to": "design.neura-org-brain",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.tenant-context-propagation",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.tenant-context-propagation",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.tenant-context-propagation",
+      "target_state": "known",
+      "to": "architecture.org-brain",
       "type": "related_to"
     },
     {
       "from": "architecture.tenant-context-propagation",
-      "target_state": "external_or_missing",
-      "to": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.tenant-context-propagation",
+      "target_state": "known",
+      "to": "architecture.security",
       "type": "related_to"
     },
     {
       "from": "architecture.tool-budget",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.agent-backends",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.tool-budget",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.tool-budget",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.tool-budget",
+      "target_state": "known",
+      "to": "encyclopedia.tools-and-skills",
       "type": "related_to"
     },
     {
       "from": "architecture.webhook-fanout",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.webhook-fanout",
+      "target_state": "known",
+      "to": "architecture.request-lifecycle",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.webhook-fanout",
+      "target_state": "known",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.webhook-fanout",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.webhook-fanout",
+      "target_state": "known",
+      "to": "encyclopedia.webhooks",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0001-agent-workbench-mcp",
+      "target_state": "known",
+      "to": "runbooks.agent-e2e-testing",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0001-agent-workbench-mcp",
+      "target_state": "known",
+      "to": "runbooks.agent-workbench-r2-setup",
+      "type": "verified_by"
+    },
+    {
+      "from": "decisions.0002-agent-backend-choice",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
       "type": "related_to"
     },
     {
       "from": "decisions.0002-agent-backend-choice",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0011-prd-to-pr-orchestrator-subprocess",
       "type": "related_to"
     },
     {
       "from": "decisions.0003-mcp-transport-streamable-http",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0003-mcp-transport-streamable-http",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0003-mcp-transport-streamable-http",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
       "type": "related_to"
     },
     {
       "from": "decisions.0004-better-auth-and-per-user-tokens",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0004-better-auth-and-per-user-tokens",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0004-better-auth-and-per-user-tokens",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
       "type": "related_to"
     },
     {
       "from": "decisions.0005-postgres-with-rls-for-multitenancy",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0013-postgres-cutover-from-mysql",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
       "type": "related_to"
     },
     {
       "from": "decisions.0006-paired-md-html-docs",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0012-three-layer-docs-schema-rule",
       "type": "related_to"
     },
     {
       "from": "decisions.0007-langfuse-observability-and-chat-feedback",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
       "type": "related_to"
     },
     {
       "from": "decisions.0008-cloudflare-r2-for-agent-evidence",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0008-cloudflare-r2-for-agent-evidence",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
       "type": "related_to"
     },
     {
       "from": "decisions.0009-fastmcp-mounted-inside-fastapi",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "target_state": "known",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
       "type": "related_to"
     },
     {
       "from": "decisions.0010-design-system-nested-sections",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0010-design-system-nested-sections",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
       "type": "related_to"
     },
     {
       "from": "decisions.0011-prd-to-pr-orchestrator-subprocess",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "depends_on"
     },
     {
       "from": "decisions.0012-three-layer-docs-schema-rule",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0006-paired-md-html-docs",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0012-three-layer-docs-schema-rule",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
       "type": "related_to"
     },
     {
       "from": "decisions.0013-postgres-cutover-from-mysql",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.postgres-cutover",
       "type": "related_to"
     },
     {
-      "from": "decisions.0014-infisical-secrets-management",
+      "from": "decisions.0013-postgres-cutover-from-mysql",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
       "type": "related_to"
     },
     {
-      "from": "decisions.0015-slack-socket-mode-opt-in",
+      "from": "decisions.0013-postgres-cutover-from-mysql",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "projects.001-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0013-postgres-cutover-from-mysql",
+      "target_state": "known",
+      "to": "runbooks.railway-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0013-postgres-cutover-from-mysql",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
+      "type": "verified_by"
+    },
+    {
+      "from": "decisions.0016-github-app-auth-model",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
       "type": "related_to"
     },
     {
       "from": "decisions.0016-github-app-auth-model",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0014-infisical-secrets-management",
       "type": "related_to"
     },
     {
@@ -405,242 +1275,494 @@
     {
       "from": "encyclopedia.agents",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.agents",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agents",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agents",
+      "target_state": "known",
+      "to": "encyclopedia.tools-and-skills",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.auth",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.auth",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.auth",
+      "target_state": "known",
+      "to": "architecture.security",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.auth",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.agent-actions",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.agent-sessions",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.agent-sessions",
+      "target_state": "known",
+      "to": "api.cli-sessions",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.agent-sessions",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.agent-actions",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.agent-sessions",
+      "target_state": "known",
+      "to": "encyclopedia.db.tasks",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.agent-sessions",
+      "target_state": "known",
+      "to": "reference.agents.session-manager",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.ambiguous-reference",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.artifacts",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.conversations",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.artifacts",
+      "target_state": "known",
+      "to": "api.artifacts",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.browser-test-credentials",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.browser-test-credentials",
+      "target_state": "known",
+      "to": "api.browser-tests",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.browser-test-runs",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.browser-tests",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.browser-test-runs",
+      "target_state": "known",
+      "to": "api.browser-tests",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.browser-tests",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.browser-tests",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.browser-tests",
+      "target_state": "known",
+      "to": "encyclopedia.db.browser-test-credentials",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.browser-tests",
+      "target_state": "known",
+      "to": "encyclopedia.db.browser-test-runs",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.conversation-message-feedback",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.conversation-messages",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.conversation-message-feedback",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.conversation-messages",
+      "target_state": "known",
+      "to": "encyclopedia.db.conversations",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.conversation-messages",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.conversation-messages",
+      "target_state": "known",
+      "to": "api.chats",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.conversation-messages",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.conversation-message-feedback",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.conversations",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.chats",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.conversations",
+      "target_state": "known",
+      "to": "encyclopedia.db.artifacts",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.conversations",
+      "target_state": "known",
+      "to": "encyclopedia.db.conversation-messages",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.edges",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.edges-personal",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.enrich-queue",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.entities",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.entities-personal",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.entity-audit-log",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.fact-schema",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.github-app-config",
+      "target_state": "known",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.github-app-config",
+      "target_state": "known",
+      "to": "api.github-app",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.github-app-config",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.webhook-github",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.github-app-config",
+      "target_state": "known",
+      "to": "encyclopedia.db.github-app-installations",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.github-app-installations",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.github-app-config",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.github-app-installations",
+      "target_state": "known",
+      "to": "api.github-app",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.github-app-installations",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-github-installations",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.github-oauth-config",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
     },
     {
-      "from": "encyclopedia.db.index",
+      "from": "encyclopedia.db.github-oauth-config",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "encyclopedia.db.github-app-config",
+      "type": "superseded_by"
     },
     {
       "from": "encyclopedia.db.ingest-events",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.linear-issues",
+      "target_state": "known",
+      "to": "encyclopedia.db.linear-oauth-config",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.linear-issues",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-linear-tokens",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.linear-issues",
+      "target_state": "known",
+      "to": "api.linear",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.linear-issues",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.webhook-linear",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.linear-oauth-config",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.linear-oauth-config",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-linear-tokens",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.linear-teams",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.linear-oauth-config",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.linear-teams",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-linear-tokens",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.linear-teams",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.linear-teams",
+      "target_state": "known",
+      "to": "api.webhook-linear",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.linear-workflow-states",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.linear-oauth-config",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.linear-workflow-states",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-linear-tokens",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.linear-workflow-states",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.linear-workflow-states",
+      "target_state": "known",
+      "to": "api.webhook-linear",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.llm-usage-events",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.meeting-brief-deliveries",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.meeting-user-preferences",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.meeting-user-preferences",
+      "target_state": "known",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.meeting-user-preferences",
+      "target_state": "known",
+      "to": "api.admin-orchestration",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.meeting-user-preferences",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.meeting-brief-deliveries",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.memories",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.memory",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.person-identifier",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.project-integrations",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.projects",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.project-integrations",
+      "target_state": "known",
+      "to": "api.projects",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.project-members",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.projects",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.project-members",
+      "target_state": "known",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.project-members",
+      "target_state": "known",
+      "to": "api.project-members",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.projection-dependency",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.projects",
+      "target_state": "known",
+      "to": "api.projects",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.projects",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.project-integrations",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.projects",
+      "target_state": "known",
+      "to": "encyclopedia.db.project-members",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.redactions",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.repositories",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.github-app-installations",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.retrieval-audit-log",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.router",
@@ -663,109 +1785,199 @@
     {
       "from": "encyclopedia.db.skills",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.skills",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.slack-oauth-config",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.slack-oauth",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.slack-oauth-config",
+      "target_state": "known",
+      "to": "encyclopedia.db.user-slack-tokens",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.source-acl-state",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.tasks",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.agent-sessions",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.tool-definitions",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.tools",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.typed-facts",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
     },
     {
       "from": "encyclopedia.db.user-chatgpt-tokens",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
     },
     {
       "from": "encyclopedia.db.user-devin-tokens",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.user-devin-tokens",
+      "target_state": "known",
+      "to": "api.devin",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.user-github-installations",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.github-app-installations",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.user-github-installations",
+      "target_state": "known",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.user-github-installations",
+      "target_state": "known",
+      "to": "api.github-app",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.user-github-tokens",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
     },
     {
       "from": "encyclopedia.db.user-linear-tokens",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
     },
     {
       "from": "encyclopedia.db.user-slack-tokens",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.user-slack-tokens",
+      "target_state": "known",
+      "to": "api.slack-oauth",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.db.users",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.users",
+      "target_state": "known",
+      "to": "api.auth",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.users",
+      "target_state": "known",
+      "to": "api.me",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.flows",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.flows",
+      "target_state": "known",
+      "to": "architecture.webhook-fanout",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.mcp",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.mcp",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.mcp",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.mcp",
+      "target_state": "known",
+      "to": "encyclopedia.tools-and-skills",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.memory",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.memory-architecture",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.observability",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.observability",
+      "target_state": "known",
+      "to": "architecture.observability",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.org-brain",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.org-brain",
+      "target_state": "known",
+      "to": "architecture.connector-readiness",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.org-brain",
+      "target_state": "known",
+      "to": "architecture.org-brain",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.org-brain",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
       "type": "related_to"
     },
     {
@@ -783,31 +1995,97 @@
     {
       "from": "encyclopedia.tools-and-skills",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.tools-and-skills",
+      "target_state": "known",
+      "to": "architecture.tool-budget",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.tools-and-skills",
+      "target_state": "known",
+      "to": "encyclopedia.mcp",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.webhooks",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.webhooks",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.webhooks",
+      "target_state": "known",
+      "to": "architecture.webhook-fanout",
       "type": "related_to"
     },
     {
       "from": "projects.001-postgres-cutover",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "decisions.0013-postgres-cutover-from-mysql",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "decisions.0013-postgres-cutover-from-mysql",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "projects.008-compliance-audit",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "runbooks.railway-postgres-cutover",
       "type": "related_to"
     },
     {
       "from": "projects.001-postgres-cutover.changelog",
-      "target_state": "external_or_missing",
-      "to": "architecture.neura-tenant-context-propagation",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
       "type": "related_to"
     },
     {
       "from": "projects.001-postgres-cutover.changelog",
-      "target_state": "external_or_missing",
-      "to": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
       "type": "related_to"
     },
     {
@@ -836,44 +2114,332 @@
     },
     {
       "from": "projects.001-postgres-cutover.changelog",
-      "target_state": "external_or_missing",
-      "to": "runbook.railway-postgres-cutover",
+      "target_state": "known",
+      "to": "runbooks.railway-postgres-cutover",
       "type": "related_to"
     },
     {
       "from": "projects.002-agent-workbench",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "decisions.0008-cloudflare-r2-for-agent-evidence",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "decisions.0008-cloudflare-r2-for-agent-evidence",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "integrations.neura-mcp-claude-md-snippet",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.002-agent-workbench",
+      "target_state": "known",
+      "to": "projects.003-design-system",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.003-design-system",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.003-design-system",
+      "target_state": "known",
+      "to": "decisions.0010-design-system-nested-sections",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.003-design-system",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.003-design-system",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.003-design-system",
+      "target_state": "known",
+      "to": "decisions.0010-design-system-nested-sections",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.003-design-system",
+      "target_state": "known",
+      "to": "projects.010-design-system-nested-sections",
       "type": "related_to"
     },
     {
       "from": "projects.004-mobile-first",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "projects.003-design-system",
       "type": "related_to"
     },
     {
       "from": "projects.005-observability",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.005-observability",
+      "target_state": "known",
+      "to": "architecture.observability",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.005-observability",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.005-observability",
+      "target_state": "known",
+      "to": "projects.008-compliance-audit",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.005-observability",
+      "target_state": "known",
+      "to": "projects.009-langfuse-integration",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "projects.007-streaming",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "decisions.0011-prd-to-pr-orchestrator-subprocess",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "decisions.0011-prd-to-pr-orchestrator-subprocess",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "projects.007-streaming",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.006-orchestrator",
+      "target_state": "known",
+      "to": "projects.011-prd-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.007-streaming",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.007-streaming",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.007-streaming",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.007-streaming",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.007-streaming",
+      "target_state": "known",
+      "to": "projects.006-orchestrator",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.008-compliance-audit",
+      "target_state": "known",
+      "to": "architecture.deployment",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.008-compliance-audit",
+      "target_state": "known",
+      "to": "projects.001-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.008-compliance-audit",
+      "target_state": "known",
+      "to": "projects.005-observability",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.008-compliance-audit",
+      "target_state": "known",
+      "to": "projects.009-langfuse-integration",
       "type": "related_to"
     },
     {
       "from": "projects.009-langfuse-integration",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.009-langfuse-integration",
+      "target_state": "known",
+      "to": "architecture.observability",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.009-langfuse-integration",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.009-langfuse-integration",
+      "target_state": "known",
+      "to": "projects.005-observability",
       "type": "related_to"
     },
     {
       "from": "projects.010-design-system-nested-sections",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "projects.003-design-system",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.010-design-system-nested-sections",
+      "target_state": "known",
+      "to": "decisions.0010-design-system-nested-sections",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.010-design-system-nested-sections",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.010-design-system-nested-sections",
+      "target_state": "known",
+      "to": "decisions.0010-design-system-nested-sections",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.010-design-system-nested-sections",
+      "target_state": "known",
+      "to": "projects.003-design-system",
       "type": "related_to"
     },
     {
       "from": "projects.011-prd-orchestration",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.011-prd-orchestration",
+      "target_state": "known",
+      "to": "decisions.0011-prd-to-pr-orchestrator-subprocess",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.011-prd-orchestration",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.011-prd-orchestration",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.011-prd-orchestration",
+      "target_state": "known",
+      "to": "decisions.0011-prd-to-pr-orchestrator-subprocess",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.011-prd-orchestration",
+      "target_state": "known",
+      "to": "projects.006-orchestrator",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.011-prd-orchestration",
+      "target_state": "known",
+      "to": "projects.007-streaming",
       "type": "related_to"
     },
     {
@@ -927,6 +2493,12 @@
     {
       "from": "projects.router",
       "target_state": "known",
+      "to": "decisions.0006-paired-md-html-docs",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.router",
+      "target_state": "known",
       "to": "architecture.router",
       "type": "related_to"
     },
@@ -939,31 +2511,151 @@
     {
       "from": "reference.agents.claude-cli",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.agents.claude-cli",
+      "target_state": "known",
+      "to": "api.cli-sessions",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-cli",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-cli",
+      "target_state": "known",
+      "to": "reference.agents.claude-sdk",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-cli",
+      "target_state": "known",
+      "to": "reference.agents.session-manager",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-cli",
+      "target_state": "known",
+      "to": "reference.flows.cli-coding-task",
       "type": "related_to"
     },
     {
       "from": "reference.agents.claude-sdk",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.agents.claude-sdk",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-sdk",
+      "target_state": "known",
+      "to": "reference.agents.claude-cli",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-sdk",
+      "target_state": "known",
+      "to": "reference.agents.registry",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-sdk",
+      "target_state": "known",
+      "to": "reference.flows.coding-task",
       "type": "related_to"
     },
     {
       "from": "reference.agents.codex",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.agents.codex",
+      "target_state": "known",
+      "to": "api.codex-oauth",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.codex",
+      "target_state": "known",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.codex",
+      "target_state": "known",
+      "to": "reference.agents.claude-cli",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.codex",
+      "target_state": "known",
+      "to": "reference.flows.cli-coding-task",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.codex",
+      "target_state": "known",
+      "to": "reference.mcp.consumed-codex",
       "type": "related_to"
     },
     {
       "from": "reference.agents.openrouter-proxy",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0002-agent-backend-choice",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.agents.openrouter-proxy",
+      "target_state": "known",
+      "to": "api.chats",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.openrouter-proxy",
+      "target_state": "known",
+      "to": "reference.config",
       "type": "related_to"
     },
     {
       "from": "reference.agents.registry",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.agents.claude-cli",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.registry",
+      "target_state": "known",
+      "to": "reference.agents.claude-sdk",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.registry",
+      "target_state": "known",
+      "to": "reference.agents.codex",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.registry",
+      "target_state": "known",
+      "to": "reference.agents.session-manager",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.registry",
+      "target_state": "known",
+      "to": "reference.flows.coding-task",
       "type": "related_to"
     },
     {
@@ -981,49 +2673,175 @@
     {
       "from": "reference.agents.session-manager",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.agent-actions",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.agents.session-manager",
+      "target_state": "known",
+      "to": "encyclopedia.db.agent-sessions",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.agents.session-manager",
+      "target_state": "known",
+      "to": "api.cli-sessions",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.session-manager",
+      "target_state": "known",
+      "to": "reference.agents.claude-cli",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.session-manager",
+      "target_state": "known",
+      "to": "reference.agents.codex",
       "type": "related_to"
     },
     {
       "from": "reference.config",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.config",
+      "target_state": "known",
+      "to": "api.webhook-github",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.config",
+      "target_state": "known",
+      "to": "api.webhook-linear",
       "type": "related_to"
     },
     {
       "from": "reference.flows.cli-coding-task",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.agent-sessions",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.flows.cli-coding-task",
+      "target_state": "known",
+      "to": "api.cli-sessions",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.cli-coding-task",
+      "target_state": "known",
+      "to": "reference.agents.claude-cli",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.cli-coding-task",
+      "target_state": "known",
+      "to": "reference.agents.codex",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.cli-coding-task",
+      "target_state": "known",
+      "to": "reference.flows.coding-task",
       "type": "related_to"
     },
     {
       "from": "reference.flows.coding-task",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.agent-sessions",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.flows.coding-task",
+      "target_state": "known",
+      "to": "encyclopedia.db.tasks",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.flows.coding-task",
+      "target_state": "known",
+      "to": "reference.flows.cli-coding-task",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.coding-task",
+      "target_state": "known",
+      "to": "reference.flows.pr-comment-reviewer",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.coding-task",
+      "target_state": "known",
+      "to": "reference.flows.review-response",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.coding-task",
+      "target_state": "known",
+      "to": "reference.memory",
       "type": "related_to"
     },
     {
       "from": "reference.flows.merge-cleanup",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.flows.coding-task",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.merge-cleanup",
+      "target_state": "known",
+      "to": "reference.flows.review-response",
       "type": "related_to"
     },
     {
       "from": "reference.flows.pr-comment-reviewer",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.webhook-github",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.pr-comment-reviewer",
+      "target_state": "known",
+      "to": "reference.flows.review-response",
       "type": "related_to"
     },
     {
       "from": "reference.flows.project-construct",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.project-integrations",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.flows.project-construct",
+      "target_state": "known",
+      "to": "encyclopedia.db.projects",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.flows.project-construct",
+      "target_state": "known",
+      "to": "api.projects",
       "type": "related_to"
     },
     {
       "from": "reference.flows.review-response",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.flows.coding-task",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.review-response",
+      "target_state": "known",
+      "to": "reference.flows.pr-comment-reviewer",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.review-response",
+      "target_state": "known",
+      "to": "reference.mcp.consumed-greptile",
       "type": "related_to"
     },
     {
@@ -1041,91 +2859,205 @@
     {
       "from": "reference.flows.slack-mention",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.slack-oauth",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.slack-mention",
+      "target_state": "known",
+      "to": "reference.flows.slack-thread-reply",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.slack-mention",
+      "target_state": "known",
+      "to": "reference.mcp.consumed-slack",
       "type": "related_to"
     },
     {
       "from": "reference.flows.slack-thread-reply",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.flows.slack-mention",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-agent-memory",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.mcp.hosted-agent-memory",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-codex",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.codex-oauth",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-codex",
+      "target_state": "known",
+      "to": "reference.agents.codex",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-design-system",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.mcp.hosted-design-system",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-github",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.github-app",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-github",
+      "target_state": "known",
+      "to": "api.webhook-github",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-greptile",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.flows.review-response",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-linear",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-linear",
+      "target_state": "known",
+      "to": "api.webhook-linear",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-notion",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.flows.project-construct",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-pr-evidence",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
-      "type": "related_to"
-    },
-    {
-      "from": "reference.mcp.consumed-sentry",
-      "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.mcp.hosted-pr-evidence",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.consumed-slack",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "api.slack-oauth",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-slack",
+      "target_state": "known",
+      "to": "reference.flows.slack-mention",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-slack",
+      "target_state": "known",
+      "to": "reference.flows.slack-thread-reply",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.hosted-agent-memory",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-agent-memory",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-agent-memory",
+      "target_state": "known",
+      "to": "api.me",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-agent-memory",
+      "target_state": "known",
+      "to": "reference.mcp.hosted-pr-evidence",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.hosted-design-system",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-design-system",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-design-system",
+      "target_state": "known",
+      "to": "decisions.0010-design-system-nested-sections",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-design-system",
+      "target_state": "known",
+      "to": "api.design-system",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-design-system",
+      "target_state": "known",
+      "to": "api.me",
       "type": "related_to"
     },
     {
       "from": "reference.mcp.hosted-pr-evidence",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-pr-evidence",
+      "target_state": "known",
+      "to": "decisions.0008-cloudflare-r2-for-agent-evidence",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-pr-evidence",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.mcp.hosted-pr-evidence",
+      "target_state": "known",
+      "to": "api.me",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-pr-evidence",
+      "target_state": "known",
+      "to": "integrations.neura-mcp-claude-md-snippet",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-pr-evidence",
+      "target_state": "known",
+      "to": "reference.config",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-pr-evidence",
+      "target_state": "known",
+      "to": "reference.mcp.hosted-agent-memory",
       "type": "related_to"
     },
     {
@@ -1143,7 +3075,19 @@
     {
       "from": "reference.memory",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.memories",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.memory",
+      "target_state": "known",
+      "to": "encyclopedia.db.memories",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.memory",
+      "target_state": "known",
+      "to": "reference.flows.coding-task",
       "type": "related_to"
     },
     {
@@ -1167,49 +3111,91 @@
     {
       "from": "reference.scripts",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "reference.config",
       "type": "related_to"
     },
     {
       "from": "reference.skills",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.skills",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.skills",
+      "target_state": "known",
+      "to": "encyclopedia.db.skills",
       "type": "related_to"
     },
     {
       "from": "reference.tools",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "encyclopedia.db.tool-definitions",
+      "type": "depends_on"
+    },
+    {
+      "from": "reference.tools",
+      "target_state": "known",
+      "to": "encyclopedia.db.tool-definitions",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.tools",
+      "target_state": "known",
+      "to": "reference.agents.registry",
       "type": "related_to"
     },
     {
       "from": "reference.webhooks",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.webhooks",
+      "target_state": "known",
+      "to": "api.webhook-github",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.webhooks",
+      "target_state": "known",
+      "to": "api.webhook-linear",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.webhooks",
+      "target_state": "known",
+      "to": "reference.flows.merge-cleanup",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.webhooks",
+      "target_state": "known",
+      "to": "reference.flows.pr-comment-reviewer",
       "type": "related_to"
     },
     {
       "from": "runbooks.agent-e2e-testing",
       "target_state": "known",
-      "to": "adr.0001.agent-workbench-mcp",
+      "to": "architecture.connector-readiness",
       "type": "related_to"
     },
     {
       "from": "runbooks.agent-e2e-testing",
-      "target_state": "external_or_missing",
-      "to": "design.neura-connector-readiness",
+      "target_state": "known",
+      "to": "decisions.0001-agent-workbench-mcp",
       "type": "related_to"
     },
     {
       "from": "runbooks.agent-workbench-r2-setup",
       "target_state": "known",
-      "to": "adr.0001.agent-workbench-mcp",
+      "to": "decisions.0001-agent-workbench-mcp",
       "type": "governed_by"
     },
     {
       "from": "runbooks.agent-workbench-r2-setup",
-      "target_state": "external_or_missing",
-      "to": "runbook.infisical-railway-sync",
+      "target_state": "known",
+      "to": "runbooks.infisical-railway-sync",
       "type": "related_to"
     },
     {
@@ -1227,67 +3213,127 @@
     {
       "from": "runbooks.greptile-review-loop",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.production-deploy",
       "type": "related_to"
     },
     {
       "from": "runbooks.infisical-railway-sync",
-      "target_state": "external_or_missing",
-      "to": "runbook.agent-workbench-r2-setup",
+      "target_state": "known",
+      "to": "runbooks.agent-workbench-r2-setup",
       "type": "related_to"
     },
     {
       "from": "runbooks.langfuse-debugging",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.secret-rotation",
       "type": "related_to"
     },
     {
       "from": "runbooks.migration-rollback",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.production-deploy",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.migration-rollback",
+      "target_state": "known",
+      "to": "runbooks.production-rollback",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.migration-rollback",
+      "target_state": "known",
+      "to": "runbooks.railway-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.migration-rollback",
+      "target_state": "known",
+      "to": "runbooks.rls-verification",
       "type": "related_to"
     },
     {
       "from": "runbooks.mobile-e2e-execution",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.agent-e2e-testing",
       "type": "related_to"
     },
     {
       "from": "runbooks.production-deploy",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.infisical-railway-sync",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-deploy",
+      "target_state": "known",
+      "to": "runbooks.migration-rollback",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-deploy",
+      "target_state": "known",
+      "to": "runbooks.production-rollback",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-deploy",
+      "target_state": "known",
+      "to": "runbooks.smoke-mcp-tools",
       "type": "related_to"
     },
     {
       "from": "runbooks.production-rollback",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.migration-rollback",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-rollback",
+      "target_state": "known",
+      "to": "runbooks.production-deploy",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-rollback",
+      "target_state": "known",
+      "to": "runbooks.railway-postgres-cutover",
       "type": "related_to"
     },
     {
       "from": "runbooks.railway-postgres-cutover",
-      "target_state": "external_or_missing",
-      "to": "architecture.neura-tenant-context-propagation",
+      "target_state": "known",
+      "to": "architecture.postgres-cutover",
       "type": "related_to"
     },
     {
       "from": "runbooks.railway-postgres-cutover",
-      "target_state": "external_or_missing",
-      "to": "design.neura-postgres-cutover",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
       "type": "related_to"
     },
     {
       "from": "runbooks.railway-postgres-cutover",
-      "target_state": "external_or_missing",
-      "to": "initiative.postgres-cutover-changelog",
+      "target_state": "known",
+      "to": "projects.001-postgres-cutover.changelog",
       "type": "related_to"
     },
     {
       "from": "runbooks.rls-verification",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.migration-rollback",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.rls-verification",
+      "target_state": "known",
+      "to": "runbooks.production-rollback",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.rls-verification",
+      "target_state": "known",
+      "to": "runbooks.railway-postgres-cutover",
       "type": "related_to"
     },
     {
@@ -1311,32 +3357,53 @@
     {
       "from": "runbooks.secret-rotation",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.agent-workbench-r2-setup",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.secret-rotation",
+      "target_state": "known",
+      "to": "runbooks.infisical-railway-sync",
       "type": "related_to"
     },
     {
       "from": "runbooks.seed-preview-postgres",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.railway-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.seed-preview-postgres",
+      "target_state": "known",
+      "to": "runbooks.railway-preview-envs",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.seed-preview-postgres",
+      "target_state": "known",
+      "to": "runbooks.railway-preview-postgres-seeding",
       "type": "related_to"
     },
     {
       "from": "runbooks.smoke-mcp-tools",
       "target_state": "known",
-      "to": "projects.012-documentation-overhaul",
+      "to": "runbooks.agent-workbench-r2-setup",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.smoke-mcp-tools",
+      "target_state": "known",
+      "to": "runbooks.migration-rollback",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.smoke-mcp-tools",
+      "target_state": "known",
+      "to": "runbooks.production-deploy",
       "type": "related_to"
     }
   ],
   "nodes": [
-    {
-      "doc_id": "adr.0001.agent-workbench-mcp",
-      "section": "decisions",
-      "source_paths": {
-        "html": "docs/decisions/0001-agent-workbench-mcp.html",
-        "md": "docs/decisions/0001-agent-workbench-mcp.md"
-      },
-      "title": "0001 - Agent Workbench MCP"
-    },
     {
       "doc_id": "api.admin-orchestration",
       "section": "api",
@@ -1537,7 +3604,7 @@
     },
     {
       "doc_id": "architecture.connector-readiness",
-      "section": "designs",
+      "section": "architecture",
       "source_paths": {
         "html": "docs/architecture/connector-readiness.html",
         "md": "docs/architecture/connector-readiness.md"
@@ -1591,12 +3658,12 @@
     },
     {
       "doc_id": "architecture.org-brain",
-      "section": "designs",
+      "section": "architecture",
       "source_paths": {
         "html": "docs/architecture/org-brain.html",
         "md": "docs/architecture/org-brain.md"
       },
-      "title": "CEO Plan: Neura - Organizational Brain Platform"
+      "title": "Neura \u2014 Organizational Brain Platform (Architecture)"
     },
     {
       "doc_id": "architecture.overview",
@@ -1609,7 +3676,7 @@
     },
     {
       "doc_id": "architecture.postgres-cutover",
-      "section": "designs",
+      "section": "architecture",
       "source_paths": {
         "html": "docs/architecture/postgres-cutover.html",
         "md": "docs/architecture/postgres-cutover.md"
@@ -1687,6 +3754,15 @@
         "md": "docs/decisions/0000-template.md"
       },
       "title": "0000. ADR Template (MADR)"
+    },
+    {
+      "doc_id": "decisions.0001-agent-workbench-mcp",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0001-agent-workbench-mcp.html",
+        "md": "docs/decisions/0001-agent-workbench-mcp.md"
+      },
+      "title": "0001. Agent Workbench MCP"
     },
     {
       "doc_id": "decisions.0002-agent-backend-choice",
@@ -2460,7 +4536,7 @@
         "html": "docs/projects/002-agent-workbench/spec.html",
         "md": "docs/projects/002-agent-workbench/spec.md"
       },
-      "title": "002. Agent Workbench (PR Evidence + Agent Memory)"
+      "title": "002. Agent Workbench (PR Evidence + Agent Memory MCPs)"
     },
     {
       "doc_id": "projects.003-design-system",
@@ -2469,7 +4545,7 @@
         "html": "docs/projects/003-design-system/spec.html",
         "md": "docs/projects/003-design-system/spec.md"
       },
-      "title": "003. Design System"
+      "title": "003. Design System (Frontend Gate + Canonical Postgres + MCP)"
     },
     {
       "doc_id": "projects.004-mobile-first",
@@ -2478,7 +4554,7 @@
         "html": "docs/projects/004-mobile-first/spec.html",
         "md": "docs/projects/004-mobile-first/spec.md"
       },
-      "title": "004. Mobile-First Frontend"
+      "title": "004. Mobile-First Frontend (Five-Device Playwright Matrix)"
     },
     {
       "doc_id": "projects.005-observability",
@@ -2487,7 +4563,7 @@
         "html": "docs/projects/005-observability/spec.html",
         "md": "docs/projects/005-observability/spec.md"
       },
-      "title": "005. Observability"
+      "title": "005. Observability (Tracing + Structured Logs + Chat Feedback)"
     },
     {
       "doc_id": "projects.006-orchestrator",
@@ -2496,7 +4572,7 @@
         "html": "docs/projects/006-orchestrator/spec.html",
         "md": "docs/projects/006-orchestrator/spec.md"
       },
-      "title": "006. Orchestrator (PRD-to-PR Pipeline)"
+      "title": "006. Agent-Swarm Orchestrator (CLI Agent Pipeline)"
     },
     {
       "doc_id": "projects.007-streaming",
@@ -2505,7 +4581,7 @@
         "html": "docs/projects/007-streaming/spec.html",
         "md": "docs/projects/007-streaming/spec.md"
       },
-      "title": "007. Claude Code + Codex Streaming"
+      "title": "007. Streaming (Claude Code & Codex CLI Agent Orchestrator)"
     },
     {
       "doc_id": "projects.008-compliance-audit",
@@ -2514,7 +4590,7 @@
         "html": "docs/projects/008-compliance-audit/spec.html",
         "md": "docs/projects/008-compliance-audit/spec.md"
       },
-      "title": "008. Compliance Audit"
+      "title": "008. Compliance Audit (Repo + Workflow Gaps)"
     },
     {
       "doc_id": "projects.009-langfuse-integration",
@@ -2523,7 +4599,7 @@
         "html": "docs/projects/009-langfuse-integration/spec.html",
         "md": "docs/projects/009-langfuse-integration/spec.md"
       },
-      "title": "009. Langfuse Integration"
+      "title": "009. Langfuse Integration (LLM Tracing + Chat Feedback Wiring)"
     },
     {
       "doc_id": "projects.010-design-system-nested-sections",
@@ -2532,7 +4608,7 @@
         "html": "docs/projects/010-design-system-nested-sections/spec.html",
         "md": "docs/projects/010-design-system-nested-sections/spec.md"
       },
-      "title": "010. Design System Nested Sections"
+      "title": "010. Design-System Schema v2 \u2014 Nested Sections"
     },
     {
       "doc_id": "projects.011-prd-orchestration",
@@ -2541,7 +4617,7 @@
         "html": "docs/projects/011-prd-orchestration/spec.html",
         "md": "docs/projects/011-prd-orchestration/spec.md"
       },
-      "title": "011. PRD-to-PR Orchestration"
+      "title": "011. PRD-to-PR Orchestrator (Autonomous Pipeline)"
     },
     {
       "doc_id": "projects.012-documentation-overhaul",
