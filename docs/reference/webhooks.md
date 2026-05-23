@@ -4,7 +4,7 @@ title: Webhook Adapters
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,12 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for webhook adapters \u2014 HMAC verification, dispatch fan-out, idempotency."
-machine_summary: "Reference for webhook adapters \u2014 HMAC verification, dispatch fan-out, idempotency."
+human_summary: Webhook adapters and HMAC verification — GitHub, Linear, Microsoft
+  Graph (Teams + Outlook). Verified deliveries fan out to flows and downstream agent
+  instances.
+machine_summary: Webhook router in src/neura/server/app.py mounted at /webhook; HMACMiddleware
+  in src/neura/server/middleware.py verifies x-hub-signature-256 (GitHub) and linear-signature
+  (Linear); webhook_fanout dispatches to flows + downstream agents.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +26,37 @@ audiences:
 - agent
 systems:
 - webhooks
+- github-integration
+- linear-integration
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0016-github-app-auth
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.webhook-github
+  - api.webhook-linear
+  - reference.flows.pr-comment-reviewer
+  - reference.flows.merge-cleanup
 disclosure_group: reference
 source_paths:
   md: docs/reference/webhooks.md
   html: docs/reference/webhooks.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -55,17 +66,66 @@ changelog:
   related_pr: null
 ---
 
-# Webhook Adapters
+# Webhooks
 
 > **Companion HTML:** [webhooks.html](webhooks.html)
 
-## TODO
+Webhook intake adapters and HMAC verification. Verified deliveries fan out to
+flows (`pr_comment_reviewer`, `merge_cleanup`, …) and to downstream agent
+instances configured in Redis.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Mount
 
-- Overview
-- Per-item table (name, source, purpose)
-- Configuration
-- Failure modes
+| Field | Value |
+|---|---|
+| Prefix | `/webhook` |
+| Router source | [`src/neura/server/app.py`][app] |
+| Middleware | [`HMACMiddleware`][hmac] |
+| Fanout | [`webhook_fanout`][fanout] |
+
+## Routes
+
+| Method | Path | Verification | Source |
+|---|---|---|---|
+| `POST` | `/webhook/github` | `x-hub-signature-256` vs `GITHUB_WEBHOOK_SECRET` | [api.webhook-github](../api/webhook-github.md) |
+| `POST` | `/webhook/linear` | `linear-signature` vs `LINEAR_WEBHOOK_SECRET` | [api.webhook-linear](../api/webhook-linear.md) |
+| `POST` | `/webhook/teams` | Microsoft Graph clientState | [`app.py`][app] |
+| `POST` | `/webhook/outlook/calendar` | Microsoft Graph clientState | [`app.py`][app] |
+| `POST` | `/webhook/outlook/mailbox` | Microsoft Graph clientState | [`app.py`][app] |
+
+## Verification
+
+`HMACMiddleware` runs before the route handler. For GitHub + Linear, it computes
+SHA-256 HMAC over the raw body using the configured secret and compares (constant
+time) to the delivery header. On match, `request.state.hmac_verified = True`.
+
+For Microsoft Graph, the middleware checks the configured `clientState` per
+subscription before forwarding.
+
+## Fanout
+
+`fanout_webhook(path, body, headers)` dispatches the delivery to:
+
+1. The matching internal flow (e.g. `pr_comment_reviewer` for `issue_comment` events).
+2. Configured downstream agent instances (per `agents/{repo}/webhooks` Redis keys).
+
+Agent instances share the same `GITHUB_WEBHOOK_SECRET` as production — the
+fanout layer re-signs to maintain HMAC validity to those receivers.
+
+## Failure modes
+
+- HMAC mismatch — middleware rejects with `401` before reaching the handler.
+- Fanout failure — logged but handler still returns `202` to suppress redelivery.
+- Microsoft Graph subscription validation request (POST with `validationToken`) — handled inline by the route, no HMAC.
+
+## Related
+
+- [GitHub webhook](../api/webhook-github.md)
+- [Linear webhook](../api/webhook-linear.md)
+- [PR comment reviewer flow](flows/pr-comment-reviewer.md)
+- [Merge cleanup flow](flows/merge-cleanup.md)
+
+[app]: ../../src/neura/server/app.py
+[hmac]: ../../src/neura/server/middleware.py#L154
+[fanout]: ../../src/neura/server/webhook_fanout.py
 

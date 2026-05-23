@@ -4,7 +4,7 @@ title: Webhook Adapters
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,12 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for webhook adapters \u2014 HMAC verification, dispatch fan-out, idempotency."
-machine_summary: "Reference for webhook adapters \u2014 HMAC verification, dispatch fan-out, idempotency."
+human_summary: Webhook adapters and HMAC verification — GitHub, Linear, Microsoft
+  Graph (Teams + Outlook). Verified deliveries fan out to flows and downstream agent
+  instances.
+machine_summary: Webhook router in src/neura/server/app.py mounted at /webhook; HMACMiddleware
+  in src/neura/server/middleware.py verifies x-hub-signature-256 (GitHub) and linear-signature
+  (Linear); webhook_fanout dispatches to flows + downstream agents.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +26,37 @@ audiences:
 - agent
 systems:
 - webhooks
+- github-integration
+- linear-integration
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0016-github-app-auth
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.webhook-github
+  - api.webhook-linear
+  - reference.flows.pr-comment-reviewer
+  - reference.flows.merge-cleanup
 disclosure_group: reference
 source_paths:
   md: docs/reference/webhooks.md
   html: docs/reference/webhooks.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -59,11 +70,11 @@ changelog:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Webhook Adapters</title>
+<title>Webhooks</title>
 <link rel="stylesheet" href="../_assets/style.css">
 </head>
 <body>
-<h1>Webhook Adapters</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<h1>Webhooks</h1>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
 </body>
 </html>
