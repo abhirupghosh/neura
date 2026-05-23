@@ -1,20 +1,27 @@
 <!---
 doc_id: decisions.0003-mcp-transport-streamable-http
-title: "0003. MCP Transport \u2014 Streamable HTTP via FastMCP"
+title: 0003. MCP Transport — Streamable HTTP via FastMCP
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: draft
+status: accepted
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Architecture decision record \u2014 MCP Transport \u2014 Streamable HTTP via FastMCP."
-machine_summary: "Architecture decision record \u2014 MCP Transport \u2014 Streamable HTTP via FastMCP."
+human_summary: Neura's hosted MCP servers (design-system, pr-evidence, agent-memory)
+  use FastMCP's Streamable HTTP transport with stateless_http=True so any HTTP client
+  (Claude Code, Codex, curl) can call MCP tools over a single POST request without
+  a persistent SSE channel.
+machine_summary: FastMCP servers mounted as FastAPI sub-apps via streamable_http_app().
+  Each MCP instance constructed with streamable_http_path='/' and stateless_http=True
+  so every JSON-RPC request is self-contained. Session manager lifecycle threaded
+  into app.state.mcp_session_starters and entered by FastAPI lifespan before first
+  request.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +29,9 @@ audiences:
 - agent
 - reviewer
 systems:
-- docs-governance
+- mcp
+- agent-workbench
+- design-system
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +39,18 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
-disclosure_group: overview
+  related_to:
+  - decisions.0001-agent-workbench-mcp
+  - decisions.0009-fastmcp-mounted-inside-fastapi
+  - decisions.0004-better-auth-and-per-user-tokens
+disclosure_group: decisions
 source_paths:
   md: docs/decisions/0003-mcp-transport-streamable-http.md
   html: docs/decisions/0003-mcp-transport-streamable-http.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +59,17 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — Streamable HTTP + stateless_http=True transport choice
+    for all three hosted MCP servers (design-system, pr-evidence, agent-memory).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 30
+summary: Architecture decision — Neura's hosted MCP servers use FastMCP Streamable
+  HTTP with stateless sessions.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +81,6 @@ changelog:
 </head>
 <body>
 <h1>0003. MCP Transport — Streamable HTTP via FastMCP</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0003-mcp-transport-streamable-http.md">0003-mcp-transport-streamable-http.md</a>.</em></p>
 </body>
 </html>

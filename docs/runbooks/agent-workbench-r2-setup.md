@@ -30,7 +30,7 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - adr.0001.agent-workbench-mcp
+  - decisions.0001-agent-workbench-mcp
   verified_by: []
   supersedes: []
   superseded_by: []

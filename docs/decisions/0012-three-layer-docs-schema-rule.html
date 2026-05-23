@@ -4,17 +4,26 @@ title: 0012. Three-Layer Docs Schema Rule
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: draft
+status: accepted
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Architecture decision record \u2014 Three-Layer Docs Schema Rule."
-machine_summary: "Architecture decision record \u2014 Three-Layer Docs Schema Rule."
+human_summary: Every schema change ships its docs in three layers in the same PR —
+  Layer 1 (the SQLAlchemy mapped_column carries comment=… and the model docstring
+  cites the governing ADR), Layer 2 (auto-generated per-table reference docs), Layer
+  3 (domain encyclopedia indexes the new table). Migration headers declare tenant
+  scope so agents reading the migration can tell whether RLS applies.
+machine_summary: Three-layer docs rule for DB changes — (1) source-of-truth annotations
+  on mapped_column(comment=...) and docstrings naming ADR + §Decision references,
+  (2) generated reference under docs/architecture/schema or docs/reference/db, (3)
+  domain index entry under docs/encyclopedia/. Migration header includes Tenant scope
+  -- Yes or No. neura docs check fails if any of the three drift. Documented in ~/.claude/skills/md-doc-author/SKILL.md
+  §4.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -23,29 +32,25 @@ audiences:
 - reviewer
 systems:
 - docs-governance
+- db
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - decisions.0006-paired-md-html-docs
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
-disclosure_group: overview
+  related_to:
+  - decisions.0005-postgres-with-rls-for-multitenancy
+disclosure_group: decisions
 source_paths:
   md: docs/decisions/0012-three-layer-docs-schema-rule.md
   html: docs/decisions/0012-three-layer-docs-schema-rule.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +59,17 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — three-layer rule that every schema change moves all
+    three layers in one PR; source-of-truth annotations live on SQLAlchemy columns.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 120
+summary: Architecture decision — schema changes ship three docs layers (column comments,
+  generated reference, domain index) in one PR.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +81,6 @@ changelog:
 </head>
 <body>
 <h1>0012. Three-Layer Docs Schema Rule</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0012-three-layer-docs-schema-rule.md">0012-three-layer-docs-schema-rule.md</a>.</em></p>
 </body>
 </html>

@@ -1,16 +1,16 @@
 <!---
-doc_id: adr.0001.agent-workbench-mcp
-title: 0001 - Agent Workbench MCP
+doc_id: decisions.0001-agent-workbench-mcp
+title: 0001. Agent Workbench MCP
 section: decisions
 type: adr
-doc_kind: adr
+doc_kind: adr_madr
 status: accepted
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-18'
-last_updated: '2026-05-20'
-last_reviewed_at: '2026-05-20'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-20'
 review_cadence: 90d
 human_summary: Architecture decision to expose PR evidence artifacts and agent memory
@@ -62,6 +62,15 @@ changelog:
   change_type: metadata_backfill
   summary: Added required metadata, review ownership, typed relationship fields, and
     initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: corrected
+  summary: Renormalized doc_id from adr.0001.agent-workbench-mcp to decisions.0001-agent-workbench-mcp
+    for consistency with the 0002–0016 ADRs scaffolded in PR1 of the docs overhaul.
+    Also bumped doc_kind from adr → adr_madr to match the canonical type vocab.
   content_changed: false
   reviewers: []
   related_pr: null

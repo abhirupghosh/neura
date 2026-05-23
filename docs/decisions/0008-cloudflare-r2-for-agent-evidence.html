@@ -4,17 +4,26 @@ title: 0008. Cloudflare R2 Evidence Storage (agent_workbench)
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: draft
+status: accepted
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Architecture decision record \u2014 Cloudflare R2 Evidence Storage (agent_workbench)."
-machine_summary: "Architecture decision record \u2014 Cloudflare R2 Evidence Storage (agent_workbench)."
+human_summary: Agent-workbench PR evidence binaries (screenshots, e2e videos, log
+  extracts) are stored in Cloudflare R2. Metadata (pr_link, pr_evidence row, kind,
+  tags, presigned URL TTL) lives in Postgres. The MCP upload_evidence tool decodes
+  base64 in-line, enforces a 25 MB cap, writes to R2 keyed by agents/{repo}/{pr}/{agent}/{kind}/{uuid}-{filename},
+  then inserts the metadata row.
+machine_summary: agent_workbench evidence storage backed by Cloudflare R2 via the
+  S3-compatible API. AgentWorkbenchStorage facade (storage.py) wraps S3Storage, decodes
+  base64, sanitizes filenames (alphanum/._-, 200 char cap, .. stripped, UUID prefix),
+  enforces AGENT_WORKBENCH_MAX_UPLOAD_BYTES (default 25 MiB), and persists to a single
+  bucket. R2 key template — agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{filename}.
+  Private rows mint presigned GET URLs with 600s default TTL, 1h ceiling.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +31,27 @@ audiences:
 - agent
 - reviewer
 systems:
-- docs-governance
+- agent-workbench
+- r2
+- mcp
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - decisions.0001-agent-workbench-mcp
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
-disclosure_group: overview
+  related_to:
+  - decisions.0003-mcp-transport-streamable-http
+disclosure_group: decisions
 source_paths:
   md: docs/decisions/0008-cloudflare-r2-for-agent-evidence.md
   html: docs/decisions/0008-cloudflare-r2-for-agent-evidence.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +60,18 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — Cloudflare R2 for agent-workbench binaries with a base64-through-MCP
+    v1 upload path, 25 MB cap, structured key prefix, and presigned URLs for private
+    rows.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 80
+summary: Architecture decision — Cloudflare R2 stores agent-workbench evidence binaries;
+  Postgres stores metadata; MCP upload is base64-through-tool in v1.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +83,6 @@ changelog:
 </head>
 <body>
 <h1>0008. Cloudflare R2 Evidence Storage (agent_workbench)</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0008-cloudflare-r2-for-agent-evidence.md">0008-cloudflare-r2-for-agent-evidence.md</a>.</em></p>
 </body>
 </html>

@@ -35,7 +35,7 @@ related_docs:
   superseded_by: []
   related_to:
   - design.neura-connector-readiness
-  - adr.0001.agent-workbench-mcp
+  - decisions.0001-agent-workbench-mcp
 disclosure_group: runbooks
 metadata_quality:
   state: human_reviewed
