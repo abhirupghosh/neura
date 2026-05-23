@@ -1,9 +1,12 @@
 # `migrations/` — raw SQL for the design-system Postgres
 
 This directory holds **manual SQL migrations** for the **design-system**
-Postgres cluster (the database that backs `src/neura/design_system/` and
-is exposed via the public `POST /mcp/design-system` MCP server). Neura's
-*main* Postgres database has its own Alembic-managed migrations under
+Postgres database (the database that backs `src/neura/design_system/` and
+is exposed via the public `POST /mcp/design-system` MCP server). In
+production, that database is named `design_system` and lives on the same
+Railway `Postgres` service/instance as the Neura project. It is selected by
+`DESIGN_SYSTEM_DATABASE_URL`, not the main app `DATABASE_URL`. Neura's *main*
+Postgres database has its own Alembic-managed migrations under
 `src/neura/db/migrations/` — those are unrelated to this directory.
 
 The pattern was inherited from the original `vienna` workspace, which
@@ -29,11 +32,19 @@ We keep that convention here so the two repos stay diff-able.
 ## Applying
 
 Migrations are applied **manually** by a human operator against the
-production cluster — there is no auto-runner. The agent that drafts a
-migration does NOT apply it. After review:
+production `design_system` database — there is no auto-runner. The agent that
+drafts a migration does NOT apply it. After review:
 
 ```bash
 psql "$DESIGN_SYSTEM_DATABASE_URL" -f migrations/00X_*.sql
+```
+
+If connecting through `railway connect Postgres`, Railway may open the default
+database first. Switch to the design-system database before inspecting or
+applying these migrations:
+
+```sql
+\c design_system
 ```
 
 ## Keeping the fixture in sync
