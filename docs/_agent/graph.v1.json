@@ -3729,6 +3729,15 @@
       "title": "Security Architecture"
     },
     {
+      "doc_id": "architecture.tasks-linear-sync-stacked-prs",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/tasks-linear-sync-stacked-prs.html",
+        "md": "docs/architecture/tasks-linear-sync-stacked-prs.md"
+      },
+      "title": "Tasks + Linear Sync \u2014 Stacked-PR Implementation Plan"
+    },
+    {
       "doc_id": "architecture.template",
       "section": "architecture",
       "source_paths": {

@@ -488,6 +488,27 @@ export interface ProjectMemberCandidate {
 export type ArtifactScope = "user" | "project";
 export type ArtifactKind = "file" | "prompt";
 
+export type FileVisibility = "public" | "private";
+export type FileScope = "user" | "project";
+
+export interface FileMeta {
+  id: number;
+  scope: FileScope;
+  owner_user_id: string;
+  project_id: string | null;
+  name: string;
+  storage_key: string;
+  content_type: string;
+  size_bytes: number;
+  checksum_sha256: string | null;
+  visibility: FileVisibility;
+  public_url: string | null;
+  download_url: string | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Artifact {
   id: number;
   scope: ArtifactScope;

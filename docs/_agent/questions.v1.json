@@ -563,6 +563,7 @@
       "doc_ids": [
         "api.linear",
         "api.webhook-linear",
+        "architecture.tasks-linear-sync-stacked-prs",
         "encyclopedia.db.linear-issues",
         "encyclopedia.db.linear-oauth-config",
         "encyclopedia.db.linear-teams",
@@ -923,6 +924,13 @@
     },
     {
       "doc_ids": [
+        "architecture.tasks-linear-sync-stacked-prs"
+      ],
+      "id": "b8dfad4e1873e353",
+      "question": "What should I read before changing tasks?"
+    },
+    {
+      "doc_ids": [
         "decisions.0005-postgres-with-rls-for-multitenancy"
       ],
       "id": "3e20522cf2b369dc",
@@ -1205,6 +1213,13 @@
       ],
       "id": "d523def0eb154e06",
       "question": "Explain Security Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.tasks-linear-sync-stacked-prs"
+      ],
+      "id": "04dcb8c90558ba78",
+      "question": "Explain Tasks + Linear Sync \u2014 Stacked-PR Implementation Plan."
     },
     {
       "doc_ids": [

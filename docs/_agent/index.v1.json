@@ -2141,6 +2141,66 @@
         "agent"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/architecture.tasks-linear-sync-stacked-prs.jsonl",
+      "chunk_hashes": [
+        "41792f0d826c68a8ea6f526847b3372e943f7d4fdcffc1133697468b20b1627a"
+      ],
+      "content_hash": "af1fffdb38fa5630613cd1865c1590043f04172dc5691e6dbadad69e5a4b6850",
+      "disclosure_group": "overview",
+      "doc_id": "architecture.tasks-linear-sync-stacked-prs",
+      "doc_kind": "architecture_detail",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Tasks + Linear Sync \u2014 Stacked PR Implementation Plan Status: Ready to execute Companion plan (design rationale): /home/abhirup/.claude/plans/suggest the entire pla lexical allen.md Owner agent: main loop dispatches via TeamCreate per PR Default subagent model: Opus (all sub tasks) TL;DR Five stacked PRs, each based on the previous. Each PR ships with its own tests, runs /review in a loop until clean, and is verified ",
+      "last_reviewed_at": "2026-05-23",
+      "last_updated": "2026-05-23",
+      "machine_summary": "Architecture spec for tasks-linear-sync stack PRs 1-5 (foundation, CRUD, UI, Linear bidi, rollout). Bundles design fixes into PR 1, hybrid mock/sandbox Linear E2E, Playwright login on localhost:7891. Loaded onto new-staging during PR",
+      "metadata_quality": {
+        "inferred_from": [
+          "file body"
+        ],
+        "review_required_fields": [
+          "owners.name",
+          "related_docs"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-23",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/tasks-linear-sync-stacked-prs.html",
+        "md": "docs/architecture/tasks-linear-sync-stacked-prs.md"
+      },
+      "status": "current",
+      "systems": [
+        "tasks",
+        "linear-integration"
+      ],
+      "title": "Tasks + Linear Sync \u2014 Stacked-PR Implementation Plan",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/architecture.template.jsonl",
       "chunk_hashes": [
         "89ea54bc9f73291fa7b696ae46b59e2bb40ef366300f79f8f2c6be4602f84c27"
@@ -11956,7 +12016,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 199
+    "stored_rows": 200
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

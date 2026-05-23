@@ -367,6 +367,12 @@ pairs:
   title: "Tenant Context Propagation \u2014 Architecture"
   order: 53
   summary: "Migrated design doc \u2014 tenant context propagation through async boundaries."
+- md_path: docs/architecture/tasks-linear-sync-stacked-prs.md
+  html_path: docs/architecture/tasks-linear-sync-stacked-prs.html
+  section: architecture
+  title: "Tasks + Linear Sync — Stacked-PR Implementation Plan"
+  order: 100
+  summary: Five-PR stacked plan for Tasks + Linear bidirectional sync.
 - md_path: docs/architecture/tool-budget.md
   html_path: docs/architecture/tool-budget.html
   section: architecture

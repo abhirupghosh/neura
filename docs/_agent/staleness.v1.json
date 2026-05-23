@@ -521,6 +521,26 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "af1fffdb38fa5630613cd1865c1590043f04172dc5691e6dbadad69e5a4b6850",
+      "doc_id": "architecture.tasks-linear-sync-stacked-prs",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "file body"
+        ],
+        "review_required_fields": [
+          "owners.name",
+          "related_docs"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-23"
+    },
+    {
       "content_hash": "64ad8daee05200c2c02011406ba0dc16038c958a2d7038c0626cd5336a3b27f5",
       "doc_id": "architecture.template",
       "embedding_coverage": {
