@@ -1,0 +1,166 @@
+# Hand-authored FAQ entries — single source of truth for the docs/index.md
+# "FAQ — common navigation questions" table and the agent-facing
+# docs/_agent/questions.v1.json "hand_authored_questions" section.
+#
+# Rebuild after editing:
+#   uv run neura docs index build --format json
+#
+# Schema:
+#   - question: human-readable question (string, unique)
+#     doc_ids:   ordered reading plan (list of doc_id strings, must exist in
+#                docs/_agent/index.v1.json)
+
+- question: How do I deploy to production?
+  doc_ids:
+    - runbooks.production-deploy
+    - runbooks.production-rollback
+    - architecture.deployment
+
+- question: How do I roll back a bad deploy?
+  doc_ids:
+    - runbooks.production-rollback
+    - runbooks.production-deploy
+
+- question: What agent backends does neura support?
+  doc_ids:
+    - architecture.agent-backends
+    - decisions.0002-agent-backend-choice
+    - reference.agents.claude-sdk
+    - reference.agents.claude-cli
+    - reference.agents.codex
+
+- question: How does multi-tenancy work?
+  doc_ids:
+    - decisions.0005-postgres-with-rls-for-multitenancy
+    - architecture.tenant-context-propagation
+    - runbooks.rls-verification
+
+- question: How do I rotate secrets?
+  doc_ids:
+    - runbooks.secret-rotation
+    - decisions.0014-infisical-secrets-management
+    - runbooks.infisical-railway-sync
+
+- question: How do I run mobile E2E tests?
+  doc_ids:
+    - runbooks.mobile-e2e-execution
+    - projects.004-mobile-first
+    - runbooks.agent-e2e-testing
+
+- question: How do I debug a Langfuse trace?
+  doc_ids:
+    - runbooks.langfuse-debugging
+    - architecture.observability
+    - decisions.0007-langfuse-observability-and-chat-feedback
+    - projects.009-langfuse-integration
+
+- question: How does the flow runner work?
+  doc_ids:
+    - architecture.flow-runner
+    - encyclopedia.flows
+
+- question: How do GitHub webhooks reach an agent?
+  doc_ids:
+    - architecture.webhook-fanout
+    - encyclopedia.webhooks
+    - reference.webhooks
+    - api.webhook-github
+    - decisions.0016-github-app-auth-model
+
+- question: How do I find the right ADR?
+  doc_ids:
+    - decisions.router
+
+- question: How do I use the docs CLI?
+  doc_ids:
+    - runbooks.docs-cli-agent-index
+    - decisions.0006-paired-md-html-docs
+    - decisions.0012-three-layer-docs-schema-rule
+
+- question: How does the design-system MCP work?
+  doc_ids:
+    - reference.mcp.hosted-design-system
+    - projects.003-design-system
+    - projects.010-design-system-nested-sections
+    - decisions.0010-design-system-nested-sections
+    - api.design-system
+
+- question: How do the agent-workbench MCPs work?
+  doc_ids:
+    - reference.mcp.hosted-pr-evidence
+    - reference.mcp.hosted-agent-memory
+    - projects.002-agent-workbench
+    - decisions.0001-agent-workbench-mcp
+    - decisions.0008-cloudflare-r2-for-agent-evidence
+    - runbooks.agent-workbench-r2-setup
+
+- question: How does MCP transport work?
+  doc_ids:
+    - architecture.mcp-transport
+    - decisions.0003-mcp-transport-streamable-http
+    - decisions.0009-fastmcp-mounted-inside-fastapi
+    - encyclopedia.mcp
+
+- question: How does authentication work?
+  doc_ids:
+    - encyclopedia.auth
+    - decisions.0004-better-auth-and-per-user-tokens
+    - api.auth
+    - api.me
+
+- question: How does memory work?
+  doc_ids:
+    - architecture.memory-architecture
+    - encyclopedia.memory
+    - reference.memory
+
+- question: How do I create a database migration?
+  doc_ids:
+    - runbooks.migration-rollback
+    - decisions.0013-postgres-cutover-from-mysql
+
+- question: How do I roll back a database migration?
+  doc_ids:
+    - runbooks.migration-rollback
+
+- question: How do I run Greptile review on a PR?
+  doc_ids:
+    - runbooks.greptile-review-loop
+
+- question: How do I smoke-test the MCP tools?
+  doc_ids:
+    - runbooks.smoke-mcp-tools
+
+- question: How do I seed a preview Postgres?
+  doc_ids:
+    - runbooks.seed-preview-postgres
+    - runbooks.railway-preview-postgres-seeding
+    - runbooks.railway-preview-envs
+
+- question: What is the org-brain stack?
+  doc_ids:
+    - architecture.org-brain
+    - encyclopedia.org-brain
+
+- question: How do I find a project spec?
+  doc_ids:
+    - projects.router
+
+- question: How does Slack integration work?
+  doc_ids:
+    - decisions.0015-slack-socket-mode-opt-in
+    - encyclopedia.webhooks
+    - architecture.connector-readiness
+
+- question: Where do tool budgets come from?
+  doc_ids:
+    - architecture.tool-budget
+    - reference.tools
+    - encyclopedia.tools-and-skills
+
+- question: How is observability wired up?
+  doc_ids:
+    - architecture.observability
+    - encyclopedia.observability
+    - decisions.0007-langfuse-observability-and-chat-feedback
+    - projects.009-langfuse-integration
