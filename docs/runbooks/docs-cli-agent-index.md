@@ -92,7 +92,8 @@ that agents can use without knowing the repo structure in advance.
 | Validate docs before a PR | `uv run neura docs check --format json` | Reads `.docs-pairs.yaml`, Markdown frontmatter, and HTML metadata comments. |
 | Validate only changed pairs | `uv run neura docs check --since origin/main --format json` | Same checks, plus paired-change enforcement for changed files. |
 | Create a new pair | `uv run neura docs new --section <section> --slug <slug> --title "<title>"` | Writes a Markdown page, HTML page, and manifest entry. |
-| Rebuild agent artifacts | `uv run neura docs index build --with-embeddings --format json` | Writes `docs/_agent/index.v1.json`, chunks, graph, staleness, questions, and embeddings. |
+| Rebuild agent artifacts | `uv run neura docs index build --with-embeddings --format json` | Writes `docs/_agent/index.v1.json`, chunks, graph, staleness, questions, and embeddings. Also rewrites the `<!-- BEGIN FAQ -->` block in `docs/index.{md,html}` from `docs/_agent/questions.hand.yaml`. |
+| Rebuild with a custom hand-authored FAQ source | `uv run neura docs index build --hand-authored-questions <path> --format json` | Same as above, but reads hand-authored FAQ entries from `<path>` instead of the default `docs/_agent/questions.hand.yaml`. |
 | Check index freshness | `uv run neura docs index check --format json` | Compares source docs with stored `docs/_agent` artifacts. |
 | Find docs for a question | `uv run neura docs retrieve "<query>" --format json --top 5` | Reads the generated lexical index and, when present, embeddings. |
 | Build a reading plan | `uv run neura docs plan "<task>" --format json --top 5` | Returns ordered docs plus uncovered query terms and suggested next commands. |
@@ -126,7 +127,8 @@ Generated files:
 - `index.v1.json`: document metadata, chunks, search terms, and embedding coverage.
 - `chunks/*.jsonl`: one JSONL file per document chunk.
 - `graph.v1.json`: typed edges derived from `related_docs`.
-- `questions.v1.json`: likely questions per document.
+- `questions.v1.json`: v2 schema with two sections. `auto_questions` is computed from doc metadata (one entry per system and per doc) and verified exactly by `index check`. `hand_authored_questions` is sourced from `docs/_agent/questions.hand.yaml` when present, otherwise preserved from the existing on-disk file across rebuilds; `index check` only validates the section structure, so hand edits never trigger staleness failures.
+- `questions.hand.yaml` (optional, source-controlled): hand-authored cross-quadrant FAQ entries in YAML. Each entry is `{question, doc_ids}`; every `doc_id` must exist in `index.v1.json`. Override with `--hand-authored-questions <path>`.
 - `staleness.v1.json`: review-due and metadata-quality report.
 - `embeddings.v1.jsonl`: local embedding rows keyed by chunk hash.
 

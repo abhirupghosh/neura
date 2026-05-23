@@ -1,5 +1,5 @@
 {
-  "questions": [
+  "auto_questions": [
     {
       "doc_ids": [
         "api.admin-purge"
@@ -2362,5 +2362,240 @@
       "question": "Explain Runbook Template."
     }
   ],
-  "version": 1
+  "hand_authored_questions": [
+    {
+      "doc_ids": [
+        "runbooks.production-deploy",
+        "runbooks.production-rollback",
+        "architecture.deployment"
+      ],
+      "id": "6eeee7a624ba456e",
+      "question": "How do I deploy to production?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.production-rollback",
+        "runbooks.production-deploy"
+      ],
+      "id": "e7508ec0afe80a63",
+      "question": "How do I roll back a bad deploy?"
+    },
+    {
+      "doc_ids": [
+        "architecture.agent-backends",
+        "decisions.0002-agent-backend-choice",
+        "reference.agents.claude-sdk",
+        "reference.agents.claude-cli",
+        "reference.agents.codex"
+      ],
+      "id": "be4e8834905be92e",
+      "question": "What agent backends does neura support?"
+    },
+    {
+      "doc_ids": [
+        "decisions.0005-postgres-with-rls-for-multitenancy",
+        "architecture.tenant-context-propagation",
+        "runbooks.rls-verification"
+      ],
+      "id": "33f5c7cb299778d8",
+      "question": "How does multi-tenancy work?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.secret-rotation",
+        "decisions.0014-infisical-secrets-management",
+        "runbooks.infisical-railway-sync"
+      ],
+      "id": "577acc3f68896e16",
+      "question": "How do I rotate secrets?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.mobile-e2e-execution",
+        "projects.004-mobile-first",
+        "runbooks.agent-e2e-testing"
+      ],
+      "id": "eb63f529121e87e0",
+      "question": "How do I run mobile E2E tests?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.langfuse-debugging",
+        "architecture.observability",
+        "decisions.0007-langfuse-observability-and-chat-feedback",
+        "projects.009-langfuse-integration"
+      ],
+      "id": "b995d2ea12bedfa6",
+      "question": "How do I debug a Langfuse trace?"
+    },
+    {
+      "doc_ids": [
+        "architecture.flow-runner",
+        "encyclopedia.flows"
+      ],
+      "id": "474d203c27af2ae0",
+      "question": "How does the flow runner work?"
+    },
+    {
+      "doc_ids": [
+        "architecture.webhook-fanout",
+        "encyclopedia.webhooks",
+        "reference.webhooks",
+        "api.webhook-github",
+        "decisions.0016-github-app-auth-model"
+      ],
+      "id": "a43fd74c5588dd40",
+      "question": "How do GitHub webhooks reach an agent?"
+    },
+    {
+      "doc_ids": [
+        "decisions.router"
+      ],
+      "id": "7e084a43f75be343",
+      "question": "How do I find the right ADR?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.docs-cli-agent-index",
+        "decisions.0006-paired-md-html-docs",
+        "decisions.0012-three-layer-docs-schema-rule"
+      ],
+      "id": "bc1005cb6dde8c25",
+      "question": "How do I use the docs CLI?"
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.hosted-design-system",
+        "projects.003-design-system",
+        "projects.010-design-system-nested-sections",
+        "decisions.0010-design-system-nested-sections",
+        "api.design-system"
+      ],
+      "id": "233f6d318911cb6a",
+      "question": "How does the design-system MCP work?"
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.hosted-pr-evidence",
+        "reference.mcp.hosted-agent-memory",
+        "projects.002-agent-workbench",
+        "decisions.0001-agent-workbench-mcp",
+        "decisions.0008-cloudflare-r2-for-agent-evidence",
+        "runbooks.agent-workbench-r2-setup"
+      ],
+      "id": "ea77cb671108b1a6",
+      "question": "How do the agent-workbench MCPs work?"
+    },
+    {
+      "doc_ids": [
+        "architecture.mcp-transport",
+        "decisions.0003-mcp-transport-streamable-http",
+        "decisions.0009-fastmcp-mounted-inside-fastapi",
+        "encyclopedia.mcp"
+      ],
+      "id": "69596fcdf043fa0e",
+      "question": "How does MCP transport work?"
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.auth",
+        "decisions.0004-better-auth-and-per-user-tokens",
+        "api.auth",
+        "api.me"
+      ],
+      "id": "1ed1df75d8468fae",
+      "question": "How does authentication work?"
+    },
+    {
+      "doc_ids": [
+        "architecture.memory-architecture",
+        "encyclopedia.memory",
+        "reference.memory"
+      ],
+      "id": "b24862eaf9fe6fdb",
+      "question": "How does memory work?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.migration-rollback",
+        "decisions.0013-postgres-cutover-from-mysql"
+      ],
+      "id": "0c378f0b12409155",
+      "question": "How do I create a database migration?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.migration-rollback"
+      ],
+      "id": "5d72cbd54ba91ace",
+      "question": "How do I roll back a database migration?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.greptile-review-loop"
+      ],
+      "id": "92e1683a7faea0bb",
+      "question": "How do I run Greptile review on a PR?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.smoke-mcp-tools"
+      ],
+      "id": "3d14a5154164e894",
+      "question": "How do I smoke-test the MCP tools?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.seed-preview-postgres",
+        "runbooks.railway-preview-postgres-seeding",
+        "runbooks.railway-preview-envs"
+      ],
+      "id": "26d06f22081e7452",
+      "question": "How do I seed a preview Postgres?"
+    },
+    {
+      "doc_ids": [
+        "architecture.org-brain",
+        "encyclopedia.org-brain"
+      ],
+      "id": "dbe0a1e0951f3b24",
+      "question": "What is the org-brain stack?"
+    },
+    {
+      "doc_ids": [
+        "projects.router"
+      ],
+      "id": "fd3d3dff0d5466a5",
+      "question": "How do I find a project spec?"
+    },
+    {
+      "doc_ids": [
+        "decisions.0015-slack-socket-mode-opt-in",
+        "encyclopedia.webhooks",
+        "architecture.connector-readiness"
+      ],
+      "id": "054d221bbf7355bf",
+      "question": "How does Slack integration work?"
+    },
+    {
+      "doc_ids": [
+        "architecture.tool-budget",
+        "reference.tools",
+        "encyclopedia.tools-and-skills"
+      ],
+      "id": "18cc6899d4a40598",
+      "question": "Where do tool budgets come from?"
+    },
+    {
+      "doc_ids": [
+        "architecture.observability",
+        "encyclopedia.observability",
+        "decisions.0007-langfuse-observability-and-chat-feedback",
+        "projects.009-langfuse-integration"
+      ],
+      "id": "aaa021101e6756a2",
+      "question": "How is observability wired up?"
+    }
+  ],
+  "version": 2
 }

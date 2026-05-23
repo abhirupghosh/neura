@@ -29,8 +29,16 @@ AGENT_INDEX = AGENT_DIR / "index.v1.json"
 AGENT_GRAPH = AGENT_DIR / "graph.v1.json"
 AGENT_STALENESS = AGENT_DIR / "staleness.v1.json"
 AGENT_QUESTIONS = AGENT_DIR / "questions.v1.json"
+AGENT_HAND_QUESTIONS = AGENT_DIR / "questions.hand.yaml"
 AGENT_EMBEDDINGS = AGENT_DIR / "embeddings.v1.jsonl"
 AGENT_VERSION = 1
+QUESTIONS_VERSION = 2
+DOCS_INDEX_MD = Path("docs/index.md")
+DOCS_INDEX_HTML = Path("docs/index.html")
+FAQ_BEGIN_MARKER = "<!-- BEGIN FAQ -->"
+FAQ_END_MARKER = "<!-- END FAQ -->"
+FAQ_BEGIN_MARKER_HTML = "<!-- BEGIN FAQ -->"
+FAQ_END_MARKER_HTML = "<!-- END FAQ -->"
 EMBEDDING_PROVIDER = "ollama"
 EMBEDDING_MODEL = "all-minilm"
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
@@ -1319,11 +1327,197 @@ def _build_embedding_rows(
     return rows
 
 
+def _load_hand_authored_questions(
+    repo_root: Path,
+    *,
+    source_path: Path | None,
+    known_doc_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Load hand-authored FAQ entries from a YAML file.
+
+    Resolution order:
+    1. Explicit ``source_path`` (``--hand-authored-questions PATH``) — fail loudly if missing.
+    2. Default ``docs/_agent/questions.hand.yaml`` — missing is fine, returns [].
+
+    Entries are validated and normalized to ``{"id", "question", "doc_ids"}``.
+    All ``doc_ids`` must exist in ``known_doc_ids`` to keep the FAQ honest.
+    """
+
+    path: Path | None
+    explicit = source_path is not None
+    if explicit:
+        candidate = source_path if source_path.is_absolute() else repo_root / source_path
+        if not candidate.exists():
+            raise RuntimeError(f"hand-authored questions file not found: {source_path}")
+        path = candidate
+    else:
+        candidate = repo_root / AGENT_HAND_QUESTIONS
+        path = candidate if candidate.exists() else None
+
+    if path is None:
+        return []
+
+    raw = yaml.safe_load(path.read_text()) or []
+    if isinstance(raw, dict) and "questions" in raw:
+        raw = raw.get("questions") or []
+    if not isinstance(raw, list):
+        raise RuntimeError(
+            f"hand-authored questions file must be a YAML list (got {type(raw).__name__})"
+        )
+
+    entries: list[dict[str, Any]] = []
+    seen_questions: set[str] = set()
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise RuntimeError(f"hand-authored questions[{index}] must be a mapping")
+        question = item.get("question")
+        doc_ids = item.get("doc_ids")
+        if not isinstance(question, str) or not question.strip():
+            raise RuntimeError(
+                f"hand-authored questions[{index}] must include a non-empty 'question'"
+            )
+        question = question.strip()
+        if question in seen_questions:
+            raise RuntimeError(f"duplicate hand-authored question: {question!r}")
+        seen_questions.add(question)
+        if not isinstance(doc_ids, list) or not doc_ids:
+            raise RuntimeError(
+                f"hand-authored questions[{index}] ({question!r}) must include a non-empty "
+                "'doc_ids' list"
+            )
+        normalized_ids: list[str] = []
+        for doc_id in doc_ids:
+            if not isinstance(doc_id, str) or not doc_id.strip():
+                raise RuntimeError(
+                    f"hand-authored questions[{index}] ({question!r}) has a non-string doc_id"
+                )
+            doc_id = doc_id.strip()
+            if doc_id not in known_doc_ids:
+                raise RuntimeError(
+                    f"hand-authored questions[{index}] ({question!r}) references unknown "
+                    f"doc_id: {doc_id}"
+                )
+            normalized_ids.append(doc_id)
+        entries.append(
+            {
+                "id": _sha256_text(f"hand:{question}")[:16],
+                "question": question,
+                "doc_ids": normalized_ids,
+            }
+        )
+    return entries
+
+
+def _read_existing_hand_authored_questions(repo_root: Path) -> list[dict[str, Any]]:
+    """Read ``hand_authored_questions`` from the on-disk questions.v1.json, if any.
+
+    Returns an empty list when the file is missing or uses the v1 flat schema.
+    """
+
+    path = repo_root / AGENT_QUESTIONS
+    if not path.exists():
+        return []
+    try:
+        payload = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    entries = payload.get("hand_authored_questions")
+    if not isinstance(entries, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        question = entry.get("question")
+        doc_ids = entry.get("doc_ids")
+        if isinstance(question, str) and isinstance(doc_ids, list):
+            cleaned.append(
+                {
+                    "id": entry.get("id") or _sha256_text(f"hand:{question}")[:16],
+                    "question": question,
+                    "doc_ids": [str(d) for d in doc_ids],
+                }
+            )
+    return cleaned
+
+
+def _render_faq_markdown_rows(hand_authored_questions: list[dict[str, Any]]) -> str:
+    """Render the FAQ block body for docs/index.md from hand-authored entries."""
+
+    if not hand_authored_questions:
+        return (
+            "<!-- This block is rewritten by `neura docs index build` from "
+            "`docs/_agent/questions.hand.yaml`. -->\n\n"
+            "_No hand-authored FAQ entries are configured yet._\n"
+        )
+    lines = [
+        "<!-- This block is rewritten by `neura docs index build` from "
+        "`docs/_agent/questions.hand.yaml`. Edit the YAML, not this table. -->",
+        "",
+        "| Question | Read in order |",
+        "|---|---|",
+    ]
+    for entry in hand_authored_questions:
+        chain = " &rarr; ".join(f"`{doc_id}`" for doc_id in entry["doc_ids"])
+        question = entry["question"].replace("|", "\\|")
+        lines.append(f"| {question} | {chain} |")
+    return "\n".join(lines) + "\n"
+
+
+def _render_faq_html_rows(hand_authored_questions: list[dict[str, Any]]) -> str:
+    """Render the FAQ block body for docs/index.html from hand-authored entries."""
+
+    if not hand_authored_questions:
+        return (
+            "<!-- Rewritten by `neura docs index build` from "
+            "`docs/_agent/questions.hand.yaml`. -->\n"
+            "<p><em>No hand-authored FAQ entries are configured yet.</em></p>\n"
+        )
+
+    def _escape(text: str) -> str:
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    rows: list[str] = [
+        "<!-- Rewritten by `neura docs index build` from "
+        "`docs/_agent/questions.hand.yaml`. Edit the YAML, not this table. -->",
+        '<table class="faq">',
+        "  <thead><tr><th>Question</th><th>Read in order</th></tr></thead>",
+        "  <tbody>",
+    ]
+    for entry in hand_authored_questions:
+        chain = " &rarr; ".join(f"<code>{_escape(doc_id)}</code>" for doc_id in entry["doc_ids"])
+        rows.append(f"    <tr><td>{_escape(entry['question'])}</td><td>{chain}</td></tr>")
+    rows.append("  </tbody>")
+    rows.append("</table>")
+    return "\n".join(rows) + "\n"
+
+
+def _rewrite_faq_block(text: str, *, begin: str, end: str, body: str) -> str | None:
+    """Replace the contents between ``begin`` and ``end`` markers.
+
+    Returns ``None`` when the markers are absent, the new text otherwise.
+    Returns the original text unchanged when the block already matches.
+    """
+
+    pattern = re.compile(
+        r"(" + re.escape(begin) + r")([\s\S]*?)(" + re.escape(end) + r")",
+        re.MULTILINE,
+    )
+    match = pattern.search(text)
+    if match is None:
+        return None
+    new_block = f"{begin}\n{body}{end}"
+    return text[: match.start()] + new_block + text[match.end() :]
+
+
 def _agent_artifacts(
     repo_root: Path,
     *,
     embedding_rows: list[dict[str, Any]] | None,
     model: str,
+    hand_authored_questions: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[Path, str], list[dict[str, Any]], list[dict[str, str]]]:
     records = _doc_records(repo_root)
     chunks_by_doc: dict[str, list[dict[str, Any]]] = {}
@@ -1418,7 +1612,7 @@ def _agent_artifacts(
     for document in documents:
         for system_name in document["systems"]:
             system_index.setdefault(system_name, []).append(document["doc_id"])
-    questions = [
+    auto_questions = [
         {
             "id": _sha256_text(f"system:{system_name}")[:16],
             "question": f"What should I read before changing {system_name}?",
@@ -1426,7 +1620,7 @@ def _agent_artifacts(
         }
         for system_name, doc_ids_for_system in sorted(system_index.items())
     ]
-    questions.extend(
+    auto_questions.extend(
         {
             "id": _sha256_text(f"doc:{document['doc_id']}")[:16],
             "question": f"Explain {document['title']}.",
@@ -1482,9 +1676,11 @@ def _agent_artifacts(
         "review_inputs": staleness_docs,
         "embedding_failures": embedding_failures,
     }
+    hand_entries = hand_authored_questions if hand_authored_questions is not None else []
     questions_payload = {
-        "version": AGENT_VERSION,
-        "questions": questions,
+        "version": QUESTIONS_VERSION,
+        "auto_questions": auto_questions,
+        "hand_authored_questions": hand_entries,
     }
 
     artifacts: dict[Path, str] = {
@@ -1493,12 +1689,58 @@ def _agent_artifacts(
         AGENT_STALENESS: _stable_json(staleness),
         AGENT_QUESTIONS: _stable_json(questions_payload),
     }
+
+    rewritten_md = _faq_rewritten_index_md(repo_root, hand_entries)
+    if rewritten_md is not None:
+        artifacts[DOCS_INDEX_MD] = rewritten_md
+    rewritten_html = _faq_rewritten_index_html(repo_root, hand_entries)
+    if rewritten_html is not None:
+        artifacts[DOCS_INDEX_HTML] = rewritten_html
+
     for record in records:
         doc_id = record["metadata"].doc_id
         artifacts[AGENT_CHUNKS_DIR / f"{doc_id}.jsonl"] = _stable_jsonl(chunks_by_doc[doc_id])
     if rows:
         artifacts[AGENT_EMBEDDINGS] = _stable_jsonl(rows)
     return artifacts, all_chunks, embedding_failures
+
+
+def _faq_rewritten_index_md(
+    repo_root: Path,
+    hand_authored_questions: list[dict[str, Any]],
+) -> str | None:
+    """Return the rewritten docs/index.md text, or ``None`` if no rewrite is needed.
+
+    Skips rewriting when the file is missing or lacks the BEGIN/END markers — that
+    keeps the docs CLI usable in test harnesses that do not maintain ``docs/index.md``.
+    """
+
+    path = repo_root / DOCS_INDEX_MD
+    if not path.exists():
+        return None
+    current = path.read_text()
+    body = _render_faq_markdown_rows(hand_authored_questions)
+    rewritten = _rewrite_faq_block(current, begin=FAQ_BEGIN_MARKER, end=FAQ_END_MARKER, body=body)
+    if rewritten is None or rewritten == current:
+        return None
+    return rewritten
+
+
+def _faq_rewritten_index_html(
+    repo_root: Path,
+    hand_authored_questions: list[dict[str, Any]],
+) -> str | None:
+    path = repo_root / DOCS_INDEX_HTML
+    if not path.exists():
+        return None
+    current = path.read_text()
+    body = _render_faq_html_rows(hand_authored_questions)
+    rewritten = _rewrite_faq_block(
+        current, begin=FAQ_BEGIN_MARKER_HTML, end=FAQ_END_MARKER_HTML, body=body
+    )
+    if rewritten is None or rewritten == current:
+        return None
+    return rewritten
 
 
 def _write_agent_artifacts(repo_root: Path, artifacts: dict[Path, str]) -> None:
@@ -1539,11 +1781,77 @@ def _command_template(subcommand: str, *args: str) -> str:
     return f"uv run neura docs {subcommand} {suffix}".strip()
 
 
+def _validate_questions_payload(
+    expected: dict[str, Any],
+    actual: dict[str, Any],
+) -> dict[str, str] | None:
+    """Compare the computed questions payload against the on-disk one.
+
+    Schema rules:
+    - ``version`` must match the current :data:`QUESTIONS_VERSION` (v1 files trigger a
+      migration prompt).
+    - ``auto_questions`` must match exactly.
+    - ``hand_authored_questions`` must be a list — contents are not validated.
+    """
+
+    artifact_path = _as_posix(AGENT_QUESTIONS)
+    if not isinstance(actual, dict):
+        return {
+            "code": "stale_questions_payload",
+            "path": artifact_path,
+            "message": "questions.v1.json is not a JSON object; rebuild the agent index.",
+        }
+    if actual.get("version") != QUESTIONS_VERSION:
+        if actual.get("version") == 1 and "questions" in actual:
+            return {
+                "code": "questions_schema_migration_required",
+                "path": artifact_path,
+                "message": (
+                    "questions.v1.json uses the legacy v1 flat schema; rebuild the agent "
+                    "index to migrate to v2 (auto_questions + hand_authored_questions)."
+                ),
+            }
+        return {
+            "code": "stale_questions_payload",
+            "path": artifact_path,
+            "message": (
+                f"questions.v1.json version is {actual.get('version')!r}, "
+                f"expected {QUESTIONS_VERSION}."
+            ),
+        }
+    actual_auto = actual.get("auto_questions")
+    expected_auto = expected.get("auto_questions")
+    if actual_auto != expected_auto:
+        return {
+            "code": "stale_auto_questions",
+            "path": artifact_path,
+            "message": (
+                "questions.v1.json auto_questions differ from current docs metadata; "
+                "rebuild the agent index."
+            ),
+        }
+    if not isinstance(actual.get("hand_authored_questions"), list):
+        return {
+            "code": "invalid_hand_authored_questions",
+            "path": artifact_path,
+            "message": (
+                "questions.v1.json hand_authored_questions must be a list (was "
+                f"{type(actual.get('hand_authored_questions')).__name__})."
+            ),
+        }
+    return None
+
+
 def _index_check_failures(repo_root: Path, *, model: str) -> list[dict[str, str]]:
+    # Preserve hand-authored entries from disk so the freshness check does not
+    # require them to round-trip through questions.hand.yaml. The hand block is
+    # validated by structure only, not exact content.
+    existing_hand = _read_existing_hand_authored_questions(repo_root)
     artifacts, _chunks, embedding_failures = _agent_artifacts(
         repo_root,
         embedding_rows=None,
         model=model,
+        hand_authored_questions=existing_hand,
     )
     failures: list[dict[str, str]] = []
     for relative_path, expected in sorted(artifacts.items(), key=lambda item: item[0].as_posix()):
@@ -1556,6 +1864,17 @@ def _index_check_failures(repo_root: Path, *, model: str) -> list[dict[str, str]
                     "message": "Agent docs artifact has not been generated.",
                 }
             )
+            continue
+        if relative_path == AGENT_QUESTIONS:
+            actual_payload: dict[str, Any]
+            try:
+                actual_payload = json.loads(path.read_text())
+            except json.JSONDecodeError:
+                actual_payload = {}
+            expected_payload = json.loads(expected)
+            failure = _validate_questions_payload(expected_payload, actual_payload)
+            if failure is not None:
+                failures.append(failure)
             continue
         if path.read_text() != expected:
             failures.append(
@@ -2081,11 +2400,36 @@ def cmd_index_build(
     model: str,
     output: _Format,
     repo_root: Path,
+    hand_authored_questions_path: Path | None,
 ) -> int:
     try:
         pair_result = _check_pairs(repo_root)
         if not pair_result.ok:
             raise RuntimeError("docs pair check failed; run `neura docs check --format json`")
+
+        # Compute the canonical doc_id set first so we can validate hand-authored entries.
+        _seed_artifacts, _seed_chunks, _seed_failures = _agent_artifacts(
+            repo_root,
+            embedding_rows=[],
+            model=model,
+        )
+        seed_index = json.loads(_seed_artifacts[AGENT_INDEX])
+        known_doc_ids = {document["doc_id"] for document in seed_index["documents"]}
+
+        # Hand-authored entries: prefer the YAML source; fall back to whatever the on-disk
+        # questions.v1.json carries so we never silently clobber existing entries.
+        hand_from_yaml: list[dict[str, Any]] | None = None
+        if hand_authored_questions_path is not None or (repo_root / AGENT_HAND_QUESTIONS).exists():
+            hand_from_yaml = _load_hand_authored_questions(
+                repo_root,
+                source_path=hand_authored_questions_path,
+                known_doc_ids=known_doc_ids,
+            )
+        hand_authored = (
+            hand_from_yaml
+            if hand_from_yaml is not None
+            else _read_existing_hand_authored_questions(repo_root)
+        )
 
         embedding_rows: list[dict[str, Any]] | None = None
         if with_embeddings:
@@ -2093,6 +2437,7 @@ def cmd_index_build(
                 repo_root,
                 embedding_rows=[],
                 model=model,
+                hand_authored_questions=hand_authored,
             )
             embedding_rows = _build_embedding_rows(
                 chunks,
@@ -2104,6 +2449,7 @@ def cmd_index_build(
             repo_root,
             embedding_rows=embedding_rows,
             model=model,
+            hand_authored_questions=hand_authored,
         )
         _write_agent_artifacts(repo_root, artifacts)
     except Exception as exc:
@@ -2123,6 +2469,7 @@ def cmd_index_build(
         "embeddings": len(embedding_rows or _load_embedding_rows(repo_root)),
         "embedding_model": model,
         "embedding_failures": embedding_failures,
+        "hand_authored_questions": len(hand_authored),
         "files": sorted(_as_posix(path) for path in artifacts),
     }
     _render_json_or_table(payload, output)
@@ -2461,6 +2808,16 @@ def register_docs_parser(subparsers: argparse._SubParsersAction[argparse.Argumen
         help="Install Ollama automatically on macOS/Linux when it is missing",
     )
     index_build_parser.add_argument("--embedding-model", default=EMBEDDING_MODEL)
+    index_build_parser.add_argument(
+        "--hand-authored-questions",
+        dest="hand_authored_questions",
+        type=Path,
+        default=None,
+        help=(
+            "Path to a YAML file with hand-authored FAQ entries. "
+            f"Defaults to {AGENT_HAND_QUESTIONS.as_posix()} when present."
+        ),
+    )
     add_format(index_build_parser)
     add_common(index_build_parser)
     index_build_parser.set_defaults(docs_handler=_run_index_build_args)
@@ -2542,6 +2899,7 @@ def _run_index_build_args(args: argparse.Namespace) -> int:
         model=args.embedding_model,
         output=_format_arg(args),
         repo_root=args.repo_root,
+        hand_authored_questions_path=getattr(args, "hand_authored_questions", None),
     )
 
 
