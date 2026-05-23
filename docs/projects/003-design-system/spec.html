@@ -14,7 +14,7 @@ last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
 human_summary: "Design-system initiative — frontend Tailwind/shadcn gate (T-D1), canonical Postgres schema, and FastMCP-hosted /mcp/design-system surface used by external designer agents (pepper, design-system-schema)."
-machine_summary: "Design-system project spec covering: (1) the T-D1 frontend design gate, (2) canonical Postgres design-system schema, (3) hosted FastMCP server at /mcp/design-system exposing 62 tools for designer agents."
+machine_summary: "Design-system project spec covering: (1) the T-D1 frontend design gate that codifies typography, color tokens, spacing, components, accessibility, and D5-D10 cross-surface contracts before new org-brain UI ships; (2) the canonical Postgres design-system schema with block/section/component primitives, status lifecycle, and revision audit; (3) the hosted FastMCP server at /mcp/design-system exposing 62 tools (reads + writes + lifecycle + introspection) so designer agents in pepper and design-system-schema can compose UI without re-implementing SQL."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -46,9 +46,16 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: metadata_backfill
+  summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Refactored migrated /DESIGN.md body into project-spec template structure.
+  summary: Refactored migrated /DESIGN.md body into project-spec template (Problem / Goal / Non-goals / Scope / CONSTITUTION / Tests / Exit criteria / Open questions / References). Preserved every visual-language constraint as authoritative body content.
   content_changed: true
   reviewers: []
   related_pr: null

@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: Observability rollout — Langfuse tracing, chat feedback, structured logs, secret-redaction masking. Shipped in commit c0300fe.
-machine_summary: Observability project spec covering Langfuse wiring, observation helpers, cost/usage adapters, chat feedback pipeline, secret redaction.
+human_summary: Observability rollout. Introduced Langfuse tracing for every LLM call (with secret-redaction masking), end-user chat feedback (thumbs up/down → Langfuse boolean score), Neura-specific metadata tagging, and structured-log discipline. Companion project 009 holds the deeper Langfuse-specific integration spec.
+machine_summary: "Observability project spec covering Langfuse client wiring, observation lifecycle helpers, cost/usage adapters, Neura-specific Langfuse metadata tags (commit c3acd75 / PR #166), chat feedback pipeline (thumbs up/down → Langfuse boolean score), and secret-redaction masking (mask_langfuse_payload + redact_secrets) before any payload reaches Langfuse. Sentry kept opt-in."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -46,14 +46,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Filled spec from commit c0300fe + c3acd75 + src/neura/observability/.
+  summary: Filled spec from commit c0300fe (Langfuse rollout), c3acd75 (Neura tag metadata), and src/neura/observability/ code.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 5
-summary: Observability rollout — Langfuse tracing, chat feedback, secret-redaction masking.
+summary: Observability rollout — Langfuse tracing, chat feedback, structured logs, secret-redaction masking. Shipped in commit c0300fe.
 --->
 <!DOCTYPE html>
 <html lang="en">

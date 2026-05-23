@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: Compliance audit (2026-02-27 snapshot) cataloging 18 repo + workflow requirements against the neura / platform / neura-web tri-repo set.
-machine_summary: Audit project spec covering tri-repo workflow gaps, manifest proposals, missing scripts, integration audit, and 5-phase remediation order.
+human_summary: Compliance audit (2026-02-27 snapshot) cataloging 18 repo + workflow requirements against the neura / platform / neura-web tri-repo set. Identified critical gaps (`git push` not implemented, Linear issue creation never wired, Notion completely absent, no CI/CD, no Dockerfile) and a 5-phase remediation plan. Most Phase 1-3 gaps have since shipped (CI/CD via .github/workflows/ci.yml, git push, Linear MCP wiring, Notion connector).
+machine_summary: "Compliance-audit project spec covering the 2026-02-27 audit of neura plus sibling repos platform and neura-web. Catalogs 18 per-repo requirements (setup docs, test/lint/deploy commands, configurable ports, log paths, health checks, .neura/agent.yaml manifests, CI/CD, Dockerfile, Notion + S3 + git push + Linear issue creation), the resulting gaps, proposed manifests, missing scripts, the 5-phase remediation order, port-allocation strategy for multi-worktree operation, and open questions. Most critical-path items have shipped post-audit; this spec is the historical record."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -46,14 +46,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: metadata_backfill
+  summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Wrapped migrated /NEURA_COMPLIANCE_REPORT.md body in project-spec template structure.
+  summary: Wrapped migrated /NEURA_COMPLIANCE_REPORT.md body in project-spec template (Problem / Goal / Non-goals / Scope / CONSTITUTION / Tests / Exit criteria / Open questions / References). Full audit findings + per-repo checklist + proposed remediation preserved verbatim as the audit appendix.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 8
-summary: Compliance audit catalog + 5-phase remediation plan. Critical-path items (Phase 1) have shipped post-audit.
+summary: Compliance audit of neura / platform / neura-web — 18 requirements, gap catalog, 5-phase remediation order. Most Phase 1-3 items have since shipped.
 --->
 <!DOCTYPE html>
 <html lang="en">

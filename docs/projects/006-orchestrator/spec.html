@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 30d
-human_summary: "Agent-swarm orchestration plan that ships the CLI Agent Orchestrator (NEURA-348 → NEURA-366): 19 issues across 5 waves implemented by a 6-agent swarm with isolated worktrees and lead-merged integration branch."
-machine_summary: "Orchestrator project spec covering the 19-issue CLI Agent Orchestrator buildout."
+human_summary: "Agent-swarm orchestration plan that ships the CLI Agent Orchestrator (NEURA-348 → NEURA-366): 19 issues across 5 waves implemented by a 6-agent swarm with isolated worktrees and lead-merged integration branch. Companion project: 007 (streaming) holds the per-issue technical spec."
+machine_summary: "Orchestrator project spec covering the 19-issue CLI Agent Orchestrator buildout. Defines team composition (lead + 5 workers), branch/worktree strategy (isolated worker branches + lead-merged integration branch), 5-wave dependency-ordered execution, file-ownership matrix, quality gates between waves, communication protocol, and crash/test-failure recovery. Pairs with project 007 (per-issue technical streaming plan) and ADR-0002 (agent backend choice)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -48,14 +48,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: metadata_backfill
+  summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Refactored migrated /ORCHESTRATION_PLAN.md body into project-spec template structure.
+  summary: Refactored migrated /ORCHESTRATION_PLAN.md body into project-spec template (Problem / Goal / Non-goals / Scope / CONSTITUTION / Tests / Exit criteria / Open questions / References). Long-form runbook narrative is preserved in a Wave Runbook appendix for historical reference.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 6
-summary: "Agent-swarm orchestration plan for the CLI Agent Orchestrator buildout — 19 issues, 5 waves, 6 agents."
+summary: "Agent-swarm orchestration plan for the CLI Agent Orchestrator buildout — 19 issues, 5 waves, 6 agents, isolated worktrees, lead-merged integration branch."
 --->
 <!DOCTYPE html>
 <html lang="en">

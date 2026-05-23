@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: Agent Workbench (NEURA-535) — two PR-scoped MCP servers (pr-evidence + agent-memory) for cross-repo agent state.
-machine_summary: Agent workbench project spec. /mcp/pr-evidence (7 tools, R2 storage) + /mcp/agent-memory (6 tools, Postgres tsvector full-text search).
+human_summary: Agent Workbench initiative (NEURA-535). Hosts two PR-scoped MCP servers — /mcp/pr-evidence (link a (repo, PR#) to Linear ticket + upload screenshots/MP4s/logs/JSON to Cloudflare R2) and /mcp/agent-memory (record + search structured learnings tied to (repo, pr_number, agent_id) with TEXT[] tags and Postgres full-text search). Powers cross-repo agent runs that need durable, queryable state.
+machine_summary: "Agent workbench project spec. Two hosted FastMCP servers under POST /mcp/pr-evidence and POST /mcp/agent-memory (Streamable HTTP, bearer-auth — shared API_AUTH_TOKEN for reads, per-user tokens for writes). pr-evidence: 7 tools; R2 keys agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{filename}; 25 MB decoded cap. agent-memory: 6 tools, Postgres tsvector full-text ranked via ts_rank_cd, TEXT[] tags. Tables in Postgres schema agent_workbench: pr_link, pr_evidence, agent_learning. Bearer-auth gate shared with /mcp/design-system."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -48,6 +48,13 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
   summary: Filled spec from src/neura/agent_workbench/, ADR-0001, and the MCP client setup guide.
@@ -55,7 +62,7 @@ changelog:
   reviewers: []
   related_pr: null
 order: 2
-summary: Agent Workbench (NEURA-535) — two PR-scoped MCP servers.
+summary: Agent Workbench (NEURA-535) — two PR-scoped MCP servers (pr-evidence + agent-memory) for cross-repo agent state.
 --->
 <!DOCTYPE html>
 <html lang="en">

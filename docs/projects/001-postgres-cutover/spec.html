@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: Postgres cutover (from MySQL). Moved Neura's application database, Alembic chain, Better Auth server, and repository SQL layer to Postgres-only with asyncpg, pgvector, and per-tenant RLS for org-brain tables. Shipped across PRs #66-#69.
-machine_summary: Postgres cutover project spec — code state on 2026-05-23 is Postgres-only with asyncpg, pgvector, pg_trgm, and forced RLS on org-brain tables.
+human_summary: Postgres cutover (from MySQL) initiative. Moved the Neura application database, Alembic chain, Better Auth server, and repository SQL layer to Postgres-only with asyncpg, pgvector, and per-tenant RLS for org-brain tables. Shipped across PRs #66-#69. Application code is no longer dialect-switchable.
+machine_summary: "Postgres cutover project spec. Shipped PRs #66 (driver, URL, Alembic config), #67 (dialect-aware migrations, pgvector extension, repository audit), #68 (tenant scope, CI Postgres, perf harness, Better Auth dialect work), #69 (Railway SSL, runbook, auth-server startup fix). Current state on 2026-05-23: Settings + DatabasePool reject MySQL; Alembic env requires Postgres asyncpg URL after normalization; BaseRepository transaction has asyncpg adapter + cursor facade; migration 029_org_brain_rls enables and forces RLS on org-brain tenant + personal tables; auth-server constructs pg.Pool and rejects non-Postgres URLs. MySQL rollback is not supported; recovery is Postgres backup + app rollback + roll-forward fix. Pgvector + pg_trgm extensions installed via migration 027."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -49,14 +49,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Filled spec from changelog.md + architecture/postgres-cutover.md + current code inspection.
+  summary: Filled spec from changelog.md, architecture/postgres-cutover.md, and current code inspection. Status flipped to shipped.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 1
-summary: Postgres cutover (from MySQL) — shipped across PRs #66-#69.
+summary: Postgres cutover (from MySQL) — shipped across PRs #66-#69. Application is now Postgres-only with asyncpg + pgvector + RLS for org-brain tables.
 --->
 <!DOCTYPE html>
 <html lang="en">

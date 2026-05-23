@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: Langfuse-specific integration deep-dive. Companion to project 005 observability.
-machine_summary: Langfuse integration project spec — SDK wiring, observation lifecycle, cost/usage adapter, chat feedback pipeline, secret redaction, Neura tag metadata.
+human_summary: Langfuse-specific integration deep-dive. Companion to the broader observability project (005). Covers the precise wiring between every LLM call site, every tool invocation, the chat feedback pipeline, the OpenRouter cost/usage adapter, and Langfuse's generation / span / score primitives — with secret-redaction masking applied before any payload crosses the network.
+machine_summary: "Langfuse integration project spec covering the Python SDK wiring (langfuse package), client factory with auth keys + host, observation lifecycle (start_langfuse_observation / update_langfuse_observation / end_langfuse_observation), cost + usage adapter (usage_details_from_llm_usage, cost_details_from_llm_usage mapping LLMUsage to Langfuse shape), chat feedback pipeline (feedback_value_to_langfuse_boolean, submit_langfuse_user_thumbs_score writing a boolean score onto the originating generation), secret redaction (mask_langfuse_payload + redact_secrets), and Neura tag metadata applied per trace (repo / env / agent_id / flow_name / user_id / tenant_id) via PR #166 (commit c3acd75)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -45,14 +45,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Filled spec from src/neura/observability/langfuse.py + commits c0300fe / c3acd75 + PR #166.
+  summary: Filled spec from src/neura/observability/langfuse.py, commit c0300fe, and PR #166.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 9
-summary: Langfuse integration spec — SDK wiring, observation lifecycle, chat feedback pipeline, redaction, Neura tag metadata.
+summary: Langfuse integration spec — Python SDK wiring, observation lifecycle, cost/usage adapters, chat feedback pipeline, secret-redaction masking, Neura tag metadata. Pairs with project 005.
 --->
 <!DOCTYPE html>
 <html lang="en">

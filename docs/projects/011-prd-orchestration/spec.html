@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 30d
-human_summary: PRD-to-PR autonomous orchestrator. Takes a PRD markdown file, creates a worktree, spawns Claude Code with stream-json output, files Linear tickets, opens a PR, monitors Greptile review.
-machine_summary: PRD orchestration project spec — subprocess pipeline + stream-json tracking + graceful shutdown + Linear MCP integration + Greptile review loop.
+human_summary: PRD-to-PR autonomous orchestrator. Takes a PRD markdown file, creates a git worktree + feature branch, spawns Claude Code with --output-format stream-json, tracks the session live, creates a Linear board with one ticket per phase, implements + commits + opens a PR, then monitors Greptile until score >= 4/5. Exposed as the /run-prd slash command and the scripts/run-prd.sh CLI entry point. Generalizes the per-19-issue swarm coordination of project 006 into a reusable PRD-driven pipeline.
+machine_summary: "PRD-orchestration project spec. scripts/run-prd.sh validates prerequisites (claude CLI in PATH, PRD file exists), creates a git worktree + feature branch, copies the PRD into it, and delegates to src/neura/orchestrator/prd_runner.py. The Python runner spawns Claude Code via subprocess with --output-format stream-json + --permission-mode bypassPermissions, parses stream-json events into typed AgentStatus transitions (INITIALIZING / RUNNING / WAITING / COMPLETED / FAILED), enforces a graceful 5-step shutdown with GRACEFUL_SHUTDOWN_SECONDS = 0.2 between signals, surfaces session state via PRDResult, and honors the --max-budget USD cap. Pairs with project 006 (swarm coordination — generalizes that approach) and ADR-0011 (subprocess pipeline)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -47,14 +47,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Filled spec from scripts/run-prd.sh + src/neura/orchestrator/prd_runner.py.
+  summary: Filled spec from scripts/run-prd.sh, src/neura/orchestrator/prd_runner.py, and the /run-prd slash command.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 11
-summary: PRD-to-PR autonomous orchestrator — worktree subprocess pipeline + stream-json tracking + Greptile review loop.
+summary: PRD-to-PR autonomous orchestrator — worktree subprocess pipeline + stream-json tracking + Linear board + Greptile review loop.
 --->
 <!DOCTYPE html>
 <html lang="en">

@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 30d
-human_summary: Per-issue technical spec for the CLI Agent Orchestrator (NEURA-348 to NEURA-366) — Python orchestrator that spawns Claude Code and OpenAI Codex as child processes, streams JSON output in real time, manages session lifecycle, and surfaces everything through Slack, FastAPI, and the frontend.
-machine_summary: Streaming project spec covering the CLI Agent Orchestrator implementation across 5 waves and 19 issues.
+human_summary: Per-issue technical spec for the CLI Agent Orchestrator (NEURA-348 to NEURA-366). Implements a Python orchestrator that spawns Claude Code and OpenAI Codex as child processes, streams JSON output in real time, manages session lifecycle (create/stop/resume/destroy), and surfaces everything through Slack threads, FastAPI endpoints, and the frontend dashboard.
+machine_summary: "Streaming project spec covering the CLI Agent Orchestrator: ProcessManager (subprocess + 5-step kill + JSON line reader), Claude CLI builder + parser, Codex CLI builder + dual-protocol parser, AgentOrchestrator session lifecycle, MCP config manager, schema migration (9 columns on agent_sessions), session repository extensions, 7 REST endpoints + SSE, Slack CLIOutputRenderer, slash commands, CLICodingTaskFlow, frontend session UI + live streaming, test suite (90%+ coverage), PM2 deployment config. Pairs with project 006 (swarm coordination)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -47,14 +47,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: metadata_backfill
+  summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Wrapped migrated streaming-plan body in project-spec template structure.
+  summary: Wrapped migrated /claude_code_and_codex_streaming_plan.md body in project-spec template (Problem / Goal / Non-goals / Scope / CONSTITUTION / Tests / Exit criteria / Open questions / References). Full per-issue technical reference (Waves 1-5, NEURA-348 to NEURA-366) preserved verbatim as implementation appendix.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 7
-summary: Per-issue technical spec for the CLI Agent Orchestrator (NEURA-348 to NEURA-366).
+summary: Per-issue technical spec for the CLI Agent Orchestrator (NEURA-348 to NEURA-366) — process manager, CLI builders, orchestrator, MCP config, schema, API, Slack, flow, frontend, tests, deploy.
 --->
 <!DOCTYPE html>
 <html lang="en">

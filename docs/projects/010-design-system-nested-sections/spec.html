@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: Design-system schema v2 nested sections. DB foundations + set_children duplicate-slug correctness fix landed in PR #164 (commit 42d173c).
-machine_summary: Schema v2 spec — parent_section_id + position + slot_name + config_override + (parent IS NULL) = (position IS NULL) invariant + set_children dupe-fix.
+human_summary: "Design-system schema v2 — nested sections. Moves layout-wrapping shape out of the dss codegen-time shapeSection transform and into the DB as real sub-sections, so Storybook renders identically to Next dev by construction. Bundles DB foundations + a set_children duplicate-slug correctness fix landed in PR #164 (commit 42d173c)."
+machine_summary: "Project spec for design-system schema v2 (nested sections). PR #164 (commit 42d173c) landed: (1) sections.parent_section_id + sections.position + sections.slot_name + sections.config_override columns enabling N-level nesting; (2) writers.py set_children dupe-fix replacing dict-comprehension current_by_slug (which silently overwrote duplicates and crashed the 1..N position rewrite with UniqueViolation) with a list-valued grouping where the lowest-positioned DB row per slug wins as canonical and extras sweep into removed; (3) SectionsWriter.create threading position/slot_name/config_override through the INSERT and enforcing the (parent IS NULL) = (position IS NULL) invariant at the writer boundary; (4) tests for nested-section composition, duplicate-slug reconciliation, and orphan handling. Pairs with the dss-side renderer prep on abhirupghosh/state-based-section-overrides (commit 551cafa)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -45,14 +45,21 @@ metadata_quality:
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-project-author
   change_type: updated
-  summary: Filled spec from commit 42d173c + ADR-0010.
+  summary: Filled spec from commit 42d173c (PR #164) and ADR-0010.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 10
-summary: Schema v2 nested sections — PR #164.
+summary: Design-system schema v2 — nested sections. DB foundations + set_children dupe-fix landed in PR #164.
 --->
 <!DOCTYPE html>
 <html lang="en">
