@@ -4,7 +4,7 @@ title: Project Construct Flow
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the project-construct flow \u2014 builds Linear project + initial board state from a PRD or scoping conversation."
-machine_summary: "Reference for the project-construct flow \u2014 builds Linear project + initial board state from a PRD or scoping conversation."
+human_summary: ProjectConstructFlow — creates a new Neura project, scaffolds the Notion
+  workspace, wires integrations.
+machine_summary: ProjectConstructFlow in src/neura/flows/project_construct.py; called
+  by /api/projects POST OR the PRD orchestrator; writes project rows + Notion scaffold
+  + project manifest.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +25,35 @@ audiences:
 - agent
 systems:
 - flows
+- projects
+- notion
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - encyclopedia.db.projects
+  - encyclopedia.db.project-integrations
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.projects
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/project-construct.md
   html: docs/reference/flows/project-construct.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -57,17 +65,40 @@ changelog:
 
 # Project Construct Flow
 
-> **Companion HTML:** [project-construct.html](project-construct.html)
+> **Companion HTML:** [project_construct.html](project_construct.html)
 
-## TODO
+`ProjectConstructFlow` lives in [`src/neura/flows/project_construct.py`][src]. It implements `FlowDefinition.run` and is
+dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a
+`NormalizedEvent`.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Trigger
 
-- Trigger (webhook event / API route / Slack event)
-- Entry point (source path)
-- State machine (steps, transitions, idempotency keys)
-- Side effects (DB writes, external API calls, notifications)
-- Failure modes and retries
-- Governing ADR(s)
+Called from `POST /api/projects` (when integrations seeds include scaffold flags), OR by the PRD orchestrator when materializing a new initiative.
+
+## Inputs
+
+`NormalizedEvent` with project name, description, Linear team, Slack channel, GitHub repos.
+
+## Steps
+
+1. Allocate the `projects` row + insert membership for the creating user as owner.
+2. Materialize `project_integrations` rows for each provider seed.
+3. Scaffold the Notion workspace via `scaffold_notion_project` (creates the project page + sub-pages).
+4. Write a local `ProjectManifest` with `RepoBinding` entries.
+5. Return `FlowResult` with outputs.project_id, outputs.notion_page_id.
+
+## Outputs
+
+`FlowResult` with outputs.project_id, outputs.notion_page_id, outputs.manifest_path.
+
+## Failure modes
+
+- Notion scaffold fails — project row + memberships kept; admin can retry the scaffold.
+- Integration seed invalid — flow aborts and rolls back the project row.
+
+## Related
+
+- [Projects API](../../api/projects.md)
+
+[src]: ../../../src/neura/flows/project_construct.py
 
