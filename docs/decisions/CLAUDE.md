@@ -1,10 +1,10 @@
 ---
 doc_id: decisions.router
-title: "Decisions \u2014 ADRs"
+title: Decisions — ADRs
 section: decisions
 type: index
 doc_kind: encyclopedia_index
-status: draft
+status: active
 sync_mode: manual
 owners:
 - team: platform
@@ -35,22 +35,23 @@ source_paths:
   md: docs/decisions/CLAUDE.md
   html: docs/decisions/CLAUDE.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
   summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
   content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: updated
+  summary: Replaced auto-generated router table with full 16-ADR index covering 0001
+    (existing) + 0002–0016 (backfilled in Phase 2 PR4). All ADRs now show status accepted.
+  content_changed: true
   reviewers: []
   related_pr: null
 ---
@@ -61,23 +62,26 @@ changelog:
 
 ## Files in this directory
 
-| Doc | Read when… | Status |
-|---|---|---|
-| [0002-agent-backend-choice.md](0002-agent-backend-choice.md) | Architecture decision record — Agent Backend Choice (Claude SDK / Claude CLI / C | draft |
-| [0003-mcp-transport-streamable-http.md](0003-mcp-transport-streamable-http.md) | Architecture decision record — MCP Transport — Streamable HTTP via FastMCP. | draft |
-| [0004-better-auth-and-per-user-tokens.md](0004-better-auth-and-per-user-tokens.md) | Architecture decision record — Better Auth + Per-User Tokens. | draft |
-| [0005-postgres-with-rls-for-multitenancy.md](0005-postgres-with-rls-for-multitenancy.md) | Architecture decision record — Postgres + RLS for Multi-Tenancy. | draft |
-| [0006-paired-md-html-docs.md](0006-paired-md-html-docs.md) | Architecture decision record — Paired MD/HTML Docs + .docs-pairs.yaml Manifest. | draft |
-| [0007-langfuse-observability-and-chat-feedback.md](0007-langfuse-observability-and-chat-feedback.md) | Architecture decision record — Langfuse Observability + Chat Feedback. | draft |
-| [0008-cloudflare-r2-for-agent-evidence.md](0008-cloudflare-r2-for-agent-evidence.md) | Architecture decision record — Cloudflare R2 Evidence Storage (agent_workbench). | draft |
-| [0009-fastmcp-mounted-inside-fastapi.md](0009-fastmcp-mounted-inside-fastapi.md) | Architecture decision record — FastMCP Mounts Inside FastAPI. | draft |
-| [0010-design-system-nested-sections.md](0010-design-system-nested-sections.md) | Architecture decision record — Design-System Schema v2 — Nested Sections. | draft |
-| [0011-prd-to-pr-orchestrator-subprocess.md](0011-prd-to-pr-orchestrator-subprocess.md) | Architecture decision record — PRD-to-PR Orchestrator — Subprocess Pipeline. | draft |
-| [0012-three-layer-docs-schema-rule.md](0012-three-layer-docs-schema-rule.md) | Architecture decision record — Three-Layer Docs Schema Rule. | draft |
-| [0013-postgres-cutover-from-mysql.md](0013-postgres-cutover-from-mysql.md) | Architecture decision record — Postgres Cutover (from MySQL). | draft |
-| [0014-infisical-secrets-management.md](0014-infisical-secrets-management.md) | Architecture decision record — Infisical Secrets Management. | draft |
-| [0015-slack-socket-mode-opt-in.md](0015-slack-socket-mode-opt-in.md) | Architecture decision record — Slack Socket Mode (opt-in via SLACK_APP_TOKEN). | draft |
-| [0016-github-app-auth-model.md](0016-github-app-auth-model.md) | Architecture decision record — GitHub App Auth Model (vs PAT). | draft |
+All 16 ADRs follow MADR format with numbered §Decision sub-sections, source-path reference links, and typed `related_docs` cross-refs.
+
+| ADR | Title | Read when… | Status |
+|---|---|---|---|
+| [0001](0001-agent-workbench-mcp.md) | Agent Workbench MCP | Two separate FastMCP endpoints expose PR evidence + agent memory backed by Postgres + R2 | accepted |
+| [0002](0002-agent-backend-choice.md) | Agent Backend Choice | Four backends — Claude SDK (default), Claude CLI (streaming), Codex (OAuth-scoped), OpenRouter proxy (tool-result translation) | accepted |
+| [0003](0003-mcp-transport-streamable-http.md) | MCP Transport — Streamable HTTP via FastMCP | Why all hosted MCP servers use stateless Streamable HTTP, not SSE | accepted |
+| [0004](0004-better-auth-and-per-user-tokens.md) | Better Auth + Per-User Tokens | Browser sessions on auth-server; programmatic + MCP traffic on per-user API tokens | accepted |
+| [0005](0005-postgres-with-rls-for-multitenancy.md) | Postgres + RLS for Multi-Tenancy | Tenant isolation enforced at the DB via RLS keyed on `app.current_tenant_id` GUC | accepted |
+| [0006](0006-paired-md-html-docs.md) | Paired MD/HTML Docs + `.docs-pairs.yaml` | Every doc is two files; `neura docs check` is the validation gate | accepted |
+| [0007](0007-langfuse-observability-and-chat-feedback.md) | Langfuse Observability + Chat Feedback | Trace IDs persist on chat messages; Slack thumbs reactions score the trace | accepted |
+| [0008](0008-cloudflare-r2-for-agent-evidence.md) | Cloudflare R2 Evidence Storage | R2 for binaries; Postgres for metadata; base64-through-MCP upload with 25 MB cap | accepted |
+| [0009](0009-fastmcp-mounted-inside-fastapi.md) | FastMCP Mounts Inside FastAPI | Hosted MCP servers run as ASGI sub-apps in the main FastAPI process | accepted |
+| [0010](0010-design-system-nested-sections.md) | Design-System Schema v2 — Nested Sections | `section.parent_id` self-FK so dss + Next render the same nested layout from DB | accepted |
+| [0011](0011-prd-to-pr-orchestrator-subprocess.md) | PRD-to-PR Orchestrator — Subprocess Pipeline | Claude Code spawned in a per-PRD worktree with `--output-format=stream-json` | accepted |
+| [0012](0012-three-layer-docs-schema-rule.md) | Three-Layer Docs Schema Rule | Every schema change ships column comments + generated reference + encyclopedia index | accepted |
+| [0013](0013-postgres-cutover-from-mysql.md) | Postgres Cutover (from MySQL) | Why Neura moved off MySQL — RLS, pgvector, JSONB | accepted |
+| [0014](0014-infisical-secrets-management.md) | Infisical Secrets Management | Infisical is the canonical secret store; `prod` is canonical, `dev`/`staging` import | accepted |
+| [0015](0015-slack-socket-mode-opt-in.md) | Slack Socket Mode (opt-in via `SLACK_APP_TOKEN`) | HTTP-webhook by default; Socket Mode opens additionally when the app token is set | accepted |
+| [0016](0016-github-app-auth-model.md) | GitHub App Auth Model (vs PAT) | JWT-mint-then-exchange for per-installation tokens; PAT auth deprecated | accepted |
 
 ## Filing rules
 

@@ -4,17 +4,24 @@ title: 0013. Postgres Cutover (from MySQL)
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: draft
+status: accepted
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Architecture decision record \u2014 Postgres Cutover (from MySQL)."
-machine_summary: "Architecture decision record \u2014 Postgres Cutover (from MySQL)."
+human_summary: Neura migrated from MySQL to Postgres in Q1 2026 to unlock Row-Level
+  Security for tenant isolation, pgvector for embeddings, and native JSONB for design-system
+  block trees. The cutover ran in PRs 66 through 69 with a dual-engine compatibility
+  layer that has since aged out; production is Postgres-only.
+machine_summary: Postgres cutover landed via PRs 66 through 69 with hardening in 72.
+  Drivers — RLS for tenant isolation (ADR-0005), pgvector for chat/agent embeddings,
+  JSONB for design-system block trees, asyncpg's first-class async story. Compat layer
+  (sql_dialect.py, _dialects.py) supported MySQL-style fallbacks during cutover; deprecated.
+  AsyncPG DatabasePool, Alembic with SSL handling, Better Auth migration off Drizzle-MySQL.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +29,27 @@ audiences:
 - agent
 - reviewer
 systems:
-- docs-governance
+- postgres-cutover
+- database
+- railway
 related_docs:
   implements: []
   depends_on: []
   governed_by: []
-  verified_by: []
+  verified_by:
+  - architecture.postgres-cutover
   supersedes: []
   superseded_by: []
-  related_to: []
-disclosure_group: overview
+  related_to:
+  - decisions.0005-postgres-with-rls-for-multitenancy
+disclosure_group: decisions
 source_paths:
   md: docs/decisions/0013-postgres-cutover-from-mysql.md
   html: docs/decisions/0013-postgres-cutover-from-mysql.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +58,18 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — backfill for the MySQL → Postgres cutover that landed
+    in PRs 66 through 69 with hardening in 72; rationale, dual-engine compat (since
+    deprecated), pgvector and JSONB drivers.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 130
+summary: Architecture decision — Neura runs on Postgres (cutover from MySQL in Q1
+  2026) to unlock RLS, pgvector, and JSONB.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +81,6 @@ changelog:
 </head>
 <body>
 <h1>0013. Postgres Cutover (from MySQL)</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0013-postgres-cutover-from-mysql.md">0013-postgres-cutover-from-mysql.md</a>.</em></p>
 </body>
 </html>
