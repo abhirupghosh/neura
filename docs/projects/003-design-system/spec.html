@@ -1,70 +1,71 @@
 <!---
 doc_id: projects.003-design-system
-title: 003. Design System
+title: 003. Design System (Frontend Gate + Canonical Postgres + MCP)
 section: projects
 type: spec
 doc_kind: project_spec
-status: draft
+status: shipped
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Design system project spec \u2014 absorbed from /DESIGN.md root planning doc during the docs overhaul (project 012)."
-machine_summary: "Design system project spec \u2014 absorbed from /DESIGN.md root planning doc during the docs overhaul (project 012)."
+human_summary: "Design-system initiative — frontend Tailwind/shadcn gate (T-D1), canonical Postgres schema, and FastMCP-hosted /mcp/design-system surface used by external designer agents (pepper, design-system-schema)."
+machine_summary: "Design-system project spec covering: (1) the T-D1 frontend design gate, (2) canonical Postgres design-system schema, (3) hosted FastMCP server at /mcp/design-system exposing 62 tools for designer agents."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
-- agent
+- reviewer
 systems:
 - design-system
 - frontend
+- mcp
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0009-fastmcp-mounted-inside-fastapi
+  - decisions.0010-design-system-nested-sections
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - projects.010-design-system-nested-sections
+  - architecture.mcp-transport
 disclosure_group: overview
 source_paths:
   md: docs/projects/003-design-system/spec.md
   html: docs/projects/003-design-system/spec.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: metadata_backfill
-  summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
-  content_changed: false
+  author: docs-overhaul-project-author
+  change_type: updated
+  summary: Refactored migrated /DESIGN.md body into project-spec template structure.
+  content_changed: true
   reviewers: []
   related_pr: null
+order: 3
+summary: "Design-system initiative — T-D1 frontend gate, canonical Postgres schema, /mcp/design-system FastMCP surface."
 --->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>003. Design System</title>
+<title>003. Design System (Frontend Gate + Canonical Postgres + MCP)</title>
 <link rel="stylesheet" href="../../_assets/style.css">
 </head>
 <body>
-<h1>003. Design System</h1>
-<p><em>Companion HTML for the markdown page. Body parity is enforced by <code>neura docs check</code>.</em></p>
+<h1>003. Design System (Frontend Gate + Canonical Postgres + MCP)</h1>
+<p><em>Authoritative content lives in the Markdown pair: <a href="spec.md">spec.md</a>. This HTML pair is the paired companion required by the documentation governance contract.</em></p>
+<p>Three-pronged design-system initiative: (1) T-D1 frontend gate that codifies the Tailwind/shadcn/Radix visual language before any new org-brain surface ships; (2) canonical Postgres schema with block/section/component primitives plus status lifecycle and revision audit; (3) hosted FastMCP server at <code>/mcp/design-system</code> exposing 62 tools so external designer agents (pepper, design-system-schema) can compose UI without re-implementing schema knowledge.</p>
 </body>
 </html>

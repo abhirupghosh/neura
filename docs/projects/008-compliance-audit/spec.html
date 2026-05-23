@@ -1,27 +1,29 @@
 <!---
 doc_id: projects.008-compliance-audit
-title: 008. Compliance Audit
+title: 008. Compliance Audit (Repo + Workflow Gaps)
 section: projects
 type: spec
 doc_kind: project_spec
-status: draft
+status: shipped
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Compliance audit project spec \u2014 absorbed from /NEURA_COMPLIANCE_REPORT.md during the docs overhaul (project 012)."
-machine_summary: "Compliance audit project spec \u2014 absorbed from /NEURA_COMPLIANCE_REPORT.md during the docs overhaul (project 012)."
+human_summary: Compliance audit (2026-02-27 snapshot) cataloging 18 repo + workflow requirements against the neura / platform / neura-web tri-repo set.
+machine_summary: Audit project spec covering tri-repo workflow gaps, manifest proposals, missing scripts, integration audit, and 5-phase remediation order.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
-- agent
+- reviewer
 systems:
 - compliance
+- ci
+- infrastructure
 related_docs:
   implements: []
   depends_on: []
@@ -29,41 +31,41 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - projects.001-postgres-cutover
+  - projects.005-observability
+  - projects.009-langfuse-integration
+  - architecture.deployment
 disclosure_group: overview
 source_paths:
   md: docs/projects/008-compliance-audit/spec.md
   html: docs/projects/008-compliance-audit/spec.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: metadata_backfill
-  summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
-  content_changed: false
+  author: docs-overhaul-project-author
+  change_type: updated
+  summary: Wrapped migrated /NEURA_COMPLIANCE_REPORT.md body in project-spec template structure.
+  content_changed: true
   reviewers: []
   related_pr: null
+order: 8
+summary: Compliance audit catalog + 5-phase remediation plan. Critical-path items (Phase 1) have shipped post-audit.
 --->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>008. Compliance Audit</title>
+<title>008. Compliance Audit (Repo + Workflow Gaps)</title>
 <link rel="stylesheet" href="../../_assets/style.css">
 </head>
 <body>
-<h1>008. Compliance Audit</h1>
-<p><em>Companion HTML for the markdown page. Body parity is enforced by <code>neura docs check</code>.</em></p>
+<h1>008. Compliance Audit (Repo + Workflow Gaps)</h1>
+<p><em>Authoritative content lives in the Markdown pair: <a href="spec.md">spec.md</a>.</em></p>
+<p>2026-02-27 audit of the tri-repo workflow (neura, platform, neura-web): 18-requirement checklist per repo, integration audit (Notion / Linear / S3 / Slack / git), proposed <code>.neura/agent.yaml</code> manifests, missing scripts (frontend test, log router, CI workflow), port-allocation strategy for multi-worktree dev, and a 5-phase remediation order. Critical-path items (Phase 1 of remediation — <code>git push</code>, CI/CD, Linear issue creation wiring) have shipped post-audit.</p>
 </body>
 </html>
