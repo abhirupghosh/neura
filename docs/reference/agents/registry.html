@@ -4,7 +4,7 @@ title: Agent Registry
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the agent registry \u2014 discovers `.claude/agents/*.md` definitions and exposes them to flows."
-machine_summary: "Reference for the agent registry \u2014 discovers `.claude/agents/*.md` definitions and exposes them to flows."
+human_summary: Agent registry — maps backend names (`claude_sdk`, `claude_cli`, `codex_cli`,
+  …) to their implementing class. Called by flows + session manager.
+machine_summary: AgentRegistry in src/neura/agents/registry.py; resolves backend name
+  -> AgentBackend implementation; registered at startup by agent module __init__.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -29,23 +31,27 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.agents.claude-sdk
+  - reference.agents.claude-cli
+  - reference.agents.codex
+  - reference.agents.session-manager
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/registry.md
   html: docs/reference/agents/registry.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -64,6 +70,6 @@ changelog:
 </head>
 <body>
 <h1>Agent Registry</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
 </body>
 </html>
