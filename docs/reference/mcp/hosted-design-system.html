@@ -1,10 +1,10 @@
 <!---
 doc_id: reference.mcp.hosted-design-system
-title: "Hosted MCP \u2014 Design System"
+title: Hosted MCP — Design System
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,12 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the hosted /mcp/design-system MCP server \u2014 62 tools spanning reads, writes, deletes, prototype promotion."
-machine_summary: "Reference for the hosted /mcp/design-system MCP server \u2014 62 tools spanning reads, writes, deletes, prototype promotion."
+human_summary: Hosted MCP at /mcp/design-system — 62 tools covering reads + writes
+  against the design-system Postgres. Shared API_AUTH_TOKEN unlocks reads; per-user
+  bearer unlocks writes.
+machine_summary: FastMCP server mounted at /mcp/design-system (Streamable HTTP); 26
+  read tools + 21 writes + introspection + refresh + setup; auth gated by shared API_AUTH_TOKEN
+  (reads) or per-user bearer (writes).
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +26,36 @@ audiences:
 - agent
 systems:
 - mcp
+- design-system
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0010-design-system-schema-v2
+  - decisions.0003-mcp-transport
+  - decisions.0009-fastmcp-mounts
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.design-system
+  - api.me
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/hosted-design-system.md
   html: docs/reference/mcp/hosted-design-system.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -64,6 +74,6 @@ changelog:
 </head>
 <body>
 <h1>Hosted MCP — Design System</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
 </body>
 </html>

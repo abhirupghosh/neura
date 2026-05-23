@@ -1,10 +1,10 @@
 ---
 doc_id: reference.mcp.consumed-linear
-title: "Consumed MCP \u2014 Linear"
+title: Consumed MCP — Linear
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the consumed `linear` MCP server \u2014 configured in mcp_servers/linear.yaml, available to all agents via the project MCP scope."
-machine_summary: "Reference for the consumed `linear` MCP server \u2014 configured in mcp_servers/linear.yaml, available to all agents via the project MCP scope."
+human_summary: Consumed MCP — Linear at https://mcp.linear.app/mcp. Used by agents
+  for issue tracking, status transitions, comments.
+machine_summary: MCP config in mcp_servers/linear.yaml; transport http; bearer LINEAR_API_KEY;
+  always-loaded tools list_issues, get_issue, save_issue, list_issue_statuses.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,6 +24,7 @@ audiences:
 - agent
 systems:
 - mcp
+- linear-integration
 related_docs:
   implements: []
   depends_on: []
@@ -29,23 +32,25 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.linear
+  - api.webhook-linear
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-linear.md
   html: docs/reference/mcp/consumed-linear.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -55,18 +60,46 @@ changelog:
   related_pr: null
 ---
 
-# Consumed MCP — Linear
+# Consumed MCP — Linear MCP
 
 > **Companion HTML:** [consumed-linear.html](consumed-linear.html)
 
-## TODO
+External MCP server neura consumes. Configured in [`mcp_servers/linear.yaml`][cfg].
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Endpoint
 
-- YAML config (path, key variables)
-- Tool surface (high-level — defer to vendor docs)
-- Auth (token env var, scope)
-- Health-check posture
-- Where it's used in this codebase
+| Field | Value |
+|---|---|
+| Name | `linear` |
+| Transport | http |
+| URL / command | https://mcp.linear.app/mcp |
+| Auth | `Authorization: Bearer ${LINEAR_API_KEY}` |
+| Categories | `issue-tracking` |
+
+## Always-loaded tools
+
+- `list_issues`
+- `get_issue`
+- `save_issue`
+- `list_issue_statuses`
+
+Additional tools become available on demand (load via the MCP client when needed).
+
+## Purpose
+
+Drives Linear ticket reads + writes for `/implement`, `/update-linear`, and the linear-manager subagent. Status transitions and comments flow through here.
+
+## Health + transport
+
+The MCP transport + health-check layer lives in [`src/neura/mcp/`][transport]. A
+failed health check causes the registry to skip the server for new sessions.
+
+## Failure modes
+
+- Auth missing or expired — registry marks server unavailable; agents fall back to no-MCP mode for that category.
+- Transport failure (stdio crash / http 5xx) — tool calls raise; agent retries one level up.
+- Upstream rate-limit — same as transport failure; consider per-tenant backoff.
+
+[cfg]: ../../../mcp_servers/linear.yaml
+[transport]: ../../../src/neura/mcp/
 

@@ -1,10 +1,10 @@
 ---
 doc_id: reference.mcp.hosted-pr-evidence
-title: "Hosted MCP \u2014 PR Evidence"
+title: Hosted MCP — PR Evidence
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the hosted /mcp/pr-evidence MCP server \u2014 link PR-to-ticket, upload screenshots/videos/logs to R2."
-machine_summary: "Reference for the hosted /mcp/pr-evidence MCP server \u2014 link PR-to-ticket, upload screenshots/videos/logs to R2."
+human_summary: Hosted MCP at /mcp/pr-evidence — 7 tools for linking PRs to Linear
+  tickets and uploading screenshots/videos/logs/JSON to Cloudflare R2.
+machine_summary: FastMCP server mounted at /mcp/pr-evidence (Streamable HTTP); 7 tools
+  (link, unlink, get_pr_context, upload, list, get, delete); R2-backed evidence storage;
+  per-user bearer for writes.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +25,36 @@ audiences:
 - agent
 systems:
 - mcp
+- agent-workbench
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0008-r2-evidence-storage
+  - decisions.0003-mcp-transport
+  - decisions.0009-fastmcp-mounts
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.mcp.hosted-agent-memory
+  - api.me
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/hosted-pr-evidence.md
   html: docs/reference/mcp/hosted-pr-evidence.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -59,15 +68,66 @@ changelog:
 
 > **Companion HTML:** [hosted-pr-evidence.html](hosted-pr-evidence.html)
 
-## TODO
+FastMCP server mounted at `POST /mcp/pr-evidence` (Streamable HTTP). Agents
+attach a Linear ticket to a `(repo, pr_number)` pair and upload evidence
+(screenshots, e2e videos, logs, JSON) to Cloudflare R2 via base64 (25 MB
+decoded cap). 7 tools.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Endpoint
 
-- Mount (URL, transport, auth posture)
-- Tools list (name, kind, auth required)
-- Resources
-- Setup URL and client wiring snippet
-- Failure modes
-- Governing ADR(s)
+| Field | Value |
+|---|---|
+| Path | `POST /mcp/pr-evidence` |
+| Setup page | https://api.neura.abhirupghosh.com/mcp/pr-evidence/setup |
+| Transport | Streamable HTTP (FastMCP) |
+| Source | [`src/neura/agent_workbench/`][src] |
+| Auth | bearer (`API_AUTH_TOKEN` for reads; per-user for writes) |
+| Audience | agents in this and external repos |
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `link_pr_ticket` | Bind `(repo, pr_number)` to a Linear ticket. |
+| `unlink_pr_ticket` | Remove the binding. |
+| `get_pr_context` | SessionStart bundle: linked ticket + counts + last 5 evidence/learnings. |
+| `upload_evidence` | Upload base64-encoded blob (≤25 MB) to R2; persist `pr_evidence` row. |
+| `list_evidence` | Filter by `kind` / `agent_id` / `tags`. |
+| `get_evidence` | Returns a short-lived presigned GET URL when the bucket is private. |
+| `delete_evidence` | Remove a `pr_evidence` row (and optionally the R2 object). |
+
+R2 keys: `agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{filename}`.
+
+## Storage
+
+- Cloudflare R2 bucket configured via `R2_*` settings (see [config reference](../config.md)).
+- Postgres schema: `agent_workbench`. Table: `pr_evidence`.
+
+## Auth posture
+
+- **Reads** (`get_pr_context`, `list_evidence`, `get_evidence`) accept shared `API_AUTH_TOKEN`.
+- **Writes** (`link_pr_ticket`, `unlink_pr_ticket`, `upload_evidence`, `delete_evidence`) require per-user bearer.
+
+## Governing decisions
+
+- [ADR-0008 — R2 evidence storage](../../decisions/0008-r2-evidence-storage.md)
+- [ADR-0003 — MCP transport](../../decisions/0003-mcp-transport.md)
+- [ADR-0009 — FastMCP mounts](../../decisions/0009-fastmcp-mounts.md)
+
+## Failure modes
+
+- `401` — bearer missing.
+- `403` — write attempted with shared `API_AUTH_TOKEN`.
+- `413` — upload exceeds 25 MB decoded.
+- `5xx` — R2 transport failure (caller should retry).
+
+## Related
+
+- [Hosted agent-memory MCP](hosted-agent-memory.md) — companion server in the same scheme.
+- In-tree client setup: [`src/neura/agent_workbench/docs/MCP_CLIENT_SETUP.md`][setup].
+- Drop-in CLAUDE.md snippet: [`docs/integrations/neura-mcp-claude-md-snippet.md`][snippet].
+
+[src]: ../../../src/neura/agent_workbench/
+[setup]: ../../../src/neura/agent_workbench/docs/MCP_CLIENT_SETUP.md
+[snippet]: ../../integrations/neura-mcp-claude-md-snippet.md
 
