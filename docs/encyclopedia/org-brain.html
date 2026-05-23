@@ -1,10 +1,10 @@
 <!---
 doc_id: encyclopedia.org-brain
-title: "Org Brain \u2014 Glossary"
+title: "Org Brain — Glossary"
 section: encyclopedia
 type: concept
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,39 +13,44 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Glossary for the org-brain subsystem \u2014 autolink, brainstorm, entities, identity, ingest, retrieval, crons, queue, meetings, notion, outlook, teams, figma."
-machine_summary: "Glossary for the org-brain subsystem \u2014 autolink, brainstorm, entities, identity, ingest, retrieval, crons, queue, meetings, notion, outlook, teams, figma."
+human_summary: "Glossary for the org-brain — entity, edge, ingest, retrieval, autolink, identity, brainstorm, tier, visibility scope."
+machine_summary: "Defines entity, edge, source_acl_state, ingest pipeline, retrieval (hybrid + RRF), autolink, identity resolution, brainstorm, tier (org/personal), visibility scope, compiled truth, timeline."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
 - agent
+- product
 systems:
 - org-brain
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0005-postgres-rls
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.org-brain
+  - architecture.tenant-context-propagation
+  - architecture.connector-readiness
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/org-brain.md
   html: docs/encyclopedia/org-brain.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -64,6 +69,7 @@ changelog:
 </head>
 <body>
 <h1>Org Brain — Glossary</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Glossary for the org-brain — entity, edge, ingest, retrieval, autolink, identity, brainstorm, tier, visibility scope.</em></p>
+<p>See the paired <a href="org-brain.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

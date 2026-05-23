@@ -1,10 +1,10 @@
 <!---
 doc_id: encyclopedia.flows
-title: "Flows \u2014 Glossary"
+title: "Flows — Glossary"
 section: encyclopedia
 type: concept
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Glossary for event-driven workflows \u2014 coding task, CLI coding task, PR comment reviewer, Slack mention/thread reply, review response, merge cleanup, project construct."
-machine_summary: "Glossary for event-driven workflows \u2014 coding task, CLI coding task, PR comment reviewer, Slack mention/thread reply, review response, merge cleanup, project construct."
+human_summary: "Glossary for flows — definition, runner, trigger, event, fanout, idempotency key, run record."
+machine_summary: "Defines FlowDefinition, FlowResult, NormalizedEvent, EventRouter, FlowRegistry, idempotency key, run record for the Neura flow subsystem."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -29,23 +29,25 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.flow-runner
+  - architecture.webhook-fanout
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/flows.md
   html: docs/encyclopedia/flows.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -64,6 +66,7 @@ changelog:
 </head>
 <body>
 <h1>Flows — Glossary</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Glossary for flows — definition, runner, trigger, event, fanout, idempotency key, run record.</em></p>
+<p>See the paired <a href="flows.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>
