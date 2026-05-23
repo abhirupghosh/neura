@@ -1,0 +1,81 @@
+<!---
+doc_id: architecture.memory-architecture
+title: "Memory Architecture"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: "Architecture of chat/repo/user memory stores — scoped facade, read/write paths, retrieval, writeback."
+machine_summary: "MemoryStore facade routes by MemoryScope enum (USER/CHAT/REPO) to ChatMemoryStore (Redis+Postgres), UserMemoryStore (Postgres), RepoMemoryStore (Postgres). Loader composes scope-merged context for ChatAgent. Retrieval uses pgvector embeddings; writeback persists at conversation boundary."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- architecture
+- memory
+related_docs:
+  implements: []
+  depends_on:
+  - architecture.overview
+  governed_by:
+  - decisions.0005-postgres-with-rls-for-multitenancy
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - encyclopedia.memory
+  - architecture.agent-backends
+  - architecture.tenant-context-propagation
+recommended_next_docs:
+- encyclopedia.memory
+- architecture.agent-backends
+disclosure_group: reference
+source_paths:
+  md: docs/architecture/memory-architecture.md
+  html: docs/architecture/memory-architecture.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 7
+summary: "Architecture of chat/repo/user memory stores — read/write paths, summarization, retrieval."
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memory Architecture</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Memory Architecture</h1>
+<p><em>Architecture of chat/repo/user memory stores — read/write paths, summarization, retrieval.</em></p>
+<p>See the paired <a href="memory-architecture.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
+</body>
+</html>

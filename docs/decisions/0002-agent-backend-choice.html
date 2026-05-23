@@ -1,0 +1,88 @@
+<!---
+doc_id: decisions.0002-agent-backend-choice
+title: 0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-23'
+review_cadence: 90d
+human_summary: Neura runs four agent backends side-by-side — Claude Agent SDK (default
+  for tool-using flows), Claude CLI (interactive subprocess for sub-agents), Codex
+  App Server (OAuth-required tools), and a local OpenRouter proxy that rewrites Anthropic-format
+  tool results so any OpenRouter-routed Claude model can call Anthropic-style MCP
+  tools.
+machine_summary: Four-backend strategy for agent execution. ClaudeSDKProvider is the
+  default for coding tasks via the providers registry; ClaudeCLIAgent (anthropic-claude-code
+  subprocess) handles streaming sub-agents inside flows; CodexProvider handles tasks
+  needing OAuth-bearer providers; OpenRouterProxy is mounted in main.py to translate
+  Anthropic-shaped tool results to OpenAI-shaped strings so Claude-via-OpenRouter
+  accepts Anthropic MCP tool calls.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- agents
+- mcp
+- openrouter
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0011-prd-to-pr-orchestrator-subprocess
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0002-agent-backend-choice.md
+  html: docs/decisions/0002-agent-backend-choice.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — four-backend strategy (Claude SDK / Claude CLI / Codex
+    / OpenRouter proxy) with per-backend dispatch rules and the OpenRouter tool-result
+    translation rationale.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 20
+summary: Architecture decision — Neura runs four agent backends (Claude SDK, Claude
+  CLI, Codex, OpenRouter proxy) chosen per task class.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)</h1>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0002-agent-backend-choice.md">0002-agent-backend-choice.md</a>.</em></p>
+</body>
+</html>

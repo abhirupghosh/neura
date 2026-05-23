@@ -1,37 +1,27 @@
 ---
 doc_id: docs.index
-title: Neura Documentation
+title: "Neura \u2014 Documentation Index"
 section: docs
 type: index
-doc_kind: section_index
-status: maintained
+doc_kind: encyclopedia_index
+status: draft
 sync_mode: manual
 owners:
 - team: platform
-created_at: '2026-05-20'
-last_updated: '2026-05-20'
-last_reviewed_at: '2026-05-20'
-review_due_at: '2026-06-20'
-review_cadence: 30d
-human_summary: Documentation hub for Neura's paired Markdown/HTML corpus, routing
-  agents and reviewers to runbooks, PR archive pages, architecture plans, connector
-  readiness, and docs CLI guidance.
-machine_summary: >-
-  Use this page to choose the right Neura document by code area: docs CLI and agent
-  index, Postgres cutover, tenant context, agent workbench MCP, connector readiness,
-  frontend E2E testing, PR archive, and operational runbooks.
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: "Di\xE1taxis landing page \u2014 human-facing entry router for the Neura docs tree."
+machine_summary: "Di\xE1taxis landing page \u2014 human-facing entry router for the Neura docs tree."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
 - agent
-- reviewer
 systems:
 - docs-governance
-- agents
-- postgres-cutover
-- integrations
-- agent-workbench
 related_docs:
   implements: []
   depends_on: []
@@ -39,89 +29,105 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to:
-  - docs.docs-cli-agent-index
-  - reviews.pr.index
-  - design.neura-org-brain
-  - runbook.agent-e2e-testing
-disclosure_group: docs
+  related_to: []
+disclosure_group: reference
 source_paths:
   md: docs/index.md
   html: docs/index.html
 metadata_quality:
-  state: human_reviewed
-  inferred_from: []
-  review_required_fields: []
+  state: needs_human_review
+  inferred_from:
+  - docs-overhaul Phase 1 scaffold
+  - audit findings in project 012 spec
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - human_summary
+  - machine_summary
 changelog:
-- date: '2026-05-20'
-  author: codex-docs-pass
+- date: '2026-05-23'
+  author: docs-overhaul-polish
   change_type: updated
-  summary: Rewrote the generated docs index into an authored codebase routing hub.
+  summary: Phase 3 polish — added agent-FAQ navigation table covering ~26 cross-quadrant questions.
   content_changed: true
   reviewers: []
-  related_pr: '153'
-- date: '2026-05-20'
-  author: docs-metadata-backfill
-  change_type: metadata_backfill
-  summary: Added required metadata, paired documentation surface, and initialized
-    the page changelog.
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
   content_changed: false
   reviewers: []
   related_pr: null
-order: 70
-summary: Documentation hub for Neura's paired Markdown/HTML corpus and generated
-  agent index.
 ---
 
-# Neura Documentation
+# Neura — Documentation Index
 
-This is the entry point for Neura's paired documentation corpus. Use it to route
-from a codebase question to the right Markdown/HTML pair before reading source.
+> **Companion HTML:** [index.html](index.html)
+>
+> Diátaxis landing page for human and agent readers. The agent-facing entry
+> point for navigating this tree is [CLAUDE.md](CLAUDE.md).
 
-## Start Here
+## Quadrants
 
-| Question | Read |
-|---|---|
-| How do I query or rebuild the docs index? | [Neura Docs CLI and Agent Index](operations/docs-cli-agent-index.md) |
-| What shipped in the Postgres cutover stack? | [Pull Request Documentation](pr/index.md) |
-| How does Neura choose MySQL vs Postgres and run migrations? | [Phase 0a Cutover Plan](designs/neura-postgres-cutover.md) |
-| How should tenant context be set for RLS-protected SQL? | [Neura Tenant Context Propagation](designs/neura-tenant-context-propagation.md) |
-| How do I operate the Railway Postgres cutover? | [Railway Postgres Cutover Runbook](railway-postgres-cutover.md) |
-| How does Agent Workbench store PR evidence and memory? | [Agent Workbench MCP ADR](decisions/0001-agent-workbench-mcp.md) |
-| How should agents validate frontend changes? | [Agent End-to-End Frontend Testing](agent-e2e-testing.md) |
-| Which connectors are ready or blocked? | [Neura Connector Readiness](designs/neura-connector-readiness.md) |
+| Quadrant | Where | What |
+|---|---|---|
+| **Reference** | [`api/`](api/), [`encyclopedia/`](encyclopedia/), [`reference/`](reference/) | Look up a fact — route shapes, schema tables, flow definitions, MCP tools |
+| **How-to** | [`runbooks/`](runbooks/) | Accomplish a task — deploy, rollback, rotate secrets, run E2E |
+| **Explanation** | [`architecture/`](architecture/) | Understand the system — request lifecycle, agent backends, MCP transport |
+| **Decisions** | [`decisions/`](decisions/) | Why the system is the way it is — ADRs in MADR format |
 
-## Codebase Coverage Map
+## Other surfaces
 
-- **Docs platform:** `src/neura/docs_cli.py`, `.docs-pairs.yaml`, `docs/_agent/**`,
-  and `tests/test_docs_cli.py`.
-- **Database and cutover:** `src/neura/config.py`, `src/neura/db/connection.py`,
-  `src/neura/db/sql_dialect.py`, Alembic versions, and Railway runbooks.
-- **Tenant isolation:** `src/neura/db/tenant_context.py`,
-  `src/neura/server/middleware.py`, org-brain RLS migrations, and tenant-context docs.
-- **Agent workbench:** `src/neura/agent_workbench/**`, R2 setup docs, MCP ADR, and
-  evidence/memory setup guides.
-- **Connectors and integrations:** `src/neura/{linear,github,slack,notion,outlook*,figma}/**`,
-  connector readiness docs, OAuth helpers, and readiness scripts.
-- **Frontend validation:** frontend code, `docs/agent-e2e-testing.*`, Playwright
-  harness guidance, and PR evidence expectations.
+- [`projects/`](projects/) — per-initiative specs and changelogs (postgres cutover, agent workbench, design system, mobile-first, observability, orchestrator, streaming, compliance)
+- [`integrations/`](integrations/) — drop-in snippets for consumed MCP servers
+- [`pr/`](pr/) — pull request retrospectives
 
-## Maintenance Rules
+## Project 012 — Documentation Overhaul
 
-1. Every meaningful page has both Markdown and HTML.
-2. Every new pair is registered in `.docs-pairs.yaml`.
-3. Metadata uses stable `doc_id` values and typed `related_docs` edges.
-4. After editing docs, run:
+This entire tree was reshaped under [project 012](projects/012-documentation-overhaul/spec.md). PR1 (the present commit history) scaffolded the structure; PR2-PR6 fill bodies; PR7 polishes and rebuilds the agent index.
+
+## For agents
+
+Read [CLAUDE.md](CLAUDE.md) for filing rules and navigation. Use the docs CLI to retrieve docs by id:
 
 ```bash
-uv run neura docs check --format json
-bash scripts/check-docs-parity.sh
-uv run neura docs index build --with-embeddings --format json
-uv run neura docs index check --format json
+uv run neura docs plan "<task>" --format json
+uv run neura docs explain <doc_id> --format json
+uv run neura docs read <doc_id> --format json
 ```
 
-## Current Gaps
+## FAQ — common navigation questions
 
-The current corpus is strongest for the Postgres cutover and agent-workbench
-operations. It still needs more authored paired docs for design-system MCP, server
-API route maps, connector implementation maps, and frontend design-system gates.
+The `_agent/questions.v1.json` file already maps every system and every doc to ordered doc_id lists. This FAQ surfaces the most frequent cross-quadrant questions agents ask before changing the system. Each row is hand-authored.
+
+| Question | Read in order |
+|---|---|
+| How do I deploy to production? | `runbooks.production-deploy` → `runbooks.production-rollback` → `architecture.deployment` |
+| How do I roll back a bad deploy? | `runbooks.production-rollback` → `runbooks.production-deploy` |
+| What agent backends does neura support? | `architecture.agent-backends` → `decisions.0002-agent-backend-choice` → `reference.agents.claude-sdk` → `reference.agents.claude-cli` → `reference.agents.codex` |
+| How does multi-tenancy work? | `decisions.0005-postgres-with-rls-for-multitenancy` → `architecture.tenant-context-propagation` → `runbooks.rls-verification` |
+| How do I rotate secrets? | `runbooks.secret-rotation` → `decisions.0014-infisical-secrets-management` → `runbooks.infisical-railway-sync` |
+| How do I run mobile E2E tests? | `runbooks.mobile-e2e-execution` → `projects.004-mobile-first` → `runbooks.agent-e2e-testing` |
+| How do I debug a Langfuse trace? | `runbooks.langfuse-debugging` → `architecture.observability` → `decisions.0007-langfuse-observability-and-chat-feedback` → `projects.009-langfuse-integration` |
+| How does the flow runner work? | `architecture.flow-runner` → `encyclopedia.flows` |
+| How do GitHub webhooks reach an agent? | `architecture.webhook-fanout` → `encyclopedia.webhooks` → `reference.webhooks` → `api.webhook-github` → `decisions.0016-github-app-auth-model` |
+| How do I find the right ADR? | `decisions.router` |
+| How do I use the docs CLI? | `runbooks.docs-cli-agent-index` → `decisions.0006-paired-md-html-docs` → `decisions.0012-three-layer-docs-schema-rule` |
+| How does the design-system MCP work? | `reference.mcp.hosted-design-system` → `projects.003-design-system` → `projects.010-design-system-nested-sections` → `decisions.0010-design-system-nested-sections` → `api.design-system` |
+| How do the agent-workbench MCPs work? | `reference.mcp.hosted-pr-evidence` → `reference.mcp.hosted-agent-memory` → `projects.002-agent-workbench` → `decisions.0001-agent-workbench-mcp` → `decisions.0008-cloudflare-r2-for-agent-evidence` → `runbooks.agent-workbench-r2-setup` |
+| How does MCP transport work? | `architecture.mcp-transport` → `decisions.0003-mcp-transport-streamable-http` → `decisions.0009-fastmcp-mounted-inside-fastapi` → `encyclopedia.mcp` |
+| How does authentication work? | `encyclopedia.auth` → `decisions.0004-better-auth-and-per-user-tokens` → `api.auth` → `api.me` |
+| How does memory work? | `architecture.memory-architecture` → `encyclopedia.memory` → `reference.memory` |
+| How do I create a database migration? | `runbooks.migration-rollback` → `decisions.0013-postgres-cutover-from-mysql` |
+| How do I roll back a database migration? | `runbooks.migration-rollback` |
+| How do I run Greptile review on a PR? | `runbooks.greptile-review-loop` |
+| How do I smoke-test the MCP tools? | `runbooks.smoke-mcp-tools` |
+| How do I seed a preview Postgres? | `runbooks.seed-preview-postgres` → `runbooks.railway-preview-postgres-seeding` → `runbooks.railway-preview-envs` |
+| What is the org-brain stack? | `architecture.org-brain` → `encyclopedia.org-brain` |
+| How do I find a project spec? | `projects.router` |
+| How does Slack integration work? | `decisions.0015-slack-socket-mode-opt-in` → `encyclopedia.webhooks` → `architecture.connector-readiness` |
+| Where do tool budgets come from? | `architecture.tool-budget` → `reference.tools` → `encyclopedia.tools-and-skills` |
+| How is observability wired up? | `architecture.observability` → `encyclopedia.observability` → `decisions.0007-langfuse-observability-and-chat-feedback` → `projects.009-langfuse-integration` |
+

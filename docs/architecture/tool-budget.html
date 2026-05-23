@@ -1,0 +1,80 @@
+<!---
+doc_id: architecture.tool-budget
+title: "Tool Budget Architecture"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: "Architecture of the per-session tool budget — accounting, LRU eviction, executor model."
+machine_summary: "ContextBudgetManager tracks per-session ToolDefinition load, evicts LRU when sum(token_cost) > budget. Per-session state in OrderedDict + Redis (tool_lru_key) with 2-hour TTL. ToolExecutor + ToolRegistry + TokenTracker round out the subsystem (NEURA-293)."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- architecture
+- tools
+related_docs:
+  implements: []
+  depends_on:
+  - architecture.overview
+  - architecture.agent-backends
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - encyclopedia.tools-and-skills
+  - architecture.mcp-transport
+recommended_next_docs:
+- encyclopedia.tools-and-skills
+- architecture.agent-backends
+disclosure_group: reference
+source_paths:
+  md: docs/architecture/tool-budget.md
+  html: docs/architecture/tool-budget.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 8
+summary: "Architecture of the per-session/per-flow tool budget — accounting, enforcement, observability."
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tool Budget Architecture</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Tool Budget Architecture</h1>
+<p><em>Architecture of the per-session/per-flow tool budget — accounting, enforcement, observability.</em></p>
+<p>See the paired <a href="tool-budget.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
+</body>
+</html>

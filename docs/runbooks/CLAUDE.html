@@ -1,0 +1,81 @@
+<!---
+doc_id: runbooks.router
+title: "Runbooks — How-To Procedures"
+section: runbooks
+type: index
+doc_kind: encyclopedia_index
+status: validated
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-21'
+review_cadence: 90d
+human_summary: Agent router for docs/runbooks/. Indexes all 17 operational procedures with a "Read when..." column so agents pick the right runbook without scanning files.
+machine_summary: Agent router for docs/runbooks/ indexing 10 new + 7 migrated runbooks across deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, and infrastructure setup.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- docs-governance
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.012-documentation-overhaul
+disclosure_group: reference
+source_paths:
+  md: docs/runbooks/CLAUDE.md
+  html: docs/runbooks/CLAUDE.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Rewrote router with full "Read when..." table for all 17 runbooks during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Runbooks — How-To Procedures</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Runbooks — How-To Procedures</h1>
+<p>See the <a href="CLAUDE.md">Markdown router</a> for the full "Read when..." table across all 17 runbooks.</p>
+<h2>Categories</h2>
+<ul>
+<li>Deploy and release — production-deploy, production-rollback, migration-rollback, greptile-review-loop</li>
+<li>Infrastructure and secrets — infisical-railway-sync, secret-rotation, agent-workbench-r2-setup, railway-postgres-cutover</li>
+<li>Database operations — rls-verification, seed-preview-postgres, railway-preview-postgres-seeding</li>
+<li>Preview environments — railway-preview-envs</li>
+<li>Testing and validation — agent-e2e-testing, mobile-e2e-execution, smoke-mcp-tools</li>
+<li>Observability — langfuse-debugging</li>
+<li>Docs operations — docs-cli-agent-index</li>
+</ul>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!---
+doc_id: decisions.0006-paired-md-html-docs
+title: 0006. Paired MD/HTML Docs + .docs-pairs.yaml Manifest
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-23'
+review_cadence: 90d
+human_summary: Every authored doc ships as a paired .md (agent-readable, source-of-truth)
+  + .html (browser-readable, generated) artifact. The .docs-pairs.yaml manifest at
+  the repo root enumerates every pair; the neura docs check CLI enforces pair parity,
+  frontmatter completeness, and reference-link resolution.
+machine_summary: docs/ tree maintains 1:1 MD↔HTML pairing tracked by .docs-pairs.yaml.
+  neura.docs_cli validates Pair records (md_path + html_path), parses YAML frontmatter
+  as DocMetadata (Pydantic), and runs check/index/plan/explain/read commands. doc_id
+  is the stable canonical identifier (format area.slug); related_docs uses typed sub-keys
+  (implements, depends_on, governed_by, verified_by, supersedes, superseded_by, related_to).
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- docs-platform
+- docs-governance
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0012-three-layer-docs-schema-rule
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0006-paired-md-html-docs.md
+  html: docs/decisions/0006-paired-md-html-docs.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — paired MD/HTML docs with .docs-pairs.yaml manifest,
+    neura docs CLI as the validation gate, frontmatter contract from md-doc-author
+    skill.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 60
+summary: Architecture decision — every doc is a paired MD+HTML artifact tracked by
+  .docs-pairs.yaml and validated by the neura docs CLI.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0006. Paired MD/HTML Docs + .docs-pairs.yaml Manifest</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>0006. Paired MD/HTML Docs + .docs-pairs.yaml Manifest</h1>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0006-paired-md-html-docs.md">0006-paired-md-html-docs.md</a>.</em></p>
+</body>
+</html>

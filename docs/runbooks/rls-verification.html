@@ -1,0 +1,85 @@
+<!---
+doc_id: runbooks.rls-verification
+title: "Runbook — RLS Verification"
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: validated
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-21'
+review_cadence: 90d
+human_summary: Runbook for verifying row-level security policies are active and correctly scoped across all tenant-scoped tables in Neura production — covering pg_policies introspection, live tenant-pinned read tests, and bypass detection.
+machine_summary: RLS verification runbook covering pg_policies + pg_class introspection, tenant-pinned SET LOCAL app.current_tenant_id read probes against org-brain tables, personal-tenant owner-scoped check, FORCE ROW LEVEL SECURITY assertion, and bypass-detection escalation.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- database
+- security
+- multi-tenancy
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - runbooks.migration-rollback
+  - runbooks.production-rollback
+  - runbooks.railway-postgres-cutover
+disclosure_group: procedure
+source_paths:
+  md: docs/runbooks/rls-verification.md
+  html: docs/runbooks/rls-verification.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 30
+summary: Runbook for verifying row-level security policies are active across all tenant-scoped tables in Neura production.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Runbook — RLS Verification</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Runbook — RLS Verification</h1>
+<p>See the <a href="rls-verification.md">Markdown source</a> for the full runbook body.</p>
+<h2>Verification gate</h2>
+<ol>
+<li>Enumerate every table that should have RLS (canonical list in <code>029_org_brain_rls.py</code>).</li>
+<li>Query <code>pg_class.relrowsecurity</code> + <code>relforcerowsecurity</code> — both must be <code>t</code>.</li>
+<li>Enumerate <code>pg_policies</code> per table; compare <code>qual</code> + <code>with_check</code> against canonical clauses.</li>
+<li>Live-pin a tenant via <code>SET LOCAL app.current_tenant_id</code> and probe — must return only that tenant's rows.</li>
+<li>Cross-pin probe to a second tenant; result sets must be disjoint.</li>
+</ol>
+</body>
+</html>

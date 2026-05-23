@@ -1,0 +1,77 @@
+<!---
+doc_id: api.auth
+title: Auth Router — Better Auth surface
+section: api
+type: api-route
+doc_kind: api_reference
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: 'Reference for the Better Auth surface: /api/auth/login plus the proxied
+  Better Auth handler endpoints. Session cookies and per-user bearer tokens originate
+  here.'
+machine_summary: FastAPI router for /api/auth/login (bcrypt-checked) plus Better Auth
+  handler mounted under /api/auth/*; issues session cookies; downstream routes use
+  session OR bearer.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- api
+- auth
+related_docs:
+  implements: []
+  depends_on:
+  - encyclopedia.db.users
+  governed_by:
+  - decisions.0004-better-auth-and-per-user-tokens
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - api.me
+disclosure_group: reference
+source_paths:
+  md: docs/api/auth.md
+  html: docs/api/auth.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Auth Router — Better Auth surface</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Auth Router — Better Auth surface</h1>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
+</body>
+</html>

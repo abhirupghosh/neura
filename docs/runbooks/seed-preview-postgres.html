@@ -1,0 +1,83 @@
+<!---
+doc_id: runbooks.seed-preview-postgres
+title: "Runbook — Seed Preview Postgres"
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: validated
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-21'
+review_cadence: 90d
+human_summary: Runbook for seeding a Railway preview environment's Postgres with users and test data — covering the lightweight scripts/seed_users.py path, the agent-slot path, and the deep production-dump replay (routes to railway-preview-postgres-seeding).
+machine_summary: Seed preview Postgres runbook covering three flavors — scripts/seed_users.py (3 default accounts via Alembic migration 005), scripts/seed-agent-user.py (agent-slot accounts via agent-env.sh), and production-dump replay (routes to railway-preview-postgres-seeding via pg_dump/pg_restore); ensures preview Postgres is provisioned before seeding.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- database
+- railway
+- preview-environments
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - runbooks.railway-preview-envs
+  - runbooks.railway-preview-postgres-seeding
+  - runbooks.railway-postgres-cutover
+disclosure_group: procedure
+source_paths:
+  md: docs/runbooks/seed-preview-postgres.md
+  html: docs/runbooks/seed-preview-postgres.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 80
+summary: Runbook for seeding a Railway preview environment's Postgres with users and test data.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Runbook — Seed Preview Postgres</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Runbook — Seed Preview Postgres</h1>
+<p>See the <a href="seed-preview-postgres.md">Markdown source</a> for the full runbook body.</p>
+<h2>Three flavors</h2>
+<ol>
+<li><strong>Default users only</strong> — <code>scripts/seed_users.py</code>; 3 accounts matching Alembic migration 005.</li>
+<li><strong>Agent slot user</strong> — <code>scripts/seed-agent-user.py</code>; per-slot user for parallel agent worktrees.</li>
+<li><strong>Production replay</strong> — routes to <a href="railway-preview-postgres-seeding.md">railway-preview-postgres-seeding</a>.</li>
+</ol>
+</body>
+</html>

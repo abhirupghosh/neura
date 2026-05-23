@@ -1,0 +1,103 @@
+<!---
+doc_id: architecture.org-brain
+title: "Neura — Organizational Brain Platform (Architecture)"
+section: architecture
+type: system
+doc_kind: architecture_overview
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-09'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Comprehensive product and architecture plan for expanding Neura into an organizational memory system with personalized graph projections.
+machine_summary: Neura org-brain plan covering entity graph, source connectors, ACL-filtered retrieval, UI surfaces, phased implementation, validation gates, and review decisions.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- product
+- design
+systems:
+- org-brain
+- entity-graph
+- retrieval
+- connectors
+related_docs:
+  implements: []
+  depends_on:
+  - architecture.overview
+  - architecture.postgres-cutover
+  governed_by:
+  - decisions.0005-postgres-with-rls-for-multitenancy
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - architecture.postgres-cutover
+  - architecture.connector-readiness
+  - architecture.tenant-context-propagation
+  - encyclopedia.org-brain
+recommended_next_docs:
+- encyclopedia.org-brain
+- architecture.connector-readiness
+- architecture.tenant-context-propagation
+disclosure_group: reference
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Polished structure during Phase 2 PR3 — added component table, governing-ADR refs, normalized to architecture-overview. Body content (CEO/Eng/Design reviews) preserved from the existing migrated doc.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Added a current-code reality check that maps org-brain assumptions to shipped chat, connector, Agent Workbench, R2, and MCP implementation files.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 10
+summary: Comprehensive product and architecture plan for expanding Neura into an organizational memory system with personalized graph projections.
+revision: '8.1'
+source_paths:
+  md: docs/architecture/org-brain.md
+  html: docs/architecture/org-brain.html
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Neura — Organizational Brain Platform (Architecture)</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Neura — Organizational Brain Platform (Architecture)</h1>
+<p><em>Comprehensive product and architecture plan for expanding Neura into an organizational memory system with personalized graph projections.</em></p>
+<p>See the paired <a href="org-brain.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
+</body>
+</html>

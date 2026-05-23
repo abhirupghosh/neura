@@ -1,0 +1,98 @@
+<!---
+doc_id: architecture.connector-readiness
+title: "Neura Connector Readiness"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-10'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-20'
+review_due_at: '2026-06-20'
+review_cadence: 90d
+human_summary: Readiness report for Neura source connectors, covering live access status, code paths, blockers, and residual work for Slack, Linear, GitHub, Outlook, Figma, Railway, Notion, Microsoft Graph, OpenRouter, OpenAI, and Better Auth.
+machine_summary: Neura connector readiness report mapping Phase 1 org-brain connectors to implementation files, live probes, blocker status, OAuth scopes, ingest adapters, and test coverage.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- product
+systems:
+- connectors
+- org-brain
+- integrations
+related_docs:
+  implements: []
+  depends_on:
+  - architecture.overview
+  governed_by:
+  - decisions.0016-github-app-auth-model
+  - decisions.0015-slack-socket-mode-opt-in
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - architecture.org-brain
+  - architecture.webhook-fanout
+  - encyclopedia.webhooks
+recommended_next_docs:
+- architecture.webhook-fanout
+- architecture.org-brain
+disclosure_group: reference
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Polished structure during Phase 2 PR3 — added component table, governing-ADR refs, normalized to architecture-detail. Body content preserved from the existing migrated doc.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Replaced the generated readiness dump with a code-grounded connector matrix, current blocker list, source-file map, and verification references.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 30
+summary: Readiness report for Neura source connectors, covering live access status, code paths, blockers, and residual work.
+source_paths:
+  md: docs/architecture/connector-readiness.md
+  html: docs/architecture/connector-readiness.html
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Neura Connector Readiness</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Neura Connector Readiness</h1>
+<p><em>Readiness report for Neura source connectors, covering live access status, code paths, blockers, and residual work.</em></p>
+<p>See the paired <a href="connector-readiness.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
+</body>
+</html>

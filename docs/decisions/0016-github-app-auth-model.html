@@ -1,0 +1,88 @@
+<!---
+doc_id: decisions.0016-github-app-auth-model
+title: 0016. GitHub App Auth Model (vs PAT)
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-23'
+review_cadence: 90d
+human_summary: Neura authenticates to GitHub as a GitHub App, not via personal access
+  tokens. App auth mints a per-installation token scoped to one organization with
+  explicit permissions and 1-hour expiry; tokens are cached in Redis under installation
+  keys. Encrypted private key lives in DB; JWT is minted on demand and exchanged for
+  an installation token.
+machine_summary: github/app_auth.py implements GitHub App auth — encrypted GITHUB_APP_PRIVATE_KEY
+  decrypted at use site, signed RS256 JWT (10-min lifetime) exchanged for an installation
+  token via POST /app/installations/{id}/access_tokens. Installation tokens cached
+  in Redis via github_app_install_token key with TTL slightly under 1 hour. Two repos
+  abstract config — github_app_config_repo (registered config providers) and github_app_installations_repo
+  (DB-backed installation lookup).
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+- operator
+systems:
+- github
+- auth
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0002-agent-backend-choice
+  - decisions.0014-infisical-secrets-management
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0016-github-app-auth-model.md
+  html: docs/decisions/0016-github-app-auth-model.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — GitHub App auth (per-installation scoped tokens) instead
+    of personal access tokens; JWT-mint-then-exchange flow with Redis-cached installation
+    tokens.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 160
+summary: Architecture decision — Neura authenticates to GitHub as a GitHub App with
+  per-installation scoped tokens; PAT auth is deprecated.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0016. GitHub App Auth Model (vs PAT)</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>0016. GitHub App Auth Model (vs PAT)</h1>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0016-github-app-auth-model.md">0016-github-app-auth-model.md</a>.</em></p>
+</body>
+</html>

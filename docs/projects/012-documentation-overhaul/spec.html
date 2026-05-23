@@ -1,0 +1,65 @@
+<!---
+doc_id: projects.012-documentation-overhaul
+title: "012. Documentation Overhaul (Di\xE1taxis + agent-readable)"
+section: projects
+type: spec
+doc_kind: project_spec
+status: in-progress
+sync_mode: manual
+owners:
+- team: platform
+  name: docs-overhaul
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 30d
+human_summary: "Exhaustive documentation overhaul that adopts pepper's Di\xE1taxis layout, frontmatter contract, paired MD/HTML surfaces, and agent index \u2014 applied to every source surface in neura (api, db, flows, mcp, tools, skills, memory, agents, webhooks) plus a ~15-ADR backfill and runbook/project/encyclopedia coverage."
+machine_summary: "Two-phase docs overhaul. Phase 1 (single Opus scaffolder, PR1) reshapes folders, writes per-directory CLAUDE.md routers, scaffolds every planned doc with valid frontmatter + paired HTML stubs + regenerated agent index. Phase 2 dispatches five parallel Opus content-filler agents per Di\xE1taxis quadrant landing as PR2\u2013PR6. Phase 3 single Opus polish agent runs the docs check gate + cross-link verification + embeddings rebuild (PR7)."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- docs-platform
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: projects
+source_paths:
+  md: docs/projects/012-documentation-overhaul/spec.md
+  html: docs/projects/012-documentation-overhaul/spec.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-orchestrator
+  change_type: created
+  summary: "Initial spec for the documentation overhaul project (Di\xE1taxis layout adoption, ~15 ADR backfill, exhaustive reference coverage, agent index regeneration)."
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 12
+summary: "Documentation overhaul project spec \u2014 north star for the scaffolder + content-filler + polish agents."
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>012. Documentation Overhaul (Diátaxis + agent-readable)</title>
+<link rel="stylesheet" href="../../_assets/style.css">
+</head>
+<body>
+<h1>012. Documentation Overhaul (Diátaxis + agent-readable)</h1>
+<p><em>Companion HTML for the markdown page. Body parity is enforced by <code>neura docs check</code>.</em></p>
+</body>
+</html>
