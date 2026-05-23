@@ -2632,7 +2632,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "b7409c035575cdd53e2c48d12b9530fbaaf6d75f0aad6acb67d4bf8f461e5f07",
+      "content_hash": "101afe0474e5b8bc9cedb86190a9f23de6c6dd4cf5b5e40e6acffe0104470541",
       "doc_id": "reference.scripts",
       "embedding_coverage": {
         "expected_chunks": 1,
