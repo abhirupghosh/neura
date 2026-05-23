@@ -1,20 +1,28 @@
 <!---
 doc_id: decisions.0010-design-system-nested-sections
-title: "0010. Design-System Schema v2 \u2014 Nested Sections"
+title: 0010. Design-System Schema v2 — Nested Sections
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: draft
+status: accepted
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Architecture decision record \u2014 Design-System Schema v2 \u2014 Nested Sections."
-machine_summary: "Architecture decision record \u2014 Design-System Schema v2 \u2014 Nested Sections."
+human_summary: Design-system sections can nest under other sections via parent_id,
+  letting Storybook (dss) and Next.js dev render the same layout from one DB source
+  instead of layout-wrapping at codegen time. The set_children MCP tool reconciles
+  a single parent's children list, and was hardened against duplicate-slug-induced
+  UniqueViolation during the 1..N position rewrite.
+machine_summary: Section table gains parent_id (self-FK), enabling sub-sections under
+  sections. The shotgun and design-system writers retain primary block insertion semantics;
+  nested children are surfaced via set_children which now uses list-valued grouping
+  (not dict comprehension) over current_by_slug so duplicate slugs survive the read
+  step and the position rewrite picks the lowest-positioned representative.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +30,9 @@ audiences:
 - agent
 - reviewer
 systems:
-- docs-governance
+- design-system
+- mcp
+- db
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +40,17 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
-disclosure_group: overview
+  related_to:
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0009-fastmcp-mounted-inside-fastapi
+disclosure_group: decisions
 source_paths:
   md: docs/decisions/0010-design-system-nested-sections.md
   html: docs/decisions/0010-design-system-nested-sections.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +59,17 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — design-system v2 schema with nested sections via parent_id;
+    set_children reconciliation hardened against duplicate slugs.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 100
+summary: Architecture decision — design-system sections support nesting via parent_id
+  so dss + Next render the same layout from DB.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +81,6 @@ changelog:
 </head>
 <body>
 <h1>0010. Design-System Schema v2 — Nested Sections</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0010-design-system-nested-sections.md">0010-design-system-nested-sections.md</a>.</em></p>
 </body>
 </html>

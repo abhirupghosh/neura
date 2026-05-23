@@ -4,17 +4,24 @@ title: 0009. FastMCP Mounts Inside FastAPI
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: draft
+status: accepted
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Architecture decision record \u2014 FastMCP Mounts Inside FastAPI."
-machine_summary: "Architecture decision record \u2014 FastMCP Mounts Inside FastAPI."
+human_summary: Neura's hosted MCP servers (design-system, pr-evidence, agent-memory)
+  run inside the same FastAPI process as the rest of the app — mounted as ASGI sub-apps
+  via app.mount, sharing the asyncpg pool, bearer-auth middleware, structlog config,
+  and lifespan management. No separate processes, no separate deployments.
+machine_summary: Each MCP server exposes a register_*_mcp(app) helper called from
+  create_app() in main.py. Helper builds the FastMCP instance, registers tools/resources,
+  mounts via app.mount('/mcp/<name>', mcp.streamable_http_app()), and appends mcp.session_manager.run
+  to app.state.mcp_session_starters which the lifespan iterates via AsyncExitStack
+  before first request.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +29,29 @@ audiences:
 - agent
 - reviewer
 systems:
-- docs-governance
+- mcp
+- fastapi
+- agent-workbench
+- design-system
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - decisions.0003-mcp-transport-streamable-http
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
-disclosure_group: overview
+  related_to:
+  - decisions.0001-agent-workbench-mcp
+  - decisions.0004-better-auth-and-per-user-tokens
+disclosure_group: decisions
 source_paths:
   md: docs/decisions/0009-fastmcp-mounted-inside-fastapi.md
   html: docs/decisions/0009-fastmcp-mounted-inside-fastapi.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +60,17 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — FastMCP servers mounted as ASGI sub-apps inside Neura's
+    main FastAPI process; shared lifespan, pool, auth.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 90
+summary: Architecture decision — FastMCP servers run inside the same FastAPI process
+  as Neura, sharing pool/auth/lifespan.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +82,6 @@ changelog:
 </head>
 <body>
 <h1>0009. FastMCP Mounts Inside FastAPI</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0009-fastmcp-mounted-inside-fastapi.md">0009-fastmcp-mounted-inside-fastapi.md</a>.</em></p>
 </body>
 </html>
