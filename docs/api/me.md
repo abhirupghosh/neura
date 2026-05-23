@@ -31,7 +31,7 @@ related_docs:
   depends_on:
   - encyclopedia.db.users
   governed_by:
-  - decisions.0004-better-auth
+  - decisions.0004-better-auth-and-per-user-tokens
   verified_by: []
   supersedes: []
   superseded_by: []

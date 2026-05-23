@@ -28,7 +28,7 @@ related_docs:
   depends_on:
   - architecture.overview
   governed_by:
-  - decisions.0007-langfuse-observability
+  - decisions.0007-langfuse-observability-and-chat-feedback
   verified_by: []
   supersedes: []
   superseded_by: []

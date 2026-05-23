@@ -30,7 +30,7 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - decisions.0004-better-auth
+  - decisions.0004-better-auth-and-per-user-tokens
   verified_by: []
   supersedes: []
   superseded_by: []

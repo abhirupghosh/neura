@@ -30,8 +30,8 @@ related_docs:
   depends_on:
   - architecture.overview
   governed_by:
-  - decisions.0016-github-app-auth
-  - decisions.0015-slack-socket-mode
+  - decisions.0016-github-app-auth-model
+  - decisions.0015-slack-socket-mode-opt-in
   verified_by: []
   supersedes: []
   superseded_by: []

@@ -33,7 +33,7 @@ related_docs:
   supersedes: []
   superseded_by: []
   related_to:
-  - runbook.agent-workbench-r2-setup
+  - runbooks.agent-workbench-r2-setup
 disclosure_group: procedure
 metadata_quality:
   state: human_reviewed

@@ -32,8 +32,8 @@ related_docs:
   supersedes: []
   superseded_by: []
   related_to:
-  - architecture.CLAUDE
-  - decisions.CLAUDE
+  - architecture.router
+  - decisions.router
 disclosure_group: reference
 source_paths:
   md: docs/projects/CLAUDE.md

@@ -32,9 +32,9 @@ related_docs:
   depends_on: []
   governed_by:
   - decisions.0002-agent-backend-choice
-  - decisions.0003-mcp-transport
-  - decisions.0005-postgres-rls
-  - decisions.0009-fastmcp-mounts
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0005-postgres-with-rls-for-multitenancy
+  - decisions.0009-fastmcp-mounted-inside-fastapi
   verified_by: []
   supersedes: []
   superseded_by: []

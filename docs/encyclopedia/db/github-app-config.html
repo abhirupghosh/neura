@@ -31,7 +31,7 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - decisions.0016-github-app-auth
+  - decisions.0016-github-app-auth-model
   verified_by: []
   supersedes: []
   superseded_by: []

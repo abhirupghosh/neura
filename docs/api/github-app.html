@@ -34,7 +34,7 @@ related_docs:
   - encyclopedia.db.github-app-installations
   - encyclopedia.db.user-github-installations
   governed_by:
-  - decisions.0016-github-app-auth
+  - decisions.0016-github-app-auth-model
   verified_by: []
   supersedes: []
   superseded_by: []

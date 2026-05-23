@@ -29,9 +29,9 @@ related_docs:
   - architecture.overview
   - architecture.security
   governed_by:
-  - decisions.0003-mcp-transport
-  - decisions.0009-fastmcp-mounts
-  - decisions.0004-better-auth
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0009-fastmcp-mounted-inside-fastapi
+  - decisions.0004-better-auth-and-per-user-tokens
   verified_by: []
   supersedes: []
   superseded_by: []

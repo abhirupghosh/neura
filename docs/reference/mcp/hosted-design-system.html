@@ -31,9 +31,9 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - decisions.0010-design-system-schema-v2
-  - decisions.0003-mcp-transport
-  - decisions.0009-fastmcp-mounts
+  - decisions.0010-design-system-nested-sections
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0009-fastmcp-mounted-inside-fastapi
   verified_by: []
   supersedes: []
   superseded_by: []

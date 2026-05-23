@@ -32,8 +32,8 @@ related_docs:
   depends_on:
   - encyclopedia.db.users
   governed_by:
-  - decisions.0010-design-system-schema-v2
-  - decisions.0003-mcp-transport
+  - decisions.0010-design-system-nested-sections
+  - decisions.0003-mcp-transport-streamable-http
   verified_by: []
   supersedes: []
   superseded_by: []

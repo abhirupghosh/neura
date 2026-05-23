@@ -32,8 +32,8 @@ related_docs:
   - architecture.overview
   - architecture.postgres-cutover
   governed_by:
-  - decisions.0014-infisical-secrets
-  - decisions.0013-postgres-cutover
+  - decisions.0014-infisical-secrets-management
+  - decisions.0013-postgres-cutover-from-mysql
   verified_by: []
   supersedes: []
   superseded_by: []

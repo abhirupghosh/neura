@@ -30,9 +30,9 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - decisions.0008-r2-evidence-storage
-  - decisions.0003-mcp-transport
-  - decisions.0009-fastmcp-mounts
+  - decisions.0008-cloudflare-r2-for-agent-evidence
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0009-fastmcp-mounted-inside-fastapi
   verified_by: []
   supersedes: []
   superseded_by: []

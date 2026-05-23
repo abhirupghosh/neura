@@ -30,7 +30,7 @@ related_docs:
   implements: []
   depends_on: []
   governed_by:
-  - decisions.0014-infisical-secrets
+  - decisions.0014-infisical-secrets-management
   verified_by: []
   supersedes: []
   superseded_by: []

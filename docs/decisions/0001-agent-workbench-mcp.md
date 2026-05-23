@@ -34,11 +34,11 @@ related_docs:
   depends_on: []
   governed_by: []
   verified_by:
-  - runbook.agent-workbench-r2-setup
+  - runbooks.agent-workbench-r2-setup
   supersedes: []
   superseded_by: []
   related_to:
-  - runbook.agent-e2e-testing
+  - runbooks.agent-e2e-testing
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0001-agent-workbench-mcp.md
@@ -68,7 +68,7 @@ changelog:
 - date: '2026-05-23'
   author: docs-overhaul-adr-author
   change_type: corrected
-  summary: Renormalized doc_id from adr.0001.agent-workbench-mcp to decisions.0001-agent-workbench-mcp
+  summary: Renormalized doc_id from decisions.0001-agent-workbench-mcp to decisions.0001-agent-workbench-mcp
     for consistency with the 0002–0016 ADRs scaffolded in PR1 of the docs overhaul.
     Also bumped doc_kind from adr → adr_madr to match the canonical type vocab.
   content_changed: false

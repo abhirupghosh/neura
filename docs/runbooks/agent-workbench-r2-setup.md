@@ -35,7 +35,7 @@ related_docs:
   supersedes: []
   superseded_by: []
   related_to:
-  - runbook.infisical-railway-sync
+  - runbooks.infisical-railway-sync
 disclosure_group: procedure
 metadata_quality:
   state: human_reviewed

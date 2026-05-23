@@ -34,7 +34,7 @@ related_docs:
   - encyclopedia.db.conversation-message-feedback
   - reference.agents.registry
   governed_by:
-  - decisions.0007-langfuse-observability
+  - decisions.0007-langfuse-observability-and-chat-feedback
   verified_by: []
   supersedes: []
   superseded_by: []

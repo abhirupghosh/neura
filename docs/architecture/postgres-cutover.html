@@ -32,8 +32,8 @@ related_docs:
   depends_on:
   - architecture.overview
   governed_by:
-  - decisions.0013-postgres-cutover
-  - decisions.0005-postgres-rls
+  - decisions.0013-postgres-cutover-from-mysql
+  - decisions.0005-postgres-with-rls-for-multitenancy
   verified_by: []
   supersedes: []
   superseded_by: []

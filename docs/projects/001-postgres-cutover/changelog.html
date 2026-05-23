@@ -35,9 +35,9 @@ related_docs:
   supersedes: []
   superseded_by: []
   related_to:
-  - design.neura-postgres-cutover
-  - architecture.neura-tenant-context-propagation
-  - runbook.railway-postgres-cutover
+  - architecture.postgres-cutover
+  - architecture.tenant-context-propagation
+  - runbooks.railway-postgres-cutover
 disclosure_group: projects
 metadata_quality:
   state: needs_human_review

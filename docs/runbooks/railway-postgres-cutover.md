@@ -34,9 +34,9 @@ related_docs:
   supersedes: []
   superseded_by: []
   related_to:
-  - design.neura-postgres-cutover
-  - architecture.neura-tenant-context-propagation
-  - initiative.postgres-cutover-changelog
+  - architecture.postgres-cutover
+  - architecture.tenant-context-propagation
+  - projects.001-postgres-cutover.changelog
 disclosure_group: procedure
 metadata_quality:
   state: human_reviewed
