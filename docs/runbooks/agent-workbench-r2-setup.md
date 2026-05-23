@@ -36,23 +36,16 @@ related_docs:
   superseded_by: []
   related_to:
   - runbook.infisical-railway-sync
-disclosure_group: runbooks
+disclosure_group: procedure
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-runbook-author
   change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  summary: Phase 2 polish - normalized disclosure_group to procedure and deduplicated changelog entries from Phase 1 migration.
   content_changed: false
   reviewers: []
   related_pr: null
@@ -86,12 +79,20 @@ source_paths:
 
 # Agent Workbench - R2 + Infisical Setup
 
+## Scope
+
 Use this runbook when provisioning or repairing the object-storage side of Agent Workbench. The code path is:
 
 - `src/neura/agent_workbench/storage.py` builds R2 keys, decodes base64, enforces upload caps, and calls S3.
 - `src/neura/storage/s3.py` uses `aioboto3` with S3v4 path-style addressing.
 - `src/neura/agent_workbench/evidence_mcp.py` calls storage from `upload_evidence` and `get_evidence`.
 - `src/neura/agent_workbench/pool.py` reads the Postgres DSN independently from R2 settings.
+
+## Severity
+
+* **SEV-3** — R2 readiness reports `degraded` but the rest of Neura functions; agents can't upload evidence. Diagnose and restore within 24h.
+* **SEV-2** — both `/mcp/pr-evidence` and `/mcp/agent-memory` returning `degraded` (likely a Postgres-side issue, not R2). Route to [`smoke-mcp-tools`](smoke-mcp-tools.md).
+* **SEV-1** — R2 credentials leaked. Route to [`secret-rotation`](secret-rotation.md) "emergency" flavor first; only return here once new credentials are seated in Infisical.
 
 ## Prerequisites
 
@@ -262,3 +263,10 @@ For a broken database migration:
 ## Validation History
 
 - 2026-05-20: R2 bucket `neura-agent-workbench` was provisioned, credentials were added to Infisical `prod`, and a list/put/delete probe confirmed the S3-compatible path.
+
+## Escalation
+
+* **SEV-1 trigger**: R2 credentials confirmed exposed. Page Abhirup; route to [`secret-rotation`](secret-rotation.md).
+* **SEV-2 trigger**: pr-evidence/agent-memory readiness `degraded` for >1 hour. Route to [`smoke-mcp-tools`](smoke-mcp-tools.md) to identify the DB vs R2 failure axis.
+* **Code ownership**: storage boundary at `src/neura/agent_workbench/storage.py` and `src/neura/storage/s3.py`; owned by `platform`.
+* **Related**: [`infisical-railway-sync`](infisical-railway-sync.md), [`smoke-mcp-tools`](smoke-mcp-tools.md).

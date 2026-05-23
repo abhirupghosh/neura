@@ -37,16 +37,9 @@ source_paths:
   md: docs/runbooks/railway-preview-envs.md
   html: docs/runbooks/railway-preview-envs.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder

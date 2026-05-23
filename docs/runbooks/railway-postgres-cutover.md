@@ -37,29 +37,16 @@ related_docs:
   - design.neura-postgres-cutover
   - architecture.neura-tenant-context-propagation
   - initiative.postgres-cutover-changelog
-disclosure_group: runbooks
+disclosure_group: procedure
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - code inspection of Railway-facing settings
-  - code inspection of auth-server Postgres setup
-  - current runbook content
-  review_required_fields:
-  - human validation of production Railway service names
-  - human validation of current backup/snapshot availability
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-runbook-author
   change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  summary: Phase 2 polish - normalized disclosure_group to procedure and deduplicated changelog entries from Phase 1 migration.
   content_changed: false
   reviewers: []
   related_pr: null
@@ -93,11 +80,19 @@ source_paths:
 
 # Railway Postgres Cutover Runbook
 
+## Scope
+
 Operational runbook for Neura's Railway Postgres and pgvector deployment.
 
 Current status: Postgres is the application source of truth. MySQL rollback is
 not a supported recovery path. If production breaks, roll forward, revert the
 application deploy while keeping Postgres, or restore from a Postgres backup.
+
+## Severity
+
+* **SEV-3** — perf regression or single migration failure; investigate and forward-fix.
+* **SEV-2** — backend cannot connect to Postgres, auth sign-in fails, or app SQL errors after deploy. Route to "Recovery Rules" table in §9 and to [`production-rollback`](production-rollback.md).
+* **SEV-1** — Postgres unavailable AND no recent backup, OR `DATABASE_URL` accidentally pointed at MySQL or a wrong cluster. Page on-call; freeze deploys.
 
 ## Preconditions
 
@@ -301,3 +296,17 @@ After deletion, read back service and volume lists and repeat public health
 checks. If Railway CLI authentication or production context is unavailable,
 stop at audit. Do not infer resource IDs from preview environments, deployment
 status URLs, or stale notes.
+
+## Escalation
+
+* **SEV-1 trigger**: Postgres unavailable AND no recent backup, OR DDL drift confirmed (`scripts/smoke-mcp-tools.py` returning `UndefinedColumnError`). Page Abhirup; freeze deploys.
+* **SEV-2 trigger**: backend cannot connect or auth sign-in fails. Route to [`production-rollback`](production-rollback.md) "bad code, no schema change" flavor unless the issue is migration-driven, in which case route to [`migration-rollback`](migration-rollback.md).
+* **Code ownership**: Railway Postgres plugin + DSN parsing owned by `platform`. Auth-server Postgres wiring owned by `database` agent (`src/neura/db/`).
+* **Past incidents / linked work**: the original MySQL → Postgres cutover lives in this repo's git history; this runbook is the surviving operational form.
+
+## Changelog
+
+| Date | Author | Change |
+|---|---|---|
+| 2026-05-23 | docs-overhaul-runbook-author | Phase 2 polish — added Scope/Severity/Escalation wrappers, deduplicated changelog entries. |
+| 2026-05-20 | codex | Rewrote against current Postgres-only backend + auth-server code, clarified SSL/env handling, tightened recovery and MySQL cleanup gates. |

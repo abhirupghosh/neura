@@ -36,24 +36,17 @@ related_docs:
   related_to:
   - design.neura-connector-readiness
   - adr.0001.agent-workbench-mcp
-disclosure_group: runbooks
+disclosure_group: procedure
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-runbook-author
   change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
+  summary: Phase 2 polish — restructured into Scope/Severity/Escalation/Changelog wrapper sections, preserved all operational content, normalized disclosure_group to procedure, deduplicated changelog entries.
+  content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-23'
@@ -86,9 +79,17 @@ source_paths:
 
 # Agent End-to-End Frontend Testing
 
+## Scope
+
 Use this runbook when a PR changes `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph-grounding display, model/reasoning controls, or any user-visible workflow.
 
 The canonical current flow is implemented in `frontend/e2e/project-and-personal-chat.spec.ts`: create a disposable user, create a project without Linear/GitHub, open project chat, exercise artifact and model/reasoning controls, send a deterministic prompt, verify the visible response, and verify persisted `/api/proxy/chats/:id/messages` state.
+
+## Severity
+
+* **SEV-3** — single PR's E2E run fails; reproduce locally and fix forward.
+* **SEV-2** — recurring failure across multiple PRs in the same flow (sign-in, chat send, artifact picker); blocks PR merges. Notify the merge author and the `frontend-testing` agent owner.
+* **SEV-1** — production frontend (https://neura.abhirupghosh.com) is failing the same flow; route to [`production-rollback`](production-rollback.md) rather than continuing E2E.
 
 ## Evidence Standard
 
@@ -332,3 +333,17 @@ gh pr comment <PR_NUMBER_OR_URL> --body-file /tmp/neura-e2e/<run-id>/pr-comment.
 Use `https://neura.abhirupghosh.com` directly only for already-deployed changes. For PR branch validation, prefer local frontend against production auth/API so the video proves the branch code path.
 
 Do not connect real Linear, GitHub, or Slack integrations in routine smoke tests. Cover those only when the PR explicitly changes that integration, and state exactly which account, workspace, repo, or channel was touched.
+
+## Escalation
+
+* **SEV-1 trigger**: production frontend down on the canonical chat flow. Route to [`production-rollback`](production-rollback.md); do not continue E2E.
+* **SEV-2 trigger**: same flow failing on three or more PRs in a row. Notify the `frontend-testing` and `frontend` agent owners; check whether a recent merge to `main` regressed the harness.
+* **Code ownership**: `frontend/e2e/` specs and `playwright.config.ts` owned by `frontend-testing` agent. HTTPS harness setup owned by `frontend` agent.
+* **Past incidents / linked work**: `docs/agent-e2e-testing.md` (legacy filename pre-migration) "Lessons from wave 2"; NEURA-501 mobile-friendly epic.
+
+## Changelog
+
+| Date | Author | Change |
+|---|---|---|
+| 2026-05-23 | docs-overhaul-runbook-author | Phase 2 polish — added Scope/Severity/Escalation wrappers, deduplicated changelog. |
+| 2026-05-20 | codex | Rewrote around current chat API/frontend tests, persisted message assertions, local HTTPS auth headers, mobile config, and evidence handoff rules. |
