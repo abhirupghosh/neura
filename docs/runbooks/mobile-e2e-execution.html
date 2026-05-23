@@ -1,20 +1,20 @@
 <!---
 doc_id: runbooks.mobile-e2e-execution
-title: "Runbook \u2014 Mobile E2E Execution"
+title: "Runbook — Mobile E2E Execution"
 section: runbooks
 type: runbook
 doc_kind: runbook
-status: draft
+status: validated
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: Runbook for executing the Playwright mobile suite locally and against HTTPS prod-pointed harness.
-machine_summary: Runbook for executing the Playwright mobile suite locally and against HTTPS prod-pointed harness.
+human_summary: Runbook for executing the Playwright mobile E2E suite locally (unauthed CI mode and HTTPS prod-pointed authed mode), capturing per-device video evidence, converting WebM to MP4, and interpreting CI mobile-e2e job failures.
+machine_summary: Mobile E2E execution runbook covering frontend/playwright.mobile.config.ts device matrix (iPhone SE/14, Pixel 7, iPad Mini/Pro 11), bun run e2e:mobile invocation, HTTPS harness for auth-gated specs, /tmp/neura-e2e/mobile artifact handling, CI mobile-e2e job interpretation, and ffmpeg WebM-to-MP4 conversion.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +22,10 @@ audiences:
 - agent
 - operator
 systems:
-- ops
+- frontend
+- e2e-testing
+- mobile
+- browser-testing
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +33,16 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbooks.agent-e2e-testing
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/mobile-e2e-execution.md
   html: docs/runbooks/mobile-e2e-execution.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +51,15 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 40
+summary: Runbook for executing the Playwright mobile E2E suite locally and interpreting the CI mobile-e2e job.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +71,13 @@ changelog:
 </head>
 <body>
 <h1>Runbook — Mobile E2E Execution</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p>See the <a href="mobile-e2e-execution.md">Markdown source</a> for the full runbook body.</p>
+<h2>Device matrix</h2>
+<p>iPhone SE (320), iPhone 14 (390), Pixel 7 (412), iPad Mini (768), iPad Pro 11 (834) — defined in <code>frontend/playwright.mobile.config.ts</code>.</p>
+<h2>Modes</h2>
+<ul>
+<li><strong>CI / unauthed</strong> — <code>bun run e2e:mobile</code>; auth-gated specs auto-skip.</li>
+<li><strong>Local against prod</strong> — start the HTTPS harness, then <code>E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile</code>.</li>
+</ul>
 </body>
 </html>

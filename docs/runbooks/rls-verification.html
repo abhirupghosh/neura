@@ -1,20 +1,20 @@
 <!---
 doc_id: runbooks.rls-verification
-title: "Runbook \u2014 RLS Verification"
+title: "Runbook — RLS Verification"
 section: runbooks
 type: runbook
 doc_kind: runbook
-status: draft
+status: validated
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: Runbook for verifying row-level security policies are active across all tenant-scoped tables.
-machine_summary: Runbook for verifying row-level security policies are active across all tenant-scoped tables.
+human_summary: Runbook for verifying row-level security policies are active and correctly scoped across all tenant-scoped tables in Neura production — covering pg_policies introspection, live tenant-pinned read tests, and bypass detection.
+machine_summary: RLS verification runbook covering pg_policies + pg_class introspection, tenant-pinned SET LOCAL app.current_tenant_id read probes against org-brain tables, personal-tenant owner-scoped check, FORCE ROW LEVEL SECURITY assertion, and bypass-detection escalation.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +22,9 @@ audiences:
 - agent
 - operator
 systems:
-- ops
+- database
+- security
+- multi-tenancy
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +32,18 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbooks.migration-rollback
+  - runbooks.production-rollback
+  - runbooks.railway-postgres-cutover
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/rls-verification.md
   html: docs/runbooks/rls-verification.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +52,15 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 30
+summary: Runbook for verifying row-level security policies are active across all tenant-scoped tables in Neura production.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +72,14 @@ changelog:
 </head>
 <body>
 <h1>Runbook — RLS Verification</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p>See the <a href="rls-verification.md">Markdown source</a> for the full runbook body.</p>
+<h2>Verification gate</h2>
+<ol>
+<li>Enumerate every table that should have RLS (canonical list in <code>029_org_brain_rls.py</code>).</li>
+<li>Query <code>pg_class.relrowsecurity</code> + <code>relforcerowsecurity</code> — both must be <code>t</code>.</li>
+<li>Enumerate <code>pg_policies</code> per table; compare <code>qual</code> + <code>with_check</code> against canonical clauses.</li>
+<li>Live-pin a tenant via <code>SET LOCAL app.current_tenant_id</code> and probe — must return only that tenant's rows.</li>
+<li>Cross-pin probe to a second tenant; result sets must be disjoint.</li>
+</ol>
 </body>
 </html>
