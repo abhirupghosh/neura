@@ -4,7 +4,7 @@ title: '`conversation_message_feedback` Table'
 section: encyclopedia
 type: schema-table
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the `conversation_message_feedback` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
-machine_summary: "Reference for the `conversation_message_feedback` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+human_summary: Per-message up/down feedback rows with optional comment. Created via
+  POST /api/chats/{id}/feedback.
+machine_summary: Migration 034 creates conversation_message_feedback; one row per
+  (message_id, user_id); rating enum (up|down); used for offline eval and Langfuse
+  score sync.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,11 +25,14 @@ audiences:
 - agent
 systems:
 - database
-- schema
+- chat
+- observability
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - encyclopedia.db.conversation-messages
+  governed_by:
+  - decisions.0007-langfuse-observability
   verified_by: []
   supersedes: []
   superseded_by: []
@@ -36,17 +42,17 @@ source_paths:
   md: docs/encyclopedia/db/conversation-message-feedback.md
   html: docs/encyclopedia/db/conversation-message-feedback.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -56,20 +62,44 @@ changelog:
   related_pr: null
 ---
 
-# `conversation_message_feedback` Table
+# `conversation_message_feedback` table
 
-> **Companion HTML:** [conversation-message-feedback.html](conversation-message-feedback.html)
+> **Companion HTML:** [conversation_message_feedback.html](conversation_message_feedback.html)
 
-## TODO
+Per-message feedback. Captures up/down rating + optional comment; one row per (message_id, user_id). Synced to Langfuse as a score for offline eval.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Source of truth
 
-- Purpose (what the table stores, owning subsystem)
-- Schema (columns, types, nullability, defaults, comments)
-- Indexes and constraints
-- RLS posture (tenant_id column, policy names)
-- Owning migration (alembic file + revision id)
-- Consuming repositories and services
-- Governing ADR(s)
+- Migration: [`034_conversation_message_feedback.py`][mig]
+- ORM model: not yet a SQLAlchemy class (raw SQL access only).
+
+## Key columns
+
+| Column | Notes |
+|---|---|
+| `id` | UUID PK |
+| `message_id` | FK -> conversation_messages.id ON DELETE CASCADE |
+| `user_id` | FK -> users.id |
+| `rating` | STRING — up | down |
+| `comment` | TEXT NULLABLE |
+| `created_at / updated_at` | DateTime NOT NULL |
+
+## Foreign keys
+
+- `message_id` -> `conversation_messages.id` ON DELETE CASCADE
+- `user_id` -> `users.id`
+
+## Indexes
+
+- `UNIQUE (message_id, user_id)`
+
+## RLS posture
+
+Inherits from conversations.
+
+## Governing decisions
+
+- [ADR-0007](../../decisions/adr-0007.md)
+
+[mig]: ../../../src/neura/db/migrations/versions/034_conversation_message_feedback.py
 

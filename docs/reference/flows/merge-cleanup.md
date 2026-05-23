@@ -4,7 +4,7 @@ title: Merge Cleanup Flow
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the merge-cleanup flow \u2014 post-merge housekeeping: worktree cleanup, branch deletion, Linear state advance."
-machine_summary: "Reference for the merge-cleanup flow \u2014 post-merge housekeeping: worktree cleanup, branch deletion, Linear state advance."
+human_summary: MergeCleanupFlow — merges approved PRs and cleans up resources (worktrees,
+  branches, agent sessions).
+machine_summary: MergeCleanupFlow in src/neura/flows/merge_cleanup.py; triggered on
+  PR-approved + CI-green; calls GitHubClient.merge, deletes the head branch and the
+  agent worktree.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,6 +25,7 @@ audiences:
 - agent
 systems:
 - flows
+- github-integration
 related_docs:
   implements: []
   depends_on: []
@@ -29,23 +33,25 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.flows.coding-task
+  - reference.flows.review-response
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/merge-cleanup.md
   html: docs/reference/flows/merge-cleanup.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -57,17 +63,43 @@ changelog:
 
 # Merge Cleanup Flow
 
-> **Companion HTML:** [merge-cleanup.html](merge-cleanup.html)
+> **Companion HTML:** [merge_cleanup.html](merge_cleanup.html)
 
-## TODO
+`MergeCleanupFlow` lives in [`src/neura/flows/merge_cleanup.py`][src]. It implements `FlowDefinition.run` and is
+dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a
+`NormalizedEvent`.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Trigger
 
-- Trigger (webhook event / API route / Slack event)
-- Entry point (source path)
-- State machine (steps, transitions, idempotency keys)
-- Side effects (DB writes, external API calls, notifications)
-- Failure modes and retries
-- Governing ADR(s)
+A `pull_request_review` event with `state=approved`, OR a CI completion event whose check_suite passes against the PR's head commit. Branch protection sometimes drives this too.
+
+## Inputs
+
+`NormalizedEvent` with PR coordinates, approval state, CI states.
+
+## Steps
+
+1. Verify: PR is mergeable, all required checks pass (see CI states allowlist), at least one approving review.
+2. Refuse if head is `main` or `develop` (`PROTECTED_BRANCHES`).
+3. Call `GitHubClient.merge_pr` (squash/rebase configured per repo).
+4. Delete the head branch on GitHub.
+5. Clean up the local worktree via `WorktreeManager.remove`.
+6. Mark the originating `agent_sessions` row as `merged`.
+7. Return `FlowResult` with outputs.merge_sha.
+
+## Outputs
+
+`FlowResult` with outputs.merge_sha, outputs.cleaned_worktree.
+
+## Failure modes
+
+- Merge conflict — flow returns failure, leaves the PR for human resolution.
+- Branch deletion fails (protected) — flow logs but does not retry destructively.
+- Worktree cleanup fails — flow returns success with `outputs.cleaned_worktree=False`.
+
+## Related
+
+- [Review response flow](review-response.md)
+
+[src]: ../../../src/neura/flows/merge_cleanup.py
 

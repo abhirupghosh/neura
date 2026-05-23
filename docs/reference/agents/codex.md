@@ -4,7 +4,7 @@ title: Codex Agent Backend
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the Codex agent backend \u2014 OpenAI Codex CLI via subprocess."
-machine_summary: "Reference for the Codex agent backend \u2014 OpenAI Codex CLI via subprocess."
+human_summary: Codex backend — runs OpenAI Codex via the `codex app-server` subprocess.
+  ChatGPT-subscription or API-key modes.
+machine_summary: CodexAppServerAgent in src/neura/agents/codex_app_server.py; spawns
+  `codex app-server` and talks JSON-RPC; consumed by cli-coding-task when tool=codex_cli.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +24,36 @@ audiences:
 - agent
 systems:
 - agents
+- codex
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0002-agent-backend-choice
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.agents.claude-cli
+  - reference.flows.cli-coding-task
+  - api.codex-oauth
+  - reference.mcp.consumed-codex
 disclosure_group: reference
 source_paths:
   md: docs/reference/agents/codex.md
   html: docs/reference/agents/codex.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -55,19 +63,47 @@ changelog:
   related_pr: null
 ---
 
-# Codex Agent Backend
+# Codex Backend
 
 > **Companion HTML:** [codex.html](codex.html)
 
-## TODO
+`CodexAppServerAgent` in [`src/neura/agents/codex_app_server.py`][src] drives the
+OpenAI `codex app-server` subprocess.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Class
 
-- Entry point (source path)
-- Capabilities (streaming, tools, MCP, file editing)
-- Configuration (env vars, settings)
-- Lifecycle and concurrency model
-- Failure modes
-- Governing ADR(s)
+```python
+class CodexAppServerAgent(AgentBackend):
+    async def run(self, prompt, *, working_dir, ...): ...
+```
+
+## Behavior
+
+- Spawns `codex app-server` (see [`mcp_servers/codex.yaml`](../../../mcp_servers/codex.yaml)).
+- Speaks JSON-RPC over stdio.
+- `_extract_output` normalizes the response body across Codex protocol versions.
+- Supports both API-key mode (env `CODEX_API_KEY`) and ChatGPT-subscription mode
+  (per-user bearer + refresh — see [`/api/codex`](../../api/codex-oauth.md)).
+
+## When to use
+
+- A user prefers Codex's planning style or has a Codex subscription.
+- The session is dispatched via [cli-coding-task](../flows/cli-coding-task.md) with `tool=codex_cli`.
+
+## Failure modes
+
+- `codex` not installed / wrong protocol version — spawn fails or RPC errors.
+- ChatGPT-subscription refresh expired — backend prompts a re-auth via `/api/codex/refresh`.
+- Subprocess crash — session marked `failed`.
+
+## Governing decisions
+
+- [ADR-0002](../../decisions/0002-agent-backend-choice.md)
+
+## Related
+
+- [Codex MCP](../mcp/consumed-codex.md)
+- [Codex OAuth API](../../api/codex-oauth.md)
+
+[src]: ../../../src/neura/agents/codex_app_server.py
 

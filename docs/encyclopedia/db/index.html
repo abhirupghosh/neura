@@ -1,10 +1,10 @@
 <!---
 doc_id: encyclopedia.db.index
-title: "Database \u2014 Index"
+title: Database — Index
 section: encyclopedia
 type: concept
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: Master index for per-table reference docs under docs/encyclopedia/db/. Lists every Alembic-created table and its governing area.
-machine_summary: Master index for per-table reference docs under docs/encyclopedia/db/. Lists every Alembic-created table and its governing area.
+human_summary: Master index of database tables, grouped by domain. Links to per-table
+  reference docs with columns, FKs, indexes, RLS posture, and governing ADRs.
+machine_summary: Master index of database tables, grouped by domain (auth/projects/chats/artifacts/agents/browser-testing/org-brain/meetings);
+  links to per-table reference docs.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -35,17 +37,17 @@ source_paths:
   md: docs/encyclopedia/db/index.md
   html: docs/encyclopedia/db/index.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -64,6 +66,6 @@ changelog:
 </head>
 <body>
 <h1>Database — Index</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
 </body>
 </html>

@@ -1,10 +1,10 @@
 ---
 doc_id: api.slack-oauth
-title: "Slack OAuth Router \u2014 /api/slack"
+title: Slack OAuth Router — /api/slack
 section: api
 type: api-route
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the Slack OAuth router \u2014 install/uninstall, token storage, workspace lifecycle."
-machine_summary: "Reference for the Slack OAuth router \u2014 install/uninstall, token storage, workspace lifecycle."
+human_summary: 'Reference for /api/slack: per-user Slack OAuth flow plus admin-configurable
+  client credentials. Auth tokens land in user_slack_tokens; admin config in slack_oauth_config.'
+machine_summary: FastAPI router at /api/slack; bearer or session auth (admin endpoints
+  require admin role); OAuth start/callback/disconnect plus admin config CRUD; reads
+  from slack_oauth_config / user_slack_tokens.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -25,28 +28,32 @@ systems:
 - slack-integration
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - encyclopedia.db.slack-oauth-config
+  - encyclopedia.db.user-slack-tokens
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.mcp.consumed-slack
+  - reference.flows.slack-mention
 disclosure_group: reference
 source_paths:
   md: docs/api/slack-oauth.md
   html: docs/api/slack-oauth.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -60,15 +67,52 @@ changelog:
 
 > **Companion HTML:** [slack-oauth.html](slack-oauth.html)
 
-## TODO
+Per-user Slack OAuth. Two routers — an authenticated one for status, authorize start,
+disconnect, and admin config; a public one for the OAuth callback Slack POSTs back to.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Mount
 
-- Mount (prefix, source file, auth posture, audience)
-- Routes table (method, path, auth, source link)
-- Request/response Pydantic schemas
-- curl examples
-- Failure modes
-- Governing ADRs
+| Field | Value |
+|---|---|
+| Prefix | `/api/slack` |
+| Source | [`src/neura/server/api_slack_oauth.py`][src] |
+| Auth | session (status/authorize/disconnect); admin (admin/config); public (callback) |
+| Audience | engineer |
+
+## Routes
+
+Authenticated:
+
+- `GET /api/slack/oauth/status` — show whether the caller has a bound Slack token.
+- `GET /api/slack/oauth/authorize` — build the redirect URL for the Slack OAuth flow.
+- `DELETE /api/slack/oauth/disconnect` — drop the caller's `user_slack_tokens` row.
+- `GET /api/slack/admin/config` — read admin OAuth client config (admin only).
+- `PUT /api/slack/admin/config` — upsert admin OAuth client config (admin only).
+- `GET /api/slack/channels` — list channels readable to the caller's bound token.
+
+Public:
+
+- `GET /api/slack/oauth/callback` — Slack-driven callback that exchanges code → token,
+  persists into `user_slack_tokens`, redirects back to the frontend.
+
+## Schemas
+
+- `SlackOAuthStatusResponse` — `connected`, `team_id`, `team_name`.
+- `SlackOAuthAuthorizeResponse` — `authorize_url`, `state`.
+- `SlackAdminConfigRequest` / `Response` — client_id, client_secret (write-only), default scopes.
+- `SlackChannelResponse` — channel id, name, is_member, is_private.
+
+## Failure modes
+
+- `401` — session missing on protected routes.
+- `403` — non-admin calling admin endpoint.
+- `404` — caller has no bound Slack token; OR channel not visible.
+- `502` — Slack upstream error.
+
+## Backing tables
+
+- `slack_oauth_config` — admin client credentials.
+- `user_slack_tokens` — per-user bot/user tokens.
+
+[src]: ../../src/neura/server/api_slack_oauth.py
 

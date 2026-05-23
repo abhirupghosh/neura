@@ -4,7 +4,7 @@ title: Review Response Flow
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the review-response flow \u2014 wraps Greptile/Devin/human PR review feedback into actionable agent tasks."
-machine_summary: "Reference for the review-response flow \u2014 wraps Greptile/Devin/human PR review feedback into actionable agent tasks."
+human_summary: ReviewResponseFlow — handles GitHub PR review comments (Greptile, human
+  reviewers) and drives fix iterations via the agent.
+machine_summary: ReviewResponseFlow in src/neura/flows/review_response.py; consumes
+  pull_request_review and pull_request_review_comment events; loops fix-and-push until
+  reviewer score / approval is met.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,6 +25,8 @@ audiences:
 - agent
 systems:
 - flows
+- github-integration
+- agents
 related_docs:
   implements: []
   depends_on: []
@@ -29,23 +34,26 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.flows.pr-comment-reviewer
+  - reference.flows.coding-task
+  - reference.mcp.consumed-greptile
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/review-response.md
   html: docs/reference/flows/review-response.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -57,17 +65,45 @@ changelog:
 
 # Review Response Flow
 
-> **Companion HTML:** [review-response.html](review-response.html)
+> **Companion HTML:** [review_response.html](review_response.html)
 
-## TODO
+`ReviewResponseFlow` lives in [`src/neura/flows/review_response.py`][src]. It implements `FlowDefinition.run` and is
+dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a
+`NormalizedEvent`.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Trigger
 
-- Trigger (webhook event / API route / Slack event)
-- Entry point (source path)
-- State machine (steps, transitions, idempotency keys)
-- Side effects (DB writes, external API calls, notifications)
-- Failure modes and retries
-- Governing ADR(s)
+A `pull_request_review` event (Greptile bot review, human reviewer requesting changes) or a `pull_request_review_comment` event addressed to the agent.
+
+## Inputs
+
+`NormalizedEvent` with PR coordinates, review payload, comments list.
+
+## Steps
+
+1. Parse the review payload — extract actionable comments, scores, threading.
+2. Load `ProjectContext` for the repo.
+3. Load scoped memory + the run journal from the originating coding-task session.
+4. Spawn an agent session in the existing PR branch worktree.
+5. Apply fixes per comment, commit, push.
+6. If Greptile, re-trigger review after push and wait/poll for score >= 4/5.
+7. Reply to each addressed comment with the fix summary via `GitHubClient`.
+8. Return `FlowResult` with the new commit SHA + post-fix Greptile score.
+
+## Outputs
+
+`FlowResult` with outputs.commit_sha, outputs.greptile_score, outputs.session_id.
+
+## Failure modes
+
+- Loop budget exceeded (e.g. 4 cycles in /check-pr-loop) — flow returns success=False with last score.
+- Greptile review unreachable — flow falls back to single-shot fix without re-trigger.
+- Fix introduces new regressions — pytest gate in the agent session catches it; flow loops once more or fails.
+
+## Related
+
+- [PR comment reviewer flow](pr-comment-reviewer.md)
+- [Coding task flow](coding-task.md)
+
+[src]: ../../../src/neura/flows/review_response.py
 

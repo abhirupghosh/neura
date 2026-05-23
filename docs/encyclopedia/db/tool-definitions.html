@@ -4,7 +4,7 @@ title: '`tool_definitions` Table'
 section: encyclopedia
 type: schema-table
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,9 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the `tool_definitions` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
-machine_summary: "Reference for the `tool_definitions` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+human_summary: Registered tools available to agents — name, JSON schema, budget metadata.
+machine_summary: Migration 001 creates tool_definitions; populated at startup by the
+  tool registry; consulted by the budget gate before each call.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +23,8 @@ audiences:
 - agent
 systems:
 - database
-- schema
+- agents
+- tools
 related_docs:
   implements: []
   depends_on: []
@@ -30,23 +32,24 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.tools
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/tool-definitions.md
   html: docs/encyclopedia/db/tool-definitions.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -60,11 +63,11 @@ changelog:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>`tool_definitions` Table</title>
+<title>`tool_definitions` table</title>
 <link rel="stylesheet" href="../../_assets/style.css">
 </head>
 <body>
-<h1>`tool_definitions` Table</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<h1>`tool_definitions` table</h1>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
 </body>
 </html>

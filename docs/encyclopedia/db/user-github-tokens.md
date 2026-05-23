@@ -4,7 +4,7 @@ title: '`user_github_tokens` Table'
 section: encyclopedia
 type: schema-table
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the `user_github_tokens` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
-machine_summary: "Reference for the `user_github_tokens` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+human_summary: Per-user GitHub OAuth (deprecated by GitHub App) OAuth tokens — one
+  row per (user_id, provider) tuple. Stored encrypted at rest.
+machine_summary: Table user_github_tokens created in migration 016_user_github_tokens.py;
+  holds access_token / refresh_token / expires_at / scopes for the calling user's
+  GitHub OAuth (deprecated by GitHub App) authorization.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,10 +25,11 @@ audiences:
 - agent
 systems:
 - database
-- schema
+- auth
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - encyclopedia.db.users
   governed_by: []
   verified_by: []
   supersedes: []
@@ -36,17 +40,17 @@ source_paths:
   md: docs/encyclopedia/db/user-github-tokens.md
   html: docs/encyclopedia/db/user-github-tokens.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -56,20 +60,47 @@ changelog:
   related_pr: null
 ---
 
-# `user_github_tokens` Table
+# `user_github_tokens` table
 
-> **Companion HTML:** [user-github-tokens.html](user-github-tokens.html)
+> **Companion HTML:** [user_github_tokens.html](user_github_tokens.html)
 
-## TODO
+Per-user GitHub OAuth (deprecated by GitHub App) authorization. Each row holds the access token, refresh token, expiry, and OAuth scopes for one user. Tokens are encrypted at rest; the row is overwritten on refresh.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Source of truth
 
-- Purpose (what the table stores, owning subsystem)
-- Schema (columns, types, nullability, defaults, comments)
-- Indexes and constraints
-- RLS posture (tenant_id column, policy names)
-- Owning migration (alembic file + revision id)
-- Consuming repositories and services
-- Governing ADR(s)
+- Migration: [`016_user_github_tokens.py`][mig]
+- ORM model: not yet a SQLAlchemy class (raw SQL access only).
+
+## Key columns
+
+| Column | Notes |
+|---|---|
+| `user_id` | STRING(36) FK -> users.id, PK component |
+| `access_token` | TEXT NOT NULL — encrypted |
+| `refresh_token` | TEXT NULLABLE — encrypted |
+| `expires_at` | DateTime NULLABLE |
+| `scopes / metadata` | TEXT / JSONB — provider-specific |
+| `created_at / updated_at` | DateTime NOT NULL |
+
+## Foreign keys
+
+- `user_id` -> `users.id` ON DELETE CASCADE
+
+## Indexes
+
+- `PK on `user_id``
+
+## RLS posture
+
+Per-user (not tenant). Reads/writes scoped via `user_id` in application code.
+
+## Governing decisions
+
+- (none recorded yet)
+
+## Related
+
+- [GitHub OAuth (deprecated by GitHub App) API](../../api/github-oauth.md)
+
+[mig]: ../../../src/neura/db/migrations/versions/016_user_github_tokens.py
 

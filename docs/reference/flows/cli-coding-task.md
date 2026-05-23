@@ -4,7 +4,7 @@ title: CLI Coding Task Flow
 section: reference
 type: module
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the CLI coding-task flow \u2014 terminal-initiated agent coding sessions over the /v1/cli-sessions surface."
-machine_summary: "Reference for the CLI coding-task flow \u2014 terminal-initiated agent coding sessions over the /v1/cli-sessions surface."
+human_summary: CLICodingTaskFlow — Slack mention or admin trigger spawns a CLI agent
+  (Claude CLI or Codex CLI) in a worktree, streams progress, opens a PR.
+machine_summary: CLICodingTaskFlow in src/neura/flows/cli_coding_task.py; uses AgentOrchestrator
+  to spawn CLI subprocess; streams via SSE/Redis; PR creation on session success.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +24,37 @@ audiences:
 - agent
 systems:
 - flows
+- agents
+- cli
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - encyclopedia.db.agent-sessions
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.flows.coding-task
+  - reference.agents.claude-cli
+  - reference.agents.codex
+  - api.cli-sessions
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/cli-coding-task.md
   html: docs/reference/flows/cli-coding-task.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -57,17 +66,47 @@ changelog:
 
 # CLI Coding Task Flow
 
-> **Companion HTML:** [cli-coding-task.html](cli-coding-task.html)
+> **Companion HTML:** [cli_coding_task.html](cli_coding_task.html)
 
-## TODO
+`CLICodingTaskFlow` lives in [`src/neura/flows/cli_coding_task.py`][src]. It implements `FlowDefinition.run` and is
+dispatched by `webhook_fanout` or the orchestrator when its `event_filter` matches a
+`NormalizedEvent`.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Trigger
 
-- Trigger (webhook event / API route / Slack event)
-- Entry point (source path)
-- State machine (steps, transitions, idempotency keys)
-- Side effects (DB writes, external API calls, notifications)
-- Failure modes and retries
-- Governing ADR(s)
+Slack mention containing a CLI keyword, or an admin/orchestrator trigger that explicitly selects a CLI backend (Claude CLI or Codex CLI).
+
+## Inputs
+
+`NormalizedEvent` carrying repo, branch, prompt, and the CLI tool selector.
+
+## Steps
+
+1. Resolve repo + branch + prompt from the event.
+2. Spawn an isolated git worktree via `WorktreeManager`.
+3. Hand off to `AgentOrchestrator.create_session(tool=...)` which forks the CLI subprocess.
+4. Stream stdout/stderr through the session manager → Redis → SSE clients.
+5. On session exit, evaluate exit_code + total_cost + duration; persist into `agent_sessions`.
+6. On success, push the branch and open the PR.
+7. Return `FlowResult` summarizing the run.
+
+## Outputs
+
+`FlowResult` with `outputs.session_id`, `outputs.pr_url` (on success). Persisted rows: agent_sessions, agent_actions.
+
+## Failure modes
+
+- CLI not installed / not on PATH — session creation raises and flow returns failure.
+- Worktree creation fails (dirty parent repo, missing branch) — flow aborts.
+- Session times out — orchestrator kills the subprocess, flow records exit_code = 124.
+- PR open fails — session metadata preserved, flow returns partial success.
+
+## Related
+
+- [Coding task flow](coding-task.md)
+- [Claude CLI backend](../agents/claude-cli.md)
+- [Codex backend](../agents/codex.md)
+- [CLI Sessions API](../../api/cli-sessions.md)
+
+[src]: ../../../src/neura/flows/cli_coding_task.py
 

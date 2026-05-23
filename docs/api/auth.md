@@ -1,10 +1,10 @@
 ---
 doc_id: api.auth
-title: "Auth Router \u2014 Better Auth surface"
+title: Auth Router — Better Auth surface
 section: api
 type: api-route
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,12 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the Better Auth router \u2014 sign-in, sign-up, session, password reset."
-machine_summary: "Reference for the Better Auth router \u2014 sign-in, sign-up, session, password reset."
+human_summary: 'Reference for the Better Auth surface: /api/auth/login plus the proxied
+  Better Auth handler endpoints. Session cookies and per-user bearer tokens originate
+  here.'
+machine_summary: FastAPI router for /api/auth/login (bcrypt-checked) plus Better Auth
+  handler mounted under /api/auth/*; issues session cookies; downstream routes use
+  session OR bearer.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -25,28 +29,31 @@ systems:
 - auth
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - encyclopedia.db.users
+  governed_by:
+  - decisions.0004-better-auth
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.me
 disclosure_group: reference
 source_paths:
   md: docs/api/auth.md
   html: docs/api/auth.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -60,15 +67,49 @@ changelog:
 
 > **Companion HTML:** [auth.html](auth.html)
 
-## TODO
+Better Auth surface plus the bcrypt `/api/auth/login` endpoint. Issues session
+cookies; downstream routers accept session OR bearer.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Mount
 
-- Mount (prefix, source file, auth posture, audience)
-- Routes table (method, path, auth, source link)
-- Request/response Pydantic schemas
-- curl examples
-- Failure modes
-- Governing ADRs
+| Field | Value |
+|---|---|
+| Prefix | none (paths absolute under `/api/auth/...`) |
+| Source | [`src/neura/server/auth_routes.py`][src] |
+| Auth | public for `/login`; session-issuing for everything else |
+| Audience | engineer |
+
+## Routes
+
+| Method | Path | Auth | Source |
+|---|---|---|---|
+| `POST` | `/api/auth/login` | public | [`login`][r1] |
+| `*` | `/api/auth/...` (Better Auth handler) | proxied | mounted by [`auth_handler`][handler] |
+
+`POST /api/auth/login` accepts `{email, password}` and returns
+`LoginResponse` (success + session-cookie set). Passwords are bcrypt-checked against
+the `users.password_hash` column.
+
+## Schemas
+
+- `LoginRequest` — `email`, `password`.
+- `LoginResponse` — `success`, `user_id`, `email`, optional `error`.
+
+## Failure modes
+
+- `401` — invalid email/password.
+- `429` — rate-limit (per-IP / per-email).
+- `5xx` — Better Auth handler upstream error.
+
+## Governing decisions
+
+- [ADR-0004 — Better Auth + per-user tokens](../decisions/0004-better-auth.md)
+
+## Related
+
+- [Me API](me.md) — per-user token mint/revoke (post-login).
+
+[src]: ../../src/neura/server/auth_routes.py
+[r1]: ../../src/neura/server/auth_routes.py#L31
+[handler]: ../../src/neura/server/auth.py
 

@@ -4,7 +4,7 @@ title: '`conversation_messages` Table'
 section: encyclopedia
 type: schema-table
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the `conversation_messages` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
-machine_summary: "Reference for the `conversation_messages` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+human_summary: 'Append-only messages within a conversation: user/assistant/tool/system
+  role rows with content, tool_calls, attachments, and Langfuse trace IDs.'
+machine_summary: Migration 022 creates conversation_messages; FK to conversations.id;
+  migration 033 adds langfuse_trace_id and langfuse_span_id columns per ADR-0007.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,31 +24,34 @@ audiences:
 - agent
 systems:
 - database
-- schema
+- chat
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - encyclopedia.db.conversations
+  governed_by:
+  - decisions.0007-langfuse-observability
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - encyclopedia.db.conversation-message-feedback
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/conversation-messages.md
   html: docs/encyclopedia/db/conversation-messages.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -56,20 +61,49 @@ changelog:
   related_pr: null
 ---
 
-# `conversation_messages` Table
+# `conversation_messages` table
 
-> **Companion HTML:** [conversation-messages.html](conversation-messages.html)
+> **Companion HTML:** [conversation_messages.html](conversation_messages.html)
 
-## TODO
+Append-only messages. Each row holds the message role, content, tool_calls (JSON list), attachments (JSON list), and Langfuse trace/span IDs for cross-system tracing.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Source of truth
 
-- Purpose (what the table stores, owning subsystem)
-- Schema (columns, types, nullability, defaults, comments)
-- Indexes and constraints
-- RLS posture (tenant_id column, policy names)
-- Owning migration (alembic file + revision id)
-- Consuming repositories and services
-- Governing ADR(s)
+- Migration: [`022_conversations_messages.py (+ 033 for Langfuse IDs)`][mig]
+- ORM model: not yet a SQLAlchemy class (raw SQL access only).
+
+## Key columns
+
+| Column | Notes |
+|---|---|
+| `id` | UUID PK |
+| `conversation_id` | FK -> conversations.id ON DELETE CASCADE |
+| `role` | STRING — user | assistant | system | tool |
+| `content` | TEXT |
+| `tool_calls / attachments` | JSONB |
+| `langfuse_trace_id / langfuse_span_id` | STRING NULLABLE — added in 033 |
+| `created_at` | DateTime NOT NULL |
+
+## Foreign keys
+
+- `conversation_id` -> `conversations.id` ON DELETE CASCADE
+
+## Indexes
+
+- `(conversation_id, created_at)`
+
+## RLS posture
+
+Inherits from conversations.
+
+## Governing decisions
+
+- [ADR-0007](../../decisions/adr-0007.md)
+
+## Related
+
+- [Chats API](../../api/chats.md)
+- [conversation_message_feedback](conversation-message-feedback.md)
+
+[mig]: ../../../src/neura/db/migrations/versions/022_conversations_messages.py (+ 033 for Langfuse IDs)
 

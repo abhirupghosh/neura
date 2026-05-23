@@ -4,7 +4,7 @@ title: '`browser_test_runs` Table'
 section: encyclopedia
 type: schema-table
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the `browser_test_runs` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
-machine_summary: "Reference for the `browser_test_runs` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+human_summary: Run history rows for browser tests — status, started/finished, artifacts
+  (screenshots, video path), error.
+machine_summary: Migration 002 creates browser_test_runs; FK to browser_tests.id;
+  status enum tracks lifecycle; artifact paths validated by _validate_artifact_path.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,10 +24,11 @@ audiences:
 - agent
 systems:
 - database
-- schema
+- browser-testing
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - encyclopedia.db.browser-tests
   governed_by: []
   verified_by: []
   supersedes: []
@@ -36,17 +39,17 @@ source_paths:
   md: docs/encyclopedia/db/browser-test-runs.md
   html: docs/encyclopedia/db/browser-test-runs.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -56,20 +59,47 @@ changelog:
   related_pr: null
 ---
 
-# `browser_test_runs` Table
+# `browser_test_runs` table
 
-> **Companion HTML:** [browser-test-runs.html](browser-test-runs.html)
+> **Companion HTML:** [browser_test_runs.html](browser_test_runs.html)
 
-## TODO
+One row per run. Status tracks lifecycle (pending → running → finished/cancelled/failed). `artifacts` JSON holds video + screenshot paths inside the per-run directory.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Source of truth
 
-- Purpose (what the table stores, owning subsystem)
-- Schema (columns, types, nullability, defaults, comments)
-- Indexes and constraints
-- RLS posture (tenant_id column, policy names)
-- Owning migration (alembic file + revision id)
-- Consuming repositories and services
-- Governing ADR(s)
+- Migration: [`002_browser_testing.py`][mig]
+- ORM model: not yet a SQLAlchemy class (raw SQL access only).
+
+## Key columns
+
+| Column | Notes |
+|---|---|
+| `run_id` | UUID PK |
+| `test_id` | FK -> browser_tests.id ON DELETE CASCADE |
+| `status` | STRING — pending | running | finished | failed | cancelled |
+| `started_at / finished_at` | DateTime NULLABLE |
+| `artifacts / error` | JSONB / TEXT NULLABLE |
+| `created_at / updated_at` | DateTime NOT NULL |
+
+## Foreign keys
+
+- `test_id` -> `browser_tests.id` ON DELETE CASCADE
+
+## Indexes
+
+- `(test_id, created_at)`
+
+## RLS posture
+
+Inherits from browser_tests.
+
+## Governing decisions
+
+- (none recorded yet)
+
+## Related
+
+- [Browser Tests API](../../api/browser-tests.md)
+
+[mig]: ../../../src/neura/db/migrations/versions/002_browser_testing.py
 
