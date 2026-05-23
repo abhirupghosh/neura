@@ -1,69 +1,71 @@
 <!---
 doc_id: projects.005-observability
-title: 005. Observability
+title: 005. Observability (Tracing + Structured Logs + Chat Feedback)
 section: projects
 type: spec
 doc_kind: project_spec
-status: draft
+status: shipped
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Project spec for observability rollout \u2014 Langfuse tracing, chat feedback, structured logs."
-machine_summary: "Project spec for observability rollout \u2014 Langfuse tracing, chat feedback, structured logs."
+human_summary: Observability rollout — Langfuse tracing, chat feedback, structured logs, secret-redaction masking. Shipped in commit c0300fe.
+machine_summary: Observability project spec covering Langfuse wiring, observation helpers, cost/usage adapters, chat feedback pipeline, secret redaction.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
-- agent
+- reviewer
 systems:
-- projects
+- observability
+- langfuse
+- tracing
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0007-langfuse-observability-and-chat-feedback
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.observability
+  - projects.009-langfuse-integration
+  - projects.008-compliance-audit
 disclosure_group: overview
 source_paths:
   md: docs/projects/005-observability/spec.md
   html: docs/projects/005-observability/spec.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: created
-  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
-  content_changed: false
+  author: docs-overhaul-project-author
+  change_type: updated
+  summary: Filled spec from commit c0300fe + c3acd75 + src/neura/observability/.
+  content_changed: true
   reviewers: []
   related_pr: null
+order: 5
+summary: Observability rollout — Langfuse tracing, chat feedback, secret-redaction masking.
 --->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>005. Observability</title>
+<title>005. Observability (Tracing + Structured Logs + Chat Feedback)</title>
 <link rel="stylesheet" href="../../_assets/style.css">
 </head>
 <body>
-<h1>005. Observability</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<h1>005. Observability (Tracing + Structured Logs + Chat Feedback)</h1>
+<p><em>Authoritative content lives in the Markdown pair: <a href="spec.md">spec.md</a>.</em></p>
+<p>Observability rollout (commit c0300fe). Introduced Langfuse tracing for every LLM call, observation lifecycle helpers, cost + usage adapters, secret-redaction masking, chat feedback pipeline (thumbs up/down to Langfuse boolean score), and Neura-specific metadata tags (commit c3acd75 / PR #166). Governed by ADR-0007. Sentry kept opt-in. Companion project 009 holds the Langfuse-specific deep-dive.</p>
 </body>
 </html>

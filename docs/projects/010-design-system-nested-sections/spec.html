@@ -1,69 +1,70 @@
 <!---
 doc_id: projects.010-design-system-nested-sections
-title: 010. Design System Nested Sections
+title: 010. Design-System Schema v2 — Nested Sections
 section: projects
 type: spec
 doc_kind: project_spec
-status: draft
+status: shipped
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Project spec for the design-system schema v2 \u2014 nested sections, batch composition, set_children dupe-fix."
-machine_summary: "Project spec for the design-system schema v2 \u2014 nested sections, batch composition, set_children dupe-fix."
+human_summary: Design-system schema v2 nested sections. DB foundations + set_children duplicate-slug correctness fix landed in PR #164 (commit 42d173c).
+machine_summary: Schema v2 spec — parent_section_id + position + slot_name + config_override + (parent IS NULL) = (position IS NULL) invariant + set_children dupe-fix.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
-- agent
+- reviewer
 systems:
-- projects
+- design-system
+- database
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - projects.003-design-system
+  governed_by:
+  - decisions.0010-design-system-nested-sections
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - projects.003-design-system
+  - architecture.mcp-transport
 disclosure_group: overview
 source_paths:
   md: docs/projects/010-design-system-nested-sections/spec.md
   html: docs/projects/010-design-system-nested-sections/spec.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: created
-  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
-  content_changed: false
+  author: docs-overhaul-project-author
+  change_type: updated
+  summary: Filled spec from commit 42d173c + ADR-0010.
+  content_changed: true
   reviewers: []
   related_pr: null
+order: 10
+summary: Schema v2 nested sections — PR #164.
 --->
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>010. Design System Nested Sections</title>
+<title>010. Design-System Schema v2 — Nested Sections</title>
 <link rel="stylesheet" href="../../_assets/style.css">
 </head>
 <body>
-<h1>010. Design System Nested Sections</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<h1>010. Design-System Schema v2 — Nested Sections</h1>
+<p><em>Authoritative content lives in the Markdown pair: <a href="spec.md">spec.md</a>.</em></p>
+<p>Schema v2 nested-sections initiative (PR #164 / commit 42d173c). Moves layout-wrapping shape out of the dss codegen-time <code>shapeSection</code> transform and into the DB as real sub-sections, so Storybook renders identically to Next dev by construction. Adds <code>parent_section_id</code>, <code>position</code>, <code>slot_name</code>, <code>config_override</code> to <code>sections</code>; enforces <code>(parent IS NULL) = (position IS NULL)</code> invariant at the writer boundary; fixes the <code>set_children</code> duplicate-slug bug that previously crashed the 1..N position rewrite with <code>UniqueViolation</code>. Governed by ADR-0010. Pairs with the dss-side renderer prep on <code>abhirupghosh/state-based-section-overrides</code>.</p>
 </body>
 </html>

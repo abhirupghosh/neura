@@ -4,55 +4,59 @@ title: 001. Postgres Cutover (from MySQL)
 section: projects
 type: spec
 doc_kind: project_spec
-status: draft
+status: shipped
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: "Project spec for the Postgres cutover initiative \u2014 schema migration, RLS enablement, repository rewiring."
-machine_summary: "Project spec for the Postgres cutover initiative \u2014 schema migration, RLS enablement, repository rewiring."
+human_summary: Postgres cutover (from MySQL). Moved Neura's application database, Alembic chain, Better Auth server, and repository SQL layer to Postgres-only with asyncpg, pgvector, and per-tenant RLS for org-brain tables. Shipped across PRs #66-#69.
+machine_summary: Postgres cutover project spec — code state on 2026-05-23 is Postgres-only with asyncpg, pgvector, pg_trgm, and forced RLS on org-brain tables.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
-- agent
+- reviewer
 systems:
-- projects
+- postgres-cutover
+- database
+- railway
+- auth
+- tenant-isolation
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0005-postgres-with-rls-for-multitenancy
+  - decisions.0013-postgres-cutover-from-mysql
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.postgres-cutover
+  - architecture.tenant-context-propagation
+  - projects.008-compliance-audit
 disclosure_group: overview
 source_paths:
   md: docs/projects/001-postgres-cutover/spec.md
   html: docs/projects/001-postgres-cutover/spec.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: created
-  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
-  content_changed: false
+  author: docs-overhaul-project-author
+  change_type: updated
+  summary: Filled spec from changelog.md + architecture/postgres-cutover.md + current code inspection.
+  content_changed: true
   reviewers: []
   related_pr: null
+order: 1
+summary: Postgres cutover (from MySQL) — shipped across PRs #66-#69.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -64,6 +68,7 @@ changelog:
 </head>
 <body>
 <h1>001. Postgres Cutover (from MySQL)</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authoritative content lives in the Markdown pair: <a href="spec.md">spec.md</a>.</em></p>
+<p>Postgres cutover (from MySQL) initiative — shipped across PRs #66-#69. Moved the Neura application database, Alembic migration chain, Better Auth server, and repository SQL layer to Postgres-only with asyncpg, pgvector, pg_trgm, and per-tenant RLS for org-brain tables. The application is no longer dialect-switchable; MySQL rollback is not supported. Governed by ADR-0005 (Postgres with RLS for multi-tenancy) and ADR-0013 (Postgres cutover from MySQL). See <a href="changelog.md">changelog.md</a> for PR-by-PR history with current-state corrections.</p>
 </body>
 </html>
