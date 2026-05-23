@@ -10929,7 +10929,7 @@
       "chunk_hashes": [
         "5952b10c57de38b63ca4bc3aead8203765cd4f3c0e1ac9a04ec05643fe455e21"
       ],
-      "content_hash": "3d29c9d3eb0f23d677820bf9d1a84962a3277f9e69c4fea876a4b3bdc07a3530",
+      "content_hash": "dffbe3a4f068b55dd151c3d0dd7aa2f96dff73e590da23e7272603f5049e9e96",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.docs-cli-agent-index",
       "doc_kind": "operator_guide",

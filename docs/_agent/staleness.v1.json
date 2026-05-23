@@ -2632,7 +2632,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "101afe0474e5b8bc9cedb86190a9f23de6c6dd4cf5b5e40e6acffe0104470541",
+      "content_hash": "b7409c035575cdd53e2c48d12b9530fbaaf6d75f0aad6acb67d4bf8f461e5f07",
       "doc_id": "reference.scripts",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2837,22 +2837,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "270df8285299eaf3e1f0e0629684107c6060f06583c348159c5d01425f0d3e63",
-      "doc_id": "runbooks.docs-ci-gate",
-      "embedding_coverage": {
-        "expected_chunks": 1,
-        "stored_chunks": 1
-      },
-      "last_reviewed_at": "2026-05-23",
-      "metadata_quality": {
-        "inferred_from": [],
-        "review_required_fields": [],
-        "state": "human_reviewed"
-      },
-      "review_due_at": "2026-08-21"
-    },
-    {
-      "content_hash": "3d29c9d3eb0f23d677820bf9d1a84962a3277f9e69c4fea876a4b3bdc07a3530",
+      "content_hash": "dffbe3a4f068b55dd151c3d0dd7aa2f96dff73e590da23e7272603f5049e9e96",
       "doc_id": "runbooks.docs-cli-agent-index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3032,7 +3017,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "c2f6ee282742dee9097d5c0a7d6e152f028949dc2fae52d815fdfb3afba34cca",
+      "content_hash": "4e1b58fc228fc62ade63679548f86d0ef8cfbea9ab5f9977af3db39894fd4d4f",
       "doc_id": "runbooks.router",
       "embedding_coverage": {
         "expected_chunks": 1,
