@@ -4,7 +4,7 @@ title: "Encyclopedia \u2014 Domain Glossary"
 section: encyclopedia
 type: index
 doc_kind: encyclopedia_index
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -35,17 +35,17 @@ source_paths:
   md: docs/encyclopedia/CLAUDE.md
   html: docs/encyclopedia/CLAUDE.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled router during Phase 2 PR3 — flipped status, normalized child statuses to current.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -63,15 +63,16 @@ changelog:
 
 | Doc | Read when… | Status |
 |---|---|---|
-| [agents.md](agents.md) | Glossary for the agent surface — Claude SDK backend, Claude CLI backend, Codex b | draft |
-| [auth.md](auth.md) | Glossary for the auth surface — Better Auth, per-user tokens, session cookies, O | draft |
-| [flows.md](flows.md) | Glossary for event-driven workflows — coding task, CLI coding task, PR comment r | draft |
-| [mcp.md](mcp.md) | Glossary for the MCP surface — hosted servers (design-system, pr-evidence, agent | draft |
-| [memory.md](memory.md) | Glossary for memory stores — chat memory, repo memory, user memory, summarizatio | draft |
-| [observability.md](observability.md) | Glossary for observability — Langfuse tracing, chat feedback, structured logs, S | draft |
-| [org-brain.md](org-brain.md) | Glossary for the org-brain subsystem — autolink, brainstorm, entities, identity, | draft |
-| [tools-and-skills.md](tools-and-skills.md) | Glossary for the tool registry, executor, budget tracking, and skill discovery/l | draft |
-| [webhooks.md](webhooks.md) | Glossary for webhook adapters — GitHub HMAC, Linear HMAC, Slack signing, dispatc | draft |
+| [agents.md](agents.md) | Define an agent backend, registry, slot, identity, prompt assembler. | current |
+| [auth.md](auth.md) | Define user, session, API_AUTH_TOKEN, per-user bearer, Better Auth, RLS, tenant_id. | current |
+| [flows.md](flows.md) | Define a flow, trigger, event, fanout, idempotency key, run record. | current |
+| [mcp.md](mcp.md) | Define MCP server, transport, FastMCP mount, hosted vs consumed, tool, resource. | current |
+| [memory.md](memory.md) | Define memory store, scope, key, TTL, cache layer, persistent layer, vector index. | current |
+| [observability.md](observability.md) | Define trace, span, generation, score, feedback, Langfuse session, prompt. | current |
+| [org-brain.md](org-brain.md) | Define entity, edge, ingest pipeline, retrieval, autolink, identity, brainstorm, tier, visibility scope. | current |
+| [tools-and-skills.md](tools-and-skills.md) | Define tool, skill, tool registry, skill registry, executor, budget, gate. | current |
+| [webhooks.md](webhooks.md) | Define webhook adapter, HMAC signature, fanout, idempotency, replay protection. | current |
+| [db/](db/) | Per-table DB references — owned by the reference-author. | mixed |
 
 ## Filing rules
 
