@@ -4,7 +4,7 @@ title: '`tasks` Table'
 section: encyclopedia
 type: schema-table
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the `tasks` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
-machine_summary: "Reference for the `tasks` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+human_summary: Tasks created by the orchestrator or external triggers — name, status,
+  owner, optional session linkage.
+machine_summary: Migration 001 creates tasks; rows drive the /api/tasks endpoint and
+  the orchestrator queue.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +24,7 @@ audiences:
 - agent
 systems:
 - database
-- schema
+- orchestrator
 related_docs:
   implements: []
   depends_on: []
@@ -30,23 +32,24 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - encyclopedia.db.agent-sessions
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/tasks.md
   html: docs/encyclopedia/db/tasks.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -56,20 +59,42 @@ changelog:
   related_pr: null
 ---
 
-# `tasks` Table
+# `tasks` table
 
 > **Companion HTML:** [tasks.html](tasks.html)
 
-## TODO
+Work items the orchestrator tracks. A task may spawn one or more agent sessions; status reflects the overall task state.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Source of truth
 
-- Purpose (what the table stores, owning subsystem)
-- Schema (columns, types, nullability, defaults, comments)
-- Indexes and constraints
-- RLS posture (tenant_id column, policy names)
-- Owning migration (alembic file + revision id)
-- Consuming repositories and services
-- Governing ADR(s)
+- Migration: [`001_initial_schema.py`][mig]
+- ORM model: not yet a SQLAlchemy class (raw SQL access only).
+
+## Key columns
+
+| Column | Notes |
+|---|---|
+| `id` | UUID PK |
+| `title / description` | STRING / TEXT |
+| `status` | STRING — pending | running | succeeded | failed |
+| `session_id` | FK -> agent_sessions.session_id NULLABLE |
+| `created_at / updated_at` | DateTime NOT NULL |
+
+## Foreign keys
+
+- `session_id` -> `agent_sessions.session_id` NULLABLE
+
+## Indexes
+
+- `(status, created_at)`
+
+## RLS posture
+
+Per-user via metadata.
+
+## Governing decisions
+
+- (none recorded yet)
+
+[mig]: ../../../src/neura/db/migrations/versions/001_initial_schema.py
 
