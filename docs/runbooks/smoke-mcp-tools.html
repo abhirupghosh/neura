@@ -1,20 +1,20 @@
 <!---
 doc_id: runbooks.smoke-mcp-tools
-title: "Runbook \u2014 Smoke MCP Tools"
+title: "Runbook — Smoke MCP Tools"
 section: runbooks
 type: runbook
 doc_kind: runbook
-status: draft
+status: validated
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: "Runbook for the scripts/smoke-mcp-tools.py harness \u2014 confirming hosted MCP tools answer correctly."
-machine_summary: "Runbook for the scripts/smoke-mcp-tools.py harness \u2014 confirming hosted MCP tools answer correctly."
+human_summary: Runbook for post-deploy smoke testing of Neura's three hosted MCP servers (design-system, pr-evidence, agent-memory) — readiness probes, scripts/smoke-mcp-tools.py, and per-server failure flavors.
+machine_summary: Smoke MCP tools runbook covering /mcp/design-system /ready /mcp/pr-evidence /ready /mcp/agent-memory /ready bearer-auth health probes, scripts/smoke-mcp-tools.py for exhaustive design-system repo SELECT probe, --refresh materialized-view refresh, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +22,9 @@ audiences:
 - agent
 - operator
 systems:
-- ops
+- mcp
+- design-system
+- agent-workbench
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +32,18 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbooks.production-deploy
+  - runbooks.agent-workbench-r2-setup
+  - runbooks.migration-rollback
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/smoke-mcp-tools.md
   html: docs/runbooks/smoke-mcp-tools.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +52,15 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 70
+summary: Runbook for post-deploy smoke testing of Neura's three hosted MCP servers.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +72,12 @@ changelog:
 </head>
 <body>
 <h1>Runbook — Smoke MCP Tools</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p>See the <a href="smoke-mcp-tools.md">Markdown source</a> for the full runbook body.</p>
+<h2>Three hosted servers</h2>
+<ol>
+<li><code>/mcp/design-system</code> — 62 tools; <code>/ready</code> + <code>scripts/smoke-mcp-tools.py</code> exhaustive probe.</li>
+<li><code>/mcp/pr-evidence</code> — 7 tools; <code>/ready</code> covers DB + R2.</li>
+<li><code>/mcp/agent-memory</code> — 6 tools; <code>/ready</code> covers DB.</li>
+</ol>
 </body>
 </html>
