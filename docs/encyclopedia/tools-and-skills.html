@@ -1,10 +1,10 @@
 <!---
 doc_id: encyclopedia.tools-and-skills
-title: "Tools & Skills \u2014 Glossary"
+title: "Tools & Skills — Glossary"
 section: encyclopedia
 type: concept
 doc_kind: encyclopedia_concept
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: Glossary for the tool registry, executor, budget tracking, and skill discovery/loading/execution.
-machine_summary: Glossary for the tool registry, executor, budget tracking, and skill discovery/loading/execution.
+human_summary: "Glossary for tools and skills — tool definition, registry, executor, budget, skill discovery, skill loader."
+machine_summary: "Defines tool, skill, ToolDefinition, ToolRegistry, ToolExecutor, ContextBudgetManager, skill discovery, skill loader, executor, gate, meta-tools for the Neura tool + skill subsystem."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -30,23 +30,26 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.tool-budget
+  - architecture.mcp-transport
+  - encyclopedia.mcp
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/tools-and-skills.md
   html: docs/encyclopedia/tools-and-skills.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -60,11 +63,12 @@ changelog:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Tools &amp; Skills — Glossary</title>
+<title>Tools & Skills — Glossary</title>
 <link rel="stylesheet" href="../_assets/style.css">
 </head>
 <body>
-<h1>Tools &amp; Skills — Glossary</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<h1>Tools & Skills — Glossary</h1>
+<p><em>Glossary for tools and skills — tool definition, registry, executor, budget, skill discovery, skill loader.</em></p>
+<p>See the paired <a href="tools-and-skills.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

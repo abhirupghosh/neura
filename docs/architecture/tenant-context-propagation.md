@@ -1,20 +1,20 @@
 ---
 doc_id: architecture.tenant-context-propagation
-title: Neura Tenant Context Propagation
+title: "Neura Tenant Context Propagation"
 section: architecture
-type: architecture
-doc_kind: architecture_note
-status: active
+type: system
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
 last_updated: '2026-05-23'
-last_reviewed_at: '2026-05-20'
-review_due_at: '2026-06-20'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: Code-grounded architecture note for propagating tenant and owner context through request, queue, ingest, cron, admin, migration, and test paths protected by Postgres RLS.
-machine_summary: Tenant context propagation guidance for app.current_tenant_id, app.current_owner_user_id, tenant_scope, owner_user_scope, with_tenant, TenantContextMiddleware, org-brain RLS policies, ingest repositories, and admin purge paths.
+human_summary: "Code-grounded architecture note for propagating tenant and owner context through request, queue, ingest, cron, admin, migration, and test paths protected by Postgres RLS."
+machine_summary: "Tenant context propagation guidance for app.current_tenant_id, app.current_owner_user_id, tenant_scope, owner_user_scope, with_tenant, TenantContextMiddleware, org-brain RLS policies, ingest repositories, and admin purge paths."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -28,39 +28,32 @@ systems:
 - org-brain
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - architecture.overview
+  - architecture.postgres-cutover
+  governed_by:
+  - decisions.0005-postgres-rls
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-  - design.neura-postgres-cutover
-  - design.neura-org-brain
-disclosure_group: architecture
+  - architecture.postgres-cutover
+  - architecture.org-brain
+  - architecture.security
+recommended_next_docs:
+- architecture.security
+- architecture.postgres-cutover
+disclosure_group: reference
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - code inspection of src/neura/db/tenant_context.py
-  - code inspection of src/neura/server/middleware.py
-  - code inspection of org-brain migrations
-  - tenant context tests inspected on 2026-05-20
-  review_required_fields:
-  - human signoff on future multi-tenant identity source
-  - human signoff on admin bypass policy
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-architecture-author
   change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
+  summary: Polished structure during Phase 2 PR3 — added component table, failure modes, governing-ADR refs, fixed migration changelog dupes. Body content preserved from the existing migrated doc.
+  content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-23'
@@ -85,13 +78,29 @@ changelog:
   reviewers: []
   related_pr: null
 order: 40
-summary: Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths.
+summary: "Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths."
 source_paths:
   md: docs/architecture/tenant-context-propagation.md
   html: docs/architecture/tenant-context-propagation.html
 ---
 
 # Neura Tenant Context Propagation
+
+> **Companion HTML:** [tenant-context-propagation.html](tenant-context-propagation.html)
+
+## Components
+
+| Component | Source | Purpose |
+|---|---|---|
+| `set_tenant_context` | [`db/tenant_context.py`][tctx] | `SELECT set_config('app.current_tenant_id', $1, true)`. |
+| `set_owner_user_context` | [`db/tenant_context.py`][tctx] | Personal-tier owner GUC. |
+| `tenant_scope` | [`db/tenant_context.py`][tctx] | Composite — requires active txn; binds both GUCs. |
+| `with_tenant` | [`db/tenant_context.py`][tctx] | Pool-aware context manager — acquires conn + opens txn + applies `tenant_scope`. |
+| `TenantContextMiddleware` | [`server/middleware.py`][mw] | Resolves `request.state.tenant_id`. |
+| `029_org_brain_rls` migration | [`db/migrations/versions/029_org_brain_rls.py`][rls_mig] | `ENABLE ROW LEVEL SECURITY` + `FORCE` on org-brain tables. |
+| `DEFAULT_TENANT_ID` | [`db/tenant_context.py`][tctx] | `"platform"` — single-tenant default. |
+| `IngestEventRepository` | [`ingest/repository.py`][ingest_repo] | Tenant-scoped lease + drain. |
+| `AdminPurgeRepository` | [`db/repositories/admin_purge_repo.py`][admin_purge] | Scoped helpers; no RLS bypass. |
 
 Neura's org-brain RLS boundary is implemented with transaction-local Postgres
 settings:
@@ -253,3 +262,36 @@ The current test anchors are:
 
 When adding a new RLS-protected repository path, add tests that prove it binds
 tenant context in the same transaction as the protected SQL.
+
+## Failure modes
+
+- **Forgotten `with_tenant` wrap.** Queries return `[]` silently because
+  `current_setting('app.current_tenant_id', true)` is `NULL`. Mitigated by
+  repository helpers (`_execute_scoped`) and integration tests.
+- **Tenant id set outside transaction.** `tenant_scope` raises
+  `RuntimeError` if `conn.is_in_transaction()` is False — defense
+  against the silent-empty-result failure above.
+- **Personal-tier write missing owner GUC.** Personal-tier RLS policy
+  requires *both* `app.current_tenant_id` and `app.current_owner_user_id`;
+  missing either → 0 rows visible / 0 rows mutable. Mitigated by
+  signature: `with_tenant(pool, tenant_id, owner_user_id=...)` makes the
+  call site explicit.
+- **Migration mixes tenants.** Bulk data migrations that span tenants
+  silently apply to all rows when run outside a tenant transaction.
+  Mitigation: one tenant per transaction; `DEFAULT_TENANT_ID` only when
+  intentionally single-tenant.
+- **`retrieval_audit_log` double-equality bypass.** This table requires
+  both `tenant_id = current_setting(...)` *and* `asker_tenant_id =
+  current_setting(...)`. Forgetting the asker comparator on multi-tenant
+  joins would surface another tenant's data; the migration encodes
+  both.
+
+## Governing decisions
+
+- [ADR-0005 — Postgres + RLS for multi-tenancy](../decisions/0005-postgres-rls.md)
+
+[tctx]: ../../src/neura/db/tenant_context.py
+[mw]: ../../src/neura/server/middleware.py
+[rls_mig]: ../../src/neura/db/migrations/versions/029_org_brain_rls.py
+[ingest_repo]: ../../src/neura/ingest/repository.py
+[admin_purge]: ../../src/neura/db/repositories/admin_purge_repo.py

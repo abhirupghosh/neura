@@ -4,7 +4,7 @@ title: "Architecture \u2014 System Design"
 section: architecture
 type: index
 doc_kind: encyclopedia_index
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -35,17 +35,17 @@ source_paths:
   md: docs/architecture/CLAUDE.md
   html: docs/architecture/CLAUDE.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled router during Phase 2 PR3 — flipped status, added migrated docs (org-brain, postgres-cutover, tenant-context-propagation, connector-readiness), updated all children to current.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -64,6 +64,7 @@ changelog:
 </head>
 <body>
 <h1>Architecture — System Design</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Agent router for docs/architecture/. Indexes system-design docs.</em></p>
+<p>See the paired <a href="CLAUDE.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

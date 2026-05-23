@@ -1,10 +1,10 @@
 <!---
 doc_id: architecture.connector-readiness
-title: Neura Connector Readiness
-section: designs
-type: design
-doc_kind: readiness_report
-status: active
+title: "Neura Connector Readiness"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -27,32 +27,32 @@ systems:
 - integrations
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - architecture.overview
+  governed_by:
+  - decisions.0016-github-app-auth
+  - decisions.0015-slack-socket-mode
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-  - design.neura-org-brain
-  - runbook.agent-e2e-testing
-disclosure_group: designs
+  - architecture.org-brain
+  - architecture.webhook-fanout
+  - encyclopedia.webhooks
+recommended_next_docs:
+- architecture.webhook-fanout
+- architecture.org-brain
+disclosure_group: reference
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-architecture-author
   change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
+  summary: Polished structure during Phase 2 PR3 — added component table, governing-ADR refs, normalized to architecture-detail. Body content preserved from the existing migrated doc.
+  content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-23'
@@ -91,59 +91,8 @@ source_paths:
 <link rel="stylesheet" href="../_assets/style.css">
 </head>
 <body>
-<nav class="topbar"><div class="inner"><a href="../index.html" class="brand">Neura Docs</a><span class="crumbs"><span class="sep">›</span><a href="../index.html">Home</a><span class="sep">›</span> Designs</span></div></nav>
-<header class="hero">
-  <div class="inner">
-    <div style="margin-bottom: 12px;"><span class="pill">READINESS</span> <span class="pill pill-amber">PARTIALLY GREEN</span></div>
-    <h1>Neura Connector Readiness</h1>
-    <p class="subtitle">Code-grounded readiness matrix for source connectors that feed org-brain and chat workflows.</p>
-    <div class="meta"><span>Owner: Platform</span><span class="sep">·</span><span>Reviewed 2026-05-20</span><span class="sep">·</span><span><a href="neura-connector-readiness.md">Markdown view</a></span></div>
-  </div>
-</header>
-<div class="layout">
-<aside class="sidebar">
-  <h3>Contents</h3>
-  <ul>
-    <li><a href="#verdict">Verdict</a></li>
-    <li><a href="#matrix">Connector Matrix</a></li>
-    <li><a href="#contract">Adapter Contract</a></li>
-    <li><a href="#acceptance">Acceptance</a></li>
-  </ul>
-</aside>
-<main>
-<h2 id="verdict">Verdict</h2>
-<p>Readiness is partially green. GitHub, Linear, Notion helpers, Outlook delegated backfill code, and Slack code defaults are in place. Microsoft Graph consent, Teams reads, Railway token access, Figma durable target probes, and OpenRouter embedding support remain blockers or residual risks.</p>
-<h2 id="matrix">Connector Matrix</h2>
-<table>
-<thead><tr><th>Connector</th><th>Code path</th><th>Status</th></tr></thead>
-<tbody>
-<tr><td>Slack</td><td><code>server/adapters/slack.py</code>, <code>slack/oauth.py</code></td><td>Code-ready; production token must include <code>mpim:read</code>.</td></tr>
-<tr><td>Linear</td><td><code>server/adapters/linear.py</code>, <code>linear/oauth.py</code></td><td>Ready, with manual admin marker.</td></tr>
-<tr><td>GitHub</td><td><code>server/adapters/github.py</code>, <code>api_github_app.py</code></td><td>Ready for app ingest and PR companion metadata.</td></tr>
-<tr><td>Outlook</td><td><code>outlook/calendar_backfill.py</code>, <code>outlook_mailbox/backfill.py</code></td><td>Delegated reads implemented; org-wide consent unresolved.</td></tr>
-<tr><td>Teams</td><td>Graph probe expectations</td><td>Blocked until chat and meeting reads return 200.</td></tr>
-<tr><td>Figma</td><td><code>server/adapters/figma.py</code>, <code>figma/polling.py</code></td><td>PAT valid path; needs configured team/project/file probe.</td></tr>
-<tr><td>Railway</td><td><code>server/adapters/railway.py</code>, <code>railway/polling.py</code></td><td>Adapter exists; token readiness blocked.</td></tr>
-<tr><td>OpenRouter/OpenAI</td><td><code>agents/openrouter_chat.py</code>, <code>retrieval/providers.py</code></td><td>Chat ready; OpenAI is embedding fallback.</td></tr>
-</tbody>
-</table>
-<h2 id="contract">Adapter Contract</h2>
-<p>Adapters should emit normalized events with raw payload and provenance. Current Slack, Linear, GitHub, and Railway adapters preserve stable source IDs, source refs, actors, repository/project context, and enough raw event data for later ACL snapshots and entity extraction.</p>
-<div class="callout"><strong>Important:</strong> normalized adapter events are not the full org-brain pipeline. ACL snapshots, enrichment, entity extraction, and projection invalidation still belong to later phases.</div>
-<h2 id="acceptance">Acceptance Before Phase 1 Is Green</h2>
-<ul>
-  <li>Slack prerequisite script passes including MPIM listing.</li>
-  <li>Microsoft Graph auth model is chosen and live Outlook/Teams probes return 200.</li>
-  <li>Railway token probe succeeds non-interactively.</li>
-  <li>Figma team/project/file read probe exists and passes.</li>
-  <li>Embedding provider decision records model/version persistence and reindex triggers.</li>
-</ul>
-<div class="stack-nav">
-  <a href="neura-org-brain.html"><span class="label">RELATED</span><span>Organizational Brain Platform</span></a>
-  <a class="next" href="../agent-e2e-testing.html"><span class="label">VERIFIED BY</span><span>Agent E2E testing</span></a>
-</div>
-</main>
-</div>
-<footer>Neura Docs - reviewed 2026-05-20</footer>
+<h1>Neura Connector Readiness</h1>
+<p><em>Readiness report for Neura source connectors, covering live access status, code paths, blockers, and residual work.</em></p>
+<p>See the paired <a href="connector-readiness.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

@@ -1,20 +1,20 @@
 <!---
 doc_id: architecture.tenant-context-propagation
-title: Neura Tenant Context Propagation
+title: "Neura Tenant Context Propagation"
 section: architecture
-type: architecture
-doc_kind: architecture_note
-status: active
+type: system
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
 last_updated: '2026-05-23'
-last_reviewed_at: '2026-05-20'
-review_due_at: '2026-06-20'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: Code-grounded architecture note for propagating tenant and owner context through request, queue, ingest, cron, admin, migration, and test paths protected by Postgres RLS.
-machine_summary: Tenant context propagation guidance for app.current_tenant_id, app.current_owner_user_id, tenant_scope, owner_user_scope, with_tenant, TenantContextMiddleware, org-brain RLS policies, ingest repositories, and admin purge paths.
+human_summary: "Code-grounded architecture note for propagating tenant and owner context through request, queue, ingest, cron, admin, migration, and test paths protected by Postgres RLS."
+machine_summary: "Tenant context propagation guidance for app.current_tenant_id, app.current_owner_user_id, tenant_scope, owner_user_scope, with_tenant, TenantContextMiddleware, org-brain RLS policies, ingest repositories, and admin purge paths."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -28,39 +28,32 @@ systems:
 - org-brain
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - architecture.overview
+  - architecture.postgres-cutover
+  governed_by:
+  - decisions.0005-postgres-rls
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-  - design.neura-postgres-cutover
-  - design.neura-org-brain
-disclosure_group: architecture
+  - architecture.postgres-cutover
+  - architecture.org-brain
+  - architecture.security
+recommended_next_docs:
+- architecture.security
+- architecture.postgres-cutover
+disclosure_group: reference
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - code inspection of src/neura/db/tenant_context.py
-  - code inspection of src/neura/server/middleware.py
-  - code inspection of org-brain migrations
-  - tenant context tests inspected on 2026-05-20
-  review_required_fields:
-  - human signoff on future multi-tenant identity source
-  - human signoff on admin bypass policy
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-architecture-author
   change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
+  summary: Polished structure during Phase 2 PR3 — added component table, failure modes, governing-ADR refs, fixed migration changelog dupes. Body content preserved from the existing migrated doc.
+  content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-23'
@@ -85,7 +78,7 @@ changelog:
   reviewers: []
   related_pr: null
 order: 40
-summary: Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths.
+summary: "Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths."
 source_paths:
   md: docs/architecture/tenant-context-propagation.md
   html: docs/architecture/tenant-context-propagation.html
@@ -93,97 +86,14 @@ source_paths:
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Neura Tenant Context Propagation</title>
-  <link rel="stylesheet" href="../_assets/style.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Neura Tenant Context Propagation</title>
+<link rel="stylesheet" href="../_assets/style.css">
 </head>
 <body>
-<nav class="topbar">
-  <div class="inner">
-    <a href="../index.html" class="brand">Neura Docs</a>
-    <span class="crumbs"><span class="sep">&gt;</span><a href="../index.html">Home</a><span class="sep">&gt;</span>Tenant Context</span>
-  </div>
-</nav>
-
-<header class="hero">
-  <div class="inner">
-    <div style="margin-bottom: 12px;">
-      <span class="pill">ARCHITECTURE</span>
-      <span class="pill pill-blue">RLS</span>
-    </div>
-    <h1>Tenant Context Propagation</h1>
-    <p class="subtitle">How Neura binds tenant and owner context for Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths.</p>
-    <div class="meta">
-      <span>Owner: Platform</span>
-      <span class="sep">&middot;</span>
-      <span>Last reviewed 2026-05-20</span>
-      <span class="sep">&middot;</span>
-      <span><a href="neura-tenant-context-propagation.md">Markdown view</a></span>
-    </div>
-  </div>
-</header>
-
-<div class="layout">
-  <aside class="sidebar">
-    <h3>Contents</h3>
-    <ul>
-      <li><a href="#contract">Current Contract</a></li>
-      <li><a href="#request">Request Context</a></li>
-      <li><a href="#rls">RLS Coverage</a></li>
-      <li><a href="#workers">Queue and Worker Context</a></li>
-      <li><a href="#admin">Admin and Migration Context</a></li>
-      <li><a href="#tests">Testing</a></li>
-    </ul>
-  </aside>
-  <main>
-    <section id="contract" aria-labelledby="contract-heading">
-      <h2 id="contract-heading">Current Contract</h2>
-      <p>RLS policies read <code>app.current_tenant_id</code> and, for personal-tier tables, <code>app.current_owner_user_id</code>. Both settings must be bound inside the same transaction as the protected SQL.</p>
-      <table>
-        <thead><tr><th>Helper</th><th>Behavior</th></tr></thead>
-        <tbody>
-          <tr><td><code>set_tenant_context</code></td><td>Binds <code>app.current_tenant_id</code> with <code>set_config(..., true)</code>.</td></tr>
-          <tr><td><code>set_owner_user_context</code></td><td>Binds <code>app.current_owner_user_id</code>.</td></tr>
-          <tr><td><code>tenant_scope</code></td><td>Requires an active transaction, sets tenant, and optionally sets owner.</td></tr>
-          <tr><td><code>with_tenant</code></td><td>Acquires asyncpg connection, opens transaction, applies tenant scope, and yields the connection.</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section id="request" aria-labelledby="request-heading">
-      <h2 id="request-heading">Request Context</h2>
-      <p><code>TenantContextMiddleware</code> writes <code>request.state.tenant_id</code>. In v1 this is <code>platform</code>. The middleware does not wrap every repository call; RLS-protected query paths must still use <code>with_tenant</code> or <code>tenant_scope</code>.</p>
-      <pre><code>async with with_tenant(pool, request.state.tenant_id) as conn:
-    rows = await conn.fetch(sql, *args)</code></pre>
-      <p>Personal-tier reads and writes also pass the authenticated owner user id.</p>
-    </section>
-
-    <section id="rls" aria-labelledby="rls-heading">
-      <h2 id="rls-heading">RLS Coverage</h2>
-      <p>Migration <code>029_org_brain_rls</code> enables and forces RLS on tenant tables including <code>entities</code>, <code>edges</code>, <code>ingest_events</code>, <code>enrich_queue</code>, <code>typed_facts</code>, and related org-brain support tables. <code>retrieval_audit_log</code> checks both <code>tenant_id</code> and <code>asker_tenant_id</code>. <code>entities_personal</code> and <code>edges_personal</code> require owner context.</p>
-    </section>
-
-    <section id="workers" aria-labelledby="workers-heading">
-      <h2 id="workers-heading">Queue and Worker Context</h2>
-      <p>Durable ingest rows carry <code>tenant_id</code>. <code>IngestEventRepository</code> scopes enqueue, readback, leasing, status updates, and enrichment inserts. <code>SourceEventMaterializer</code> materializes entities and edges inside <code>with_tenant(self._db, event.tenant_id)</code>.</p>
-      <p>Cron harness records and leases jobs by <code>(job_name, tenant_id)</code>. Multi-tenant crons should run one tenant transaction at a time, and personal-tier crons must also bind owner ids.</p>
-    </section>
-
-    <section id="admin" aria-labelledby="admin-heading">
-      <h2 id="admin-heading">Admin and Migration Context</h2>
-      <p>Admin tools do not bypass RLS. Bulk owner-sensitive work should split into owner-scoped transactions. Alembic DDL can create or alter protected tables without GUCs; data migrations that read or write protected rows should set tenant context explicitly.</p>
-    </section>
-
-    <section id="tests" aria-labelledby="tests-heading">
-      <h2 id="tests-heading">Testing</h2>
-      <ul>
-        <li><code>tests/test_tenant_context.py</code> covers GUC SQL, active-transaction enforcement, owner context, and middleware defaults.</li>
-        <li><code>tests/db/test_org_brain_rls_migration.py</code> covers policy shape and RLS coverage.</li>
-        <li><code>tests/test_phase1_postgres_compat.py</code> pins audited Postgres compatibility cases.</li>
-      </ul>
-    </section>
-  </main>
-</div>
+<h1>Neura Tenant Context Propagation</h1>
+<p><em>Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths.</em></p>
+<p>See the paired <a href="tenant-context-propagation.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

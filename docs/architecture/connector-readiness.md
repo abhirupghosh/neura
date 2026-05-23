@@ -1,10 +1,10 @@
 ---
 doc_id: architecture.connector-readiness
-title: Neura Connector Readiness
-section: designs
-type: design
-doc_kind: readiness_report
-status: active
+title: "Neura Connector Readiness"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -27,32 +27,32 @@ systems:
 - integrations
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - architecture.overview
+  governed_by:
+  - decisions.0016-github-app-auth
+  - decisions.0015-slack-socket-mode
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-  - design.neura-org-brain
-  - runbook.agent-e2e-testing
-disclosure_group: designs
+  - architecture.org-brain
+  - architecture.webhook-fanout
+  - encyclopedia.webhooks
+recommended_next_docs:
+- architecture.webhook-fanout
+- architecture.org-brain
+disclosure_group: reference
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-architecture-author
   change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
+  summary: Polished structure during Phase 2 PR3 — added component table, governing-ADR refs, normalized to architecture-detail. Body content preserved from the existing migrated doc.
+  content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-23'
@@ -84,6 +84,25 @@ source_paths:
 ---
 
 # Neura Connector Readiness
+
+> **Companion HTML:** [connector-readiness.html](connector-readiness.html)
+
+## Components
+
+| Component | Source | Purpose |
+|---|---|---|
+| Slack OAuth | [`slack/oauth.py`][slack_oauth] | Scope-defined install + token storage. |
+| Slack webhook adapter | [`server/adapters/slack.py`][slack_adapter] | Normalizes Slack events into `NormalizedEvent`. |
+| Linear OAuth | [`linear/oauth.py`][linear_oauth] | Workspace OAuth + token manager. |
+| Linear webhook adapter | [`server/adapters/linear.py`][linear_adapter] | Linear webhook normalization. |
+| GitHub App auth | [`github/app_auth.py`][gh_app_auth] | Installation-token issuance per [ADR-0016][adr16]. |
+| GitHub webhook adapter | [`server/adapters/github.py`][gh_adapter] | GitHub event normalization. |
+| Outlook calendar adapter | [`server/adapters/outlook_calendar.py`][outlook_cal] | Microsoft Graph change-notifications. |
+| Outlook mailbox adapter | [`server/adapters/outlook_mailbox.py`][outlook_mb] | Microsoft Graph mailbox notifications. |
+| Figma polling | [`figma/polling.py`][figma_poll] | Phase 1 polling for known file/team. |
+| Railway client + polling | [`railway/client.py`][railway_client], [`railway/polling.py`][railway_poll] | Railway API ingestion. |
+| Notion scoped client | [`notion/scoped.py`][notion_scoped] | Workspace-install Notion access. |
+| Prerequisite check | [`scripts/check-prerequisites.sh`][prereq] | One-shot scope-probe per source. |
 
 This report is the source-connector gate for org-brain work. It combines the Phase 0 read-only probe from 2026-05-10 with the current code paths present in this worktree on 2026-05-20.
 
@@ -195,3 +214,45 @@ Useful tests and scripts:
 - Figma team/project/file read probe exists and passes.
 - Embedding provider decision is documented with model/version persistence and reindex triggers.
 - E2E test user creation is exercised through `docs/agent-e2e-testing.md` for UI-facing changes.
+
+## Failure modes
+
+- **Slack mpim:read missing.** Production install lacks the scope until
+  re-consented; private-group reads return 403. Re-run
+  `scripts/slack-reconsent-url.sh`.
+- **Microsoft Graph admin consent stalled.** App-token reads return 403
+  / `Authorization_RequestDenied` until tenant admin approves. Mitigation:
+  delegated-token fallback for current-user reads, escalate to admin
+  channel.
+- **GitHub primary email private.** GitHub App install can't read the
+  user's primary email when it's hidden in privacy settings. Mitigation:
+  fall back to commit-author email or onboarding prompt.
+- **Figma PAT can't reach target.** `/v1/me` validates the PAT alone; a
+  team/file probe is needed to confirm reach. Without `FIGMA_TEAM_ID`,
+  durable ingest is blocked.
+- **Railway token CLI-bound.** Tokens scoped to a local CLI session
+  refuse non-interactive API calls. Mitigation: provision an API token
+  with explicit project access.
+- **Notion workspace install missing.** `users.read` requires workspace
+  admin install; absent → 401 on every read. Track install marker.
+
+## Governing decisions
+
+- [ADR-0015 — Slack Socket Mode (opt-in via SLACK_APP_TOKEN)][adr15]
+- [ADR-0016 — GitHub App auth model (vs PAT)][adr16]
+
+[slack_oauth]: ../../src/neura/slack/oauth.py
+[slack_adapter]: ../../src/neura/server/adapters/slack.py
+[linear_oauth]: ../../src/neura/linear/oauth.py
+[linear_adapter]: ../../src/neura/server/adapters/linear.py
+[gh_app_auth]: ../../src/neura/github/app_auth.py
+[gh_adapter]: ../../src/neura/server/adapters/github.py
+[outlook_cal]: ../../src/neura/server/adapters/outlook_calendar.py
+[outlook_mb]: ../../src/neura/server/adapters/outlook_mailbox.py
+[figma_poll]: ../../src/neura/figma/polling.py
+[railway_client]: ../../src/neura/railway/client.py
+[railway_poll]: ../../src/neura/railway/polling.py
+[notion_scoped]: ../../src/neura/notion/scoped.py
+[prereq]: ../../scripts/check-prerequisites.sh
+[adr15]: ../decisions/0015-slack-socket-mode.md
+[adr16]: ../decisions/0016-github-app-auth.md

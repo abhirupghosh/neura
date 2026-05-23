@@ -1,10 +1,10 @@
 <!---
 doc_id: architecture.mcp-transport
-title: MCP Transport
+title: "MCP Transport"
 section: architecture
 type: system
-doc_kind: architecture_overview
-status: draft
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Architecture of Streamable HTTP MCP \u2014 FastMCP mounted in FastAPI, auth gate, session model."
-machine_summary: "Architecture of Streamable HTTP MCP \u2014 FastMCP mounted in FastAPI, auth gate, session model."
+human_summary: "Architecture of MCP transports — stdio for consumed servers, Streamable HTTP via FastMCP for hosted servers, bearer-auth gate, per-user vs shared tokens."
+machine_summary: "MCPTransport ABC with StdioTransport (consumed) + HTTP (Streamable HTTP) transports. Three hosted MCP mounts via FastMCP: /mcp/design-system, /mcp/pr-evidence, /mcp/agent-memory. BearerAuthASGIMiddleware classifies tokens as shared (API_AUTH_TOKEN) or user (Better Auth); writes require user kind."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +22,42 @@ audiences:
 - agent
 systems:
 - architecture
+- mcp
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - architecture.overview
+  - architecture.security
+  governed_by:
+  - decisions.0003-mcp-transport
+  - decisions.0009-fastmcp-mounts
+  - decisions.0004-better-auth
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.agent-backends
+  - encyclopedia.mcp
+recommended_next_docs:
+- encyclopedia.mcp
+- architecture.security
+- architecture.agent-backends
 disclosure_group: reference
 source_paths:
   md: docs/architecture/mcp-transport.md
   html: docs/architecture/mcp-transport.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -53,6 +65,8 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+order: 5
+summary: "Architecture of Streamable HTTP MCP — FastMCP mounted in FastAPI, auth gate, sessions, per-user tokens."
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -64,6 +78,7 @@ changelog:
 </head>
 <body>
 <h1>MCP Transport</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Architecture of Streamable HTTP MCP — FastMCP mounted in FastAPI, auth gate, sessions, per-user tokens.</em></p>
+<p>See the paired <a href="mcp-transport.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

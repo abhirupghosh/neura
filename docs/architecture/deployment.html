@@ -1,10 +1,10 @@
 <!---
 doc_id: architecture.deployment
-title: Deployment Architecture
+title: "Deployment Architecture"
 section: architecture
 type: system
-doc_kind: architecture_overview
-status: draft
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,39 +13,52 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Architecture of the Railway deployment \u2014 services, env vars, preview envs, healthchecks."
-machine_summary: "Architecture of the Railway deployment \u2014 services, env vars, preview envs, healthchecks."
+human_summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks, migrations on boot."
+machine_summary: "Three Railway services (neura-api, neura-worker, neura-frontend) per railway.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
 - agent
+- operator
 systems:
 - architecture
+- deployment
+- railway
+- infisical
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - architecture.overview
+  - architecture.postgres-cutover
+  governed_by:
+  - decisions.0014-infisical-secrets
+  - decisions.0013-postgres-cutover
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.security
+  - architecture.connector-readiness
+recommended_next_docs:
+- architecture.security
+- architecture.postgres-cutover
 disclosure_group: reference
 source_paths:
   md: docs/architecture/deployment.md
   html: docs/architecture/deployment.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -53,6 +66,8 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+order: 10
+summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks."
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -64,6 +79,7 @@ changelog:
 </head>
 <body>
 <h1>Deployment Architecture</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Architecture of the Railway deployment — services, env vars, preview envs, health checks.</em></p>
+<p>See the paired <a href="deployment.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

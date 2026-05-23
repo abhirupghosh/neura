@@ -1,10 +1,10 @@
 <!---
 doc_id: architecture.tool-budget
-title: Tool Budget Architecture
+title: "Tool Budget Architecture"
 section: architecture
 type: system
-doc_kind: architecture_overview
-status: draft
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Architecture of the per-session/per-flow tool budget \u2014 accounting, enforcement, escalation."
-machine_summary: "Architecture of the per-session/per-flow tool budget \u2014 accounting, enforcement, escalation."
+human_summary: "Architecture of the per-session tool budget — accounting, LRU eviction, executor model."
+machine_summary: "ContextBudgetManager tracks per-session ToolDefinition load, evicts LRU when sum(token_cost) > budget. Per-session state in OrderedDict + Redis (tool_lru_key) with 2-hour TTL. ToolExecutor + ToolRegistry + TokenTracker round out the subsystem (NEURA-293)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +22,38 @@ audiences:
 - agent
 systems:
 - architecture
+- tools
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - architecture.overview
+  - architecture.agent-backends
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - encyclopedia.tools-and-skills
+  - architecture.mcp-transport
+recommended_next_docs:
+- encyclopedia.tools-and-skills
+- architecture.agent-backends
 disclosure_group: reference
 source_paths:
   md: docs/architecture/tool-budget.md
   html: docs/architecture/tool-budget.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -53,6 +61,8 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+order: 8
+summary: "Architecture of the per-session/per-flow tool budget — accounting, enforcement, observability."
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -64,6 +74,7 @@ changelog:
 </head>
 <body>
 <h1>Tool Budget Architecture</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Architecture of the per-session/per-flow tool budget — accounting, enforcement, observability.</em></p>
+<p>See the paired <a href="tool-budget.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

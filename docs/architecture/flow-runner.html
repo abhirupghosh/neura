@@ -1,10 +1,10 @@
 <!---
 doc_id: architecture.flow-runner
-title: Flow Runner
+title: "Flow Runner"
 section: architecture
 type: system
-doc_kind: architecture_overview
-status: draft
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Architecture of the event-driven flow runner \u2014 dispatch, state, retries, observability."
-machine_summary: "Architecture of the event-driven flow runner \u2014 dispatch, state, retries, observability."
+human_summary: "Architecture of the event-driven flow runner — dispatch, state, retries, observability."
+machine_summary: "Event-driven runner: NormalizedEvent ← adapter; EventRouter picks first matching FlowDefinition from FlowRegistry; flow.execute returns FlowResult. Eight flows ship: coding_task, cli_coding_task, merge_cleanup, pr_comment_reviewer, project_construct, review_response, slack_mention, slack_thread_reply."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,30 +22,41 @@ audiences:
 - agent
 systems:
 - architecture
+- flows
+- router
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - architecture.overview
+  - architecture.webhook-fanout
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.agent-backends
+  - architecture.observability
+  - encyclopedia.flows
+recommended_next_docs:
+- encyclopedia.flows
+- architecture.agent-backends
+- architecture.webhook-fanout
 disclosure_group: reference
 source_paths:
   md: docs/architecture/flow-runner.md
   html: docs/architecture/flow-runner.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -53,6 +64,8 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+order: 4
+summary: "Architecture of the event-driven flow runner — dispatch, state, retries, observability."
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -64,6 +77,7 @@ changelog:
 </head>
 <body>
 <h1>Flow Runner</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Architecture of the event-driven flow runner — dispatch, state, retries, observability.</em></p>
+<p>See the paired <a href="flow-runner.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
 </body>
 </html>

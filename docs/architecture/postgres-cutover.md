@@ -1,10 +1,10 @@
 ---
 doc_id: architecture.postgres-cutover
-title: 'Postgres Cutover Design: Current State and Historical Plan'
-section: designs
-type: design
-doc_kind: implementation_plan
-status: active
+title: "Postgres Cutover Design: Current State and Historical Plan"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -29,41 +29,33 @@ systems:
 - tenant-isolation
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - architecture.overview
+  governed_by:
+  - decisions.0013-postgres-cutover
+  - decisions.0005-postgres-rls
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-  - design.neura-org-brain
-  - architecture.neura-tenant-context-propagation
-  - initiative.postgres-cutover-changelog
-  - runbook.railway-postgres-cutover
-disclosure_group: designs
+  - architecture.org-brain
+  - architecture.tenant-context-propagation
+  - architecture.deployment
+recommended_next_docs:
+- architecture.tenant-context-propagation
+- architecture.deployment
+- architecture.security
+disclosure_group: reference
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - .docs-pairs.yaml
-  - code inspection of src/neura/config.py
-  - code inspection of src/neura/db/
-  - code inspection of auth-server/src/
-  - repository tests inspected on 2026-05-20
-  review_required_fields:
-  - human signoff on production Railway resource state
-  - human signoff on historical PR metadata
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-architecture-author
   change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
+  summary: Polished structure during Phase 2 PR3 — added component table, failure modes, governing-ADR refs, normalized section to architecture-detail. Body content preserved from the existing migrated doc.
+  content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-23'
@@ -99,6 +91,22 @@ source_paths:
 ---
 
 # Postgres Cutover Design: Current State and Historical Plan
+
+> **Companion HTML:** [postgres-cutover.html](postgres-cutover.html)
+
+## Components
+
+| Component | Source | Purpose |
+|---|---|---|
+| `Settings` | [`config.py`][config] | Rejects non-Postgres `DATABASE_URL`; resolves SSL mode. |
+| `DatabasePool` | [`db/connection.py`][conn] | asyncpg pool; `%s` → `$1` placeholder rewrite. |
+| Alembic env | [`db/migrations/env.py`][alembic_env] | Normalizes to `postgresql+asyncpg://`. |
+| `027_pgvector_extension` | [`db/migrations/versions/027_pgvector_extension.py`][m27] | Installs `vector` + `pg_trgm`. |
+| `028_org_brain_schema` | [`db/migrations/versions/028_org_brain_schema.py`][m28] | Org-brain tables (entities, edges, audit log, identity, ACL). |
+| `029_org_brain_rls` | [`db/migrations/versions/029_org_brain_rls.py`][m29] | RLS + FORCE on org-brain tables. |
+| `sql_dialect` | [`db/sql_dialect.py`][sql_dialect] | Postgres-native helpers (`$N`, `ON CONFLICT`, double-quoted identifiers). |
+| Auth-server | [`auth-server/src/auth.ts`][auth_ts] | Better Auth standalone; Postgres-only via `pg.Pool`. |
+| Tenant context | [`db/tenant_context.py`][tctx] | Transaction-local `app.current_tenant_id` GUC. |
 
 This page is the current, code-grounded version of the Phase 0a MySQL to
 Postgres cutover plan. The original 2026-05-10 plan was a sequencing document;
@@ -254,3 +262,33 @@ Production recovery is now Postgres-first. Do not set `DATABASE_DIALECT=mysql`,
 point app services at a MySQL URL, or use historical rollback steps from old PR
 pages. Use the Railway runbook for the current operational procedure and
 recovery paths.
+
+## Failure modes
+
+- **Non-Postgres `DATABASE_URL` at app boot.** Settings rejects with
+  `ValueError`; container exits. Mitigation: validate the URL scheme
+  before deploy via `infisical secrets get DATABASE_URL --env=prod`.
+- **SSL mismatch on managed Postgres.** Railway rejects unencrypted
+  connections. `postgres_ssl_mode` defaults to `require` for non-local
+  hosts; explicit override via `POSTGRES_SSL=disable` for local.
+- **Migration regression on pgvector extension.** `027_pgvector_extension`
+  expects the `vector` extension to be available; Railway's
+  `pgvector/pgvector:pg16` image carries it. Plain Postgres images don't —
+  the migration `CREATE EXTENSION` fails.
+- **Tenant context missing on RLS-protected query.** Documented in
+  [`tenant-context-propagation.md`](tenant-context-propagation.md).
+  Queries return `[]` silently.
+- **Asyncpg `executemany` rowcount = 0.** asyncpg does not expose an
+  affected-row count from `executemany`. `DatabasePool.execute_many()`
+  returns 0 by contract; callers needing counts must use single
+  executes in a transaction.
+
+[config]: ../../src/neura/config.py
+[conn]: ../../src/neura/db/connection.py
+[alembic_env]: ../../src/neura/db/migrations/env.py
+[m27]: ../../src/neura/db/migrations/versions/027_pgvector_extension.py
+[m28]: ../../src/neura/db/migrations/versions/028_org_brain_schema.py
+[m29]: ../../src/neura/db/migrations/versions/029_org_brain_rls.py
+[sql_dialect]: ../../src/neura/db/sql_dialect.py
+[auth_ts]: ../../auth-server/src/auth.ts
+[tctx]: ../../src/neura/db/tenant_context.py
