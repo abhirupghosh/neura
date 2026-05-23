@@ -1,20 +1,20 @@
 <!---
 doc_id: projects.router
-title: "Projects \u2014 Per-Initiative Specs"
+title: "Projects — Per-Initiative Specs"
 section: projects
 type: index
 doc_kind: encyclopedia_index
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-23'
 review_cadence: 90d
-human_summary: Agent router for docs/projects/. Indexes per-initiative specs and lifecycle rules.
-machine_summary: Agent router for docs/projects/. Indexes per-initiative specs and lifecycle rules.
+human_summary: Router for docs/projects/. Indexes every per-initiative spec, captures the lifecycle contract (draft → exploring → in-progress → shipped → archived), and tells agents how to file new project specs and when to update existing ones.
+machine_summary: "Projects router. Indexes 11 active project specs plus 000-template and 012 (overhaul). Lifecycle: draft → exploring → in-progress → shipped → archived. Naming: NNN-<slug>/, sequential, never renumbered. Specs scaffolded via /plan; updates happen in-place. Status counts (2026-05-23): shipped 6 (001, 002, 003, 005, 008, 009, 010), in-progress 5 (004, 006, 007, 011, 012), template 1 (000)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,29 +22,26 @@ audiences:
 - agent
 systems:
 - docs-governance
+- projects
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0006-paired-md-html-docs
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - architecture.CLAUDE
+  - decisions.CLAUDE
 disclosure_group: reference
 source_paths:
   md: docs/projects/CLAUDE.md
   html: docs/projects/CLAUDE.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -53,6 +50,15 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-project-author
+  change_type: updated
+  summary: Rewrote as the master projects router. Added portfolio dashboard table per pepper's exemplar, lifecycle contract, and pre-work / update rules.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 999
+summary: Router for docs/projects/. Master portfolio dashboard, lifecycle contract, pre-work rules, update rules.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -64,6 +70,7 @@ changelog:
 </head>
 <body>
 <h1>Projects — Per-Initiative Specs</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Authoritative content lives in the Markdown pair: <a href="CLAUDE.md">CLAUDE.md</a>.</em></p>
+<p>Master router for <code>docs/projects/</code>. Indexes 11 active project specs (001 postgres-cutover, 002 agent-workbench, 003 design-system, 004 mobile-first, 005 observability, 006 orchestrator, 007 streaming, 008 compliance-audit, 009 langfuse-integration, 010 design-system-nested-sections, 011 prd-orchestration) plus 012 (this docs overhaul) and the 000 template. Lifecycle: <code>draft → exploring → in-progress → shipped → archived</code>. Naming: <code>NNN-&lt;slug&gt;/</code>, sequential, never renumbered. Status counts on 2026-05-23 — shipped 6, in-progress 5, template 1.</p>
 </body>
 </html>

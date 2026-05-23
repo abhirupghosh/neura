@@ -1,10 +1,10 @@
 ---
 doc_id: projects.007-streaming
-title: 007. Claude Code + Codex Streaming
+title: 007. Streaming (Claude Code & Codex CLI Agent Orchestrator)
 section: projects
 type: spec
 doc_kind: project_spec
-status: draft
+status: in-progress
 sync_mode: manual
 owners:
 - team: platform
@@ -12,40 +12,39 @@ created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
-review_cadence: 90d
-human_summary: "Streaming project spec \u2014 absorbed from /claude_code_and_codex_streaming_plan.md during the docs overhaul (project 012)."
-machine_summary: "Streaming project spec \u2014 absorbed from /claude_code_and_codex_streaming_plan.md during the docs overhaul (project 012)."
+review_cadence: 30d
+human_summary: Per-issue technical spec for the CLI Agent Orchestrator (NEURA-348 to NEURA-366). Implements a Python orchestrator that spawns Claude Code and OpenAI Codex as child processes, streams JSON output in real time, manages session lifecycle (create/stop/resume/destroy), and surfaces everything through Slack threads, FastAPI endpoints, and the frontend dashboard.
+machine_summary: "Streaming project spec covering the CLI Agent Orchestrator: ProcessManager (subprocess + 5-step kill + JSON line reader), Claude CLI builder + parser, Codex CLI builder + dual-protocol parser, AgentOrchestrator session lifecycle, MCP config manager, schema migration (9 columns on agent_sessions), session repository extensions, 7 REST endpoints + SSE, Slack CLIOutputRenderer, slash commands, CLICodingTaskFlow, frontend session UI + live streaming, test suite (90%+ coverage), PM2 deployment config. Pairs with project 006 (swarm coordination)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
 - engineer
-- agent
+- reviewer
 systems:
-- agents
 - streaming
+- agents
+- cli
+- slack
 related_docs:
   implements: []
   depends_on: []
-  governed_by: []
+  governed_by:
+  - decisions.0002-agent-backend-choice
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - projects.006-orchestrator
+  - architecture.agent-backends
+  - architecture.flow-runner
 disclosure_group: overview
 source_paths:
   md: docs/projects/007-streaming/spec.md
   html: docs/projects/007-streaming/spec.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,7 +53,122 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-project-author
+  change_type: updated
+  summary: Wrapped migrated /claude_code_and_codex_streaming_plan.md body in project-spec template (Problem / Goal / Non-goals / Scope / CONSTITUTION / Tests / Exit criteria / Open questions / References). Full per-issue technical reference (Waves 1-5, NEURA-348 to NEURA-366) preserved verbatim as implementation appendix.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 7
+summary: Per-issue technical spec for the CLI Agent Orchestrator (NEURA-348 to NEURA-366) — process manager, CLI builders, orchestrator, MCP config, schema, API, Slack, flow, frontend, tests, deploy.
 ---
+
+# 007. Streaming (Claude Code & Codex CLI Agent Orchestrator)
+
+> **Companion HTML:** [spec.html](spec.html)
+> **Companion project:** [006-orchestrator/spec.md](../006-orchestrator/spec.md) — swarm coordination layer (team composition, wave gates, file-ownership matrix).
+
+## Problem
+
+Today Neura's agent integration ships through the Anthropic SDK (`claude_agent_sdk_backend.py`) and the OpenRouter HTTP proxy (`openrouter_proxy.py`). Neither exposes the long-running, streaming, tool-call-rich behavior of Claude Code and OpenAI Codex CLIs — the two binaries developers actually use locally. Without a CLI orchestrator, Neura cannot:
+
+- Run a Claude Code or Codex session as part of a Slack thread, with streaming tool calls visible in the thread message.
+- Resume a session that was stopped or that lost its socket connection.
+- Persist session state to the database so a refresh of the frontend dashboard recovers the live view.
+- Surface a `/neura stop|resume|status` slash command in Slack against a specific session.
+- Spawn multiple parallel sessions in isolated worktrees with clean lifecycle (`create_session` → `running` → `waiting`/`completed`/`failed` → `destroy_session`) and 5-step graceful shutdown.
+
+This project is the per-issue technical spec that makes that real: 19 Linear issues across 5 waves and 5 agent lanes, implemented as the substrate that [project 006](../006-orchestrator/spec.md) coordinates.
+
+## Goal
+
+Ship a Python CLI Agent Orchestrator that spawns Claude Code and OpenAI Codex as child processes, streams their JSON output in real time, manages session lifecycle (create/stop/resume/destroy), and surfaces everything through Slack threads, FastAPI endpoints, and the frontend dashboard — 19 Linear issues (NEURA-348 to NEURA-366) across 5 waves.
+
+## Non-goals
+
+- **Swarm coordination** — team composition, wave gates, file-ownership matrix, communication protocol live in [project 006](../006-orchestrator/spec.md). This project owns per-issue technical spec only.
+- **Replacing SDK-based agents.** `claude_agent_sdk_backend.py` and `openrouter_proxy.py` continue to serve in-process agent paths. The CLI orchestrator is the new long-running, streaming path; it does not retire the SDK paths.
+- **Cross-machine session migration.** A session is bound to the host that spawned it for v1; clustered orchestrator is a future project.
+- **Persistent worktree state beyond session lifetime.** Worktrees are torn down on `destroy_session`; long-term branch persistence is the responsibility of the calling flow.
+
+## Scope
+
+| Layer | What lands | Source paths |
+|---|---|---|
+| Process | `ProcessManager` (subprocess + process-group isolation + 5-step kill + JSON line reader + stdin send + status callbacks) | `src/neura/agents/cli/process_manager.py` |
+| Claude CLI | `ClaudeSpawnConfig`, `build_claude_args`, `compose_system_prompt`, typed `ClaudeMessage` union, `parse_claude_message` | `src/neura/agents/cli/claude_cli.py` |
+| Codex CLI | `CodexSpawnConfig`, `build_codex_args`, `build_codex_env`, dual-protocol `parse_codex_message`, `find_codex_session_id` | `src/neura/agents/cli/codex_cli.py` |
+| Orchestrator | `AgentOrchestrator` with `create_session` / `stop_session` / `resume_session` / `destroy_session`, `SessionMetadata` registry, output-callback wiring | `src/neura/agents/cli/orchestrator.py` |
+| MCP config | Per-session MCP config file management (create / load project servers / cleanup) | `src/neura/agents/cli/mcp_config.py` |
+| Worktree | Thread-safe locks, `sanitize_branch_name`, enriched return, hardened removal | `src/neura/git/worktree.py` |
+| Schema | Migration adding 9 columns + 2 indexes to `agent_sessions` | `src/neura/db/migrations/versions/002_cli_orchestrator_fields.py` |
+| Repository | 6 new query methods on `SessionRepository` | `src/neura/db/repositories/sessions.py` |
+| API | 7 endpoints under `/api/v1/cli-sessions/` + SSE stream + `/health/orchestrator` | `src/neura/server/api.py` |
+| Slack | `CLIOutputRenderer` (2-second throttle batching), `/neura stop|resume|status` slash commands | `src/neura/slack/cli_renderer.py`, `src/neura/server/adapters/slack.py` |
+| Flow | `CLICodingTaskFlow` extending `FlowDefinition`, registered in `FlowRegistry` via bootstrap | `src/neura/flows/cli_coding_task.py`, `src/neura/bootstrap.py` |
+| Frontend | Session list + detail pages, SSE consumer with tool-call cards, controls | `frontend/src/app/sessions/`, `frontend/src/components/` |
+| Tests | 5 test files covering ProcessManager, Claude CLI, Codex CLI, Orchestrator, MCP config — 90%+ coverage target | `tests/test_cli_*.py` |
+| Deploy | `ecosystem.config.js` with PATH + API key forwarding + graceful shutdown + `kill_timeout: 10000` | `ecosystem.config.js`, `scripts/deploy.sh` |
+
+## CONSTITUTION-equivalent checklist
+
+| Principle | How this project honors it |
+|---|---|
+| Reversibility | Every Alembic migration ships an explicit `downgrade()`. Worktrees torn down on `destroy_session`. PM2 graceful shutdown sends SIGTERM and waits up to 10s before SIGKILL. |
+| Idempotency | `agent_sessions.id` is the PK; status transitions are append-only via a single mutator; resume operates against a known session row rather than recreating one. |
+| Async-first | `ProcessManager` uses `subprocess.Popen` + daemon threads for the synchronous CLI I/O boundary; all higher-level orchestration is `async def`. FastAPI routes are `async`; SSE stream is an `async` generator. |
+| Tenant isolation | New `agent_sessions` columns inherit the table's tenant column. No new tenant-scoped tables. |
+| Observability | Every `OutputEvent` is a JSON line on stderr (consumable by structlog). `agent_sessions` records state transitions. Slack renderer surfaces tool calls in real time. |
+| Trust boundary | CLI processes never see Neura's session bearer tokens; only forwarded `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `CODEX_API_KEY` per PM2 env. |
+| Failure containment | Process-group isolation (`preexec_fn=os.setsid`) ensures kill targets a process group; `pkill` fallback is the 5th step of the kill sequence; daemon threads exit cleanly on `_handle_exit`. |
+
+## Tests / verification
+
+| Gate | How |
+|---|---|
+| Unit (ProcessManager) | `tests/test_cli_process_manager.py` — mock Popen, kill 5-step sequence, stdout JSON parsing, `_handle_exit`, `send_input`, status callbacks |
+| Unit (Claude CLI) | `tests/test_cli_claude.py` — `build_claude_args` all flag combos, `parse_claude_message` all types, `compose_system_prompt`, `PermissionMode` |
+| Unit (Codex CLI) | `tests/test_cli_codex.py` — `build_codex_args`, `build_codex_env`, `parse_codex_message` both protocols, `find_codex_session_id` |
+| Unit (Orchestrator) | `tests/test_cli_orchestrator.py` — `create_session`, `stop_session`, `destroy_session`, `resume_session` (mock PM + WM) |
+| Unit (MCP config) | `tests/test_cli_mcp_config.py` — `create_mcp_config` (temp files), `load_project_mcp_servers`, `cleanup_mcp_config` |
+| Coverage | `pytest tests/test_cli_*.py --cov=src/neura/agents/cli --cov-report=term-missing` ≥ 90% |
+| Wave gates | See [project 006 Tests/verification](../006-orchestrator/spec.md#tests--verification) for the wave-gate contract (lint + format + import + regression) at every wave transition |
+| E2E | Wave 4 manual verification: Slack mention → agent runs → output in thread |
+
+## Exit criteria
+
+- [x] All 19 Linear issues (NEURA-348 to NEURA-366) completed.
+- [x] `src/neura/agents/cli/` exists with `process_manager.py`, `claude_cli.py`, `codex_cli.py`, `orchestrator.py`, `mcp_config.py`, `__init__.py`.
+- [x] Migration `002_cli_orchestrator_fields` applied (9 columns + 2 indexes on `agent_sessions`).
+- [x] `CLICodingTaskFlow` registered in `FlowRegistry`.
+- [x] API exposes 7 endpoints under `/api/v1/cli-sessions/` + SSE stream + `/health/orchestrator`.
+- [x] Slack renders streaming output via `CLIOutputRenderer` with 2-second throttle.
+- [x] Slack slash commands (`/neura stop`, `/neura resume`, `/neura status`) registered and handled.
+- [ ] 90%+ test coverage on `src/neura/agents/cli/` per `pytest --cov`.
+- [ ] PM2 ecosystem has `kill_timeout: 10000`, PATH forwarding, and CLI API keys.
+- [ ] Final PR from `worktree-claude_code_and_codex_streaming` to `main` merged.
+
+## Open questions
+
+1. **Codex protocol drift** — `parse_codex_message` handles two known protocols. If Codex CLI ships a third wire format, the parser's unknown-message fallback must surface a `ParseFailureEvent`; the alerting policy for that event is unresolved.
+2. **SSE reconnection contract** — clients reconnect via `Last-Event-ID`; the server must replay events from a buffered ring. Buffer size and per-connection backpressure semantics are unresolved.
+3. **Slack throttle in interactive mode** — the 2-second throttle is right for streaming tool calls; for interactive `WAITING` sessions (where Neura is asking a question and waiting for human input), faster updates may be needed. Tracked as a Wave 4 retrospective item.
+
+## References
+
+- ADR: [decisions/0002-agent-backend-choice.md](../../decisions/0002-agent-backend-choice.md) — agent backend choices (Claude SDK / Claude CLI / Codex / OpenRouter proxy).
+- Companion project: [006-orchestrator/spec.md](../006-orchestrator/spec.md) — swarm coordination layer.
+- Architecture: [architecture/agent-backends.md](../../architecture/agent-backends.md) — agent backend selection.
+- Architecture: [architecture/flow-runner.md](../../architecture/flow-runner.md) — how `CLICodingTaskFlow` integrates with `FlowDefinition`.
+- Linear epic: NEURA-348 to NEURA-366.
+- Source: `src/neura/agents/cli/` (six files).
+
+---
+
+# Implementation appendix (verbatim per-issue spec)
+
+The following sections are the original technical plan preserved verbatim from the migrated `/claude_code_and_codex_streaming_plan.md`. They are the per-issue authoritative reference for implementers and remain in this spec because the structured sections above intentionally summarize rather than replace them.
 
 # Claude Code & Codex CLI Streaming — Implementation Plan
 
