@@ -48,6 +48,7 @@ class MockContext:
     db_pool: Any = None
     project_repo: Any = None
     project_integration_repo: Any = None
+    task_repo: Any = None
 
 
 def _make_transaction_cm():
@@ -71,12 +72,16 @@ def mock_ctx() -> MockContext:
         db_pool=AsyncMock(),
         project_repo=AsyncMock(),
         project_integration_repo=AsyncMock(),
+        task_repo=AsyncMock(),
     )
     ctx.project_repo.get_by_slug.return_value = None
     ctx.project_repo.list_all.return_value = []
     ctx.project_integration_repo.get_by_project_ids.return_value = []
     ctx.project_integration_repo.get_by_project.return_value = []
     ctx.project_integration_repo.get_by_type.return_value = None
+    # Sensible defaults — individual tests override as needed.
+    ctx.task_repo.list_by_project.return_value = ([], 0)
+    ctx.task_repo.get.return_value = None
 
     # Wire up _transaction: must be a regular callable returning an async CM
     # (not an AsyncMock, which wraps return_value in a coroutine)
@@ -639,20 +644,35 @@ class TestListProjectSessions:
 
 class TestListProjectTasks:
     def test_paginated(self, client: TestClient, mock_ctx: MockContext) -> None:
-        """Returns paginated task list."""
+        """Returns paginated task list via the project-scoped task repo."""
         mock_ctx.project_repo.get.return_value = _project_row()
-        mock_ctx.db_pool.execute.side_effect = [
-            [{"total": 2}],
+        mock_ctx.task_repo.list_by_project.return_value = (
             [
-                {"task_id": "t-1", "status": "pending"},
-                {"task_id": "t-2", "status": "done"},
+                {
+                    "id": "t-1",
+                    "project_id": "p-1",
+                    "title": "Task one",
+                    "status": "pending",
+                    "labels_json": "[]",
+                },
+                {
+                    "id": "t-2",
+                    "project_id": "p-1",
+                    "title": "Task two",
+                    "status": "completed",
+                    "labels_json": "[]",
+                },
             ],
-        ]
+            2,
+        )
         response = client.get("/api/projects/p-1/tasks")
         assert response.status_code == 200
         data = response.json()
         assert data["total"] == 2
         assert len(data["items"]) == 2
+        # The route should pass include_canceled=False by default.
+        kwargs = mock_ctx.task_repo.list_by_project.call_args.kwargs
+        assert kwargs["include_canceled"] is False
 
     def test_project_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Tasks for a missing project returns 404."""

@@ -1,140 +1,31 @@
-"""Tests for the /api/tasks endpoint and /webhook/linear (NEURA-306, NEURA-308)."""
+"""Tests for the /webhook/linear endpoint (NEURA-306).
+
+The legacy ``TestCreateTask`` suite that lived in this file exercised the
+global ``POST /api/tasks`` placeholder route. PR 2 of the
+tasks-linear-sync stack retired that route in favour of the
+project-scoped CRUD covered by ``tests/test_api_projects_tasks.py``.
+The Linear webhook tests stay here because they exercise an
+orthogonal surface that wasn't affected by the route removal.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
 import json
-from unittest.mock import patch
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from neura.config import get_settings
-from neura.server.api import _tasks, api_router
-from neura.server.api_auth import get_rate_limiter
 
 _settings = get_settings()
 SECRET = _settings.GITHUB_WEBHOOK_SECRET
 LINEAR_SECRET = _settings.LINEAR_WEBHOOK_SECRET
 
 
-def _sign(body: bytes, secret: str = SECRET) -> str:
-    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-
-
 def _sign_linear(body: bytes) -> str:
     # Linear sends raw hex digest (no "sha256=" prefix), unlike GitHub.
     return hmac.new((LINEAR_SECRET or SECRET).encode(), body, hashlib.sha256).hexdigest()
-
-
-AUTH_HEADER = {"Authorization": "Bearer test-api-token"}
-
-
-class TestCreateTask:
-    def setup_method(self) -> None:
-        _tasks.clear()
-        get_rate_limiter().reset()
-
-    def _make_app(self) -> TestClient:
-        app = FastAPI()
-        app.include_router(api_router)
-        return TestClient(app)
-
-    def test_create_task_returns_201(self) -> None:
-        with patch(
-            "neura.server.api_auth._get_api_auth_token",
-            return_value="test-api-token",
-        ):
-            client = self._make_app()
-            resp = client.post(
-                "/api/tasks",
-                json={"title": "Implement feature X"},
-                headers=AUTH_HEADER,
-            )
-            assert resp.status_code == 201
-            data = resp.json()
-            assert data["status"] == "created"
-            assert "id" in data
-
-    def test_create_task_with_all_fields(self) -> None:
-        with patch(
-            "neura.server.api_auth._get_api_auth_token",
-            return_value="test-api-token",
-        ):
-            client = self._make_app()
-            resp = client.post(
-                "/api/tasks",
-                json={
-                    "title": "Fix bug Y",
-                    "description": "Detailed description",
-                    "assigned_to": "alice",
-                },
-                headers=AUTH_HEADER,
-            )
-            assert resp.status_code == 201
-            data = resp.json()
-            assert data["status"] == "created"
-            assert data["id"]
-
-    def test_create_task_missing_title_rejected(self) -> None:
-        with patch(
-            "neura.server.api_auth._get_api_auth_token",
-            return_value="test-api-token",
-        ):
-            client = self._make_app()
-            resp = client.post(
-                "/api/tasks",
-                json={"description": "No title provided"},
-                headers=AUTH_HEADER,
-            )
-            assert resp.status_code == 422
-
-    def test_create_task_minimal_payload(self) -> None:
-        with patch(
-            "neura.server.api_auth._get_api_auth_token",
-            return_value="test-api-token",
-        ):
-            client = self._make_app()
-            resp = client.post(
-                "/api/tasks",
-                json={"title": "A"},
-                headers=AUTH_HEADER,
-            )
-            assert resp.status_code == 201
-            data = resp.json()
-            assert data["id"]
-
-    def test_task_ids_are_unique(self) -> None:
-        with patch(
-            "neura.server.api_auth._get_api_auth_token",
-            return_value="test-api-token",
-        ):
-            client = self._make_app()
-            ids = set()
-            for i in range(5):
-                resp = client.post(
-                    "/api/tasks",
-                    json={"title": f"Task {i}"},
-                    headers=AUTH_HEADER,
-                )
-                assert resp.status_code == 201
-                ids.add(resp.json()["id"])
-            assert len(ids) == 5
-
-    def test_create_task_empty_title_accepted(self) -> None:
-        """Empty title is now accepted (no min_length constraint)."""
-        with patch(
-            "neura.server.api_auth._get_api_auth_token",
-            return_value="test-api-token",
-        ):
-            client = self._make_app()
-            resp = client.post(
-                "/api/tasks",
-                json={"title": ""},
-                headers=AUTH_HEADER,
-            )
-            assert resp.status_code == 201
 
 
 class TestLinearWebhookEndpoint:

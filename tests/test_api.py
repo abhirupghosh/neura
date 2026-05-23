@@ -16,7 +16,6 @@ from neura.server.api import (
     _memory,
     _repo_configs,
     _sessions,
-    _tasks,
     _workspaces,
     api_router,
 )
@@ -27,7 +26,6 @@ from neura.slack.thread_store import _slack_threads, record_interaction
 @pytest.fixture(autouse=True)
 def _clear_stores() -> None:
     """Clear all in-memory stores before each test."""
-    _tasks.clear()
     _sessions.clear()
     _actions.clear()
     _memory.clear()
@@ -72,61 +70,11 @@ def _mock_auth() -> None:
 # ---------------------------------------------------------------------------
 # Task endpoints
 # ---------------------------------------------------------------------------
-
-
-class TestTaskEndpoints:
-    def test_create_task(self, client: TestClient) -> None:
-        """POST /api/tasks creates a task and returns its ID."""
-        resp = client.post(
-            "/api/tasks",
-            json={"title": "Fix bug", "description": "Fix the auth bug"},
-            headers=AUTH_HEADER,
-        )
-        assert resp.status_code == 201
-        data = resp.json()
-        assert data["status"] == "created"
-        assert "id" in data
-
-    def test_list_tasks_empty(self, client: TestClient) -> None:
-        """GET /api/tasks returns empty list when no tasks exist."""
-        resp = client.get("/api/tasks", headers=AUTH_HEADER)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["tasks"] == []
-        assert data["count"] == 0
-
-    def test_list_tasks_after_create(self, client: TestClient) -> None:
-        """GET /api/tasks returns created tasks."""
-        client.post("/api/tasks", json={"title": "Task 1"}, headers=AUTH_HEADER)
-        client.post("/api/tasks", json={"title": "Task 2"}, headers=AUTH_HEADER)
-        resp = client.get("/api/tasks", headers=AUTH_HEADER)
-        data = resp.json()
-        assert data["count"] == 2
-        assert len(data["tasks"]) == 2
-
-    def test_list_tasks_with_status_filter(self, client: TestClient) -> None:
-        """GET /api/tasks?status=pending filters by status."""
-        client.post("/api/tasks", json={"title": "Pending task"}, headers=AUTH_HEADER)
-        resp = client.get("/api/tasks", params={"status": "pending"}, headers=AUTH_HEADER)
-        data = resp.json()
-        assert data["count"] == 1
-
-        resp = client.get("/api/tasks", params={"status": "completed"}, headers=AUTH_HEADER)
-        data = resp.json()
-        assert data["count"] == 0
-
-    def test_create_task_with_assigned_to(self, client: TestClient) -> None:
-        """POST /api/tasks accepts an assigned_to field."""
-        resp = client.post(
-            "/api/tasks",
-            json={"title": "Review PR", "assigned_to": "agent-1"},
-            headers=AUTH_HEADER,
-        )
-        assert resp.status_code == 201
-        # Verify it shows up in the list
-        resp = client.get("/api/tasks", headers=AUTH_HEADER)
-        tasks = resp.json()["tasks"]
-        assert tasks[0]["assigned_to"] == "agent-1"
+#
+# The legacy ``TestTaskEndpoints`` suite exercised the in-memory global
+# ``POST /api/tasks`` / ``GET /api/tasks`` placeholder routes that were
+# retired in PR 2 of the tasks-linear-sync stack. The project-scoped
+# replacements are covered by ``tests/test_api_projects_tasks.py``.
 
 
 # ---------------------------------------------------------------------------
@@ -313,19 +261,23 @@ class TestMCPServerEndpoints:
 
 
 class TestAPIAuth:
+    # ``/api/sessions`` is a stable always-available endpoint we can hit
+    # to exercise the auth middleware without depending on the legacy
+    # global ``/api/tasks`` placeholder that PR 2 removed.
+
     def test_missing_auth_header_rejected(self, client: TestClient) -> None:
         """Requests without Authorization header are rejected."""
-        resp = client.get("/api/tasks")
+        resp = client.get("/api/sessions")
         assert resp.status_code in (401, 403)
 
     def test_invalid_token_rejected(self, client: TestClient) -> None:
         """Requests with wrong bearer token return 401."""
-        resp = client.get("/api/tasks", headers={"Authorization": "Bearer wrong-token"})
+        resp = client.get("/api/sessions", headers={"Authorization": "Bearer wrong-token"})
         assert resp.status_code == 401
 
     def test_valid_token_accepted(self, client: TestClient) -> None:
         """Requests with correct bearer token succeed."""
-        resp = client.get("/api/tasks", headers=AUTH_HEADER)
+        resp = client.get("/api/sessions", headers=AUTH_HEADER)
         assert resp.status_code == 200
 
 
@@ -343,10 +295,10 @@ class TestRateLimiting:
         limiter.max_requests = 3
         try:
             for _ in range(3):
-                resp = client.get("/api/tasks", headers=AUTH_HEADER)
+                resp = client.get("/api/sessions", headers=AUTH_HEADER)
                 assert resp.status_code == 200
 
-            resp = client.get("/api/tasks", headers=AUTH_HEADER)
+            resp = client.get("/api/sessions", headers=AUTH_HEADER)
             assert resp.status_code == 429
         finally:
             limiter.max_requests = original_max

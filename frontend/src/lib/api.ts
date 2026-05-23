@@ -84,24 +84,13 @@ import type {
   SlackChannel,
 } from "./types";
 
-export async function listTasks(status?: string): Promise<TaskResponse[]> {
-  const qs = status ? `?status=${status}` : "";
-  const res = await apiFetch<{ tasks: TaskResponse[]; count: number }>(
-    `/api/tasks${qs}`
-  );
-  return res.tasks;
-}
-
-export async function createTask(data: {
-  title: string;
-  description?: string;
-  assigned_to?: string;
-}): Promise<TaskResponse> {
-  return apiFetch<TaskResponse>("/api/tasks", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
+// ---------- Tasks ----------
+//
+// The legacy global `listTasks`/`createTask` helpers were retired in PR 2
+// of the tasks-linear-sync stack — the global `/api/tasks` endpoint they
+// hit no longer exists. Tasks are now project-scoped; the per-project
+// client helpers (`listProjectTasks`, `createProjectTask`, etc.) are
+// added in PR 3 alongside the kanban UI.
 
 // ---------- Sessions ----------
 

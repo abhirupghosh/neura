@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, model_validator
 
 from neura.projects.integrations import (
@@ -19,6 +20,12 @@ from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import (
     get_current_user_id,
     require_project_role_for_request,
+)
+from neura.server.models.tasks import (
+    TaskCreateRequest,
+    TaskListResponse,
+    TaskResponse,
+    TaskUpdateRequest,
 )
 
 logger = structlog.get_logger(__name__)
@@ -154,6 +161,15 @@ def _get_integration_repo(request: Request) -> Any:
     repo = getattr(ctx, "project_integration_repo", None) if ctx else None
     if not repo:
         raise HTTPException(503, "Project integration repository not available")
+    return repo
+
+
+def _get_task_repo(request: Request) -> Any:
+    """Extract the task repo from app context."""
+    ctx = getattr(request.app.state, "ctx", None)
+    repo = getattr(ctx, "task_repo", None) if ctx else None
+    if not repo:
+        raise HTTPException(503, "Task repository not available")
     return repo
 
 
@@ -730,51 +746,183 @@ async def list_project_sessions(
     }
 
 
-@project_router.get("/{project_id}/tasks")
+@project_router.get("/{project_id}/tasks", response_model=TaskListResponse)
 async def list_project_tasks(
     project_id: str,
     request: Request,
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=100),
     status: str = Query(default=""),
-) -> dict[str, Any]:
-    """List tasks scoped to a project with pagination."""
+    include_canceled: bool = Query(default=False),
+) -> TaskListResponse:
+    """List tasks scoped to a project with pagination.
+
+    ``include_canceled`` defaults to ``False`` so tasks whose Linear
+    workflow state mirrored back as ``canceled`` are hidden from the
+    default kanban view. The flag is wired through to
+    :meth:`TaskRepository.list_by_project` which always returns rows
+    where ``linear_workflow_state_type`` is ``NULL`` (purely local
+    tasks) regardless of the toggle.
+    """
     await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
     repo = _get_project_repo(request)
     project = await repo.get(project_id)
     if not project:
         raise HTTPException(404, "Project not found")
 
-    ctx = getattr(request.app.state, "ctx", None)
-    db_pool = getattr(ctx, "db_pool", None) if ctx else None
-    if not db_pool:
-        raise HTTPException(503, "Database not available")
-
-    offset = (page - 1) * per_page
-
-    # Build query with optional status filter
-    where_clauses = ["project_id = %s"]
-    params: list[Any] = [project_id]
-    if status:
-        where_clauses.append("status = %s")
-        params.append(status)
-
-    where_sql = " AND ".join(where_clauses)
-
-    count_rows = await db_pool.execute(
-        f"SELECT COUNT(*) AS total FROM tasks WHERE {where_sql}",
-        tuple(params),
+    task_repo = _get_task_repo(request)
+    rows, total = await task_repo.list_by_project(
+        project_id,
+        status=status or None,
+        include_canceled=include_canceled,
+        page=page,
+        per_page=per_page,
     )
-    total = count_rows[0]["total"] if count_rows else 0
-
-    rows = await db_pool.execute(
-        f"SELECT * FROM tasks WHERE {where_sql} ORDER BY created_at DESC LIMIT %s OFFSET %s",
-        (*params, per_page, offset),
+    return TaskListResponse(
+        items=[TaskResponse.model_validate(r) for r in rows],
+        total=total,
+        page=page,
+        per_page=per_page,
     )
 
-    return {
-        "items": rows,
-        "total": total,
-        "page": page,
-        "per_page": per_page,
-    }
+
+@project_router.post(
+    "/{project_id}/tasks",
+    response_model=TaskResponse,
+    status_code=201,
+)
+async def create_project_task(
+    project_id: str,
+    body: TaskCreateRequest,
+    request: Request,
+) -> TaskResponse:
+    """Create a new task under a project.
+
+    The ``project_id`` is always taken from the URL path — a ``project_id``
+    field on the body is ignored by the schema (``TaskCreateRequest`` does
+    not declare one) so a malicious caller cannot point the new row at a
+    project they do not own.
+
+    TODO(PR 4): if the project has a ``LinearIntegrationConfig``, mark
+    ``sync_status='syncing'`` and enqueue an arq job to push the task to
+    Linear. For PR 2 we just persist locally with the default
+    ``sync_status='local'``.
+    """
+    await require_project_role_for_request(request, project_id, "editor", not_found_on_denied=True)
+    repo = _get_project_repo(request)
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    task_repo = _get_task_repo(request)
+    task_id = uuid.uuid4().hex
+    await task_repo.create(
+        task_id,
+        source="api",
+        project_id=project_id,
+        title=body.title,
+        description=body.description,
+        status=body.status,
+        assignee=body.assignee,
+        assignee_email=body.assignee_email,
+        priority=body.priority,
+        labels_json=json.dumps(body.labels),
+    )
+    row = await task_repo.get(task_id)
+    if not row:
+        # Shouldn't happen — we just inserted it — but degrade safely
+        # rather than 500 with a confusing traceback if the read fails.
+        raise HTTPException(500, "Failed to load task after create")
+    logger.info(
+        "project.task_created",
+        project_id=project_id,
+        task_id=task_id,
+        title=body.title,
+    )
+    return TaskResponse.model_validate(row)
+
+
+@project_router.patch(
+    "/{project_id}/tasks/{task_id}",
+    response_model=TaskResponse,
+)
+async def update_project_task(
+    project_id: str,
+    task_id: str,
+    body: TaskUpdateRequest,
+    request: Request,
+) -> TaskResponse:
+    """Patch a task. All body fields are optional.
+
+    The cross-project guard returns 404 (not 403) if the task belongs to
+    a different project — this matches the role-denied behaviour
+    (``not_found_on_denied=True``) so a caller cannot probe whether a
+    task id exists in a project they cannot see.
+    """
+    await require_project_role_for_request(request, project_id, "editor", not_found_on_denied=True)
+    repo = _get_project_repo(request)
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    task_repo = _get_task_repo(request)
+    existing = await task_repo.get(task_id)
+    if not existing or existing.get("project_id") != project_id:
+        raise HTTPException(404, "Task not found")
+
+    clean: dict[str, Any] = body.model_dump(exclude_unset=True)
+    # ``labels`` is exposed as a list[str] on the model; the column is a
+    # JSON-encoded string. Translate at the boundary so the repo's
+    # whitelist (which only knows about ``labels_json``) is satisfied.
+    if "labels" in clean:
+        labels = clean.pop("labels")
+        clean["labels_json"] = json.dumps(labels if labels is not None else [])
+
+    updated = await task_repo.update(task_id, **clean)
+    if not updated:
+        # Race: the row vanished between the get() and the update().
+        # Treat as not-found rather than 500.
+        raise HTTPException(404, "Task not found")
+    logger.info(
+        "project.task_updated",
+        project_id=project_id,
+        task_id=task_id,
+        fields=sorted(clean.keys()),
+    )
+    return TaskResponse.model_validate(updated)
+
+
+@project_router.delete(
+    "/{project_id}/tasks/{task_id}",
+    status_code=204,
+)
+async def delete_project_task(
+    project_id: str,
+    task_id: str,
+    request: Request,
+) -> Response:
+    """Delete a task.
+
+    Owner-only: editors can create/update but only owners can destroy.
+
+    TODO(PR 5): if the task has a ``linear_issue_id``, enqueue an
+    ``archive_linear_issue`` arq job before deleting the row.
+    """
+    await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
+    repo = _get_project_repo(request)
+    project = await repo.get(project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    task_repo = _get_task_repo(request)
+    existing = await task_repo.get(task_id)
+    if not existing or existing.get("project_id") != project_id:
+        raise HTTPException(404, "Task not found")
+
+    await task_repo.delete(task_id)
+    logger.info(
+        "project.task_deleted",
+        project_id=project_id,
+        task_id=task_id,
+    )
+    return Response(status_code=204)
