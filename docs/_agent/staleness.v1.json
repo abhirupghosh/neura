@@ -1,5 +1,1016 @@
 {
-  "embedding_failures": [],
+  "embedding_failures": [
+    {
+      "chunk_id": "api.admin-orchestration::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.admin-purge::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.artifacts::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.auth::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.browser-tests::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.chats::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.cli-sessions::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.codex-oauth::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.design-system::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.devin::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.entities::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.github-app::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.linear::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.me::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.project-members::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.projects::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.slack-oauth::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.template::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.webhook-github::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "api.webhook-linear::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.agent-backends::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.connector-readiness::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.deployment::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.flow-runner::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.mcp-transport::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.memory-architecture::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.observability::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.org-brain::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.overview::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.postgres-cutover::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.request-lifecycle::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.security::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.template::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.tenant-context-propagation::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.tool-budget::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.webhook-fanout::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0000-template::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0002-agent-backend-choice::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0003-mcp-transport-streamable-http::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0004-better-auth-and-per-user-tokens::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0005-postgres-with-rls-for-multitenancy::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0006-paired-md-html-docs::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0007-langfuse-observability-and-chat-feedback::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0008-cloudflare-r2-for-agent-evidence::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0009-fastmcp-mounted-inside-fastapi::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0010-design-system-nested-sections::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0011-prd-to-pr-orchestrator-subprocess::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0012-three-layer-docs-schema-rule::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0013-postgres-cutover-from-mysql::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0014-infisical-secrets-management::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0015-slack-socket-mode-opt-in::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.0016-github-app-auth-model::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "decisions.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "docs.claude::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "docs.index::0000",
+      "code": "embedding_content_hash_mismatch",
+      "message": "Stored embedding content_hash does not match the current chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.agents::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.auth::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.agent-actions::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.agent-sessions::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.ambiguous-reference::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.artifacts::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.browser-test-credentials::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.browser-test-runs::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.browser-tests::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.conversation-message-feedback::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.conversation-messages::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.conversations::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.edges::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.edges-personal::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.enrich-queue::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.entities::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.entities-personal::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.entity-audit-log::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.fact-schema::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.github-app-config::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.github-app-installations::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.github-oauth-config::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.index::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.ingest-events::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.linear-issues::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.linear-oauth-config::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.linear-teams::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.linear-workflow-states::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.llm-usage-events::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.meeting-brief-deliveries::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.meeting-user-preferences::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.memories::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.person-identifier::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.project-integrations::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.project-members::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.projection-dependency::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.projects::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.redactions::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.repositories::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.retrieval-audit-log::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.skills::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.slack-oauth-config::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.source-acl-state::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.tasks::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.tool-definitions::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.typed-facts::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.user-chatgpt-tokens::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.user-devin-tokens::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.user-github-installations::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.user-github-tokens::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.user-linear-tokens::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.user-slack-tokens::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.db.users::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.flows::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.mcp::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.memory::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.observability::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.org-brain::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.template::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.tools-and-skills::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "encyclopedia.webhooks::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "integrations.neura-mcp-claude-md-snippet::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.000-template::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.001-postgres-cutover::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.001-postgres-cutover.changelog::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.002-agent-workbench::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.003-design-system::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.004-mobile-first::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.005-observability::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.006-orchestrator::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.007-streaming::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.008-compliance-audit::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.009-langfuse-integration::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.010-design-system-nested-sections::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.011-prd-orchestration::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.012-documentation-overhaul::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "projects.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.agents.claude-cli::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.agents.claude-sdk::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.agents.codex::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.agents.openrouter-proxy::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.agents.registry::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.agents.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.agents.session-manager::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.config::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.cli-coding-task::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.coding-task::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.merge-cleanup::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.pr-comment-reviewer::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.project-construct::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.review-response::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.slack-mention::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.flows.slack-thread-reply::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-agent-memory::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-codex::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-design-system::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-github::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-greptile::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-linear::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-notion::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-pr-evidence::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-sentry::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.consumed-slack::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.hosted-agent-memory::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.hosted-design-system::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.hosted-pr-evidence::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.mcp.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.memory::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.scripts::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.skills::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.tools::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "reference.webhooks::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.agent-e2e-testing::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.agent-workbench-r2-setup::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.docs-cli-agent-index::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.greptile-review-loop::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.infisical-railway-sync::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.langfuse-debugging::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.migration-rollback::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.mobile-e2e-execution::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.production-deploy::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.production-rollback::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.railway-postgres-cutover::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.railway-preview-envs::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.railway-preview-postgres-seeding::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.rls-verification::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.router::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.secret-rotation::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.seed-preview-postgres::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.smoke-mcp-tools::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "runbooks.template::0000",
+      "code": "missing_embedding",
+      "message": "No stored embedding row exists for this chunk."
+    },
+    {
+      "chunk_id": "architecture.neura-tenant-context-propagation::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "design.neura-connector-readiness::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "design.neura-org-brain::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "design.neura-postgres-cutover::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "docs.docs-cli-agent-index::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "initiative.postgres-cutover-changelog::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "runbook.agent-e2e-testing::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "runbook.agent-workbench-r2-setup::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "runbook.infisical-railway-sync::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    },
+    {
+      "chunk_id": "runbook.railway-postgres-cutover::0000",
+      "code": "extra_embedding",
+      "message": "Stored embedding row no longer maps to a current chunk."
+    }
+  ],
   "review_inputs": [
     {
       "content_hash": "b74245ec2e18b0b2df5152b52c8c40ed994a2134b5b89205ab6b8070e9c5c123",
@@ -17,35 +1028,539 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "46a4020f4ded514fbdfb3accb972b7aa91cc3bd8dcc535b5e548e71a3f6f694b",
-      "doc_id": "architecture.neura-tenant-context-propagation",
+      "content_hash": "585d7dcc34a6e3590b5030e3c6ef80476921bebdcbd72ef4fc3618a83b4ff3ca",
+      "doc_id": "api.admin-orchestration",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
       },
-      "last_reviewed_at": "2026-05-20",
+      "last_reviewed_at": "2026-05-23",
       "metadata_quality": {
         "inferred_from": [
-          ".docs-pairs.yaml",
-          "code inspection of src/neura/db/tenant_context.py",
-          "code inspection of src/neura/server/middleware.py",
-          "code inspection of org-brain migrations",
-          "tenant context tests inspected on 2026-05-20"
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
         ],
         "review_required_fields": [
-          "human signoff on future multi-tenant identity source",
-          "human signoff on admin bypass policy"
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
         ],
         "state": "needs_human_review"
       },
-      "review_due_at": "2026-06-20"
+      "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "fed4df8fe05e09b58798b18ccdf2b6c4d5621897d00d17ef2b833965e00d29c4",
-      "doc_id": "design.neura-connector-readiness",
+      "content_hash": "019ca7f280faeef209803193fed422dffc6b600e4fdfcb5d92f00339dbe34ea9",
+      "doc_id": "api.admin-purge",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "3de0e537480704eba51cea24745dbd4849f4e6a2b1b652a3b2c0032ef7df9a4a",
+      "doc_id": "api.artifacts",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "caf7608f204c82323fcda9d11fc26a178a808894a323ac679745d9028933e1ba",
+      "doc_id": "api.auth",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "35d4123d068639818b9a6d52b8931cac64e1743bee92ff69c56f08a3a5175b94",
+      "doc_id": "api.browser-tests",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "e4aaeb389c66e2be9aa294a21437d3dee0e71f6e222a44a773da9e1436c63bcc",
+      "doc_id": "api.chats",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5898f4d39fe7e863961222750b819a733816ce9a22b52ce18f893f61ccaa9d1a",
+      "doc_id": "api.cli-sessions",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "33358a5f2247ee5724ab317faf71358cbc5b233b28aedd423927c2ae0004ba9f",
+      "doc_id": "api.codex-oauth",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "53a600c05257669ae581210c47bfb479a46cc91ef94bf3227f25cf13db24e8b6",
+      "doc_id": "api.design-system",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "1feebe46d19fca095556fe3cf1aec741449cfa61656e6507d7176c59934c117e",
+      "doc_id": "api.devin",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "a11efd65686a52cddbef5221e1c70d1712f5340452e501ccd73f68b10f7f85b2",
+      "doc_id": "api.entities",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "eefed1ea8afcf79f5dc9f2d54f2e9ffbc9f49c76b26c75817474f39931ea0568",
+      "doc_id": "api.github-app",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "528bee92e27a8de8c68af211c99a22b114e4a108cbbaf07624ccb2ccc4a4218c",
+      "doc_id": "api.linear",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "183eaf2d8f7566e55e052accca119f5bc606082701a330240dda583658fa6b65",
+      "doc_id": "api.me",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "30073a69f135307ee4654601e3fd2af1b523f887204e8dc0104eb89d8a1a5235",
+      "doc_id": "api.project-members",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "a6fa1a8dea5acdd28ff9ef10c13bb504afe4cf5658e6dd4da864d14f8418448f",
+      "doc_id": "api.projects",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "fe9c5baee9f778d84921b50fd9e86cd64619f36745333a2a59297bae1cebe15b",
+      "doc_id": "api.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "17d819b67fdea32c8d724588707f551df7a4edc6ef140fc120b6e3ef9d496df7",
+      "doc_id": "api.slack-oauth",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "f4118c1dfb487baca88fb70d66104f477cb76dd3d8716adfd4d2acd9c13ce5dc",
+      "doc_id": "api.template",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "f36d87f226f30dfa9352f9c614d791822fa04216d828e29a2023082c4b5b3d71",
+      "doc_id": "api.webhook-github",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "322e21cbc2684e558663f4115668f8c5c37eaac84fcef37946b1e00a28e5f6b4",
+      "doc_id": "api.webhook-linear",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "46691c46b5af62b8c8db7b23e72a54f1ab6ddf1babb780e30ff6ff3129ebbe81",
+      "doc_id": "architecture.agent-backends",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "e068678f5ba4f81bfdd65ff31a5ba244bc6e245982266897c72cfdce755bd9d3",
+      "doc_id": "architecture.connector-readiness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -56,11 +1571,131 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "0c2b031d5db5674e012d8dee3738c2f58bb1582663e78e602ef25c6b9b58d547",
-      "doc_id": "design.neura-org-brain",
+      "content_hash": "6261516dd8b28bc75f399c55a460bc97fdec90ef905c87f4a00c5a7a656f5302",
+      "doc_id": "architecture.deployment",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "fdddd9fca23429249e80a6b60f97987007da312983cac4e2ededafa39518b10c",
+      "doc_id": "architecture.flow-runner",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "b4d2ac2c330e06449203d8da229747724f21ff733e5de54e6e224318d8c197b5",
+      "doc_id": "architecture.mcp-transport",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "798440b4ee82364578ee33012b27e04fc83baac1c428752560e836d59c1e8ea5",
+      "doc_id": "architecture.memory-architecture",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "c51ca02837b6c8f6918444a6ad6d69cc265300abd2cb2600d7fb61d463dc3a3b",
+      "doc_id": "architecture.observability",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "a6cef52e74176c69e66923cc29ee1e26d46e38120a9b371b16925f95f47f7fbb",
+      "doc_id": "architecture.org-brain",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -80,11 +1715,35 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "a9ced952f39773867c36ddf774750aeaf1efdca7d9da6f919c2106a527937d39",
-      "doc_id": "design.neura-postgres-cutover",
+      "content_hash": "b52f0407cf0a8f0a81a404956b0d244f514ae85c00173f495284b0229389afb9",
+      "doc_id": "architecture.overview",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5f62f708b7c5be7c982b9d093cd6b73f2fdd92bbc7e592168e1acb7aa8a445ca",
+      "doc_id": "architecture.postgres-cutover",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -104,41 +1763,2219 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "64f1399406b541b537507292bcdb520da82be54d8afbabf635f514b4009791be",
-      "doc_id": "docs.docs-cli-agent-index",
+      "content_hash": "ad2d3e553285345fb4175e61c4cdc97f295b47322020e65a4f20a005dc196064",
+      "doc_id": "architecture.request-lifecycle",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "585d4472b815ba0fbe4bf0550e469c246c0a80fe08119e0a07ea439f9e7fff27",
+      "doc_id": "architecture.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "3dd0b065b441f362c5293f17f749a798290af01fe0c73014d5289d09976b1dd0",
+      "doc_id": "architecture.security",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "64ad8daee05200c2c02011406ba0dc16038c958a2d7038c0626cd5336a3b27f5",
+      "doc_id": "architecture.template",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "8f4ed692645fa25d81b500b89968ae8d506356171b4ba8cc795e8d4d4467c1dd",
+      "doc_id": "architecture.tenant-context-propagation",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
-        "inferred_from": [],
-        "review_required_fields": [],
-        "state": "human_reviewed"
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "code inspection of src/neura/db/tenant_context.py",
+          "code inspection of src/neura/server/middleware.py",
+          "code inspection of org-brain migrations",
+          "tenant context tests inspected on 2026-05-20"
+        ],
+        "review_required_fields": [
+          "human signoff on future multi-tenant identity source",
+          "human signoff on admin bypass policy"
+        ],
+        "state": "needs_human_review"
       },
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "9a023ae16711ccde4af70a331f35a2c7a9e3b206c065da10b327aecf2d44eec3",
+      "content_hash": "736b71d0cd97492b31132a255d116df5c3eb7e9fae9219d2213092b38de68b11",
+      "doc_id": "architecture.tool-budget",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "6639dd69ac8c86cb0abc136b5330e9c24789eb3498764efacdf6ed127c08b30a",
+      "doc_id": "architecture.webhook-fanout",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "1e1084d2068181f5520fa2d9ceaf093f133a1df58e59cb5c7dffc80358be5dff",
+      "doc_id": "decisions.0000-template",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "b7160563d42d1f22ea85c44a3d9923f668f7d06f3e2c5f788cae77aa1cf63703",
+      "doc_id": "decisions.0002-agent-backend-choice",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "011847e06a4b5305c39e2ef08dbdaab61239dff90da018af9de023b3483c6db1",
+      "doc_id": "decisions.0003-mcp-transport-streamable-http",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "50b09cfb12e0e554757fa2ed51b3902bd9f8c470615ff9f25316de1f457fff47",
+      "doc_id": "decisions.0004-better-auth-and-per-user-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "d8f8f802edb075105b51dfa770a3264df2c60920a951d9a253567b71155c7c05",
+      "doc_id": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "4bf016a3aa110bff1e4c87155de599e755d84643a866cd028dd765d5eba61739",
+      "doc_id": "decisions.0006-paired-md-html-docs",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "733818a583cde95bf166905649d0178fc6a108a98bec0d852372e5ff360d3ba3",
+      "doc_id": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "13c1a77e29fb3c73056bedb6a88d9f56f2d6829190e3ecd5e74330b45b633551",
+      "doc_id": "decisions.0008-cloudflare-r2-for-agent-evidence",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "9c7228dbfa6dc105ffd4321198592c7ab17900e097f3a552376a5f53317def5d",
+      "doc_id": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "ccd007b2f32663b689f0d2a5bdfaeee84d4fa2984f91b2122975a6df03b63083",
+      "doc_id": "decisions.0010-design-system-nested-sections",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "cb6e5b164df074d7ca6770d329c6667947122b79066afa15f28312fc342df30b",
+      "doc_id": "decisions.0011-prd-to-pr-orchestrator-subprocess",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "9fb00c014d2a4efe1027e3340570ec5cebeb019bbd4211746e13d7a3676b2200",
+      "doc_id": "decisions.0012-three-layer-docs-schema-rule",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "f4dd8ecc3d6ea3ba23f07fad1eaa383d909ac1e33a520c13326e819641aeaa10",
+      "doc_id": "decisions.0013-postgres-cutover-from-mysql",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "60d3a998b9befc4f8d9554c9db3074394bf63f47e419de0563329e54ff3cd933",
+      "doc_id": "decisions.0014-infisical-secrets-management",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "07b1801fcd1bab14b3720e0a01495bc7b5c86131ebfa2f3dabab95ac86d90e67",
+      "doc_id": "decisions.0015-slack-socket-mode-opt-in",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "00f680c30cea0bd4b54c3b744dc36ee84df4e9ea9cd08818ea611cb9d0964fa7",
+      "doc_id": "decisions.0016-github-app-auth-model",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "d6cb18586f813a2238a37b00d0822f11cff0c062fa239b1222a2aeba42e02cf7",
+      "doc_id": "decisions.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "4b34d6e1f6cf16e6db5e54b7503e1f64380bf3e3da66901c04c85ea267ae9862",
+      "doc_id": "docs.claude",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "0ce0c9465b362dd2f654495d1ea50e248caf5c71f93eb20f6eb34f337af1a170",
       "doc_id": "docs.index",
       "embedding_coverage": {
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "last_reviewed_at": "2026-05-20",
+      "last_reviewed_at": "2026-05-23",
       "metadata_quality": {
-        "inferred_from": [],
-        "review_required_fields": [],
-        "state": "human_reviewed"
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
       },
-      "review_due_at": "2026-06-20"
+      "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "493821b0251ba899cece96f97a285c73cfcfd35aef2108b77ccd77c8b64f8d9d",
-      "doc_id": "initiative.postgres-cutover-changelog",
+      "content_hash": "fa1cbae136d6502d603bc3b4f49b61d6fdc8618c02cc7d14a236fa2bca84fc9a",
+      "doc_id": "encyclopedia.agents",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "eef3ccd14b2752f2372adbca4f49c89ce499b0bd155e9868950c4dfcdfb579ac",
+      "doc_id": "encyclopedia.auth",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "447087c030c38c11a5e723c32fa80fa83efcc95d1048e68c58ff702d501e026e",
+      "doc_id": "encyclopedia.db.agent-actions",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5a3014a34611be69e8bbc50e234a8d6d5a72ea719080d106214bed7db9c3e4e8",
+      "doc_id": "encyclopedia.db.agent-sessions",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "ba63fe040b441c2c1d4a92da80e6723260d89682ce8c3196ad08f20feb52145d",
+      "doc_id": "encyclopedia.db.ambiguous-reference",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "eef11a8071c3384a330327496f1155c89edcb2fa90ebb6ce5588336ecbbf1d10",
+      "doc_id": "encyclopedia.db.artifacts",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "f686edcb53e98bd8d17b9951040020e01d8d51b6ee8b448571f7adb7ac8e20c6",
+      "doc_id": "encyclopedia.db.browser-test-credentials",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "34ed28bd9209aeef29044df83e0862904785e34b7990da83f2c0d1309ed7ad8b",
+      "doc_id": "encyclopedia.db.browser-test-runs",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5f4fababd22f58e07bfe3ba3fdfb4d1b6081ddf0b1b0b32219abd8cafcec49bb",
+      "doc_id": "encyclopedia.db.browser-tests",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "6404ab0b3feffe7385acc6fe9581e75702504ac3063fd6a55879c4ecddf0579d",
+      "doc_id": "encyclopedia.db.conversation-message-feedback",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "a578e3fd3cb9db6223a827103daa4b2c7a1decf074cb20cc176deae33158064a",
+      "doc_id": "encyclopedia.db.conversation-messages",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5656388eb8a4a39fd40c9cf0ecfab0230e89af735cdbb3b71e8ff6146c8493db",
+      "doc_id": "encyclopedia.db.conversations",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "12104052c668a3dfddd721d35d917a78f3158f5d00ba16c7bb3fe725664108b8",
+      "doc_id": "encyclopedia.db.edges",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "73f6cad1f1e439b321821cb4e23c31e7e36799e5aec1cc9df5a30f79b3a202f6",
+      "doc_id": "encyclopedia.db.edges-personal",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "088efea58aca854da0b0d9661b2de44d013b50a66c82431056c77c8a1e025096",
+      "doc_id": "encyclopedia.db.enrich-queue",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "8de63b9184ded65487c28c28419e824c9b0e9d2a0d6cd75c14b76bd762e9f32d",
+      "doc_id": "encyclopedia.db.entities",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "8dde4308824cbf3507a42f86af5c05cbd8b418d726c77466a6d1bd7fca316650",
+      "doc_id": "encyclopedia.db.entities-personal",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "276a0d50f0a17eb1236aaafc21f9fb581a717d4aabc18a07fd9e1efcc5108b5f",
+      "doc_id": "encyclopedia.db.entity-audit-log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "c53e070bb8175dead44942ef2a62573ff19597c32c0e0544a51497e982347af8",
+      "doc_id": "encyclopedia.db.fact-schema",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "2b091021ebded58f7a7fed43b7eda0da78744374175ac7b05f3ab6dd9fdb71b6",
+      "doc_id": "encyclopedia.db.github-app-config",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "d95e563b0860238001ac83948475eef7e61a95f094f0e9ed2b016fec8524d089",
+      "doc_id": "encyclopedia.db.github-app-installations",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "0c5b6f8158b504626941b30936c502715bd0445ed88668bb6727570efa26439d",
+      "doc_id": "encyclopedia.db.github-oauth-config",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "d4ded53eaf11d71e249774e23f85c2af82cadd935b679939cb8f8cbe499654b4",
+      "doc_id": "encyclopedia.db.index",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "6a2727c1bccd121287ea63a138555390c5271699f46498a386917112fa766047",
+      "doc_id": "encyclopedia.db.ingest-events",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5895a7b632a3f674fd69b0c1fa548110ffea5e9df1e0095231db8e837a0beeee",
+      "doc_id": "encyclopedia.db.linear-issues",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "6f6e0ee11b99d11882725e1c9e44b26f03ceb7b89738539e7c44e1dd41a51416",
+      "doc_id": "encyclopedia.db.linear-oauth-config",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "537596ebb6a0ec01127a29fccfab3172ae7bef4c8a2919fb30faff337c1e99ea",
+      "doc_id": "encyclopedia.db.linear-teams",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "8e4caefb4ea73ecf926c760e95a637a2ee50670f9ee0ecb7a262fbb0af5d0d48",
+      "doc_id": "encyclopedia.db.linear-workflow-states",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "de94a11d7165667bae3b578731fca8d6d7e88ff8b481d85ed4ab96e6a288deec",
+      "doc_id": "encyclopedia.db.llm-usage-events",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "8fec227841db2e57ba6092fecb9c1fc8232cdad727500a408ae2777bc199af3a",
+      "doc_id": "encyclopedia.db.meeting-brief-deliveries",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "079c81332d57dbb30d9d731f128ce2ca459f80ac1228335d2e1d24fac08af5e2",
+      "doc_id": "encyclopedia.db.meeting-user-preferences",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "4e7f66fb0bbae542624161347b35a19bd3612d2341e979a1c6ab1567b0cd4777",
+      "doc_id": "encyclopedia.db.memories",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "090fc1a461422880f6df46cb7e0cc5b91a2314352985bfa40c73dd532fcbacab",
+      "doc_id": "encyclopedia.db.person-identifier",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "c15a1142031dd3e4a9a3fbcd7c97f068ee98cdf05c008a552e4a37a5f86904c7",
+      "doc_id": "encyclopedia.db.project-integrations",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5a8c276bdd5dd0d136811780a75edddfe9c55a2a0e69f720f39d0ddbea091b1f",
+      "doc_id": "encyclopedia.db.project-members",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "86f01ac807623689f657dcc40cddb25a86ce22a4dbb7ef76cd82154580dfbc5c",
+      "doc_id": "encyclopedia.db.projection-dependency",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "a54c686edb89e77d97f2d84ac198e288c58c072981e838c087a01e17c9443c28",
+      "doc_id": "encyclopedia.db.projects",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "0738e3e3321eda32e2ab90a09316fdabc23e4c97ac6ebc61fb85213117788d12",
+      "doc_id": "encyclopedia.db.redactions",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "a65e15741c2d8c4855a44f91d7fd07d605d322e31b36a92a8ee6e39b0b188c84",
+      "doc_id": "encyclopedia.db.repositories",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "1378c26852254a0099b4f506d7a9cdf6828edb2cd68b6ac2a3a1f55123221405",
+      "doc_id": "encyclopedia.db.retrieval-audit-log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "6700d1c07774d51c2c861000ffc9ca01701f64d3a46d83cab84484c518082bd5",
+      "doc_id": "encyclopedia.db.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "75f2cf0d44bf0ea7b7c997182f14abf3d699b3b894a7064392ecdf2461afe943",
+      "doc_id": "encyclopedia.db.skills",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "19e4d2c9e1050c62ed170a74fcb84546791c9a7125c8a4f1f311fe1a170e8b81",
+      "doc_id": "encyclopedia.db.slack-oauth-config",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "9f83b6191bcea96cef1380926d9844ba55459a992569de1f93af8c974673fd8b",
+      "doc_id": "encyclopedia.db.source-acl-state",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "e6073caa9553598e16de118827e8a685ff2c85df523c980827473d47e4818db5",
+      "doc_id": "encyclopedia.db.tasks",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "db57b88158d85c7502878dea474f3ce8a97dfcfa2c80ff34a3bda80c5b3beccf",
+      "doc_id": "encyclopedia.db.tool-definitions",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "09759b0e91934ac1d6dd57dd68aa3b52c59704c78c8265c77ae95bc474e13013",
+      "doc_id": "encyclopedia.db.typed-facts",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "f1b2d791b803854d86e9384d61c4f2c5f96c7428dafe7ca5d3de17c771a0d956",
+      "doc_id": "encyclopedia.db.user-chatgpt-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "dc834f27b7acb02fe3efdfa9df20835777897303dc89d8469f432b5a55695363",
+      "doc_id": "encyclopedia.db.user-devin-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "54aca9f8cc00f01078b08926722d4055b263b4f1330d1f5c83ad4c59598f57d8",
+      "doc_id": "encyclopedia.db.user-github-installations",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "8a123bd8408fd22577d8f5b247ed86aa1c469d299cfbce86320d474f03797020",
+      "doc_id": "encyclopedia.db.user-github-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "84d2346189dee29e6dbf9fa57c5f3ee3df8cd209eefaaf6aa793edf5bb2b6a81",
+      "doc_id": "encyclopedia.db.user-linear-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "02255ed489ffc0b69ab65b0dca57a00f6f45a43de92463dc1145b50bc8e7e7bf",
+      "doc_id": "encyclopedia.db.user-slack-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "27f495f3cacd91dd3fed31b00fc325b7609b5b7befc9235d569899c535a244de",
+      "doc_id": "encyclopedia.db.users",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "2fc7339126c61b98ef5412fbd3c513d60e60d9cb9d7b3d88c1356d4a5ea1518b",
+      "doc_id": "encyclopedia.flows",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "24979c74727b704912b2f89572df542f2dddd4977fb3b70ea1eeaf69f13f26b4",
+      "doc_id": "encyclopedia.mcp",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "c0be603481380b3d34215580b6a0e2d2b998e6179ccb8f7116e51eceedb63e0f",
+      "doc_id": "encyclopedia.memory",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "37892133f6ee1254e798ea16fdba108eec3e74cf3022bc378618fc1280d4d48b",
+      "doc_id": "encyclopedia.observability",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "fbfdefc4bd0a8d57a6f5d26cea3e89859ffb8385818d10e42674cde4175f4940",
+      "doc_id": "encyclopedia.org-brain",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "7436f31442385d223e08988f3c22ebdac0bccd713e8f5d42adac6593977f4710",
+      "doc_id": "encyclopedia.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "7cf656616ed1f1bfd16c7ed8194c6afa882083aade0a8c63b1dd2adb0d2c76f0",
+      "doc_id": "encyclopedia.template",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "dc1dfe46a6e80d95f2bae506f14ea10b0e9092199dcb9fb5b226945cfe01f19d",
+      "doc_id": "encyclopedia.tools-and-skills",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "11fd4ec74583f8fe1785dd310380447ed6ff8e08dc19d3c4fceb5e0d533b6c9e",
+      "doc_id": "encyclopedia.webhooks",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "19a71b15605a0a80b68d3763a7681f5e3f8a366443a378d423a5078d1adf4f39",
+      "doc_id": "integrations.neura-mcp-claude-md-snippet",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "096742a65b64876aa73b0228c42436d72def231df86f3ccd70ffdbf99ae4ffcd",
+      "doc_id": "projects.000-template",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "af66c8728aa02c26d80a2a40984c965a28a67b334a63d3b3da003e77ecf1e645",
+      "doc_id": "projects.001-postgres-cutover",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "56a566d656afe1f2861a09b7f8389ae49fd76b3646972915d13ecdafd44c5d76",
+      "doc_id": "projects.001-postgres-cutover.changelog",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -155,6 +3992,1173 @@
         "state": "needs_human_review"
       },
       "review_due_at": "2026-06-20"
+    },
+    {
+      "content_hash": "ab04fd6f343f314ff7041aabd66561a17f660d60119e4de1492ee82606ead9d7",
+      "doc_id": "projects.002-agent-workbench",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "468eeaffd62591330001d5c666dea023e01cfeca3d86b8e4c5f3ef89e187940f",
+      "doc_id": "projects.003-design-system",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "bc3d0243d4052ad1b102fa3012df94452cb31a1387de7599f3ac35bdfbec700c",
+      "doc_id": "projects.004-mobile-first",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "17ca27e2c6a1d6618b56fd99f64e7fad26219abce766fcdfac0e7c7d4d7a166f",
+      "doc_id": "projects.005-observability",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "24406dc81fb827306fb7c6d0be44d508d2054fccadd7dc6d5c111bf818a144e6",
+      "doc_id": "projects.006-orchestrator",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "b5ec7cb5a80088dd00afab4913620d5d0f162f324823932ff20815585fa7bc2e",
+      "doc_id": "projects.007-streaming",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5582b9713e1cd67328a1759d677bfc36d3d4169aef2d1689a7d28a6fcaa1f213",
+      "doc_id": "projects.008-compliance-audit",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "15255ba0f244e63178a61fa62015ead6d099269bec151fdc8b84a8c3c603d5b7",
+      "doc_id": "projects.009-langfuse-integration",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "07ab1f3bad88314265024814e501c7d89e469810f44a4a3eea18a877e536cf6b",
+      "doc_id": "projects.010-design-system-nested-sections",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "91d620362572a9aeffa580c950a6744d40070806a8f84bbe8c0664bb849176dc",
+      "doc_id": "projects.011-prd-orchestration",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "f37db43018f23eac480ad3aa7edf5a67be0ac5b1f226af33a11e4fe9c3ae2aea",
+      "doc_id": "projects.012-documentation-overhaul",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "1a0c20e2062f0e48d1637630c7892fb6a929056426e5c2a0bac02cbf2a37bdf2",
+      "doc_id": "projects.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "96a6e0dde0c1d4b8b1f0a3d66644f5b69a812af2e3dacabf3a93bdcda1fa110e",
+      "doc_id": "reference.agents.claude-cli",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "f464d79f52cd1cade34e60178f4ad77359cd596109fed2e9c4136e03205b6add",
+      "doc_id": "reference.agents.claude-sdk",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "07a51df95d28f8ee4b8fd07bd30fc94318f32111a765f942c2e4291490e1b3b4",
+      "doc_id": "reference.agents.codex",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "3c694ce305b9d6268b7c992d82b4a77212e3fd16e7c02a90d9eed909de7373aa",
+      "doc_id": "reference.agents.openrouter-proxy",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "1ff0cc171a4ba1bddb7ec61289fa8ada0f9c57b2fe78affdf6faeef9666342d5",
+      "doc_id": "reference.agents.registry",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "64893eb6411f9358408b3e356066c30df2ef02eeeaf0fefff862fd66a8fd08cf",
+      "doc_id": "reference.agents.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "a2c3607ed936056114f068643a9d372587cc3ef5c9043e97d723d99059eaa8a6",
+      "doc_id": "reference.agents.session-manager",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "fd601035176ce9fab2f5dea112f2edabc93d31d169bb639264e100512d8d0101",
+      "doc_id": "reference.config",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "3d02e74d0db1fcfbad8874914aa50dd152170cb0d164094df7d80b561608c7e6",
+      "doc_id": "reference.flows.cli-coding-task",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "35e653ba527c78af45d92668722b061149eb6a9815f9b12365fc2c5d31313ffd",
+      "doc_id": "reference.flows.coding-task",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "afe7aa7a902499e7f3703baaaceb13731b193786281f8d60106126053b8f956a",
+      "doc_id": "reference.flows.merge-cleanup",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "148c6e064d7fd71b6df98c4789fde9abd97cf93a4aa23a24306f0532b89886b5",
+      "doc_id": "reference.flows.pr-comment-reviewer",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "bb0ab7f619d712a49384dcaa7bb33a40278fc97a951c39e866be1eb5263ac3f8",
+      "doc_id": "reference.flows.project-construct",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "6bdbc7a1987038ccaa839c6d5641e55ced56dff0e8deb06849005eeec1c0d14b",
+      "doc_id": "reference.flows.review-response",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "1176f72e5a8a7bc308bf7b37b06d596d483c6af9ddffc1d8fa035863e3544be4",
+      "doc_id": "reference.flows.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "81981761f5001792de355b0f5e81923e68dd9a56924fa521ce2fececc786e409",
+      "doc_id": "reference.flows.slack-mention",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "b987e0e14dce25b56df11fd39a5fcdf166cebb5822e6a8a31f7611652a3c408c",
+      "doc_id": "reference.flows.slack-thread-reply",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "54e97051c0462857acaa2fb939764fee62d46725643ac68b81bdc9aa85e80486",
+      "doc_id": "reference.mcp.consumed-agent-memory",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "39b4d7ad3412e6d2d220262f8c843a772390b7f4510906d8cd8230a45a630ee1",
+      "doc_id": "reference.mcp.consumed-codex",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "99b53a5b4bdf231ff4c202a1778084e3c55a85edc5a7927d417123dde93ed085",
+      "doc_id": "reference.mcp.consumed-design-system",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "aac0ac182a38794d7b1ccf6be2c94fb45121c4957b16403faca68559cbc2170d",
+      "doc_id": "reference.mcp.consumed-github",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "e22fd47865222e6675e5c0d6deac3507cc850777f19a99f4940fb2f14b782978",
+      "doc_id": "reference.mcp.consumed-greptile",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "7e12654406e2659d192122925cff6791226f4aadf103010112de43a582be615e",
+      "doc_id": "reference.mcp.consumed-linear",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "2d1887d87ebe1f4850196f06db757ade01d81abf8e4f458053644270aebe0926",
+      "doc_id": "reference.mcp.consumed-notion",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "55ff068553e46d96b1a5a82d2336079aa9de8066fcf4bc35e4f24efdb6cf9c12",
+      "doc_id": "reference.mcp.consumed-pr-evidence",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "104a88f3d54beceb9d81f1cd825d6c9112258202a6d2f6b309deb9d92d486422",
+      "doc_id": "reference.mcp.consumed-sentry",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "385bd401885cb9c2710ca1685677749a2bfbef9c54cc7ea643db5832afc4daba",
+      "doc_id": "reference.mcp.consumed-slack",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "b21e55fab5855d915799720adad36b384bb23880db7651d0db2587bda3c4bd71",
+      "doc_id": "reference.mcp.hosted-agent-memory",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "dbe79ade745fc680938aaee7cc5774011257c423ea7c86f4c5aa13f9b542c57e",
+      "doc_id": "reference.mcp.hosted-design-system",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "cb41b2aade98a6554290c2ac56ce31d01ac8bf12860ba7c753aa7814f2295658",
+      "doc_id": "reference.mcp.hosted-pr-evidence",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "2103ed0cbad2d82839def7eecd5118be3d4150806bf946c391a34a2fc7576279",
+      "doc_id": "reference.mcp.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "647edd833986fe6b48589787782576f4f0a3af9c76b452ac3335e0b5d325161e",
+      "doc_id": "reference.memory",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "462a7ae7abb318dd36f2b55e15795b93f69a4f6fb95365f8bd7c82d2e688ae17",
+      "doc_id": "reference.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "e836c033d0e89246611df8de3861f7b87b3afc4151cb9cd759308d7bef02fa3c",
+      "doc_id": "reference.scripts",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "3c3edf5f73bdedc3537373c6cf1d739a2fec822a040a628766d19b391337afc4",
+      "doc_id": "reference.skills",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "0547c6fbb7e2bf97b2fc9ea11288e134ac0289466128d6a471091fd1add0d429",
+      "doc_id": "reference.tools",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "3e78f586b746845353edfa31b913223a8ff58a32d0525e01efb26d073ed49a84",
+      "doc_id": "reference.webhooks",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
     },
     {
       "content_hash": "c86c84e5546e005cad95022616077ed683f64c9c32f78c88826316f71983f702",
@@ -272,11 +5276,11 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "1e52b0e1f6af45eac2bbb11a7b343e9adccc624158493252ad4c354ba0108413",
-      "doc_id": "runbook.agent-e2e-testing",
+      "content_hash": "3a8df397e368f1e0fe8f64f2128b4212f18b644df1dc3405099ca18a7c39bd69",
+      "doc_id": "runbooks.agent-e2e-testing",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -287,11 +5291,11 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "2124aaf41820e4f2431071fd36f4c82847010eea734b5fac9d374f12843a2908",
-      "doc_id": "runbook.agent-workbench-r2-setup",
+      "content_hash": "39addc945bd2b38d26a0b963569f7d4fd98b4274860accddc9636300463d4a31",
+      "doc_id": "runbooks.agent-workbench-r2-setup",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -302,11 +5306,11 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "2cfb91a5826a814f20c254a811040e42e566ea715e16d41ecd7ba1fa065a4381",
-      "doc_id": "runbook.infisical-railway-sync",
+      "content_hash": "d439bb670331c34b9749ab17c03fdf64ad95fdf41a9a324e8468283ec292c2a0",
+      "doc_id": "runbooks.docs-cli-agent-index",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -317,11 +5321,170 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "31e2874fb3f8d052b8b59e39153e6ca225cb7956809dcbe8cb8282da3ba11568",
-      "doc_id": "runbook.railway-postgres-cutover",
+      "content_hash": "e2188dfa29c871cfa87335040fc1b32d47703f4c7b966e53a533bb25b89751bb",
+      "doc_id": "runbooks.greptile-review-loop",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 1
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "aa15615f2d52819dda082acf2e077cfadfed6096ebde844c5ea38124ad563692",
+      "doc_id": "runbooks.infisical-railway-sync",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-20",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-06-20"
+    },
+    {
+      "content_hash": "49ef0d49b095a062a19910b83f39b3d828eab5cc2b52bfc26b4ab85fdd182c8f",
+      "doc_id": "runbooks.langfuse-debugging",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "13819a961ce375c4ebf538d33a1a6f0608dc05431704ab51c6907c5bf85d3a25",
+      "doc_id": "runbooks.migration-rollback",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "9c5e9554b403a4b5fdc3ff8641ffd9f856fc935de2283c1ceeb94529e1afec40",
+      "doc_id": "runbooks.mobile-e2e-execution",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "8dc21562b1920d8136fcd330229dd5714c5222aab9cbc10cc0a61aadfbe27cec",
+      "doc_id": "runbooks.production-deploy",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "ebe9f90d154c8efc3eb9939df3dd5aef45cd934ab8ac7ec43b03590f92fd8a04",
+      "doc_id": "runbooks.production-rollback",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "5665c2f959097258c5048356afa8d4c06663d31c3acbdba3b5f87b9d63db9a78",
+      "doc_id": "runbooks.railway-postgres-cutover",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
       },
       "last_reviewed_at": "2026-05-20",
       "metadata_quality": {
@@ -338,6 +5501,198 @@
         "state": "needs_human_review"
       },
       "review_due_at": "2026-06-20"
+    },
+    {
+      "content_hash": "4ff0f8adc803237edc6b75516cadcaefb4b0d3484d99a8bb77f96ea07d61f601",
+      "doc_id": "runbooks.railway-preview-envs",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "9bc165bed5e1d70c8342ff97782e77f0570fe3e1a4b8ac1bcfef0b1b92298484",
+      "doc_id": "runbooks.railway-preview-postgres-seeding",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "779109a301ebc4d1a3501f13e5cb039dd19ac61ecd66bc53696aa3b08ce6e300",
+      "doc_id": "runbooks.rls-verification",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "86adc6ac012ee65f7a75f1bf0f08cc8177849b3f260189fe24afde2f0df9ece8",
+      "doc_id": "runbooks.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "13f24f75382a4118264b782ce3a05c0b78c7f7b9dbb5fc401ac8ee083d37d82b",
+      "doc_id": "runbooks.secret-rotation",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "4dc1a5c97dbf6e6fa6b7600d9b8c1e4d33a7e0b333f6fe9c25a5b509c709a2ea",
+      "doc_id": "runbooks.seed-preview-postgres",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "9e528a7831440c63f30a9d43a3c7ec74e18e2307da18413a509a39bbf1e0f7e8",
+      "doc_id": "runbooks.smoke-mcp-tools",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "08aebf083e3095bed34681ffd1616184f849057fab4696488a8c8ace1c6b1179",
+      "doc_id": "runbooks.template",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 0
+      },
+      "last_reviewed_at": "2026-05-23",
+      "metadata_quality": {
+        "inferred_from": [
+          "docs-overhaul Phase 1 scaffold",
+          "audit findings in project 012 spec"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "human_summary",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-23"
     }
   ],
   "version": 1

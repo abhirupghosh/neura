@@ -2,7 +2,14 @@
   "questions": [
     {
       "doc_ids": [
-        "docs.docs-cli-agent-index"
+        "api.admin-purge"
+      ],
+      "id": "259c31ec6667be35",
+      "question": "What should I read before changing admin?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.docs-cli-agent-index"
       ],
       "id": "0eae35450250d597",
       "question": "What should I read before changing agent-index?"
@@ -10,47 +17,113 @@
     {
       "doc_ids": [
         "adr.0001.agent-workbench-mcp",
-        "docs.index",
-        "runbook.agent-workbench-r2-setup"
+        "runbooks.agent-workbench-r2-setup"
       ],
       "id": "b8daa5aaeb3d42ac",
       "question": "What should I read before changing agent-workbench?"
     },
     {
       "doc_ids": [
-        "docs.index"
+        "api.chats",
+        "api.cli-sessions",
+        "api.codex-oauth",
+        "encyclopedia.agents",
+        "projects.006-orchestrator",
+        "projects.007-streaming",
+        "reference.agents.claude-cli",
+        "reference.agents.claude-sdk",
+        "reference.agents.codex",
+        "reference.agents.openrouter-proxy",
+        "reference.agents.registry",
+        "reference.agents.session-manager"
       ],
       "id": "49d091fb8924e010",
       "question": "What should I read before changing agents?"
     },
     {
       "doc_ids": [
-        "runbook.agent-e2e-testing"
+        "api.admin-orchestration",
+        "api.admin-purge",
+        "api.artifacts",
+        "api.auth",
+        "api.browser-tests",
+        "api.chats",
+        "api.cli-sessions",
+        "api.codex-oauth",
+        "api.design-system",
+        "api.devin",
+        "api.entities",
+        "api.github-app",
+        "api.linear",
+        "api.me",
+        "api.project-members",
+        "api.projects",
+        "api.slack-oauth",
+        "api.template",
+        "api.webhook-github",
+        "api.webhook-linear",
+        "runbooks.agent-e2e-testing"
       ],
       "id": "0279e037409e0024",
       "question": "What should I read before changing api?"
     },
     {
       "doc_ids": [
-        "design.neura-postgres-cutover",
+        "architecture.agent-backends",
+        "architecture.deployment",
+        "architecture.flow-runner",
+        "architecture.mcp-transport",
+        "architecture.memory-architecture",
+        "architecture.observability",
+        "architecture.overview",
+        "architecture.request-lifecycle",
+        "architecture.security",
+        "architecture.tool-budget",
+        "architecture.webhook-fanout"
+      ],
+      "id": "bd377efe0f141ac9",
+      "question": "What should I read before changing architecture?"
+    },
+    {
+      "doc_ids": [
+        "api.artifacts"
+      ],
+      "id": "1c1b7521982620c9",
+      "question": "What should I read before changing artifacts?"
+    },
+    {
+      "doc_ids": [
+        "api.auth",
+        "api.me",
+        "api.project-members",
+        "architecture.postgres-cutover",
+        "encyclopedia.auth",
         "reviews.pr.68-rls-ci-perf-auth",
         "reviews.pr.69-railway-ssl",
-        "runbook.agent-e2e-testing",
-        "runbook.railway-postgres-cutover"
+        "runbooks.agent-e2e-testing",
+        "runbooks.railway-postgres-cutover"
       ],
       "id": "bd2c2b151f72449e",
       "question": "What should I read before changing auth?"
     },
     {
       "doc_ids": [
-        "runbook.agent-e2e-testing"
+        "api.browser-tests",
+        "runbooks.agent-e2e-testing"
       ],
       "id": "36a7f4b98022da18",
       "question": "What should I read before changing browser-testing?"
     },
     {
       "doc_ids": [
-        "initiative.postgres-cutover-changelog",
+        "api.chats"
+      ],
+      "id": "72dee891bc7ea500",
+      "question": "What should I read before changing chat?"
+    },
+    {
+      "doc_ids": [
+        "projects.001-postgres-cutover.changelog",
         "reviews.pr.68-rls-ci-perf-auth"
       ],
       "id": "3d30a9e8e3c5a59a",
@@ -58,66 +131,226 @@
     },
     {
       "doc_ids": [
-        "design.neura-connector-readiness",
-        "design.neura-org-brain"
+        "api.cli-sessions"
+      ],
+      "id": "7af041b6047bd265",
+      "question": "What should I read before changing cli?"
+    },
+    {
+      "doc_ids": [
+        "api.codex-oauth"
+      ],
+      "id": "7e255a6033726394",
+      "question": "What should I read before changing codex?"
+    },
+    {
+      "doc_ids": [
+        "api.admin-purge",
+        "projects.008-compliance-audit"
+      ],
+      "id": "0a8d2d1ba5fd9338",
+      "question": "What should I read before changing compliance?"
+    },
+    {
+      "doc_ids": [
+        "reference.config"
+      ],
+      "id": "a1eca6802b1b7f3b",
+      "question": "What should I read before changing config?"
+    },
+    {
+      "doc_ids": [
+        "architecture.connector-readiness",
+        "architecture.org-brain"
       ],
       "id": "63ca1d320a8a2426",
       "question": "What should I read before changing connectors?"
     },
     {
       "doc_ids": [
-        "architecture.neura-tenant-context-propagation",
-        "design.neura-postgres-cutover",
-        "initiative.postgres-cutover-changelog",
+        "architecture.postgres-cutover",
+        "architecture.tenant-context-propagation",
+        "encyclopedia.db.agent-actions",
+        "encyclopedia.db.agent-sessions",
+        "encyclopedia.db.ambiguous-reference",
+        "encyclopedia.db.artifacts",
+        "encyclopedia.db.browser-test-credentials",
+        "encyclopedia.db.browser-test-runs",
+        "encyclopedia.db.browser-tests",
+        "encyclopedia.db.conversation-message-feedback",
+        "encyclopedia.db.conversation-messages",
+        "encyclopedia.db.conversations",
+        "encyclopedia.db.edges",
+        "encyclopedia.db.edges-personal",
+        "encyclopedia.db.enrich-queue",
+        "encyclopedia.db.entities",
+        "encyclopedia.db.entities-personal",
+        "encyclopedia.db.entity-audit-log",
+        "encyclopedia.db.fact-schema",
+        "encyclopedia.db.github-app-config",
+        "encyclopedia.db.github-app-installations",
+        "encyclopedia.db.github-oauth-config",
+        "encyclopedia.db.index",
+        "encyclopedia.db.ingest-events",
+        "encyclopedia.db.linear-issues",
+        "encyclopedia.db.linear-oauth-config",
+        "encyclopedia.db.linear-teams",
+        "encyclopedia.db.linear-workflow-states",
+        "encyclopedia.db.llm-usage-events",
+        "encyclopedia.db.meeting-brief-deliveries",
+        "encyclopedia.db.meeting-user-preferences",
+        "encyclopedia.db.memories",
+        "encyclopedia.db.person-identifier",
+        "encyclopedia.db.project-integrations",
+        "encyclopedia.db.project-members",
+        "encyclopedia.db.projection-dependency",
+        "encyclopedia.db.projects",
+        "encyclopedia.db.redactions",
+        "encyclopedia.db.repositories",
+        "encyclopedia.db.retrieval-audit-log",
+        "encyclopedia.db.skills",
+        "encyclopedia.db.slack-oauth-config",
+        "encyclopedia.db.source-acl-state",
+        "encyclopedia.db.tasks",
+        "encyclopedia.db.tool-definitions",
+        "encyclopedia.db.typed-facts",
+        "encyclopedia.db.user-chatgpt-tokens",
+        "encyclopedia.db.user-devin-tokens",
+        "encyclopedia.db.user-github-installations",
+        "encyclopedia.db.user-github-tokens",
+        "encyclopedia.db.user-linear-tokens",
+        "encyclopedia.db.user-slack-tokens",
+        "encyclopedia.db.users",
+        "projects.001-postgres-cutover.changelog",
         "reviews.pr.66-driver-config",
         "reviews.pr.67-migrations-and-repos",
         "reviews.pr.68-rls-ci-perf-auth",
-        "runbook.railway-postgres-cutover"
+        "runbooks.railway-postgres-cutover",
+        "runbooks.railway-preview-postgres-seeding"
       ],
       "id": "156d738349a8f656",
       "question": "What should I read before changing database?"
     },
     {
       "doc_ids": [
-        "docs.docs-cli-agent-index"
+        "api.design-system",
+        "projects.003-design-system"
+      ],
+      "id": "18543370c4d4d6df",
+      "question": "What should I read before changing design-system?"
+    },
+    {
+      "doc_ids": [
+        "api.devin"
+      ],
+      "id": "e0b873d7f4955e4b",
+      "question": "What should I read before changing devin?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.docs-cli-agent-index"
       ],
       "id": "0718094d037c7a24",
       "question": "What should I read before changing docs-cli?"
     },
     {
       "doc_ids": [
-        "docs.docs-cli-agent-index",
+        "api.router",
+        "api.template",
+        "architecture.router",
+        "architecture.template",
+        "decisions.0000-template",
+        "decisions.0002-agent-backend-choice",
+        "decisions.0003-mcp-transport-streamable-http",
+        "decisions.0004-better-auth-and-per-user-tokens",
+        "decisions.0005-postgres-with-rls-for-multitenancy",
+        "decisions.0006-paired-md-html-docs",
+        "decisions.0007-langfuse-observability-and-chat-feedback",
+        "decisions.0008-cloudflare-r2-for-agent-evidence",
+        "decisions.0009-fastmcp-mounted-inside-fastapi",
+        "decisions.0010-design-system-nested-sections",
+        "decisions.0011-prd-to-pr-orchestrator-subprocess",
+        "decisions.0012-three-layer-docs-schema-rule",
+        "decisions.0013-postgres-cutover-from-mysql",
+        "decisions.0014-infisical-secrets-management",
+        "decisions.0015-slack-socket-mode-opt-in",
+        "decisions.0016-github-app-auth-model",
+        "decisions.router",
+        "docs.claude",
         "docs.index",
-        "reviews.pr.index"
+        "encyclopedia.db.router",
+        "encyclopedia.router",
+        "encyclopedia.template",
+        "projects.000-template",
+        "projects.router",
+        "reference.agents.router",
+        "reference.flows.router",
+        "reference.mcp.router",
+        "reference.router",
+        "reviews.pr.index",
+        "runbooks.docs-cli-agent-index",
+        "runbooks.router",
+        "runbooks.template"
       ],
       "id": "48303752153eeb34",
       "question": "What should I read before changing docs-governance?"
     },
     {
       "doc_ids": [
-        "docs.docs-cli-agent-index"
+        "projects.012-documentation-overhaul"
+      ],
+      "id": "219d315a1aa53d33",
+      "question": "What should I read before changing docs-platform?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.docs-cli-agent-index"
       ],
       "id": "257f2b01506cd935",
       "question": "What should I read before changing embeddings?"
     },
     {
       "doc_ids": [
-        "design.neura-org-brain"
+        "architecture.org-brain"
       ],
       "id": "c0b34c4213e12366",
       "question": "What should I read before changing entity-graph?"
     },
     {
       "doc_ids": [
-        "runbook.agent-e2e-testing"
+        "encyclopedia.flows",
+        "reference.flows.cli-coding-task",
+        "reference.flows.coding-task",
+        "reference.flows.merge-cleanup",
+        "reference.flows.pr-comment-reviewer",
+        "reference.flows.project-construct",
+        "reference.flows.review-response",
+        "reference.flows.slack-mention",
+        "reference.flows.slack-thread-reply"
+      ],
+      "id": "e403044047a3e9b0",
+      "question": "What should I read before changing flows?"
+    },
+    {
+      "doc_ids": [
+        "projects.003-design-system",
+        "runbooks.agent-e2e-testing"
       ],
       "id": "9a6bed72316c23b5",
       "question": "What should I read before changing frontend?"
     },
     {
       "doc_ids": [
-        "runbook.agent-workbench-r2-setup",
-        "runbook.infisical-railway-sync"
+        "api.github-app",
+        "api.webhook-github"
+      ],
+      "id": "675be5e39ed62a1f",
+      "question": "What should I read before changing github-integration?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.agent-workbench-r2-setup",
+        "runbooks.infisical-railway-sync"
       ],
       "id": "127f32c9962cd8a7",
       "question": "What should I read before changing infisical?"
@@ -131,19 +364,50 @@
     },
     {
       "doc_ids": [
-        "design.neura-connector-readiness",
-        "docs.index"
+        "architecture.connector-readiness",
+        "integrations.neura-mcp-claude-md-snippet"
       ],
       "id": "0d892dad560b7868",
       "question": "What should I read before changing integrations?"
     },
     {
       "doc_ids": [
+        "api.linear",
+        "api.webhook-linear"
+      ],
+      "id": "fa09c6c3e3d9a421",
+      "question": "What should I read before changing linear-integration?"
+    },
+    {
+      "doc_ids": [
         "adr.0001.agent-workbench-mcp",
-        "runbook.agent-workbench-r2-setup"
+        "encyclopedia.mcp",
+        "integrations.neura-mcp-claude-md-snippet",
+        "reference.mcp.consumed-agent-memory",
+        "reference.mcp.consumed-codex",
+        "reference.mcp.consumed-design-system",
+        "reference.mcp.consumed-github",
+        "reference.mcp.consumed-greptile",
+        "reference.mcp.consumed-linear",
+        "reference.mcp.consumed-notion",
+        "reference.mcp.consumed-pr-evidence",
+        "reference.mcp.consumed-sentry",
+        "reference.mcp.consumed-slack",
+        "reference.mcp.hosted-agent-memory",
+        "reference.mcp.hosted-design-system",
+        "reference.mcp.hosted-pr-evidence",
+        "runbooks.agent-workbench-r2-setup"
       ],
       "id": "87297edec08a9c4b",
       "question": "What should I read before changing mcp?"
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.memory",
+        "reference.memory"
+      ],
+      "id": "8afbe6f771cca469",
+      "question": "What should I read before changing memory?"
     },
     {
       "doc_ids": [
@@ -155,9 +419,45 @@
     },
     {
       "doc_ids": [
-        "architecture.neura-tenant-context-propagation",
-        "design.neura-connector-readiness",
-        "design.neura-org-brain"
+        "encyclopedia.observability"
+      ],
+      "id": "fc7ee556fbbcc6dd",
+      "question": "What should I read before changing observability?"
+    },
+    {
+      "doc_ids": [
+        "reference.scripts",
+        "runbooks.greptile-review-loop",
+        "runbooks.langfuse-debugging",
+        "runbooks.migration-rollback",
+        "runbooks.mobile-e2e-execution",
+        "runbooks.production-deploy",
+        "runbooks.production-rollback",
+        "runbooks.railway-preview-envs",
+        "runbooks.railway-preview-postgres-seeding",
+        "runbooks.rls-verification",
+        "runbooks.secret-rotation",
+        "runbooks.seed-preview-postgres",
+        "runbooks.smoke-mcp-tools"
+      ],
+      "id": "99afcc9dddcefe46",
+      "question": "What should I read before changing ops?"
+    },
+    {
+      "doc_ids": [
+        "api.admin-orchestration",
+        "projects.006-orchestrator"
+      ],
+      "id": "4d1af362b4657c8e",
+      "question": "What should I read before changing orchestrator?"
+    },
+    {
+      "doc_ids": [
+        "api.entities",
+        "architecture.connector-readiness",
+        "architecture.org-brain",
+        "architecture.tenant-context-propagation",
+        "encyclopedia.org-brain"
       ],
       "id": "a6ab6233c13bcdc0",
       "question": "What should I read before changing org-brain?"
@@ -171,33 +471,49 @@
     },
     {
       "doc_ids": [
-        "design.neura-postgres-cutover",
-        "docs.index",
-        "initiative.postgres-cutover-changelog",
+        "architecture.postgres-cutover",
+        "projects.001-postgres-cutover.changelog",
         "reviews.pr.66-driver-config",
         "reviews.pr.67-migrations-and-repos",
         "reviews.pr.69-railway-ssl",
         "reviews.pr.index",
-        "runbook.railway-postgres-cutover"
+        "runbooks.railway-postgres-cutover"
       ],
       "id": "4c862223775bd6f5",
       "question": "What should I read before changing postgres-cutover?"
     },
     {
       "doc_ids": [
+        "api.project-members",
+        "api.projects",
+        "projects.001-postgres-cutover",
+        "projects.002-agent-workbench",
+        "projects.004-mobile-first",
+        "projects.005-observability",
+        "projects.009-langfuse-integration",
+        "projects.010-design-system-nested-sections",
+        "projects.011-prd-orchestration"
+      ],
+      "id": "70bd8681b7107dec",
+      "question": "What should I read before changing projects?"
+    },
+    {
+      "doc_ids": [
         "adr.0001.agent-workbench-mcp",
-        "runbook.agent-workbench-r2-setup"
+        "runbooks.agent-workbench-r2-setup"
       ],
       "id": "e52fdf4ca284de13",
       "question": "What should I read before changing r2?"
     },
     {
       "doc_ids": [
-        "design.neura-postgres-cutover",
-        "initiative.postgres-cutover-changelog",
+        "architecture.postgres-cutover",
+        "projects.001-postgres-cutover.changelog",
         "reviews.pr.69-railway-ssl",
-        "runbook.infisical-railway-sync",
-        "runbook.railway-postgres-cutover"
+        "runbooks.infisical-railway-sync",
+        "runbooks.railway-postgres-cutover",
+        "runbooks.railway-preview-envs",
+        "runbooks.railway-preview-postgres-seeding"
       ],
       "id": "0ce317fcfd7313a3",
       "question": "What should I read before changing railway?"
@@ -211,7 +527,7 @@
     },
     {
       "doc_ids": [
-        "design.neura-org-brain"
+        "architecture.org-brain"
       ],
       "id": "6d934acb0ee31764",
       "question": "What should I read before changing retrieval?"
@@ -225,27 +541,130 @@
     },
     {
       "doc_ids": [
-        "architecture.neura-tenant-context-propagation"
+        "architecture.tenant-context-propagation"
       ],
       "id": "97d318b2bb2c2d50",
       "question": "What should I read before changing rls?"
     },
     {
       "doc_ids": [
-        "runbook.infisical-railway-sync"
+        "encyclopedia.db.agent-actions",
+        "encyclopedia.db.agent-sessions",
+        "encyclopedia.db.ambiguous-reference",
+        "encyclopedia.db.artifacts",
+        "encyclopedia.db.browser-test-credentials",
+        "encyclopedia.db.browser-test-runs",
+        "encyclopedia.db.browser-tests",
+        "encyclopedia.db.conversation-message-feedback",
+        "encyclopedia.db.conversation-messages",
+        "encyclopedia.db.conversations",
+        "encyclopedia.db.edges",
+        "encyclopedia.db.edges-personal",
+        "encyclopedia.db.enrich-queue",
+        "encyclopedia.db.entities",
+        "encyclopedia.db.entities-personal",
+        "encyclopedia.db.entity-audit-log",
+        "encyclopedia.db.fact-schema",
+        "encyclopedia.db.github-app-config",
+        "encyclopedia.db.github-app-installations",
+        "encyclopedia.db.github-oauth-config",
+        "encyclopedia.db.ingest-events",
+        "encyclopedia.db.linear-issues",
+        "encyclopedia.db.linear-oauth-config",
+        "encyclopedia.db.linear-teams",
+        "encyclopedia.db.linear-workflow-states",
+        "encyclopedia.db.llm-usage-events",
+        "encyclopedia.db.meeting-brief-deliveries",
+        "encyclopedia.db.meeting-user-preferences",
+        "encyclopedia.db.memories",
+        "encyclopedia.db.person-identifier",
+        "encyclopedia.db.project-integrations",
+        "encyclopedia.db.project-members",
+        "encyclopedia.db.projection-dependency",
+        "encyclopedia.db.projects",
+        "encyclopedia.db.redactions",
+        "encyclopedia.db.repositories",
+        "encyclopedia.db.retrieval-audit-log",
+        "encyclopedia.db.skills",
+        "encyclopedia.db.slack-oauth-config",
+        "encyclopedia.db.source-acl-state",
+        "encyclopedia.db.tasks",
+        "encyclopedia.db.tool-definitions",
+        "encyclopedia.db.typed-facts",
+        "encyclopedia.db.user-chatgpt-tokens",
+        "encyclopedia.db.user-devin-tokens",
+        "encyclopedia.db.user-github-installations",
+        "encyclopedia.db.user-github-tokens",
+        "encyclopedia.db.user-linear-tokens",
+        "encyclopedia.db.user-slack-tokens",
+        "encyclopedia.db.users"
+      ],
+      "id": "79f10f81ef6886f7",
+      "question": "What should I read before changing schema?"
+    },
+    {
+      "doc_ids": [
+        "reference.config"
+      ],
+      "id": "d8670b8c039ae4f4",
+      "question": "What should I read before changing secrets?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.infisical-railway-sync"
       ],
       "id": "bb07faa6a1dbb1f3",
       "question": "What should I read before changing secrets-management?"
     },
     {
       "doc_ids": [
-        "architecture.neura-tenant-context-propagation",
-        "design.neura-postgres-cutover",
-        "initiative.postgres-cutover-changelog",
+        "encyclopedia.tools-and-skills",
+        "reference.skills"
+      ],
+      "id": "105db5cba8ad1c8f",
+      "question": "What should I read before changing skills?"
+    },
+    {
+      "doc_ids": [
+        "api.slack-oauth"
+      ],
+      "id": "f7352d7126a91a40",
+      "question": "What should I read before changing slack-integration?"
+    },
+    {
+      "doc_ids": [
+        "projects.007-streaming"
+      ],
+      "id": "62fc05b92a805022",
+      "question": "What should I read before changing streaming?"
+    },
+    {
+      "doc_ids": [
+        "architecture.postgres-cutover",
+        "architecture.tenant-context-propagation",
+        "projects.001-postgres-cutover.changelog",
         "reviews.pr.68-rls-ci-perf-auth"
       ],
       "id": "9526c14adb9f33a4",
       "question": "What should I read before changing tenant-isolation?"
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.tools-and-skills",
+        "reference.tools"
+      ],
+      "id": "6caffd53d58256a7",
+      "question": "What should I read before changing tools?"
+    },
+    {
+      "doc_ids": [
+        "api.webhook-github",
+        "api.webhook-linear",
+        "encyclopedia.webhooks",
+        "reference.webhooks"
+      ],
+      "id": "5e4d7058c932a8d5",
+      "question": "What should I read before changing webhooks?"
     },
     {
       "doc_ids": [
@@ -256,52 +675,1214 @@
     },
     {
       "doc_ids": [
-        "architecture.neura-tenant-context-propagation"
+        "api.admin-orchestration"
       ],
-      "id": "aa2c55c79e71a2e6",
-      "question": "Explain Neura Tenant Context Propagation."
+      "id": "a70e0edced11b723",
+      "question": "Explain Admin Orchestration Router."
     },
     {
       "doc_ids": [
-        "design.neura-connector-readiness"
+        "api.admin-purge"
       ],
-      "id": "ec035344564834a3",
+      "id": "31e3166ed033c84e",
+      "question": "Explain Admin Purge Router \u2014 /admin/purge."
+    },
+    {
+      "doc_ids": [
+        "api.artifacts"
+      ],
+      "id": "32fa2eeb7756bb78",
+      "question": "Explain Artifacts Router \u2014 /api/artifacts."
+    },
+    {
+      "doc_ids": [
+        "api.auth"
+      ],
+      "id": "4dc2adfffd7ecee2",
+      "question": "Explain Auth Router \u2014 Better Auth surface."
+    },
+    {
+      "doc_ids": [
+        "api.browser-tests"
+      ],
+      "id": "8a02fcb3d9a70ca5",
+      "question": "Explain Browser Tests Router \u2014 /api/browser-tests."
+    },
+    {
+      "doc_ids": [
+        "api.chats"
+      ],
+      "id": "f952aa8ddff20532",
+      "question": "Explain Chats Router \u2014 /api/chats."
+    },
+    {
+      "doc_ids": [
+        "api.cli-sessions"
+      ],
+      "id": "3537a3ec383a99a7",
+      "question": "Explain CLI Sessions Router \u2014 /v1/cli-sessions."
+    },
+    {
+      "doc_ids": [
+        "api.codex-oauth"
+      ],
+      "id": "6764cd127b94c63d",
+      "question": "Explain Codex OAuth Router \u2014 /api/codex."
+    },
+    {
+      "doc_ids": [
+        "api.design-system"
+      ],
+      "id": "f8a0f0ef55e96724",
+      "question": "Explain Design System Router \u2014 /design-system (HTTP)."
+    },
+    {
+      "doc_ids": [
+        "api.devin"
+      ],
+      "id": "0c1b10e90e5560f4",
+      "question": "Explain Devin Router \u2014 /api/devin."
+    },
+    {
+      "doc_ids": [
+        "api.entities"
+      ],
+      "id": "da7b0d7bea306fef",
+      "question": "Explain Entities Router \u2014 /entities."
+    },
+    {
+      "doc_ids": [
+        "api.github-app"
+      ],
+      "id": "19eb7816d25cea2f",
+      "question": "Explain GitHub App Router \u2014 /api/github-app."
+    },
+    {
+      "doc_ids": [
+        "api.linear"
+      ],
+      "id": "9ab70f2e5d69a71e",
+      "question": "Explain Linear Router \u2014 /api/linear."
+    },
+    {
+      "doc_ids": [
+        "api.me"
+      ],
+      "id": "3674c9b4eb304777",
+      "question": "Explain Me Router \u2014 /api/me."
+    },
+    {
+      "doc_ids": [
+        "api.project-members"
+      ],
+      "id": "495ec8c33ebb6a8a",
+      "question": "Explain Project Members Router \u2014 /api/projects/{id}/members."
+    },
+    {
+      "doc_ids": [
+        "api.projects"
+      ],
+      "id": "9c59b706ac6a1a63",
+      "question": "Explain Projects Router \u2014 /api/projects."
+    },
+    {
+      "doc_ids": [
+        "api.router"
+      ],
+      "id": "c9e829271f13a6c3",
+      "question": "Explain API \u2014 Router Reference."
+    },
+    {
+      "doc_ids": [
+        "api.slack-oauth"
+      ],
+      "id": "26650fc2d11a6c15",
+      "question": "Explain Slack OAuth Router \u2014 /api/slack."
+    },
+    {
+      "doc_ids": [
+        "api.template"
+      ],
+      "id": "1c2e5bde893d12c4",
+      "question": "Explain API Reference Doc Template."
+    },
+    {
+      "doc_ids": [
+        "api.webhook-github"
+      ],
+      "id": "1852f67614fd97be",
+      "question": "Explain GitHub Webhook \u2014 /webhook/github."
+    },
+    {
+      "doc_ids": [
+        "api.webhook-linear"
+      ],
+      "id": "9d47155da1127176",
+      "question": "Explain Linear Webhook \u2014 /webhook/linear."
+    },
+    {
+      "doc_ids": [
+        "architecture.agent-backends"
+      ],
+      "id": "4d4c1c966eade73a",
+      "question": "Explain Agent Backends \u2014 Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.connector-readiness"
+      ],
+      "id": "7e92e9ed688baf42",
       "question": "Explain Neura Connector Readiness."
     },
     {
       "doc_ids": [
-        "design.neura-org-brain"
+        "architecture.deployment"
       ],
-      "id": "a9b9496cda8a5cd2",
+      "id": "ee5d302128a8c4ef",
+      "question": "Explain Deployment Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.flow-runner"
+      ],
+      "id": "6b4a72781ed464b8",
+      "question": "Explain Flow Runner."
+    },
+    {
+      "doc_ids": [
+        "architecture.mcp-transport"
+      ],
+      "id": "2d0f2ff90b369747",
+      "question": "Explain MCP Transport."
+    },
+    {
+      "doc_ids": [
+        "architecture.memory-architecture"
+      ],
+      "id": "908cf9bd0d7eb5a3",
+      "question": "Explain Memory Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.observability"
+      ],
+      "id": "4addd985d0f97d82",
+      "question": "Explain Observability Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.org-brain"
+      ],
+      "id": "f15e88b606c0bd84",
       "question": "Explain CEO Plan: Neura - Organizational Brain Platform."
     },
     {
       "doc_ids": [
-        "design.neura-postgres-cutover"
+        "architecture.overview"
       ],
-      "id": "b74a1498bbc6a5a6",
+      "id": "b6936cf4a57e23f0",
+      "question": "Explain Neura \u2014 Architecture Overview."
+    },
+    {
+      "doc_ids": [
+        "architecture.postgres-cutover"
+      ],
+      "id": "bac86c138a92c4a0",
       "question": "Explain Postgres Cutover Design: Current State and Historical Plan."
     },
     {
       "doc_ids": [
-        "docs.docs-cli-agent-index"
+        "architecture.request-lifecycle"
       ],
-      "id": "a1b2303c79ea2bf1",
-      "question": "Explain Neura Docs CLI and Agent Index."
+      "id": "2b3dd098a9850a91",
+      "question": "Explain Request Lifecycle."
+    },
+    {
+      "doc_ids": [
+        "architecture.router"
+      ],
+      "id": "3c5972f184bc6711",
+      "question": "Explain Architecture \u2014 System Design."
+    },
+    {
+      "doc_ids": [
+        "architecture.security"
+      ],
+      "id": "d523def0eb154e06",
+      "question": "Explain Security Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.template"
+      ],
+      "id": "43b4014208f6ac05",
+      "question": "Explain Architecture Doc Template."
+    },
+    {
+      "doc_ids": [
+        "architecture.tenant-context-propagation"
+      ],
+      "id": "436caa9dd75e313f",
+      "question": "Explain Neura Tenant Context Propagation."
+    },
+    {
+      "doc_ids": [
+        "architecture.tool-budget"
+      ],
+      "id": "c9adf01658e53f8a",
+      "question": "Explain Tool Budget Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.webhook-fanout"
+      ],
+      "id": "3733ba2c5cdd5482",
+      "question": "Explain Webhook Fan-out."
+    },
+    {
+      "doc_ids": [
+        "decisions.0000-template"
+      ],
+      "id": "82985a3c109084da",
+      "question": "Explain 0000. ADR Template (MADR)."
+    },
+    {
+      "doc_ids": [
+        "decisions.0002-agent-backend-choice"
+      ],
+      "id": "6b011bf672e0bfca",
+      "question": "Explain 0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)."
+    },
+    {
+      "doc_ids": [
+        "decisions.0003-mcp-transport-streamable-http"
+      ],
+      "id": "e0cca0df74eadc27",
+      "question": "Explain 0003. MCP Transport \u2014 Streamable HTTP via FastMCP."
+    },
+    {
+      "doc_ids": [
+        "decisions.0004-better-auth-and-per-user-tokens"
+      ],
+      "id": "6579f32da97676e3",
+      "question": "Explain 0004. Better Auth + Per-User Tokens."
+    },
+    {
+      "doc_ids": [
+        "decisions.0005-postgres-with-rls-for-multitenancy"
+      ],
+      "id": "9fcf913472a55738",
+      "question": "Explain 0005. Postgres + RLS for Multi-Tenancy."
+    },
+    {
+      "doc_ids": [
+        "decisions.0006-paired-md-html-docs"
+      ],
+      "id": "29184d64149b4730",
+      "question": "Explain 0006. Paired MD/HTML Docs + .docs-pairs.yaml Manifest."
+    },
+    {
+      "doc_ids": [
+        "decisions.0007-langfuse-observability-and-chat-feedback"
+      ],
+      "id": "a79a5119a6a43a06",
+      "question": "Explain 0007. Langfuse Observability + Chat Feedback."
+    },
+    {
+      "doc_ids": [
+        "decisions.0008-cloudflare-r2-for-agent-evidence"
+      ],
+      "id": "5f0e5789bb9db400",
+      "question": "Explain 0008. Cloudflare R2 Evidence Storage (agent_workbench)."
+    },
+    {
+      "doc_ids": [
+        "decisions.0009-fastmcp-mounted-inside-fastapi"
+      ],
+      "id": "7ec051a7bcdb2c44",
+      "question": "Explain 0009. FastMCP Mounts Inside FastAPI."
+    },
+    {
+      "doc_ids": [
+        "decisions.0010-design-system-nested-sections"
+      ],
+      "id": "323f8787bb0210be",
+      "question": "Explain 0010. Design-System Schema v2 \u2014 Nested Sections."
+    },
+    {
+      "doc_ids": [
+        "decisions.0011-prd-to-pr-orchestrator-subprocess"
+      ],
+      "id": "48f311a2aa0a8f04",
+      "question": "Explain 0011. PRD-to-PR Orchestrator \u2014 Subprocess Pipeline."
+    },
+    {
+      "doc_ids": [
+        "decisions.0012-three-layer-docs-schema-rule"
+      ],
+      "id": "5f096359d9f4b671",
+      "question": "Explain 0012. Three-Layer Docs Schema Rule."
+    },
+    {
+      "doc_ids": [
+        "decisions.0013-postgres-cutover-from-mysql"
+      ],
+      "id": "887fdf2186e5b6a3",
+      "question": "Explain 0013. Postgres Cutover (from MySQL)."
+    },
+    {
+      "doc_ids": [
+        "decisions.0014-infisical-secrets-management"
+      ],
+      "id": "7cc6f4f91fdcf684",
+      "question": "Explain 0014. Infisical Secrets Management."
+    },
+    {
+      "doc_ids": [
+        "decisions.0015-slack-socket-mode-opt-in"
+      ],
+      "id": "533f82543f3a6c4a",
+      "question": "Explain 0015. Slack Socket Mode (opt-in via SLACK_APP_TOKEN)."
+    },
+    {
+      "doc_ids": [
+        "decisions.0016-github-app-auth-model"
+      ],
+      "id": "70c83e25d9ad1088",
+      "question": "Explain 0016. GitHub App Auth Model (vs PAT)."
+    },
+    {
+      "doc_ids": [
+        "decisions.router"
+      ],
+      "id": "cc54c14499db8451",
+      "question": "Explain Decisions \u2014 ADRs."
+    },
+    {
+      "doc_ids": [
+        "docs.claude"
+      ],
+      "id": "a0ddeddb3f610737",
+      "question": "Explain Neura \u2014 Docs Agent Router."
     },
     {
       "doc_ids": [
         "docs.index"
       ],
       "id": "a6a10ea246cefea3",
-      "question": "Explain Neura Documentation."
+      "question": "Explain Neura \u2014 Documentation Index."
     },
     {
       "doc_ids": [
-        "initiative.postgres-cutover-changelog"
+        "encyclopedia.agents"
       ],
-      "id": "dbfbd482f3f3d103",
+      "id": "340ef6bd4f53473d",
+      "question": "Explain Agents \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.auth"
+      ],
+      "id": "d14f314e6159577f",
+      "question": "Explain Auth \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.agent-actions"
+      ],
+      "id": "35b1b701fd65879e",
+      "question": "Explain `agent_actions` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.agent-sessions"
+      ],
+      "id": "d9819667ee7df9a5",
+      "question": "Explain `agent_sessions` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.ambiguous-reference"
+      ],
+      "id": "56b09bd5582702de",
+      "question": "Explain `ambiguous_reference` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.artifacts"
+      ],
+      "id": "7b6bfc26a790ae9c",
+      "question": "Explain `artifacts` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.browser-test-credentials"
+      ],
+      "id": "a2e1ae2d8f390603",
+      "question": "Explain `browser_test_credentials` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.browser-test-runs"
+      ],
+      "id": "2fbb42237f759781",
+      "question": "Explain `browser_test_runs` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.browser-tests"
+      ],
+      "id": "7dc4d2500e189cd6",
+      "question": "Explain `browser_tests` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.conversation-message-feedback"
+      ],
+      "id": "b3d6458cd0468942",
+      "question": "Explain `conversation_message_feedback` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.conversation-messages"
+      ],
+      "id": "e186ead74b24402c",
+      "question": "Explain `conversation_messages` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.conversations"
+      ],
+      "id": "776c4069440e0eba",
+      "question": "Explain `conversations` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.edges"
+      ],
+      "id": "f8f6f0e627de8491",
+      "question": "Explain `edges` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.edges-personal"
+      ],
+      "id": "58e353fbbc06b710",
+      "question": "Explain `edges_personal` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.enrich-queue"
+      ],
+      "id": "24e49cfcdb8a5edf",
+      "question": "Explain `enrich_queue` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.entities"
+      ],
+      "id": "7bfc6623c46dc6cc",
+      "question": "Explain `entities` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.entities-personal"
+      ],
+      "id": "a7cdeed6df9e416d",
+      "question": "Explain `entities_personal` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.entity-audit-log"
+      ],
+      "id": "07be6fc9d851ec00",
+      "question": "Explain `entity_audit_log` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.fact-schema"
+      ],
+      "id": "32eb026d2775186f",
+      "question": "Explain `fact_schema` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.github-app-config"
+      ],
+      "id": "cd1aa26d21fe638b",
+      "question": "Explain `github_app_config` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.github-app-installations"
+      ],
+      "id": "cc5d28d3a3f4c022",
+      "question": "Explain `github_app_installations` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.github-oauth-config"
+      ],
+      "id": "19f4819865307c1d",
+      "question": "Explain `github_oauth_config` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.index"
+      ],
+      "id": "3a5d7f580229a603",
+      "question": "Explain Database \u2014 Index."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.ingest-events"
+      ],
+      "id": "8d652fdec8f687c3",
+      "question": "Explain `ingest_events` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.linear-issues"
+      ],
+      "id": "03fdffca00681b51",
+      "question": "Explain `linear_issues` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.linear-oauth-config"
+      ],
+      "id": "292241f7ddc05e63",
+      "question": "Explain `linear_oauth_config` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.linear-teams"
+      ],
+      "id": "faca6c03b3b9d02f",
+      "question": "Explain `linear_teams` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.linear-workflow-states"
+      ],
+      "id": "78bb7e4a91ea55dd",
+      "question": "Explain `linear_workflow_states` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.llm-usage-events"
+      ],
+      "id": "af85216bd9d5f7c7",
+      "question": "Explain `llm_usage_events` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.meeting-brief-deliveries"
+      ],
+      "id": "82e59fb75d3b6235",
+      "question": "Explain `meeting_brief_deliveries` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.meeting-user-preferences"
+      ],
+      "id": "935275a13a8fa67b",
+      "question": "Explain `meeting_user_preferences` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.memories"
+      ],
+      "id": "ca80c01d01dfc5d4",
+      "question": "Explain `memories` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.person-identifier"
+      ],
+      "id": "df871c78b103ff1f",
+      "question": "Explain `person_identifier` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.project-integrations"
+      ],
+      "id": "67800bb87e5b435e",
+      "question": "Explain `project_integrations` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.project-members"
+      ],
+      "id": "c352bbd85c93d2fd",
+      "question": "Explain `project_members` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.projection-dependency"
+      ],
+      "id": "fe5697725543e22e",
+      "question": "Explain `projection_dependency` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.projects"
+      ],
+      "id": "a910f039018da399",
+      "question": "Explain `projects` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.redactions"
+      ],
+      "id": "a41e6fe3e9310344",
+      "question": "Explain `redactions` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.repositories"
+      ],
+      "id": "2f458e379c3aa6a0",
+      "question": "Explain `repositories` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.retrieval-audit-log"
+      ],
+      "id": "f285f0258bb2ed85",
+      "question": "Explain `retrieval_audit_log` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.router"
+      ],
+      "id": "badcb41364df2da3",
+      "question": "Explain Encyclopedia \u2014 Database Tables."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.skills"
+      ],
+      "id": "8d302dd4a1ccd4af",
+      "question": "Explain `skills` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.slack-oauth-config"
+      ],
+      "id": "27cf538ad89e1206",
+      "question": "Explain `slack_oauth_config` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.source-acl-state"
+      ],
+      "id": "f4a6d9cd2a705347",
+      "question": "Explain `source_acl_state` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.tasks"
+      ],
+      "id": "abbc05efaad6e301",
+      "question": "Explain `tasks` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.tool-definitions"
+      ],
+      "id": "c44ce5e847c837a5",
+      "question": "Explain `tool_definitions` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.typed-facts"
+      ],
+      "id": "5be52d3bb4b408c1",
+      "question": "Explain `typed_facts` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.user-chatgpt-tokens"
+      ],
+      "id": "3efab524cee268ad",
+      "question": "Explain `user_chatgpt_tokens` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.user-devin-tokens"
+      ],
+      "id": "98f96e27166f0170",
+      "question": "Explain `user_devin_tokens` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.user-github-installations"
+      ],
+      "id": "41742c8734063a56",
+      "question": "Explain `user_github_installations` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.user-github-tokens"
+      ],
+      "id": "59a7f571bd5ed3c9",
+      "question": "Explain `user_github_tokens` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.user-linear-tokens"
+      ],
+      "id": "d07e8bccb6ab4071",
+      "question": "Explain `user_linear_tokens` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.user-slack-tokens"
+      ],
+      "id": "bd6aa4fbe6d67b6f",
+      "question": "Explain `user_slack_tokens` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.db.users"
+      ],
+      "id": "e8e8db183e75bd98",
+      "question": "Explain `users` Table."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.flows"
+      ],
+      "id": "9de5b7f30a0b4edf",
+      "question": "Explain Flows \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.mcp"
+      ],
+      "id": "88c64739d7f965c6",
+      "question": "Explain MCP \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.memory"
+      ],
+      "id": "7180e37621830250",
+      "question": "Explain Memory \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.observability"
+      ],
+      "id": "ad7f2debb87734e6",
+      "question": "Explain Observability \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.org-brain"
+      ],
+      "id": "c318ae4ba6fb8485",
+      "question": "Explain Org Brain \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.router"
+      ],
+      "id": "74d2b3e9f0e73dad",
+      "question": "Explain Encyclopedia \u2014 Domain Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.template"
+      ],
+      "id": "3f43df0b93b68beb",
+      "question": "Explain Encyclopedia Doc Template."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.tools-and-skills"
+      ],
+      "id": "d1fbac41c8166155",
+      "question": "Explain Tools & Skills \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "encyclopedia.webhooks"
+      ],
+      "id": "4c1c786323a0cfef",
+      "question": "Explain Webhooks \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
+        "integrations.neura-mcp-claude-md-snippet"
+      ],
+      "id": "69585dd15f0b161a",
+      "question": "Explain Neura MCP \u2014 Drop-in CLAUDE.md Snippet."
+    },
+    {
+      "doc_ids": [
+        "projects.000-template"
+      ],
+      "id": "72a0ce4a8919892e",
+      "question": "Explain 000 \u2014 Project Spec Template."
+    },
+    {
+      "doc_ids": [
+        "projects.001-postgres-cutover"
+      ],
+      "id": "bdc4943c193068bb",
+      "question": "Explain 001. Postgres Cutover (from MySQL)."
+    },
+    {
+      "doc_ids": [
+        "projects.001-postgres-cutover.changelog"
+      ],
+      "id": "092f055448a2354f",
       "question": "Explain Postgres Cutover Changelog (Phase 0a)."
+    },
+    {
+      "doc_ids": [
+        "projects.002-agent-workbench"
+      ],
+      "id": "67b58c4867e4c206",
+      "question": "Explain 002. Agent Workbench (PR Evidence + Agent Memory)."
+    },
+    {
+      "doc_ids": [
+        "projects.003-design-system"
+      ],
+      "id": "1f9fc3659834af85",
+      "question": "Explain 003. Design System."
+    },
+    {
+      "doc_ids": [
+        "projects.004-mobile-first"
+      ],
+      "id": "2ae716eab568fb04",
+      "question": "Explain 004. Mobile-First Frontend."
+    },
+    {
+      "doc_ids": [
+        "projects.005-observability"
+      ],
+      "id": "b00bc1270a97869a",
+      "question": "Explain 005. Observability."
+    },
+    {
+      "doc_ids": [
+        "projects.006-orchestrator"
+      ],
+      "id": "fe1cdd446e512d3d",
+      "question": "Explain 006. Orchestrator (PRD-to-PR Pipeline)."
+    },
+    {
+      "doc_ids": [
+        "projects.007-streaming"
+      ],
+      "id": "ee96238d414c57b5",
+      "question": "Explain 007. Claude Code + Codex Streaming."
+    },
+    {
+      "doc_ids": [
+        "projects.008-compliance-audit"
+      ],
+      "id": "991050aefa32a777",
+      "question": "Explain 008. Compliance Audit."
+    },
+    {
+      "doc_ids": [
+        "projects.009-langfuse-integration"
+      ],
+      "id": "e80a7a1cfc4eb860",
+      "question": "Explain 009. Langfuse Integration."
+    },
+    {
+      "doc_ids": [
+        "projects.010-design-system-nested-sections"
+      ],
+      "id": "8142f254f5d85039",
+      "question": "Explain 010. Design System Nested Sections."
+    },
+    {
+      "doc_ids": [
+        "projects.011-prd-orchestration"
+      ],
+      "id": "2056b4bad5e10586",
+      "question": "Explain 011. PRD-to-PR Orchestration."
+    },
+    {
+      "doc_ids": [
+        "projects.012-documentation-overhaul"
+      ],
+      "id": "8364f6c8831875f5",
+      "question": "Explain 012. Documentation Overhaul (Di\u00e1taxis + agent-readable)."
+    },
+    {
+      "doc_ids": [
+        "projects.router"
+      ],
+      "id": "f726a2eb9eb68a59",
+      "question": "Explain Projects \u2014 Per-Initiative Specs."
+    },
+    {
+      "doc_ids": [
+        "reference.agents.claude-cli"
+      ],
+      "id": "e494d19a2e193943",
+      "question": "Explain Claude CLI Agent Backend."
+    },
+    {
+      "doc_ids": [
+        "reference.agents.claude-sdk"
+      ],
+      "id": "681866c1f64a1f30",
+      "question": "Explain Claude SDK Agent Backend."
+    },
+    {
+      "doc_ids": [
+        "reference.agents.codex"
+      ],
+      "id": "84828969cdb955fd",
+      "question": "Explain Codex Agent Backend."
+    },
+    {
+      "doc_ids": [
+        "reference.agents.openrouter-proxy"
+      ],
+      "id": "fd0f477910e7c7c7",
+      "question": "Explain OpenRouter Proxy."
+    },
+    {
+      "doc_ids": [
+        "reference.agents.registry"
+      ],
+      "id": "50ade0bb61893b50",
+      "question": "Explain Agent Registry."
+    },
+    {
+      "doc_ids": [
+        "reference.agents.router"
+      ],
+      "id": "af59660310be96fe",
+      "question": "Explain Reference \u2014 Agents."
+    },
+    {
+      "doc_ids": [
+        "reference.agents.session-manager"
+      ],
+      "id": "13207e4851baea40",
+      "question": "Explain Agent Session Manager."
+    },
+    {
+      "doc_ids": [
+        "reference.config"
+      ],
+      "id": "8a2a937ade2c1559",
+      "question": "Explain Configuration & Secrets."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.cli-coding-task"
+      ],
+      "id": "e7610990fb94953f",
+      "question": "Explain CLI Coding Task Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.coding-task"
+      ],
+      "id": "04ccc30c03f8136d",
+      "question": "Explain Coding Task Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.merge-cleanup"
+      ],
+      "id": "1908e495f97490ba",
+      "question": "Explain Merge Cleanup Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.pr-comment-reviewer"
+      ],
+      "id": "65a18ea8630fc282",
+      "question": "Explain PR Comment Reviewer Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.project-construct"
+      ],
+      "id": "c397fbf752097752",
+      "question": "Explain Project Construct Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.review-response"
+      ],
+      "id": "b2565f6216597585",
+      "question": "Explain Review Response Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.router"
+      ],
+      "id": "29827d2483dfab81",
+      "question": "Explain Reference \u2014 Flows."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.slack-mention"
+      ],
+      "id": "e0cae3998ef14db1",
+      "question": "Explain Slack Mention Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.flows.slack-thread-reply"
+      ],
+      "id": "799a7070688de6eb",
+      "question": "Explain Slack Thread Reply Flow."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-agent-memory"
+      ],
+      "id": "247448ca4b8bf617",
+      "question": "Explain Consumed MCP \u2014 Agent Memory (workbench)."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-codex"
+      ],
+      "id": "33479ca2700a7d5a",
+      "question": "Explain Consumed MCP \u2014 Codex."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-design-system"
+      ],
+      "id": "8677fd58ba836722",
+      "question": "Explain Consumed MCP \u2014 Design System."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-github"
+      ],
+      "id": "c9aa3ad0cf4c0d71",
+      "question": "Explain Consumed MCP \u2014 GitHub."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-greptile"
+      ],
+      "id": "25d616ef0c39a25a",
+      "question": "Explain Consumed MCP \u2014 Greptile."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-linear"
+      ],
+      "id": "a450ca1b9d7e753a",
+      "question": "Explain Consumed MCP \u2014 Linear."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-notion"
+      ],
+      "id": "34a5372d04261a99",
+      "question": "Explain Consumed MCP \u2014 Notion."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-pr-evidence"
+      ],
+      "id": "9f98c11ded41313e",
+      "question": "Explain Consumed MCP \u2014 PR Evidence (workbench)."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-sentry"
+      ],
+      "id": "5a8509bb537b6527",
+      "question": "Explain Consumed MCP \u2014 Sentry."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.consumed-slack"
+      ],
+      "id": "10861348af1a78a1",
+      "question": "Explain Consumed MCP \u2014 Slack."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.hosted-agent-memory"
+      ],
+      "id": "ca0a854ac871cd86",
+      "question": "Explain Hosted MCP \u2014 Agent Memory."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.hosted-design-system"
+      ],
+      "id": "c324dbde7b4552ab",
+      "question": "Explain Hosted MCP \u2014 Design System."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.hosted-pr-evidence"
+      ],
+      "id": "b6a4f03eef84dbdc",
+      "question": "Explain Hosted MCP \u2014 PR Evidence."
+    },
+    {
+      "doc_ids": [
+        "reference.mcp.router"
+      ],
+      "id": "b514a3f11bb12ad3",
+      "question": "Explain Reference \u2014 MCP."
+    },
+    {
+      "doc_ids": [
+        "reference.memory"
+      ],
+      "id": "61103ca5351f04a2",
+      "question": "Explain Memory Stores."
+    },
+    {
+      "doc_ids": [
+        "reference.router"
+      ],
+      "id": "f681bcc28b2d93b3",
+      "question": "Explain Reference Root."
+    },
+    {
+      "doc_ids": [
+        "reference.scripts"
+      ],
+      "id": "3b2460dfc9890c3e",
+      "question": "Explain Scripts Directory."
+    },
+    {
+      "doc_ids": [
+        "reference.skills"
+      ],
+      "id": "8b013ac9facf852f",
+      "question": "Explain Skill Discovery & Execution."
+    },
+    {
+      "doc_ids": [
+        "reference.tools"
+      ],
+      "id": "530e1d50fa2b4dc4",
+      "question": "Explain Tool Registry & Executor."
+    },
+    {
+      "doc_ids": [
+        "reference.webhooks"
+      ],
+      "id": "2b162aaba6e57e58",
+      "question": "Explain Webhook Adapters."
     },
     {
       "doc_ids": [
@@ -340,31 +1921,136 @@
     },
     {
       "doc_ids": [
-        "runbook.agent-e2e-testing"
+        "runbooks.agent-e2e-testing"
       ],
-      "id": "1db4401ce5a47253",
+      "id": "64fd454a908c8376",
       "question": "Explain Agent End-to-End Frontend Testing."
     },
     {
       "doc_ids": [
-        "runbook.agent-workbench-r2-setup"
+        "runbooks.agent-workbench-r2-setup"
       ],
-      "id": "63d8f4eefc0b6bb6",
+      "id": "132f3f67b652d2a4",
       "question": "Explain Agent Workbench - R2 + Infisical Setup."
     },
     {
       "doc_ids": [
-        "runbook.infisical-railway-sync"
+        "runbooks.docs-cli-agent-index"
       ],
-      "id": "6a4f65e79059bed1",
+      "id": "b8edd69ac99653ec",
+      "question": "Explain Neura Docs CLI and Agent Index."
+    },
+    {
+      "doc_ids": [
+        "runbooks.greptile-review-loop"
+      ],
+      "id": "b23f83bafd0a3bc6",
+      "question": "Explain Runbook \u2014 Greptile Review Loop."
+    },
+    {
+      "doc_ids": [
+        "runbooks.infisical-railway-sync"
+      ],
+      "id": "076e6756f2d70344",
       "question": "Explain Infisical to Railway Secret Sync."
     },
     {
       "doc_ids": [
-        "runbook.railway-postgres-cutover"
+        "runbooks.langfuse-debugging"
       ],
-      "id": "948baada077fa1df",
+      "id": "f13cf95f02bcfe08",
+      "question": "Explain Runbook \u2014 Langfuse Debugging."
+    },
+    {
+      "doc_ids": [
+        "runbooks.migration-rollback"
+      ],
+      "id": "1178bcce5fe0c719",
+      "question": "Explain Runbook \u2014 Migration Rollback."
+    },
+    {
+      "doc_ids": [
+        "runbooks.mobile-e2e-execution"
+      ],
+      "id": "8e5f849e402d24fa",
+      "question": "Explain Runbook \u2014 Mobile E2E Execution."
+    },
+    {
+      "doc_ids": [
+        "runbooks.production-deploy"
+      ],
+      "id": "969cafd93521754f",
+      "question": "Explain Runbook \u2014 Production Deploy."
+    },
+    {
+      "doc_ids": [
+        "runbooks.production-rollback"
+      ],
+      "id": "613009f9f4949030",
+      "question": "Explain Runbook \u2014 Production Rollback."
+    },
+    {
+      "doc_ids": [
+        "runbooks.railway-postgres-cutover"
+      ],
+      "id": "cf6cb367ba18d928",
       "question": "Explain Railway Postgres Cutover Runbook."
+    },
+    {
+      "doc_ids": [
+        "runbooks.railway-preview-envs"
+      ],
+      "id": "37829e98326a3e43",
+      "question": "Explain Runbook \u2014 Railway PR Preview Environments."
+    },
+    {
+      "doc_ids": [
+        "runbooks.railway-preview-postgres-seeding"
+      ],
+      "id": "ae2871e66466293b",
+      "question": "Explain Runbook \u2014 Railway Preview Postgres Seeding."
+    },
+    {
+      "doc_ids": [
+        "runbooks.rls-verification"
+      ],
+      "id": "e75e3180106fbe91",
+      "question": "Explain Runbook \u2014 RLS Verification."
+    },
+    {
+      "doc_ids": [
+        "runbooks.router"
+      ],
+      "id": "21350ce715693c74",
+      "question": "Explain Runbooks \u2014 How-To Procedures."
+    },
+    {
+      "doc_ids": [
+        "runbooks.secret-rotation"
+      ],
+      "id": "06f4d8a3107bbd45",
+      "question": "Explain Runbook \u2014 Secret Rotation."
+    },
+    {
+      "doc_ids": [
+        "runbooks.seed-preview-postgres"
+      ],
+      "id": "7e88651e2c9c19ce",
+      "question": "Explain Runbook \u2014 Seed Preview Postgres."
+    },
+    {
+      "doc_ids": [
+        "runbooks.smoke-mcp-tools"
+      ],
+      "id": "f639a0466e2b784c",
+      "question": "Explain Runbook \u2014 Smoke MCP Tools."
+    },
+    {
+      "doc_ids": [
+        "runbooks.template"
+      ],
+      "id": "e23c4a0227e073a6",
+      "question": "Explain Runbook Template."
     }
   ],
   "version": 1

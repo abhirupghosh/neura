@@ -1,5 +1,5 @@
 <!---
-doc_id: design.neura-postgres-cutover
+doc_id: architecture.postgres-cutover
 title: 'Postgres Cutover Design: Current State and Historical Plan'
 section: designs
 type: design
@@ -9,16 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
-last_updated: '2026-05-20'
+last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Code-grounded design note for Neura's completed move to Postgres with
-  pgvector, including the remaining operational assumptions around Railway, migrations,
-  auth, repositories, and tenant isolation.
-machine_summary: Current Neura Postgres cutover design covering Postgres-only settings,
-  asyncpg DatabasePool, Alembic SSL handling, pgvector migration, org-brain RLS, repository
-  SQL helpers, Better Auth Postgres wiring, and validation tests.
+human_summary: Code-grounded design note for Neura's completed move to Postgres with pgvector, including the remaining operational assumptions around Railway, migrations, auth, repositories, and tenant isolation.
+machine_summary: Current Neura Postgres cutover design covering Postgres-only settings, asyncpg DatabasePool, Alembic SSL handling, pgvector migration, org-brain RLS, repository SQL helpers, Better Auth Postgres wiring, and validation tests.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -44,9 +40,6 @@ related_docs:
   - initiative.postgres-cutover-changelog
   - runbook.railway-postgres-cutover
 disclosure_group: designs
-source_paths:
-  md: docs/designs/neura-postgres-cutover.md
-  html: docs/designs/neura-postgres-cutover.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -59,30 +52,50 @@ metadata_quality:
   - human signoff on production Railway resource state
   - human signoff on historical PR metadata
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
-  summary: Added required metadata, review ownership, typed relationship fields, and
-    initialized the page changelog.
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
   content_changed: false
   reviewers: []
   related_pr: null
 - date: '2026-05-20'
   author: codex
   change_type: updated
-  summary: Rewrote generated cutover plan sections against current Postgres-only runtime,
-    Alembic, repository, auth-server, RLS, and test code.
+  summary: Rewrote generated cutover plan sections against current Postgres-only runtime, Alembic, repository, auth-server, RLS, and test code.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 20
-summary: Code-grounded design note for Neura's completed move to Postgres with pgvector,
-  including Railway, migrations, auth, repositories, and tenant isolation.
+summary: Code-grounded design note for Neura's completed move to Postgres with pgvector, including Railway, migrations, auth, repositories, and tenant isolation.
 revision: '3'
 parent: docs/designs/neura-org-brain.md
-locked_by: docs/designs/neura-org-brain.md#/plan-eng-review-decisions-rev-6-locked-2026-05-09
-  (D2)
+locked_by: docs/designs/neura-org-brain.md#/plan-eng-review-decisions-rev-6-locked-2026-05-09 (D2)
 last_reviewed: '2026-05-20'
+source_paths:
+  md: docs/architecture/postgres-cutover.md
+  html: docs/architecture/postgres-cutover.html
 --->
 <!DOCTYPE html>
 <html lang="en">

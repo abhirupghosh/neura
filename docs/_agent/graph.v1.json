@@ -2,224 +2,1328 @@
   "edges": [
     {
       "from": "adr.0001.agent-workbench-mcp",
-      "target_state": "known",
+      "target_state": "external_or_missing",
       "to": "runbook.agent-e2e-testing",
       "type": "related_to"
     },
     {
       "from": "adr.0001.agent-workbench-mcp",
-      "target_state": "known",
+      "target_state": "external_or_missing",
       "to": "runbook.agent-workbench-r2-setup",
       "type": "verified_by"
     },
     {
-      "from": "architecture.neura-tenant-context-propagation",
+      "from": "api.admin-orchestration",
       "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.admin-purge",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.artifacts",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.auth",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.browser-tests",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.chats",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.cli-sessions",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.codex-oauth",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.design-system",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.devin",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.entities",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.github-app",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.linear",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.me",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.project-members",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.projects",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.router",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "related_to"
+    },
+    {
+      "from": "api.router",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.router",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
+      "from": "api.slack-oauth",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-github",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-linear",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-backends",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.connector-readiness",
+      "target_state": "external_or_missing",
       "to": "design.neura-org-brain",
       "type": "related_to"
     },
     {
-      "from": "architecture.neura-tenant-context-propagation",
-      "target_state": "known",
-      "to": "design.neura-postgres-cutover",
-      "type": "related_to"
-    },
-    {
-      "from": "design.neura-connector-readiness",
-      "target_state": "known",
-      "to": "design.neura-org-brain",
-      "type": "related_to"
-    },
-    {
-      "from": "design.neura-connector-readiness",
-      "target_state": "known",
+      "from": "architecture.connector-readiness",
+      "target_state": "external_or_missing",
       "to": "runbook.agent-e2e-testing",
       "type": "related_to"
     },
     {
-      "from": "design.neura-org-brain",
+      "from": "architecture.deployment",
       "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.flow-runner",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.mcp-transport",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.memory-architecture",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.observability",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.org-brain",
+      "target_state": "external_or_missing",
       "to": "design.neura-connector-readiness",
       "type": "related_to"
     },
     {
-      "from": "design.neura-org-brain",
-      "target_state": "known",
+      "from": "architecture.org-brain",
+      "target_state": "external_or_missing",
       "to": "design.neura-postgres-cutover",
       "type": "related_to"
     },
     {
-      "from": "design.neura-org-brain",
-      "target_state": "known",
+      "from": "architecture.org-brain",
+      "target_state": "external_or_missing",
       "to": "runbook.agent-e2e-testing",
       "type": "related_to"
     },
     {
-      "from": "design.neura-postgres-cutover",
+      "from": "architecture.overview",
       "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.postgres-cutover",
+      "target_state": "external_or_missing",
       "to": "architecture.neura-tenant-context-propagation",
       "type": "related_to"
     },
     {
-      "from": "design.neura-postgres-cutover",
-      "target_state": "known",
+      "from": "architecture.postgres-cutover",
+      "target_state": "external_or_missing",
       "to": "design.neura-org-brain",
       "type": "related_to"
     },
     {
-      "from": "design.neura-postgres-cutover",
-      "target_state": "known",
+      "from": "architecture.postgres-cutover",
+      "target_state": "external_or_missing",
       "to": "initiative.postgres-cutover-changelog",
       "type": "related_to"
     },
     {
-      "from": "design.neura-postgres-cutover",
-      "target_state": "known",
+      "from": "architecture.postgres-cutover",
+      "target_state": "external_or_missing",
       "to": "runbook.railway-postgres-cutover",
       "type": "related_to"
     },
     {
-      "from": "docs.docs-cli-agent-index",
+      "from": "architecture.request-lifecycle",
       "target_state": "known",
-      "to": "docs.index",
-      "type": "depends_on"
-    },
-    {
-      "from": "docs.docs-cli-agent-index",
-      "target_state": "known",
-      "to": "reviews.pr.index",
+      "to": "projects.012-documentation-overhaul",
       "type": "related_to"
     },
     {
-      "from": "docs.index",
+      "from": "architecture.router",
       "target_state": "known",
+      "to": "decisions.router",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.router",
+      "target_state": "known",
+      "to": "encyclopedia.router",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.router",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.security",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.tenant-context-propagation",
+      "target_state": "external_or_missing",
       "to": "design.neura-org-brain",
       "type": "related_to"
     },
     {
-      "from": "docs.index",
-      "target_state": "known",
-      "to": "docs.docs-cli-agent-index",
-      "type": "related_to"
-    },
-    {
-      "from": "docs.index",
-      "target_state": "known",
-      "to": "reviews.pr.index",
-      "type": "related_to"
-    },
-    {
-      "from": "docs.index",
-      "target_state": "known",
-      "to": "runbook.agent-e2e-testing",
-      "type": "related_to"
-    },
-    {
-      "from": "initiative.postgres-cutover-changelog",
-      "target_state": "known",
-      "to": "architecture.neura-tenant-context-propagation",
-      "type": "related_to"
-    },
-    {
-      "from": "initiative.postgres-cutover-changelog",
-      "target_state": "known",
+      "from": "architecture.tenant-context-propagation",
+      "target_state": "external_or_missing",
       "to": "design.neura-postgres-cutover",
       "type": "related_to"
     },
     {
-      "from": "initiative.postgres-cutover-changelog",
+      "from": "architecture.tool-budget",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.webhook-fanout",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0002-agent-backend-choice",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0003-mcp-transport-streamable-http",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0004-better-auth-and-per-user-tokens",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0006-paired-md-html-docs",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0008-cloudflare-r2-for-agent-evidence",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0010-design-system-nested-sections",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0011-prd-to-pr-orchestrator-subprocess",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0012-three-layer-docs-schema-rule",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0013-postgres-cutover-from-mysql",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0014-infisical-secrets-management",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0015-slack-socket-mode-opt-in",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0016-github-app-auth-model",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.router",
+      "target_state": "known",
+      "to": "architecture.router",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.router",
+      "target_state": "known",
+      "to": "encyclopedia.router",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.router",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agents",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.auth",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.agent-actions",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.agent-sessions",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.ambiguous-reference",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.artifacts",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.browser-test-credentials",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.browser-test-runs",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.browser-tests",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.conversation-message-feedback",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.conversation-messages",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.conversations",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.edges",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.edges-personal",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.enrich-queue",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.entities",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.entities-personal",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.entity-audit-log",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.fact-schema",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.github-app-config",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.github-app-installations",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.github-oauth-config",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.index",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.ingest-events",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.linear-issues",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.linear-oauth-config",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.linear-teams",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.linear-workflow-states",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.llm-usage-events",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.meeting-brief-deliveries",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.meeting-user-preferences",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.memories",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.person-identifier",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.project-integrations",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.project-members",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.projection-dependency",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.projects",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.redactions",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.repositories",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.retrieval-audit-log",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.router",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.router",
+      "target_state": "known",
+      "to": "encyclopedia.router",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.router",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.skills",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.slack-oauth-config",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.source-acl-state",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.tasks",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.tool-definitions",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.typed-facts",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.user-chatgpt-tokens",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.user-devin-tokens",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.user-github-installations",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.user-github-tokens",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.user-linear-tokens",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.user-slack-tokens",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.db.users",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.flows",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.mcp",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.memory",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.observability",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.org-brain",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.router",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.router",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.tools-and-skills",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.webhooks",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover.changelog",
+      "target_state": "external_or_missing",
+      "to": "architecture.neura-tenant-context-propagation",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover.changelog",
+      "target_state": "external_or_missing",
+      "to": "design.neura-postgres-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.001-postgres-cutover.changelog",
       "target_state": "known",
       "to": "reviews.pr.66-driver-config",
       "type": "related_to"
     },
     {
-      "from": "initiative.postgres-cutover-changelog",
+      "from": "projects.001-postgres-cutover.changelog",
       "target_state": "known",
       "to": "reviews.pr.67-migrations-and-repos",
       "type": "related_to"
     },
     {
-      "from": "initiative.postgres-cutover-changelog",
+      "from": "projects.001-postgres-cutover.changelog",
       "target_state": "known",
       "to": "reviews.pr.68-rls-ci-perf-auth",
       "type": "related_to"
     },
     {
-      "from": "initiative.postgres-cutover-changelog",
+      "from": "projects.001-postgres-cutover.changelog",
       "target_state": "known",
       "to": "reviews.pr.69-railway-ssl",
       "type": "related_to"
     },
     {
-      "from": "initiative.postgres-cutover-changelog",
-      "target_state": "known",
+      "from": "projects.001-postgres-cutover.changelog",
+      "target_state": "external_or_missing",
       "to": "runbook.railway-postgres-cutover",
       "type": "related_to"
     },
     {
-      "from": "reviews.pr.67-migrations-and-repos",
+      "from": "projects.002-agent-workbench",
       "target_state": "known",
-      "to": "architecture.neura-tenant-context-propagation",
+      "to": "projects.012-documentation-overhaul",
       "type": "related_to"
     },
     {
-      "from": "reviews.pr.68-rls-ci-perf-auth",
+      "from": "projects.004-mobile-first",
       "target_state": "known",
-      "to": "runbook.railway-postgres-cutover",
+      "to": "projects.012-documentation-overhaul",
       "type": "related_to"
     },
     {
-      "from": "reviews.pr.69-railway-ssl",
+      "from": "projects.005-observability",
       "target_state": "known",
-      "to": "runbook.railway-postgres-cutover",
+      "to": "projects.012-documentation-overhaul",
       "type": "related_to"
     },
     {
-      "from": "runbook.agent-e2e-testing",
+      "from": "projects.009-langfuse-integration",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.010-design-system-nested-sections",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.011-prd-orchestration",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "api.template",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "architecture.template",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "decisions.0000-template",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "docs.claude",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "docs.index",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "encyclopedia.template",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "projects.000-template",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.012-documentation-overhaul",
+      "target_state": "known",
+      "to": "runbooks.template",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.router",
+      "target_state": "known",
+      "to": "architecture.router",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.router",
+      "target_state": "known",
+      "to": "decisions.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-cli",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.claude-sdk",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.codex",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.openrouter-proxy",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.registry",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.router",
+      "target_state": "known",
+      "to": "architecture.agent-backends",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.router",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.agents.session-manager",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.config",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.cli-coding-task",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.coding-task",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.merge-cleanup",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.pr-comment-reviewer",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.project-construct",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.review-response",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.router",
+      "target_state": "known",
+      "to": "architecture.flow-runner",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.router",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.slack-mention",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.flows.slack-thread-reply",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-agent-memory",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-codex",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-design-system",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-github",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-greptile",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-linear",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-notion",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-pr-evidence",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-sentry",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.consumed-slack",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-agent-memory",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-design-system",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.hosted-pr-evidence",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.router",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.mcp.router",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.memory",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.router",
+      "target_state": "known",
+      "to": "api.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.router",
+      "target_state": "known",
+      "to": "architecture.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.router",
+      "target_state": "known",
+      "to": "encyclopedia.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.scripts",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.skills",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.tools",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.webhooks",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.agent-e2e-testing",
       "target_state": "known",
       "to": "adr.0001.agent-workbench-mcp",
       "type": "related_to"
     },
     {
-      "from": "runbook.agent-e2e-testing",
-      "target_state": "known",
+      "from": "runbooks.agent-e2e-testing",
+      "target_state": "external_or_missing",
       "to": "design.neura-connector-readiness",
       "type": "related_to"
     },
     {
-      "from": "runbook.agent-workbench-r2-setup",
+      "from": "runbooks.agent-workbench-r2-setup",
       "target_state": "known",
       "to": "adr.0001.agent-workbench-mcp",
       "type": "governed_by"
     },
     {
-      "from": "runbook.agent-workbench-r2-setup",
-      "target_state": "known",
+      "from": "runbooks.agent-workbench-r2-setup",
+      "target_state": "external_or_missing",
       "to": "runbook.infisical-railway-sync",
       "type": "related_to"
     },
     {
-      "from": "runbook.infisical-railway-sync",
+      "from": "runbooks.docs-cli-agent-index",
       "target_state": "known",
+      "to": "docs.index",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.docs-cli-agent-index",
+      "target_state": "known",
+      "to": "reviews.pr.index",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.greptile-review-loop",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.infisical-railway-sync",
+      "target_state": "external_or_missing",
       "to": "runbook.agent-workbench-r2-setup",
       "type": "related_to"
     },
     {
-      "from": "runbook.railway-postgres-cutover",
+      "from": "runbooks.langfuse-debugging",
       "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.migration-rollback",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.mobile-e2e-execution",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-deploy",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.production-rollback",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.railway-postgres-cutover",
+      "target_state": "external_or_missing",
       "to": "architecture.neura-tenant-context-propagation",
       "type": "related_to"
     },
     {
-      "from": "runbook.railway-postgres-cutover",
-      "target_state": "known",
+      "from": "runbooks.railway-postgres-cutover",
+      "target_state": "external_or_missing",
       "to": "design.neura-postgres-cutover",
       "type": "related_to"
     },
     {
-      "from": "runbook.railway-postgres-cutover",
-      "target_state": "known",
+      "from": "runbooks.railway-postgres-cutover",
+      "target_state": "external_or_missing",
       "to": "initiative.postgres-cutover-changelog",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.rls-verification",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.router",
+      "target_state": "known",
+      "to": "architecture.router",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.router",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.router",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.secret-rotation",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.seed-preview-postgres",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.smoke-mcp-tools",
+      "target_state": "known",
+      "to": "projects.012-documentation-overhaul",
       "type": "related_to"
     }
   ],
@@ -234,49 +1338,508 @@
       "title": "0001 - Agent Workbench MCP"
     },
     {
-      "doc_id": "architecture.neura-tenant-context-propagation",
-      "section": "architecture",
+      "doc_id": "api.admin-orchestration",
+      "section": "api",
       "source_paths": {
-        "html": "docs/designs/neura-tenant-context-propagation.html",
-        "md": "docs/designs/neura-tenant-context-propagation.md"
+        "html": "docs/api/admin-orchestration.html",
+        "md": "docs/api/admin-orchestration.md"
       },
-      "title": "Neura Tenant Context Propagation"
+      "title": "Admin Orchestration Router"
     },
     {
-      "doc_id": "design.neura-connector-readiness",
+      "doc_id": "api.admin-purge",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/admin-purge.html",
+        "md": "docs/api/admin-purge.md"
+      },
+      "title": "Admin Purge Router \u2014 /admin/purge"
+    },
+    {
+      "doc_id": "api.artifacts",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/artifacts.html",
+        "md": "docs/api/artifacts.md"
+      },
+      "title": "Artifacts Router \u2014 /api/artifacts"
+    },
+    {
+      "doc_id": "api.auth",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/auth.html",
+        "md": "docs/api/auth.md"
+      },
+      "title": "Auth Router \u2014 Better Auth surface"
+    },
+    {
+      "doc_id": "api.browser-tests",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/browser-tests.html",
+        "md": "docs/api/browser-tests.md"
+      },
+      "title": "Browser Tests Router \u2014 /api/browser-tests"
+    },
+    {
+      "doc_id": "api.chats",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/chats.html",
+        "md": "docs/api/chats.md"
+      },
+      "title": "Chats Router \u2014 /api/chats"
+    },
+    {
+      "doc_id": "api.cli-sessions",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/cli-sessions.html",
+        "md": "docs/api/cli-sessions.md"
+      },
+      "title": "CLI Sessions Router \u2014 /v1/cli-sessions"
+    },
+    {
+      "doc_id": "api.codex-oauth",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/codex-oauth.html",
+        "md": "docs/api/codex-oauth.md"
+      },
+      "title": "Codex OAuth Router \u2014 /api/codex"
+    },
+    {
+      "doc_id": "api.design-system",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/design-system.html",
+        "md": "docs/api/design-system.md"
+      },
+      "title": "Design System Router \u2014 /design-system (HTTP)"
+    },
+    {
+      "doc_id": "api.devin",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/devin.html",
+        "md": "docs/api/devin.md"
+      },
+      "title": "Devin Router \u2014 /api/devin"
+    },
+    {
+      "doc_id": "api.entities",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/entities.html",
+        "md": "docs/api/entities.md"
+      },
+      "title": "Entities Router \u2014 /entities"
+    },
+    {
+      "doc_id": "api.github-app",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/github-app.html",
+        "md": "docs/api/github-app.md"
+      },
+      "title": "GitHub App Router \u2014 /api/github-app"
+    },
+    {
+      "doc_id": "api.linear",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/linear.html",
+        "md": "docs/api/linear.md"
+      },
+      "title": "Linear Router \u2014 /api/linear"
+    },
+    {
+      "doc_id": "api.me",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/me.html",
+        "md": "docs/api/me.md"
+      },
+      "title": "Me Router \u2014 /api/me"
+    },
+    {
+      "doc_id": "api.project-members",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/project-members.html",
+        "md": "docs/api/project-members.md"
+      },
+      "title": "Project Members Router \u2014 /api/projects/{id}/members"
+    },
+    {
+      "doc_id": "api.projects",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/projects.html",
+        "md": "docs/api/projects.md"
+      },
+      "title": "Projects Router \u2014 /api/projects"
+    },
+    {
+      "doc_id": "api.router",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/CLAUDE.html",
+        "md": "docs/api/CLAUDE.md"
+      },
+      "title": "API \u2014 Router Reference"
+    },
+    {
+      "doc_id": "api.slack-oauth",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/slack-oauth.html",
+        "md": "docs/api/slack-oauth.md"
+      },
+      "title": "Slack OAuth Router \u2014 /api/slack"
+    },
+    {
+      "doc_id": "api.template",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/_template.html",
+        "md": "docs/api/_template.md"
+      },
+      "title": "API Reference Doc Template"
+    },
+    {
+      "doc_id": "api.webhook-github",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/webhook-github.html",
+        "md": "docs/api/webhook-github.md"
+      },
+      "title": "GitHub Webhook \u2014 /webhook/github"
+    },
+    {
+      "doc_id": "api.webhook-linear",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/webhook-linear.html",
+        "md": "docs/api/webhook-linear.md"
+      },
+      "title": "Linear Webhook \u2014 /webhook/linear"
+    },
+    {
+      "doc_id": "architecture.agent-backends",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/agent-backends.html",
+        "md": "docs/architecture/agent-backends.md"
+      },
+      "title": "Agent Backends \u2014 Architecture"
+    },
+    {
+      "doc_id": "architecture.connector-readiness",
       "section": "designs",
       "source_paths": {
-        "html": "docs/designs/neura-connector-readiness.html",
-        "md": "docs/designs/neura-connector-readiness.md"
+        "html": "docs/architecture/connector-readiness.html",
+        "md": "docs/architecture/connector-readiness.md"
       },
       "title": "Neura Connector Readiness"
     },
     {
-      "doc_id": "design.neura-org-brain",
+      "doc_id": "architecture.deployment",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/deployment.html",
+        "md": "docs/architecture/deployment.md"
+      },
+      "title": "Deployment Architecture"
+    },
+    {
+      "doc_id": "architecture.flow-runner",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/flow-runner.html",
+        "md": "docs/architecture/flow-runner.md"
+      },
+      "title": "Flow Runner"
+    },
+    {
+      "doc_id": "architecture.mcp-transport",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/mcp-transport.html",
+        "md": "docs/architecture/mcp-transport.md"
+      },
+      "title": "MCP Transport"
+    },
+    {
+      "doc_id": "architecture.memory-architecture",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/memory-architecture.html",
+        "md": "docs/architecture/memory-architecture.md"
+      },
+      "title": "Memory Architecture"
+    },
+    {
+      "doc_id": "architecture.observability",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/observability.html",
+        "md": "docs/architecture/observability.md"
+      },
+      "title": "Observability Architecture"
+    },
+    {
+      "doc_id": "architecture.org-brain",
       "section": "designs",
       "source_paths": {
-        "html": "docs/designs/neura-org-brain.html",
-        "md": "docs/designs/neura-org-brain.md"
+        "html": "docs/architecture/org-brain.html",
+        "md": "docs/architecture/org-brain.md"
       },
       "title": "CEO Plan: Neura - Organizational Brain Platform"
     },
     {
-      "doc_id": "design.neura-postgres-cutover",
+      "doc_id": "architecture.overview",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/overview.html",
+        "md": "docs/architecture/overview.md"
+      },
+      "title": "Neura \u2014 Architecture Overview"
+    },
+    {
+      "doc_id": "architecture.postgres-cutover",
       "section": "designs",
       "source_paths": {
-        "html": "docs/designs/neura-postgres-cutover.html",
-        "md": "docs/designs/neura-postgres-cutover.md"
+        "html": "docs/architecture/postgres-cutover.html",
+        "md": "docs/architecture/postgres-cutover.md"
       },
       "title": "Postgres Cutover Design: Current State and Historical Plan"
     },
     {
-      "doc_id": "docs.docs-cli-agent-index",
+      "doc_id": "architecture.request-lifecycle",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/request-lifecycle.html",
+        "md": "docs/architecture/request-lifecycle.md"
+      },
+      "title": "Request Lifecycle"
+    },
+    {
+      "doc_id": "architecture.router",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/CLAUDE.html",
+        "md": "docs/architecture/CLAUDE.md"
+      },
+      "title": "Architecture \u2014 System Design"
+    },
+    {
+      "doc_id": "architecture.security",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/security.html",
+        "md": "docs/architecture/security.md"
+      },
+      "title": "Security Architecture"
+    },
+    {
+      "doc_id": "architecture.template",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/_template.html",
+        "md": "docs/architecture/_template.md"
+      },
+      "title": "Architecture Doc Template"
+    },
+    {
+      "doc_id": "architecture.tenant-context-propagation",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/tenant-context-propagation.html",
+        "md": "docs/architecture/tenant-context-propagation.md"
+      },
+      "title": "Neura Tenant Context Propagation"
+    },
+    {
+      "doc_id": "architecture.tool-budget",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/tool-budget.html",
+        "md": "docs/architecture/tool-budget.md"
+      },
+      "title": "Tool Budget Architecture"
+    },
+    {
+      "doc_id": "architecture.webhook-fanout",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/webhook-fanout.html",
+        "md": "docs/architecture/webhook-fanout.md"
+      },
+      "title": "Webhook Fan-out"
+    },
+    {
+      "doc_id": "decisions.0000-template",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0000-template.html",
+        "md": "docs/decisions/0000-template.md"
+      },
+      "title": "0000. ADR Template (MADR)"
+    },
+    {
+      "doc_id": "decisions.0002-agent-backend-choice",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0002-agent-backend-choice.html",
+        "md": "docs/decisions/0002-agent-backend-choice.md"
+      },
+      "title": "0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)"
+    },
+    {
+      "doc_id": "decisions.0003-mcp-transport-streamable-http",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0003-mcp-transport-streamable-http.html",
+        "md": "docs/decisions/0003-mcp-transport-streamable-http.md"
+      },
+      "title": "0003. MCP Transport \u2014 Streamable HTTP via FastMCP"
+    },
+    {
+      "doc_id": "decisions.0004-better-auth-and-per-user-tokens",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0004-better-auth-and-per-user-tokens.html",
+        "md": "docs/decisions/0004-better-auth-and-per-user-tokens.md"
+      },
+      "title": "0004. Better Auth + Per-User Tokens"
+    },
+    {
+      "doc_id": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0005-postgres-with-rls-for-multitenancy.html",
+        "md": "docs/decisions/0005-postgres-with-rls-for-multitenancy.md"
+      },
+      "title": "0005. Postgres + RLS for Multi-Tenancy"
+    },
+    {
+      "doc_id": "decisions.0006-paired-md-html-docs",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0006-paired-md-html-docs.html",
+        "md": "docs/decisions/0006-paired-md-html-docs.md"
+      },
+      "title": "0006. Paired MD/HTML Docs + .docs-pairs.yaml Manifest"
+    },
+    {
+      "doc_id": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0007-langfuse-observability-and-chat-feedback.html",
+        "md": "docs/decisions/0007-langfuse-observability-and-chat-feedback.md"
+      },
+      "title": "0007. Langfuse Observability + Chat Feedback"
+    },
+    {
+      "doc_id": "decisions.0008-cloudflare-r2-for-agent-evidence",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0008-cloudflare-r2-for-agent-evidence.html",
+        "md": "docs/decisions/0008-cloudflare-r2-for-agent-evidence.md"
+      },
+      "title": "0008. Cloudflare R2 Evidence Storage (agent_workbench)"
+    },
+    {
+      "doc_id": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0009-fastmcp-mounted-inside-fastapi.html",
+        "md": "docs/decisions/0009-fastmcp-mounted-inside-fastapi.md"
+      },
+      "title": "0009. FastMCP Mounts Inside FastAPI"
+    },
+    {
+      "doc_id": "decisions.0010-design-system-nested-sections",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0010-design-system-nested-sections.html",
+        "md": "docs/decisions/0010-design-system-nested-sections.md"
+      },
+      "title": "0010. Design-System Schema v2 \u2014 Nested Sections"
+    },
+    {
+      "doc_id": "decisions.0011-prd-to-pr-orchestrator-subprocess",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0011-prd-to-pr-orchestrator-subprocess.html",
+        "md": "docs/decisions/0011-prd-to-pr-orchestrator-subprocess.md"
+      },
+      "title": "0011. PRD-to-PR Orchestrator \u2014 Subprocess Pipeline"
+    },
+    {
+      "doc_id": "decisions.0012-three-layer-docs-schema-rule",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0012-three-layer-docs-schema-rule.html",
+        "md": "docs/decisions/0012-three-layer-docs-schema-rule.md"
+      },
+      "title": "0012. Three-Layer Docs Schema Rule"
+    },
+    {
+      "doc_id": "decisions.0013-postgres-cutover-from-mysql",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0013-postgres-cutover-from-mysql.html",
+        "md": "docs/decisions/0013-postgres-cutover-from-mysql.md"
+      },
+      "title": "0013. Postgres Cutover (from MySQL)"
+    },
+    {
+      "doc_id": "decisions.0014-infisical-secrets-management",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0014-infisical-secrets-management.html",
+        "md": "docs/decisions/0014-infisical-secrets-management.md"
+      },
+      "title": "0014. Infisical Secrets Management"
+    },
+    {
+      "doc_id": "decisions.0015-slack-socket-mode-opt-in",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0015-slack-socket-mode-opt-in.html",
+        "md": "docs/decisions/0015-slack-socket-mode-opt-in.md"
+      },
+      "title": "0015. Slack Socket Mode (opt-in via SLACK_APP_TOKEN)"
+    },
+    {
+      "doc_id": "decisions.0016-github-app-auth-model",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0016-github-app-auth-model.html",
+        "md": "docs/decisions/0016-github-app-auth-model.md"
+      },
+      "title": "0016. GitHub App Auth Model (vs PAT)"
+    },
+    {
+      "doc_id": "decisions.router",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/CLAUDE.html",
+        "md": "docs/decisions/CLAUDE.md"
+      },
+      "title": "Decisions \u2014 ADRs"
+    },
+    {
+      "doc_id": "docs.claude",
       "section": "docs",
       "source_paths": {
-        "html": "docs/operations/docs-cli-agent-index.html",
-        "md": "docs/operations/docs-cli-agent-index.md"
+        "html": "docs/CLAUDE.html",
+        "md": "docs/CLAUDE.md"
       },
-      "title": "Neura Docs CLI and Agent Index"
+      "title": "Neura \u2014 Docs Agent Router"
     },
     {
       "doc_id": "docs.index",
@@ -285,16 +1848,1051 @@
         "html": "docs/index.html",
         "md": "docs/index.md"
       },
-      "title": "Neura Documentation"
+      "title": "Neura \u2014 Documentation Index"
     },
     {
-      "doc_id": "initiative.postgres-cutover-changelog",
+      "doc_id": "encyclopedia.agents",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/agents.html",
+        "md": "docs/encyclopedia/agents.md"
+      },
+      "title": "Agents \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.auth",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/auth.html",
+        "md": "docs/encyclopedia/auth.md"
+      },
+      "title": "Auth \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.db.agent-actions",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/agent-actions.html",
+        "md": "docs/encyclopedia/db/agent-actions.md"
+      },
+      "title": "`agent_actions` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.agent-sessions",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/agent-sessions.html",
+        "md": "docs/encyclopedia/db/agent-sessions.md"
+      },
+      "title": "`agent_sessions` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.ambiguous-reference",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/ambiguous-reference.html",
+        "md": "docs/encyclopedia/db/ambiguous-reference.md"
+      },
+      "title": "`ambiguous_reference` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.artifacts",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/artifacts.html",
+        "md": "docs/encyclopedia/db/artifacts.md"
+      },
+      "title": "`artifacts` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.browser-test-credentials",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/browser-test-credentials.html",
+        "md": "docs/encyclopedia/db/browser-test-credentials.md"
+      },
+      "title": "`browser_test_credentials` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.browser-test-runs",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/browser-test-runs.html",
+        "md": "docs/encyclopedia/db/browser-test-runs.md"
+      },
+      "title": "`browser_test_runs` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.browser-tests",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/browser-tests.html",
+        "md": "docs/encyclopedia/db/browser-tests.md"
+      },
+      "title": "`browser_tests` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.conversation-message-feedback",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/conversation-message-feedback.html",
+        "md": "docs/encyclopedia/db/conversation-message-feedback.md"
+      },
+      "title": "`conversation_message_feedback` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.conversation-messages",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/conversation-messages.html",
+        "md": "docs/encyclopedia/db/conversation-messages.md"
+      },
+      "title": "`conversation_messages` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.conversations",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/conversations.html",
+        "md": "docs/encyclopedia/db/conversations.md"
+      },
+      "title": "`conversations` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.edges",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/edges.html",
+        "md": "docs/encyclopedia/db/edges.md"
+      },
+      "title": "`edges` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.edges-personal",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/edges-personal.html",
+        "md": "docs/encyclopedia/db/edges-personal.md"
+      },
+      "title": "`edges_personal` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.enrich-queue",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/enrich-queue.html",
+        "md": "docs/encyclopedia/db/enrich-queue.md"
+      },
+      "title": "`enrich_queue` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.entities",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/entities.html",
+        "md": "docs/encyclopedia/db/entities.md"
+      },
+      "title": "`entities` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.entities-personal",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/entities-personal.html",
+        "md": "docs/encyclopedia/db/entities-personal.md"
+      },
+      "title": "`entities_personal` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.entity-audit-log",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/entity-audit-log.html",
+        "md": "docs/encyclopedia/db/entity-audit-log.md"
+      },
+      "title": "`entity_audit_log` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.fact-schema",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/fact-schema.html",
+        "md": "docs/encyclopedia/db/fact-schema.md"
+      },
+      "title": "`fact_schema` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.github-app-config",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/github-app-config.html",
+        "md": "docs/encyclopedia/db/github-app-config.md"
+      },
+      "title": "`github_app_config` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.github-app-installations",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/github-app-installations.html",
+        "md": "docs/encyclopedia/db/github-app-installations.md"
+      },
+      "title": "`github_app_installations` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.github-oauth-config",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/github-oauth-config.html",
+        "md": "docs/encyclopedia/db/github-oauth-config.md"
+      },
+      "title": "`github_oauth_config` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.index",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/index.html",
+        "md": "docs/encyclopedia/db/index.md"
+      },
+      "title": "Database \u2014 Index"
+    },
+    {
+      "doc_id": "encyclopedia.db.ingest-events",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/ingest-events.html",
+        "md": "docs/encyclopedia/db/ingest-events.md"
+      },
+      "title": "`ingest_events` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.linear-issues",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/linear-issues.html",
+        "md": "docs/encyclopedia/db/linear-issues.md"
+      },
+      "title": "`linear_issues` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.linear-oauth-config",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/linear-oauth-config.html",
+        "md": "docs/encyclopedia/db/linear-oauth-config.md"
+      },
+      "title": "`linear_oauth_config` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.linear-teams",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/linear-teams.html",
+        "md": "docs/encyclopedia/db/linear-teams.md"
+      },
+      "title": "`linear_teams` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.linear-workflow-states",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/linear-workflow-states.html",
+        "md": "docs/encyclopedia/db/linear-workflow-states.md"
+      },
+      "title": "`linear_workflow_states` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.llm-usage-events",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/llm-usage-events.html",
+        "md": "docs/encyclopedia/db/llm-usage-events.md"
+      },
+      "title": "`llm_usage_events` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.meeting-brief-deliveries",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/meeting-brief-deliveries.html",
+        "md": "docs/encyclopedia/db/meeting-brief-deliveries.md"
+      },
+      "title": "`meeting_brief_deliveries` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.meeting-user-preferences",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/meeting-user-preferences.html",
+        "md": "docs/encyclopedia/db/meeting-user-preferences.md"
+      },
+      "title": "`meeting_user_preferences` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.memories",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/memories.html",
+        "md": "docs/encyclopedia/db/memories.md"
+      },
+      "title": "`memories` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.person-identifier",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/person-identifier.html",
+        "md": "docs/encyclopedia/db/person-identifier.md"
+      },
+      "title": "`person_identifier` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.project-integrations",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/project-integrations.html",
+        "md": "docs/encyclopedia/db/project-integrations.md"
+      },
+      "title": "`project_integrations` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.project-members",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/project-members.html",
+        "md": "docs/encyclopedia/db/project-members.md"
+      },
+      "title": "`project_members` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.projection-dependency",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/projection-dependency.html",
+        "md": "docs/encyclopedia/db/projection-dependency.md"
+      },
+      "title": "`projection_dependency` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.projects",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/projects.html",
+        "md": "docs/encyclopedia/db/projects.md"
+      },
+      "title": "`projects` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.redactions",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/redactions.html",
+        "md": "docs/encyclopedia/db/redactions.md"
+      },
+      "title": "`redactions` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.repositories",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/repositories.html",
+        "md": "docs/encyclopedia/db/repositories.md"
+      },
+      "title": "`repositories` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.retrieval-audit-log",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/retrieval-audit-log.html",
+        "md": "docs/encyclopedia/db/retrieval-audit-log.md"
+      },
+      "title": "`retrieval_audit_log` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.router",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/CLAUDE.html",
+        "md": "docs/encyclopedia/db/CLAUDE.md"
+      },
+      "title": "Encyclopedia \u2014 Database Tables"
+    },
+    {
+      "doc_id": "encyclopedia.db.skills",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/skills.html",
+        "md": "docs/encyclopedia/db/skills.md"
+      },
+      "title": "`skills` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.slack-oauth-config",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/slack-oauth-config.html",
+        "md": "docs/encyclopedia/db/slack-oauth-config.md"
+      },
+      "title": "`slack_oauth_config` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.source-acl-state",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/source-acl-state.html",
+        "md": "docs/encyclopedia/db/source-acl-state.md"
+      },
+      "title": "`source_acl_state` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.tasks",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/tasks.html",
+        "md": "docs/encyclopedia/db/tasks.md"
+      },
+      "title": "`tasks` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.tool-definitions",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/tool-definitions.html",
+        "md": "docs/encyclopedia/db/tool-definitions.md"
+      },
+      "title": "`tool_definitions` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.typed-facts",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/typed-facts.html",
+        "md": "docs/encyclopedia/db/typed-facts.md"
+      },
+      "title": "`typed_facts` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.user-chatgpt-tokens",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/user-chatgpt-tokens.html",
+        "md": "docs/encyclopedia/db/user-chatgpt-tokens.md"
+      },
+      "title": "`user_chatgpt_tokens` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.user-devin-tokens",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/user-devin-tokens.html",
+        "md": "docs/encyclopedia/db/user-devin-tokens.md"
+      },
+      "title": "`user_devin_tokens` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.user-github-installations",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/user-github-installations.html",
+        "md": "docs/encyclopedia/db/user-github-installations.md"
+      },
+      "title": "`user_github_installations` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.user-github-tokens",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/user-github-tokens.html",
+        "md": "docs/encyclopedia/db/user-github-tokens.md"
+      },
+      "title": "`user_github_tokens` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.user-linear-tokens",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/user-linear-tokens.html",
+        "md": "docs/encyclopedia/db/user-linear-tokens.md"
+      },
+      "title": "`user_linear_tokens` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.user-slack-tokens",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/user-slack-tokens.html",
+        "md": "docs/encyclopedia/db/user-slack-tokens.md"
+      },
+      "title": "`user_slack_tokens` Table"
+    },
+    {
+      "doc_id": "encyclopedia.db.users",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/db/users.html",
+        "md": "docs/encyclopedia/db/users.md"
+      },
+      "title": "`users` Table"
+    },
+    {
+      "doc_id": "encyclopedia.flows",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/flows.html",
+        "md": "docs/encyclopedia/flows.md"
+      },
+      "title": "Flows \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.mcp",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/mcp.html",
+        "md": "docs/encyclopedia/mcp.md"
+      },
+      "title": "MCP \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.memory",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/memory.html",
+        "md": "docs/encyclopedia/memory.md"
+      },
+      "title": "Memory \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.observability",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/observability.html",
+        "md": "docs/encyclopedia/observability.md"
+      },
+      "title": "Observability \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.org-brain",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/org-brain.html",
+        "md": "docs/encyclopedia/org-brain.md"
+      },
+      "title": "Org Brain \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.router",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/CLAUDE.html",
+        "md": "docs/encyclopedia/CLAUDE.md"
+      },
+      "title": "Encyclopedia \u2014 Domain Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.template",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/_template.html",
+        "md": "docs/encyclopedia/_template.md"
+      },
+      "title": "Encyclopedia Doc Template"
+    },
+    {
+      "doc_id": "encyclopedia.tools-and-skills",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/tools-and-skills.html",
+        "md": "docs/encyclopedia/tools-and-skills.md"
+      },
+      "title": "Tools & Skills \u2014 Glossary"
+    },
+    {
+      "doc_id": "encyclopedia.webhooks",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/webhooks.html",
+        "md": "docs/encyclopedia/webhooks.md"
+      },
+      "title": "Webhooks \u2014 Glossary"
+    },
+    {
+      "doc_id": "integrations.neura-mcp-claude-md-snippet",
+      "section": "integrations",
+      "source_paths": {
+        "html": "docs/integrations/neura-mcp-claude-md-snippet.html",
+        "md": "docs/integrations/neura-mcp-claude-md-snippet.md"
+      },
+      "title": "Neura MCP \u2014 Drop-in CLAUDE.md Snippet"
+    },
+    {
+      "doc_id": "projects.000-template",
       "section": "projects",
       "source_paths": {
-        "html": "docs/postgres-cutover-changelog.html",
-        "md": "docs/postgres-cutover-changelog.md"
+        "html": "docs/projects/000-template/spec.html",
+        "md": "docs/projects/000-template/spec.md"
+      },
+      "title": "000 \u2014 Project Spec Template"
+    },
+    {
+      "doc_id": "projects.001-postgres-cutover",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/001-postgres-cutover/spec.html",
+        "md": "docs/projects/001-postgres-cutover/spec.md"
+      },
+      "title": "001. Postgres Cutover (from MySQL)"
+    },
+    {
+      "doc_id": "projects.001-postgres-cutover.changelog",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/001-postgres-cutover/changelog.html",
+        "md": "docs/projects/001-postgres-cutover/changelog.md"
       },
       "title": "Postgres Cutover Changelog (Phase 0a)"
+    },
+    {
+      "doc_id": "projects.002-agent-workbench",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/002-agent-workbench/spec.html",
+        "md": "docs/projects/002-agent-workbench/spec.md"
+      },
+      "title": "002. Agent Workbench (PR Evidence + Agent Memory)"
+    },
+    {
+      "doc_id": "projects.003-design-system",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/003-design-system/spec.html",
+        "md": "docs/projects/003-design-system/spec.md"
+      },
+      "title": "003. Design System"
+    },
+    {
+      "doc_id": "projects.004-mobile-first",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/004-mobile-first/spec.html",
+        "md": "docs/projects/004-mobile-first/spec.md"
+      },
+      "title": "004. Mobile-First Frontend"
+    },
+    {
+      "doc_id": "projects.005-observability",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/005-observability/spec.html",
+        "md": "docs/projects/005-observability/spec.md"
+      },
+      "title": "005. Observability"
+    },
+    {
+      "doc_id": "projects.006-orchestrator",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/006-orchestrator/spec.html",
+        "md": "docs/projects/006-orchestrator/spec.md"
+      },
+      "title": "006. Orchestrator (PRD-to-PR Pipeline)"
+    },
+    {
+      "doc_id": "projects.007-streaming",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/007-streaming/spec.html",
+        "md": "docs/projects/007-streaming/spec.md"
+      },
+      "title": "007. Claude Code + Codex Streaming"
+    },
+    {
+      "doc_id": "projects.008-compliance-audit",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/008-compliance-audit/spec.html",
+        "md": "docs/projects/008-compliance-audit/spec.md"
+      },
+      "title": "008. Compliance Audit"
+    },
+    {
+      "doc_id": "projects.009-langfuse-integration",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/009-langfuse-integration/spec.html",
+        "md": "docs/projects/009-langfuse-integration/spec.md"
+      },
+      "title": "009. Langfuse Integration"
+    },
+    {
+      "doc_id": "projects.010-design-system-nested-sections",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/010-design-system-nested-sections/spec.html",
+        "md": "docs/projects/010-design-system-nested-sections/spec.md"
+      },
+      "title": "010. Design System Nested Sections"
+    },
+    {
+      "doc_id": "projects.011-prd-orchestration",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/011-prd-orchestration/spec.html",
+        "md": "docs/projects/011-prd-orchestration/spec.md"
+      },
+      "title": "011. PRD-to-PR Orchestration"
+    },
+    {
+      "doc_id": "projects.012-documentation-overhaul",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/012-documentation-overhaul/spec.html",
+        "md": "docs/projects/012-documentation-overhaul/spec.md"
+      },
+      "title": "012. Documentation Overhaul (Di\u00e1taxis + agent-readable)"
+    },
+    {
+      "doc_id": "projects.router",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/CLAUDE.html",
+        "md": "docs/projects/CLAUDE.md"
+      },
+      "title": "Projects \u2014 Per-Initiative Specs"
+    },
+    {
+      "doc_id": "reference.agents.claude-cli",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/agents/claude-cli.html",
+        "md": "docs/reference/agents/claude-cli.md"
+      },
+      "title": "Claude CLI Agent Backend"
+    },
+    {
+      "doc_id": "reference.agents.claude-sdk",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/agents/claude-sdk.html",
+        "md": "docs/reference/agents/claude-sdk.md"
+      },
+      "title": "Claude SDK Agent Backend"
+    },
+    {
+      "doc_id": "reference.agents.codex",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/agents/codex.html",
+        "md": "docs/reference/agents/codex.md"
+      },
+      "title": "Codex Agent Backend"
+    },
+    {
+      "doc_id": "reference.agents.openrouter-proxy",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/agents/openrouter-proxy.html",
+        "md": "docs/reference/agents/openrouter-proxy.md"
+      },
+      "title": "OpenRouter Proxy"
+    },
+    {
+      "doc_id": "reference.agents.registry",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/agents/registry.html",
+        "md": "docs/reference/agents/registry.md"
+      },
+      "title": "Agent Registry"
+    },
+    {
+      "doc_id": "reference.agents.router",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/agents/CLAUDE.html",
+        "md": "docs/reference/agents/CLAUDE.md"
+      },
+      "title": "Reference \u2014 Agents"
+    },
+    {
+      "doc_id": "reference.agents.session-manager",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/agents/session-manager.html",
+        "md": "docs/reference/agents/session-manager.md"
+      },
+      "title": "Agent Session Manager"
+    },
+    {
+      "doc_id": "reference.config",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/config.html",
+        "md": "docs/reference/config.md"
+      },
+      "title": "Configuration & Secrets"
+    },
+    {
+      "doc_id": "reference.flows.cli-coding-task",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/cli-coding-task.html",
+        "md": "docs/reference/flows/cli-coding-task.md"
+      },
+      "title": "CLI Coding Task Flow"
+    },
+    {
+      "doc_id": "reference.flows.coding-task",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/coding-task.html",
+        "md": "docs/reference/flows/coding-task.md"
+      },
+      "title": "Coding Task Flow"
+    },
+    {
+      "doc_id": "reference.flows.merge-cleanup",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/merge-cleanup.html",
+        "md": "docs/reference/flows/merge-cleanup.md"
+      },
+      "title": "Merge Cleanup Flow"
+    },
+    {
+      "doc_id": "reference.flows.pr-comment-reviewer",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/pr-comment-reviewer.html",
+        "md": "docs/reference/flows/pr-comment-reviewer.md"
+      },
+      "title": "PR Comment Reviewer Flow"
+    },
+    {
+      "doc_id": "reference.flows.project-construct",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/project-construct.html",
+        "md": "docs/reference/flows/project-construct.md"
+      },
+      "title": "Project Construct Flow"
+    },
+    {
+      "doc_id": "reference.flows.review-response",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/review-response.html",
+        "md": "docs/reference/flows/review-response.md"
+      },
+      "title": "Review Response Flow"
+    },
+    {
+      "doc_id": "reference.flows.router",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/CLAUDE.html",
+        "md": "docs/reference/flows/CLAUDE.md"
+      },
+      "title": "Reference \u2014 Flows"
+    },
+    {
+      "doc_id": "reference.flows.slack-mention",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/slack-mention.html",
+        "md": "docs/reference/flows/slack-mention.md"
+      },
+      "title": "Slack Mention Flow"
+    },
+    {
+      "doc_id": "reference.flows.slack-thread-reply",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/flows/slack-thread-reply.html",
+        "md": "docs/reference/flows/slack-thread-reply.md"
+      },
+      "title": "Slack Thread Reply Flow"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-agent-memory",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-agent-memory.html",
+        "md": "docs/reference/mcp/consumed-agent-memory.md"
+      },
+      "title": "Consumed MCP \u2014 Agent Memory (workbench)"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-codex",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-codex.html",
+        "md": "docs/reference/mcp/consumed-codex.md"
+      },
+      "title": "Consumed MCP \u2014 Codex"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-design-system",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-design-system.html",
+        "md": "docs/reference/mcp/consumed-design-system.md"
+      },
+      "title": "Consumed MCP \u2014 Design System"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-github",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-github.html",
+        "md": "docs/reference/mcp/consumed-github.md"
+      },
+      "title": "Consumed MCP \u2014 GitHub"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-greptile",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-greptile.html",
+        "md": "docs/reference/mcp/consumed-greptile.md"
+      },
+      "title": "Consumed MCP \u2014 Greptile"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-linear",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-linear.html",
+        "md": "docs/reference/mcp/consumed-linear.md"
+      },
+      "title": "Consumed MCP \u2014 Linear"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-notion",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-notion.html",
+        "md": "docs/reference/mcp/consumed-notion.md"
+      },
+      "title": "Consumed MCP \u2014 Notion"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-pr-evidence",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-pr-evidence.html",
+        "md": "docs/reference/mcp/consumed-pr-evidence.md"
+      },
+      "title": "Consumed MCP \u2014 PR Evidence (workbench)"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-sentry",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-sentry.html",
+        "md": "docs/reference/mcp/consumed-sentry.md"
+      },
+      "title": "Consumed MCP \u2014 Sentry"
+    },
+    {
+      "doc_id": "reference.mcp.consumed-slack",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/consumed-slack.html",
+        "md": "docs/reference/mcp/consumed-slack.md"
+      },
+      "title": "Consumed MCP \u2014 Slack"
+    },
+    {
+      "doc_id": "reference.mcp.hosted-agent-memory",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/hosted-agent-memory.html",
+        "md": "docs/reference/mcp/hosted-agent-memory.md"
+      },
+      "title": "Hosted MCP \u2014 Agent Memory"
+    },
+    {
+      "doc_id": "reference.mcp.hosted-design-system",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/hosted-design-system.html",
+        "md": "docs/reference/mcp/hosted-design-system.md"
+      },
+      "title": "Hosted MCP \u2014 Design System"
+    },
+    {
+      "doc_id": "reference.mcp.hosted-pr-evidence",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/hosted-pr-evidence.html",
+        "md": "docs/reference/mcp/hosted-pr-evidence.md"
+      },
+      "title": "Hosted MCP \u2014 PR Evidence"
+    },
+    {
+      "doc_id": "reference.mcp.router",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/mcp/CLAUDE.html",
+        "md": "docs/reference/mcp/CLAUDE.md"
+      },
+      "title": "Reference \u2014 MCP"
+    },
+    {
+      "doc_id": "reference.memory",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/memory.html",
+        "md": "docs/reference/memory.md"
+      },
+      "title": "Memory Stores"
+    },
+    {
+      "doc_id": "reference.router",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/CLAUDE.html",
+        "md": "docs/reference/CLAUDE.md"
+      },
+      "title": "Reference Root"
+    },
+    {
+      "doc_id": "reference.scripts",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/scripts.html",
+        "md": "docs/reference/scripts.md"
+      },
+      "title": "Scripts Directory"
+    },
+    {
+      "doc_id": "reference.skills",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/skills.html",
+        "md": "docs/reference/skills.md"
+      },
+      "title": "Skill Discovery & Execution"
+    },
+    {
+      "doc_id": "reference.tools",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/tools.html",
+        "md": "docs/reference/tools.md"
+      },
+      "title": "Tool Registry & Executor"
+    },
+    {
+      "doc_id": "reference.webhooks",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/webhooks.html",
+        "md": "docs/reference/webhooks.md"
+      },
+      "title": "Webhook Adapters"
     },
     {
       "doc_id": "reviews.pr.66-driver-config",
@@ -342,40 +2940,175 @@
       "title": "Pull Request Documentation"
     },
     {
-      "doc_id": "runbook.agent-e2e-testing",
+      "doc_id": "runbooks.agent-e2e-testing",
       "section": "runbooks",
       "source_paths": {
-        "html": "docs/agent-e2e-testing.html",
-        "md": "docs/agent-e2e-testing.md"
+        "html": "docs/runbooks/agent-e2e-testing.html",
+        "md": "docs/runbooks/agent-e2e-testing.md"
       },
       "title": "Agent End-to-End Frontend Testing"
     },
     {
-      "doc_id": "runbook.agent-workbench-r2-setup",
+      "doc_id": "runbooks.agent-workbench-r2-setup",
       "section": "runbooks",
       "source_paths": {
-        "html": "docs/ops/agent-workbench-r2-setup.html",
-        "md": "docs/ops/agent-workbench-r2-setup.md"
+        "html": "docs/runbooks/agent-workbench-r2-setup.html",
+        "md": "docs/runbooks/agent-workbench-r2-setup.md"
       },
       "title": "Agent Workbench - R2 + Infisical Setup"
     },
     {
-      "doc_id": "runbook.infisical-railway-sync",
+      "doc_id": "runbooks.docs-cli-agent-index",
+      "section": "docs",
+      "source_paths": {
+        "html": "docs/runbooks/docs-cli-agent-index.html",
+        "md": "docs/runbooks/docs-cli-agent-index.md"
+      },
+      "title": "Neura Docs CLI and Agent Index"
+    },
+    {
+      "doc_id": "runbooks.greptile-review-loop",
       "section": "runbooks",
       "source_paths": {
-        "html": "docs/operations/infisical-railway-sync.html",
-        "md": "docs/operations/infisical-railway-sync.md"
+        "html": "docs/runbooks/greptile-review-loop.html",
+        "md": "docs/runbooks/greptile-review-loop.md"
+      },
+      "title": "Runbook \u2014 Greptile Review Loop"
+    },
+    {
+      "doc_id": "runbooks.infisical-railway-sync",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/infisical-railway-sync.html",
+        "md": "docs/runbooks/infisical-railway-sync.md"
       },
       "title": "Infisical to Railway Secret Sync"
     },
     {
-      "doc_id": "runbook.railway-postgres-cutover",
+      "doc_id": "runbooks.langfuse-debugging",
       "section": "runbooks",
       "source_paths": {
-        "html": "docs/railway-postgres-cutover.html",
-        "md": "docs/railway-postgres-cutover.md"
+        "html": "docs/runbooks/langfuse-debugging.html",
+        "md": "docs/runbooks/langfuse-debugging.md"
+      },
+      "title": "Runbook \u2014 Langfuse Debugging"
+    },
+    {
+      "doc_id": "runbooks.migration-rollback",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/migration-rollback.html",
+        "md": "docs/runbooks/migration-rollback.md"
+      },
+      "title": "Runbook \u2014 Migration Rollback"
+    },
+    {
+      "doc_id": "runbooks.mobile-e2e-execution",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/mobile-e2e-execution.html",
+        "md": "docs/runbooks/mobile-e2e-execution.md"
+      },
+      "title": "Runbook \u2014 Mobile E2E Execution"
+    },
+    {
+      "doc_id": "runbooks.production-deploy",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/production-deploy.html",
+        "md": "docs/runbooks/production-deploy.md"
+      },
+      "title": "Runbook \u2014 Production Deploy"
+    },
+    {
+      "doc_id": "runbooks.production-rollback",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/production-rollback.html",
+        "md": "docs/runbooks/production-rollback.md"
+      },
+      "title": "Runbook \u2014 Production Rollback"
+    },
+    {
+      "doc_id": "runbooks.railway-postgres-cutover",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/railway-postgres-cutover.html",
+        "md": "docs/runbooks/railway-postgres-cutover.md"
       },
       "title": "Railway Postgres Cutover Runbook"
+    },
+    {
+      "doc_id": "runbooks.railway-preview-envs",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/railway-preview-envs.html",
+        "md": "docs/runbooks/railway-preview-envs.md"
+      },
+      "title": "Runbook \u2014 Railway PR Preview Environments"
+    },
+    {
+      "doc_id": "runbooks.railway-preview-postgres-seeding",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/railway-preview-postgres-seeding.html",
+        "md": "docs/runbooks/railway-preview-postgres-seeding.md"
+      },
+      "title": "Runbook \u2014 Railway Preview Postgres Seeding"
+    },
+    {
+      "doc_id": "runbooks.rls-verification",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/rls-verification.html",
+        "md": "docs/runbooks/rls-verification.md"
+      },
+      "title": "Runbook \u2014 RLS Verification"
+    },
+    {
+      "doc_id": "runbooks.router",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/CLAUDE.html",
+        "md": "docs/runbooks/CLAUDE.md"
+      },
+      "title": "Runbooks \u2014 How-To Procedures"
+    },
+    {
+      "doc_id": "runbooks.secret-rotation",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/secret-rotation.html",
+        "md": "docs/runbooks/secret-rotation.md"
+      },
+      "title": "Runbook \u2014 Secret Rotation"
+    },
+    {
+      "doc_id": "runbooks.seed-preview-postgres",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/seed-preview-postgres.html",
+        "md": "docs/runbooks/seed-preview-postgres.md"
+      },
+      "title": "Runbook \u2014 Seed Preview Postgres"
+    },
+    {
+      "doc_id": "runbooks.smoke-mcp-tools",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/smoke-mcp-tools.html",
+        "md": "docs/runbooks/smoke-mcp-tools.md"
+      },
+      "title": "Runbook \u2014 Smoke MCP Tools"
+    },
+    {
+      "doc_id": "runbooks.template",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/_template.html",
+        "md": "docs/runbooks/_template.md"
+      },
+      "title": "Runbook Template"
     }
   ],
   "version": 1

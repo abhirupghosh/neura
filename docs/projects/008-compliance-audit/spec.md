@@ -1,3 +1,60 @@
+---
+doc_id: projects.008-compliance-audit
+title: 008. Compliance Audit
+section: projects
+type: spec
+doc_kind: project_spec
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: "Compliance audit project spec \u2014 absorbed from /NEURA_COMPLIANCE_REPORT.md during the docs overhaul (project 012)."
+machine_summary: "Compliance audit project spec \u2014 absorbed from /NEURA_COMPLIANCE_REPORT.md during the docs overhaul (project 012)."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- compliance
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: overview
+source_paths:
+  md: docs/projects/008-compliance-audit/spec.md
+  html: docs/projects/008-compliance-audit/spec.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - docs-overhaul Phase 1 scaffold
+  - audit findings in project 012 spec
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - human_summary
+  - machine_summary
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: metadata_backfill
+  summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+---
+
 # Neura Repo & Workflow Compliance Report
 
 **Generated:** 2026-02-27

@@ -1,5 +1,5 @@
 ---
-doc_id: docs.docs-cli-agent-index
+doc_id: runbooks.docs-cli-agent-index
 title: Neura Docs CLI and Agent Index
 section: docs
 type: guide
@@ -9,15 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-20'
-last_updated: '2026-05-20'
+last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 30d
-human_summary: Guide to the Neura docs CLI, paired Markdown/HTML metadata contract,
-  generated agent index artifacts, and local embedding service behavior.
-machine_summary: 'Use this guide to operate `neura docs`: validate paired docs, create
-  new pairs, build/check `docs/_agent`, retrieve/read indexed docs, plan a reading
-  sequence, inspect staleness, and understand the Ollama embedding install path.'
+human_summary: Guide to the Neura docs CLI, paired Markdown/HTML metadata contract, generated agent index artifacts, and local embedding service behavior.
+machine_summary: 'Use this guide to operate `neura docs`: validate paired docs, create new pairs, build/check `docs/_agent`, retrieve/read indexed docs, plan a reading sequence, inspect staleness, and understand the Ollama embedding install path.'
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -40,14 +37,32 @@ related_docs:
   related_to:
   - reviews.pr.index
 disclosure_group: docs
-source_paths:
-  md: docs/operations/docs-cli-agent-index.md
-  html: docs/operations/docs-cli-agent-index.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: codex-docs-pass
   change_type: created
@@ -56,9 +71,12 @@ changelog:
   reviewers: []
   related_pr: '153'
 order: 80
-summary: Guide to validating, querying, rebuilding, and maintaining Neura's paired
-  docs and generated agent index.
+summary: Guide to validating, querying, rebuilding, and maintaining Neura's paired docs and generated agent index.
+source_paths:
+  md: docs/runbooks/docs-cli-agent-index.md
+  html: docs/runbooks/docs-cli-agent-index.html
 ---
+
 # Neura Docs CLI and Agent Index
 
 The `neura docs` command is the contract between Neura's human documentation and

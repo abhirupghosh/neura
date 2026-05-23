@@ -1,5 +1,5 @@
 ---
-doc_id: runbook.agent-workbench-r2-setup
+doc_id: runbooks.agent-workbench-r2-setup
 title: Agent Workbench - R2 + Infisical Setup
 section: runbooks
 type: runbook
@@ -9,15 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-20'
-last_updated: '2026-05-20'
+last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: One-time operations runbook for provisioning Cloudflare R2 and Infisical
-  secrets used by Agent Workbench MCP evidence uploads.
-machine_summary: Agent Workbench R2 setup runbook covering R2 bucket provisioning,
-  scoped Cloudflare credentials, Infisical prod secrets, agent_workbench database
-  settings, MCP readiness probes, and rollback.
+human_summary: One-time operations runbook for provisioning Cloudflare R2 and Infisical secrets used by Agent Workbench MCP evidence uploads.
+machine_summary: Agent Workbench R2 setup runbook covering R2 bucket provisioning, scoped Cloudflare credentials, Infisical prod secrets, agent_workbench database settings, MCP readiness probes, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -40,34 +37,53 @@ related_docs:
   related_to:
   - runbook.infisical-railway-sync
 disclosure_group: runbooks
-source_paths:
-  md: docs/ops/agent-workbench-r2-setup.md
-  html: docs/ops/agent-workbench-r2-setup.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: codex
   change_type: updated
-  summary: Corrected the runbook against shipped Agent Workbench code, including actual
-    readiness response shape, migration command, R2 key behavior, and rollback.
+  summary: Corrected the runbook against shipped Agent Workbench code, including actual readiness response shape, migration command, R2 key behavior, and rollback.
   content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
-  summary: Added required metadata, review ownership, typed relationship fields, and
-    initialized the page changelog.
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
   content_changed: false
   reviewers: []
   related_pr: null
 order: 60
-summary: One-time operations runbook for provisioning Cloudflare R2 and Infisical
-  secrets used by Agent Workbench MCP evidence uploads.
+summary: One-time operations runbook for provisioning Cloudflare R2 and Infisical secrets used by Agent Workbench MCP evidence uploads.
+source_paths:
+  md: docs/runbooks/agent-workbench-r2-setup.md
+  html: docs/runbooks/agent-workbench-r2-setup.html
 ---
+
 # Agent Workbench - R2 + Infisical Setup
 
 Use this runbook when provisioning or repairing the object-storage side of Agent Workbench. The code path is:

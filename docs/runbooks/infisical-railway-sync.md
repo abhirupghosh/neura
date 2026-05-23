@@ -1,5 +1,5 @@
 ---
-doc_id: runbook.infisical-railway-sync
+doc_id: runbooks.infisical-railway-sync
 title: Infisical to Railway Secret Sync
 section: runbooks
 type: runbook
@@ -9,15 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-20'
-last_updated: '2026-05-20'
+last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Operational runbook for keeping Infisical production secrets synchronized
-  into Railway services through a native integration or the repository fallback script.
-machine_summary: Infisical Railway sync runbook documenting native integration setup,
-  scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys
-  semantics, drift verification, and rollback.
+human_summary: Operational runbook for keeping Infisical production secrets synchronized into Railway services through a native integration or the repository fallback script.
+machine_summary: Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, drift verification, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -38,34 +35,53 @@ related_docs:
   related_to:
   - runbook.agent-workbench-r2-setup
 disclosure_group: runbooks
-source_paths:
-  md: docs/operations/infisical-railway-sync.md
-  html: docs/operations/infisical-railway-sync.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: codex
   change_type: updated
-  summary: Grounded the runbook in scripts/sync-secrets-to-railway.sh and its tests,
-    clarifying preflight, dry-run labels, stdin writes, service scoping, and rollback.
+  summary: Grounded the runbook in scripts/sync-secrets-to-railway.sh and its tests, clarifying preflight, dry-run labels, stdin writes, service scoping, and rollback.
   content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
-  summary: Added required metadata, review ownership, typed relationship fields, and
-    initialized the page changelog.
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
   content_changed: false
   reviewers: []
   related_pr: null
 order: 50
-summary: Operational runbook for keeping Infisical production secrets synchronized
-  into Railway services through a native integration or the repository fallback script.
+summary: Operational runbook for keeping Infisical production secrets synchronized into Railway services through a native integration or the repository fallback script.
+source_paths:
+  md: docs/runbooks/infisical-railway-sync.md
+  html: docs/runbooks/infisical-railway-sync.html
 ---
+
 # Infisical to Railway Secret Sync
 
 Infisical `prod` is the source of truth for Neura secrets. Railway services still need their own environment variables, so this runbook covers the steady-state native integration and the repo fallback script at `scripts/sync-secrets-to-railway.sh`.

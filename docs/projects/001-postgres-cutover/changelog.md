@@ -1,5 +1,5 @@
 ---
-doc_id: initiative.postgres-cutover-changelog
+doc_id: projects.001-postgres-cutover.changelog
 title: Postgres Cutover Changelog (Phase 0a)
 section: projects
 type: project
@@ -9,15 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
-last_updated: '2026-05-20'
+last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Historical changelog for the Phase 0a Postgres cutover stack, updated
-  with the current Postgres-only runtime state and code-grounded correction notes.
-machine_summary: Phase 0a Postgres cutover changelog summarizing PRs 66-69, current
-  Postgres-only corrections, config and Alembic changes, repository SQL helpers, org-brain
-  RLS, auth-server pg Pool wiring, tests, and operational follow-up state.
+human_summary: Historical changelog for the Phase 0a Postgres cutover stack, updated with the current Postgres-only runtime state and code-grounded correction notes.
+machine_summary: Phase 0a Postgres cutover changelog summarizing PRs 66-69, current Postgres-only corrections, config and Alembic changes, repository SQL helpers, org-brain RLS, auth-server pg Pool wiring, tests, and operational follow-up state.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -42,9 +39,6 @@ related_docs:
   - architecture.neura-tenant-context-propagation
   - runbook.railway-postgres-cutover
 disclosure_group: projects
-source_paths:
-  md: docs/postgres-cutover-changelog.md
-  html: docs/postgres-cutover-changelog.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -56,26 +50,48 @@ metadata_quality:
   - human signoff on PR aggregate counts
   - human signoff on production cutover dates
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated from docs/postgres-cutover-changelog.md during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated from docs/postgres-cutover-changelog.md during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated from docs/postgres-cutover-changelog.md during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
-  summary: Added required metadata, review ownership, typed relationship fields, and
-    initialized the page changelog.
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
   content_changed: false
   reviewers: []
   related_pr: null
 - date: '2026-05-20'
   author: codex
   change_type: updated
-  summary: Replaced stale generated changelog prose with a historical summary plus
-    current Postgres-only corrections grounded in source and tests.
+  summary: Replaced stale generated changelog prose with a historical summary plus current Postgres-only corrections grounded in source and tests.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 30
-summary: Historical changelog for the Phase 0a Postgres cutover stack, updated with
-  current Postgres-only runtime corrections.
+summary: Historical changelog for the Phase 0a Postgres cutover stack, updated with current Postgres-only runtime corrections.
+source_paths:
+  md: docs/projects/001-postgres-cutover/changelog.md
+  html: docs/projects/001-postgres-cutover/changelog.html
 ---
+
 # Postgres Cutover Changelog (Phase 0a)
 
 This document records the historical Phase 0a Postgres cutover stack and the

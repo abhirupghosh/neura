@@ -1,5 +1,5 @@
 <!---
-doc_id: runbook.railway-postgres-cutover
+doc_id: runbooks.railway-postgres-cutover
 title: Railway Postgres Cutover Runbook
 section: runbooks
 type: runbook
@@ -9,17 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
-last_updated: '2026-05-20'
+last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Current Railway runbook for operating Neura on Postgres and pgvector,
-  including backend, worker, auth-server, migration, smoke-test, recovery, and MySQL
-  cleanup gates.
-machine_summary: Railway Postgres runbook for Neura covering pgvector provisioning,
-  DATABASE_URL and POSTGRES_SSL wiring, asyncpg Alembic migrations, Better Auth pg
-  Pool setup, seed users, smoke tests, perf checks, recovery, and MySQL service deletion
-  gates.
+human_summary: Current Railway runbook for operating Neura on Postgres and pgvector, including backend, worker, auth-server, migration, smoke-test, recovery, and MySQL cleanup gates.
+machine_summary: Railway Postgres runbook for Neura covering pgvector provisioning, DATABASE_URL and POSTGRES_SSL wiring, asyncpg Alembic migrations, Better Auth pg Pool setup, seed users, smoke tests, perf checks, recovery, and MySQL service deletion gates.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -43,9 +38,6 @@ related_docs:
   - architecture.neura-tenant-context-propagation
   - initiative.postgres-cutover-changelog
 disclosure_group: runbooks
-source_paths:
-  md: docs/railway-postgres-cutover.md
-  html: docs/railway-postgres-cutover.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -57,26 +49,46 @@ metadata_quality:
   - human validation of production Railway service names
   - human validation of current backup/snapshot availability
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
-  summary: Added required metadata, review ownership, typed relationship fields, and
-    initialized the page changelog.
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
   content_changed: false
   reviewers: []
   related_pr: null
 - date: '2026-05-20'
   author: codex
   change_type: updated
-  summary: Rewrote the runbook against current Postgres-only backend and auth-server
-    code, clarified SSL/env variable handling, and tightened recovery and MySQL cleanup
-    gates.
+  summary: Rewrote the runbook against current Postgres-only backend and auth-server code, clarified SSL/env variable handling, and tightened recovery and MySQL cleanup gates.
   content_changed: true
   reviewers: []
   related_pr: null
 order: 40
-summary: Current Railway runbook for operating Neura on Postgres and pgvector, including
-  service env vars, migrations, smoke tests, recovery, and cleanup gates.
+summary: Current Railway runbook for operating Neura on Postgres and pgvector, including service env vars, migrations, smoke tests, recovery, and cleanup gates.
+source_paths:
+  md: docs/runbooks/railway-postgres-cutover.md
+  html: docs/runbooks/railway-postgres-cutover.html
 --->
 <!DOCTYPE html>
 <html lang="en">

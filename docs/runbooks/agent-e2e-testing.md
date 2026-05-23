@@ -1,5 +1,5 @@
 ---
-doc_id: runbook.agent-e2e-testing
+doc_id: runbooks.agent-e2e-testing
 title: Agent End-to-End Frontend Testing
 section: runbooks
 type: runbook
@@ -9,16 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
-last_updated: '2026-05-20'
+last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
-human_summary: Runbook for agent-led browser validation of Neura frontend changes
-  using local HTTPS frontend builds, production auth/API services, disposable Better
-  Auth users, persisted chat assertions, and video evidence.
-machine_summary: Agent E2E frontend testing runbook for Neura project chat and personal
-  chat flows, covering local HTTPS harness, Better Auth forwarded headers, Playwright
-  video capture, API persistence assertions, mobile device matrix, and PR/Linear evidence.
+human_summary: Runbook for agent-led browser validation of Neura frontend changes using local HTTPS frontend builds, production auth/API services, disposable Better Auth users, persisted chat assertions, and video evidence.
+machine_summary: Agent E2E frontend testing runbook for Neura project chat and personal chat flows, covering local HTTPS harness, Better Auth forwarded headers, Playwright video capture, API persistence assertions, mobile device matrix, and PR/Linear evidence.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -41,36 +37,53 @@ related_docs:
   - design.neura-connector-readiness
   - adr.0001.agent-workbench-mcp
 disclosure_group: runbooks
-source_paths:
-  md: docs/agent-e2e-testing.md
-  html: docs/agent-e2e-testing.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
 - date: '2026-05-20'
   author: codex
   change_type: updated
-  summary: Rewrote the E2E runbook around current chat API/frontend tests, persisted
-    message assertions, local HTTPS auth headers, mobile config, and evidence handoff
-    rules.
+  summary: Rewrote the E2E runbook around current chat API/frontend tests, persisted message assertions, local HTTPS auth headers, mobile config, and evidence handoff rules.
   content_changed: true
   reviewers: []
   related_pr: null
 - date: '2026-05-20'
   author: docs-metadata-backfill
   change_type: metadata_backfill
-  summary: Added required metadata, review ownership, typed relationship fields, and
-    initialized the page changelog.
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
   content_changed: false
   reviewers: []
   related_pr: null
 order: 20
-summary: Runbook for agent-led browser validation of Neura frontend changes using
-  local HTTPS frontend builds, production auth/API services, disposable Better Auth
-  users, persisted chat assertions, and video evidence.
+summary: Runbook for agent-led browser validation of Neura frontend changes using local HTTPS frontend builds, production auth/API services, disposable Better Auth users, persisted chat assertions, and video evidence.
+source_paths:
+  md: docs/runbooks/agent-e2e-testing.md
+  html: docs/runbooks/agent-e2e-testing.html
 ---
+
 # Agent End-to-End Frontend Testing
 
 Use this runbook when a PR changes `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph-grounding display, model/reasoning controls, or any user-visible workflow.
