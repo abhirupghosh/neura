@@ -47,6 +47,13 @@ metadata_quality:
   - machine_summary
 changelog:
 - date: '2026-05-23'
+  author: docs-overhaul-polish
+  change_type: updated
+  summary: Phase 3 polish — added agent-FAQ navigation table covering ~26 cross-quadrant questions.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
   summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
@@ -90,4 +97,37 @@ uv run neura docs plan "<task>" --format json
 uv run neura docs explain <doc_id> --format json
 uv run neura docs read <doc_id> --format json
 ```
+
+## FAQ — common navigation questions
+
+The `_agent/questions.v1.json` file already maps every system and every doc to ordered doc_id lists. This FAQ surfaces the most frequent cross-quadrant questions agents ask before changing the system. Each row is hand-authored.
+
+| Question | Read in order |
+|---|---|
+| How do I deploy to production? | `runbooks.production-deploy` → `runbooks.production-rollback` → `architecture.deployment` |
+| How do I roll back a bad deploy? | `runbooks.production-rollback` → `runbooks.production-deploy` |
+| What agent backends does neura support? | `architecture.agent-backends` → `decisions.0002-agent-backend-choice` → `reference.agents.claude-sdk` → `reference.agents.claude-cli` → `reference.agents.codex` |
+| How does multi-tenancy work? | `decisions.0005-postgres-with-rls-for-multitenancy` → `architecture.tenant-context-propagation` → `runbooks.rls-verification` |
+| How do I rotate secrets? | `runbooks.secret-rotation` → `decisions.0014-infisical-secrets-management` → `runbooks.infisical-railway-sync` |
+| How do I run mobile E2E tests? | `runbooks.mobile-e2e-execution` → `projects.004-mobile-first` → `runbooks.agent-e2e-testing` |
+| How do I debug a Langfuse trace? | `runbooks.langfuse-debugging` → `architecture.observability` → `decisions.0007-langfuse-observability-and-chat-feedback` → `projects.009-langfuse-integration` |
+| How does the flow runner work? | `architecture.flow-runner` → `encyclopedia.flows` |
+| How do GitHub webhooks reach an agent? | `architecture.webhook-fanout` → `encyclopedia.webhooks` → `reference.webhooks` → `api.webhook-github` → `decisions.0016-github-app-auth-model` |
+| How do I find the right ADR? | `decisions.router` |
+| How do I use the docs CLI? | `runbooks.docs-cli-agent-index` → `decisions.0006-paired-md-html-docs` → `decisions.0012-three-layer-docs-schema-rule` |
+| How does the design-system MCP work? | `reference.mcp.hosted-design-system` → `projects.003-design-system` → `projects.010-design-system-nested-sections` → `decisions.0010-design-system-nested-sections` → `api.design-system` |
+| How do the agent-workbench MCPs work? | `reference.mcp.hosted-pr-evidence` → `reference.mcp.hosted-agent-memory` → `projects.002-agent-workbench` → `decisions.0001-agent-workbench-mcp` → `decisions.0008-cloudflare-r2-for-agent-evidence` → `runbooks.agent-workbench-r2-setup` |
+| How does MCP transport work? | `architecture.mcp-transport` → `decisions.0003-mcp-transport-streamable-http` → `decisions.0009-fastmcp-mounted-inside-fastapi` → `encyclopedia.mcp` |
+| How does authentication work? | `encyclopedia.auth` → `decisions.0004-better-auth-and-per-user-tokens` → `api.auth` → `api.me` |
+| How does memory work? | `architecture.memory-architecture` → `encyclopedia.memory` → `reference.memory` |
+| How do I create a database migration? | `runbooks.migration-rollback` → `decisions.0013-postgres-cutover-from-mysql` |
+| How do I roll back a database migration? | `runbooks.migration-rollback` |
+| How do I run Greptile review on a PR? | `runbooks.greptile-review-loop` |
+| How do I smoke-test the MCP tools? | `runbooks.smoke-mcp-tools` |
+| How do I seed a preview Postgres? | `runbooks.seed-preview-postgres` → `runbooks.railway-preview-postgres-seeding` → `runbooks.railway-preview-envs` |
+| What is the org-brain stack? | `architecture.org-brain` → `encyclopedia.org-brain` |
+| How do I find a project spec? | `projects.router` |
+| How does Slack integration work? | `decisions.0015-slack-socket-mode-opt-in` → `encyclopedia.webhooks` → `architecture.connector-readiness` |
+| Where do tool budgets come from? | `architecture.tool-budget` → `reference.tools` → `encyclopedia.tools-and-skills` |
+| How is observability wired up? | `architecture.observability` → `encyclopedia.observability` → `decisions.0007-langfuse-observability-and-chat-feedback` → `projects.009-langfuse-integration` |
 
