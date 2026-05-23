@@ -98,7 +98,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 |---|---|
 | [`smoke-mcp-tools.py`][smoke-mcp] | Smoke-test all configured MCP servers. |
 | [`slack-reconsent-url.sh`][slack] | Generate the Slack reinstall/reconsent URL. |
-| [`check-docs-parity.sh`][docs-parity] | CI helper — runs `neura docs check`. |
+| [`check-docs-parity.sh`][docs-parity] | CI helper — runs `neura docs check`. Both `neura docs check` and `neura docs index check` are enforced by the `docs` job in `.github/workflows/ci.yml` (see [`docs-ci-gate`][docs-ci-gate]). |
 
 ## Test / perf
 
@@ -134,6 +134,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 [smoke-mcp]: ../../scripts/smoke-mcp-tools.py
 [slack]: ../../scripts/slack-reconsent-url.sh
 [docs-parity]: ../../scripts/check-docs-parity.sh
+[docs-ci-gate]: ../runbooks/docs-ci-gate.md
 [test-fe]: ../../scripts/test-frontend.sh
 [perf]: ../../scripts/perf_baseline.py
 [phase3]: ../../scripts/phase3_official_e2e.py

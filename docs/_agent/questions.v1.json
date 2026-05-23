@@ -188,7 +188,8 @@
         "projects.004-mobile-first",
         "projects.006-orchestrator",
         "projects.008-compliance-audit",
-        "reviews.pr.68-rls-ci-perf-auth"
+        "reviews.pr.68-rls-ci-perf-auth",
+        "runbooks.docs-ci-gate"
       ],
       "id": "3d30a9e8e3c5a59a",
       "question": "What should I read before changing ci?"
@@ -365,6 +366,7 @@
     },
     {
       "doc_ids": [
+        "runbooks.docs-ci-gate",
         "runbooks.docs-cli-agent-index"
       ],
       "id": "0718094d037c7a24",
@@ -392,6 +394,7 @@
         "reference.mcp.router",
         "reference.router",
         "reviews.pr.index",
+        "runbooks.docs-ci-gate",
         "runbooks.docs-cli-agent-index",
         "runbooks.router",
         "runbooks.template"
@@ -2231,6 +2234,13 @@
       ],
       "id": "132f3f67b652d2a4",
       "question": "Explain Agent Workbench - R2 + Infisical Setup."
+    },
+    {
+      "doc_ids": [
+        "runbooks.docs-ci-gate"
+      ],
+      "id": "f7acbdfa75da3cce",
+      "question": "Explain Runbook \u2014 Docs CI Gate."
     },
     {
       "doc_ids": [

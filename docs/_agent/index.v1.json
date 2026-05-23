@@ -10185,7 +10185,7 @@
       "chunk_hashes": [
         "7874d25be65531fc4e2c0d114504e4bc15b7760b8b615a5729114494688a41e6"
       ],
-      "content_hash": "b7409c035575cdd53e2c48d12b9530fbaaf6d75f0aad6acb67d4bf8f461e5f07",
+      "content_hash": "101afe0474e5b8bc9cedb86190a9f23de6c6dd4cf5b5e40e6acffe0104470541",
       "disclosure_group": "reference",
       "doc_id": "reference.scripts",
       "doc_kind": "api_reference",
@@ -10854,6 +10854,68 @@
         "mcp"
       ],
       "title": "Agent Workbench - R2 + Infisical Setup",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.docs-ci-gate.jsonl",
+      "chunk_hashes": [
+        "0b551ea9478b8908591a0734ee2fecf57b38d94d6df149a14b2638061222e515"
+      ],
+      "content_hash": "270df8285299eaf3e1f0e0629684107c6060f06583c348159c5d01425f0d3e63",
+      "disclosure_group": "procedure",
+      "doc_id": "runbooks.docs-ci-gate",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Runbook \u2014 Docs CI Gate Companion HTML: Scope Covers the docs job in .github/workflows/ci.yml. The job runs two validators on every push and pull request and is a required check on main: uv run neura docs check format json \u2014 .docs pairs.yaml parity (every MD page has an HTML companion), frontmatter completeness against the DocMetadata Pydantic contract, and cross reference doc id resolution. uv run neura docs index ch",
+      "last_reviewed_at": "2026-05-23",
+      "last_updated": "2026-05-23",
+      "machine_summary": "Docs CI gate runbook covering the `docs` job \u2014 runs `neura docs check` and `neura docs index check` on every push/PR. Failure modes: frontmatter drift (missing/invalid DocMetadata field), missing pair in `.docs-pairs.yaml`, stale `docs/_agent/*.v1.json`. Recovery via `uv run neura docs new` for missing pairs and `uv run neura docs index build` for stale artifacts.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "docs.index"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "runbooks.docs-cli-agent-index",
+          "reviews.pr.index"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-21",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/docs-ci-gate.html",
+        "md": "docs/runbooks/docs-ci-gate.md"
+      },
+      "status": "validated",
+      "systems": [
+        "docs-governance",
+        "docs-cli",
+        "ci"
+      ],
+      "title": "Runbook \u2014 Docs CI Gate",
       "type": "runbook"
     },
     {
@@ -11588,7 +11650,7 @@
       "chunk_hashes": [
         "8060279cc24bd9f97c85979fece4abc5ad3b744181bfa7cb618aa603f62a6dfe"
       ],
-      "content_hash": "4e1b58fc228fc62ade63679548f86d0ef8cfbea9ab5f9977af3db39894fd4d4f",
+      "content_hash": "c2f6ee282742dee9097d5c0a7d6e152f028949dc2fae52d815fdfb3afba34cca",
       "disclosure_group": "reference",
       "doc_id": "runbooks.router",
       "doc_kind": "encyclopedia_index",
@@ -11894,7 +11956,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 198
+    "stored_rows": 199
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

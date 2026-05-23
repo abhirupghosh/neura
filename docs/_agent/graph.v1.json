@@ -3199,6 +3199,24 @@
       "type": "related_to"
     },
     {
+      "from": "runbooks.docs-ci-gate",
+      "target_state": "known",
+      "to": "docs.index",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.docs-ci-gate",
+      "target_state": "known",
+      "to": "reviews.pr.index",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.docs-ci-gate",
+      "target_state": "known",
+      "to": "runbooks.docs-cli-agent-index",
+      "type": "related_to"
+    },
+    {
       "from": "runbooks.docs-cli-agent-index",
       "target_state": "known",
       "to": "docs.index",
@@ -5032,6 +5050,15 @@
         "md": "docs/runbooks/agent-workbench-r2-setup.md"
       },
       "title": "Agent Workbench - R2 + Infisical Setup"
+    },
+    {
+      "doc_id": "runbooks.docs-ci-gate",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/docs-ci-gate.html",
+        "md": "docs/runbooks/docs-ci-gate.md"
+      },
+      "title": "Runbook \u2014 Docs CI Gate"
     },
     {
       "doc_id": "runbooks.docs-cli-agent-index",
