@@ -34,23 +34,16 @@ related_docs:
   superseded_by: []
   related_to:
   - runbook.agent-workbench-r2-setup
-disclosure_group: runbooks
+disclosure_group: procedure
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-runbook-author
   change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  summary: Phase 2 polish - normalized disclosure_group to procedure and deduplicated changelog entries from Phase 1 migration.
   content_changed: false
   reviewers: []
   related_pr: null
@@ -84,9 +77,17 @@ source_paths:
 
 # Infisical to Railway Secret Sync
 
+## Scope
+
 Infisical `prod` is the source of truth for Neura secrets. Railway services still need their own environment variables, so this runbook covers the steady-state native integration and the repo fallback script at `scripts/sync-secrets-to-railway.sh`.
 
 Use it when a new secret was added, a Railway service is missing a value, or a deployment fails because Railway drifted from Infisical.
+
+## Severity
+
+* **SEV-3** — single missing secret on a single service. Run the scoped dry-run + apply.
+* **SEV-2** — Railway drifted from Infisical on multiple services (deploy 5xxs from missing env vars). Run the cross-service sync.
+* **SEV-1** — sync script writes a wrong value (e.g. a stale local Infisical cache); deploy goes live with a bad secret. Treat as a [`production-rollback`](production-rollback.md) trigger.
 
 ## Prerequisites
 
@@ -241,3 +242,10 @@ Run it after changing the script:
 ```bash
 tests/scripts/test_sync_secrets_to_railway.sh
 ```
+
+## Escalation
+
+* **SEV-1 trigger**: sync wrote a wrong value to production Railway and the service is now using it. Route to [`production-rollback`](production-rollback.md).
+* **SEV-2 trigger**: cross-service drift causing deploy failures. Notify on-call; the sync is the cheaper fix than per-service Railway dashboard edits.
+* **Code ownership**: `scripts/sync-secrets-to-railway.sh` owned by `platform`. The native Infisical-Railway integration is configured in Infisical's dashboard.
+* **Related**: [`secret-rotation`](secret-rotation.md) (rotation flows that depend on this sync), [`agent-workbench-r2-setup`](agent-workbench-r2-setup.md).

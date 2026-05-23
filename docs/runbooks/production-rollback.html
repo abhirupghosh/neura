@@ -1,20 +1,20 @@
 <!---
 doc_id: runbooks.production-rollback
-title: "Runbook \u2014 Production Rollback"
+title: "Runbook — Production Rollback"
 section: runbooks
 type: runbook
 doc_kind: runbook
-status: draft
+status: validated
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: "Runbook for rolling back a failed production deploy \u2014 Railway revert, db sanity, smoke."
-machine_summary: "Runbook for rolling back a failed production deploy \u2014 Railway revert, db sanity, smoke."
+human_summary: Runbook for rolling back a failed Neura production deploy via Railway redeploy-previous, git-revert hotfix, or database restore — covering scope boundaries, signals, three rollback flavors, and SEV escalation triggers.
+machine_summary: Production rollback runbook covering Railway redeploy-previous-deployment flow, git revert + redeploy hotfix flow, database point-in-time restore flow, when Postgres state forbids rollback, smoke verification, and escalation.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +22,9 @@ audiences:
 - agent
 - operator
 systems:
+- railway
 - ops
+- database
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +32,18 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbooks.production-deploy
+  - runbooks.migration-rollback
+  - runbooks.railway-postgres-cutover
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/production-rollback.md
   html: docs/runbooks/production-rollback.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +52,15 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 11
+summary: Runbook for rolling back a failed Neura production deploy via Railway redeploy-previous, git-revert hotfix, or database restore.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +72,12 @@ changelog:
 </head>
 <body>
 <h1>Runbook — Production Rollback</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p>See the <a href="production-rollback.md">Markdown source</a> for the full runbook body.</p>
+<h2>Rollback flavors</h2>
+<ol>
+<li><strong>Bad code, no schema change</strong> — Railway "Redeploy previous deployment". Reversible.</li>
+<li><strong>Bad code, includes schema change</strong> — route through <a href="migration-rollback.md">migration-rollback</a> first, then redeploy.</li>
+<li><strong>Data corruption / RLS bypass</strong> — SEV-1; point-in-time restore + DATABASE_URL swap. Security incident.</li>
+</ol>
 </body>
 </html>

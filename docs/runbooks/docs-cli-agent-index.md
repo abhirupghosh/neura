@@ -36,23 +36,16 @@ related_docs:
   superseded_by: []
   related_to:
   - reviews.pr.index
-disclosure_group: docs
+disclosure_group: procedure
 metadata_quality:
   state: human_reviewed
   inferred_from: []
   review_required_fields: []
 changelog:
 - date: '2026-05-23'
-  author: docs-overhaul-scaffolder
+  author: docs-overhaul-runbook-author
   change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
-  content_changed: false
-  reviewers: []
-  related_pr: null
-- date: '2026-05-23'
-  author: docs-overhaul-scaffolder
-  change_type: updated
-  summary: Migrated to docs/runbooks/ during Phase 1 of the documentation overhaul (project 012).
+  summary: Phase 2 polish - normalized disclosure_group to procedure and deduplicated changelog entries from Phase 1 migration.
   content_changed: false
   reviewers: []
   related_pr: null
@@ -79,10 +72,18 @@ source_paths:
 
 # Neura Docs CLI and Agent Index
 
+## Scope
+
 The `neura docs` command is the contract between Neura's human documentation and
 future code agents. It keeps every meaningful page paired as Markdown and HTML,
 indexes the Markdown surface into `docs/_agent`, and exposes retrieval commands
 that agents can use without knowing the repo structure in advance.
+
+## Severity
+
+* **SEV-3** — `neura docs check` fails on a single PR; fix the offending pair before merging.
+* **SEV-2** — `docs/_agent/` index is stale on `main`; regenerate via `uv run neura docs index build --with-embeddings`.
+* **SEV-1** — N/A. Docs failures never carry production runtime impact; treat all failures as PR-blocking but not paging.
 
 ## When To Use Each Command
 
@@ -169,3 +170,9 @@ step, not as a side effect of reading docs.
 - Docs command implementation: `src/neura/docs_cli.py`
 - CLI tests and artifact determinism checks: `tests/test_docs_cli.py`
 - Manifest: `.docs-pairs.yaml`
+
+## Escalation
+
+* **SEV-2 trigger**: index stale on `main` for >24h. Anyone with the docs CLI can rebuild; no paging required.
+* **Code ownership**: `src/neura/docs_cli.py` owned by `platform`. The Ollama embedding service install path is `engineering`-team-owned.
+* **Related**: [`md-doc-author`](../../.claude/skills/md-doc-author/) skill encodes the frontmatter contract this CLI validates.

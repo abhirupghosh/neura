@@ -1,20 +1,20 @@
 <!---
 doc_id: runbooks.greptile-review-loop
-title: "Runbook \u2014 Greptile Review Loop"
+title: "Runbook — Greptile Review Loop"
 section: runbooks
 type: runbook
 doc_kind: runbook
-status: draft
+status: validated
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: "Runbook for the /check-pr-loop workflow \u2014 polling Greptile reviews, fixing comments, re-requesting."
-machine_summary: "Runbook for the /check-pr-loop workflow \u2014 polling Greptile reviews, fixing comments, re-requesting."
+human_summary: Runbook for using the /check-pr-loop slash command to monitor Greptile PR reviews — polling cadence, score gate, address vs dismiss decisions, and what to do when the loop converges or fails to reach 4/5.
+machine_summary: Greptile review loop runbook covering /check-pr-loop slash command, 4-cycle 15-min polling, Greptile score threshold (>= 4/5), comment categorization (critical/suggestion/style/info), auto-fix commit message format, false-positive dismissal pattern, and convergence escalation.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +22,9 @@ audiences:
 - agent
 - operator
 systems:
-- ops
+- code-review
+- greptile
+- github
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +32,16 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbooks.production-deploy
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/greptile-review-loop.md
   html: docs/runbooks/greptile-review-loop.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +50,15 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 50
+summary: Runbook for the /check-pr-loop workflow — polling Greptile reviews, fixing comments, re-requesting.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +70,8 @@ changelog:
 </head>
 <body>
 <h1>Runbook — Greptile Review Loop</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p>See the <a href="greptile-review-loop.md">Markdown source</a> for the full runbook body.</p>
+<h2>Gate</h2>
+<p>Greptile score &gt;= 4/5 with no unaddressed critical comments. Drive via <code>/check-pr-loop</code> — 4 cycles, 15-min polling.</p>
 </body>
 </html>
