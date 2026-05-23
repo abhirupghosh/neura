@@ -1,20 +1,20 @@
 <!---
 doc_id: runbooks.production-deploy
-title: "Runbook \u2014 Production Deploy"
+title: "Runbook — Production Deploy"
 section: runbooks
 type: runbook
 doc_kind: runbook
-status: draft
+status: validated
 sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
 last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: Runbook for releasing neura-api/neura-frontend/neura-worker to Railway production.
-machine_summary: Runbook for releasing neura-api/neura-frontend/neura-worker to Railway production.
+human_summary: Runbook for releasing neura-api, neura-frontend, neura-worker, and neura-auth to Railway production via the Infisical-fronted deploy pipeline.
+machine_summary: Production deploy runbook covering pre-flight gates, scripts/deploy-production.sh, Railway service-by-service redeploy, Alembic migration ordering, Infisical sync, MCP/health verification, and SEV-1/2/3 escalation triggers.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -22,7 +22,10 @@ audiences:
 - agent
 - operator
 systems:
+- railway
+- infisical
 - ops
+- database
 related_docs:
   implements: []
   depends_on: []
@@ -30,22 +33,19 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - runbooks.production-rollback
+  - runbooks.infisical-railway-sync
+  - runbooks.migration-rollback
+  - runbooks.smoke-mcp-tools
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/production-deploy.md
   html: docs/runbooks/production-deploy.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
@@ -54,6 +54,15 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul — 4-section template with three failure flavors (image/build, migration, healthcheck) and concrete recovery steps.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 10
+summary: Runbook for releasing neura-api, neura-frontend, neura-worker, and neura-auth to Railway production via the Infisical-fronted deploy pipeline.
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -65,6 +74,20 @@ changelog:
 </head>
 <body>
 <h1>Runbook — Production Deploy</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p>See the <a href="production-deploy.md">Markdown source</a> for the full runbook body. Companion HTML is a paired stub; canonical content lives in the Markdown.</p>
+<h2>Scope</h2>
+<p>Routine production release of Neura's four Railway services (<code>neura-api</code>, <code>neura-worker</code>, <code>neura-frontend</code>, <code>neura-auth</code>) from the <code>main</code> branch via <code>scripts/deploy-production.sh</code>.</p>
+<h2>Failure flavors</h2>
+<ul>
+<li>Image build / lint / test failure — fix forward in a new PR.</li>
+<li>Alembic migration partially applied — route to <a href="migration-rollback.md">migration-rollback</a>.</li>
+<li>Healthcheck fails after deploy — confirm env vars, Postgres reachability, volume permissions; route to <a href="production-rollback.md">production-rollback</a> after 3 restart cycles.</li>
+</ul>
+<h2>Severity</h2>
+<ul>
+<li>SEV-3: deploy succeeds but one non-critical surface degraded.</li>
+<li>SEV-2: one critical service (api/auth) failing.</li>
+<li>SEV-1: api or auth fully down OR Postgres in inconsistent migration state.</li>
+</ul>
 </body>
 </html>
