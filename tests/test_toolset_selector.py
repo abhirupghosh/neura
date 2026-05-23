@@ -21,6 +21,10 @@ class FakeIntegrationRepo:
 class FakeMCPManager:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.servers: list[str] = []
+
+    def list_servers(self) -> list[str]:
+        return list(self.servers)
 
     async def health_check(self, server_name: str) -> bool:
         return server_name != "unhealthy"
@@ -58,6 +62,15 @@ class FakeMCPManager:
                     },
                 },
                 {"name": "create_page", "description": "Skip write", "inputSchema": {}},
+            ]
+        if server_name == "design-system":
+            return [
+                {
+                    "name": "search_components",
+                    "description": "Search components",
+                    "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+                },
+                {"name": "create_component", "description": "Skip write", "inputSchema": {}},
             ]
         return [{"name": "github_get_file", "description": "Read", "inputSchema": {}}]
 
@@ -180,3 +193,19 @@ async def test_notion_tools_require_token() -> None:
     )
 
     assert await selector.select_for_project("p1", "u1") == []
+
+
+@pytest.mark.asyncio
+async def test_personal_chat_gets_connected_read_only_source_tools() -> None:
+    manager = FakeMCPManager()
+    manager.servers = ["design-system"]
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo([]),
+        mcp_manager=manager,
+    )
+
+    tools = await selector.select_for_project(None, "u1")
+    await tools[0].invoke({"query": "button"})
+
+    assert [tool.name for tool in tools] == ["design_system_search_components"]
+    assert manager.calls == [("design-system", "search_components", {"query": "button"})]

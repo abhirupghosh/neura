@@ -13,6 +13,11 @@ from pydantic import BaseModel, Field
 
 from neura.agents.chat_agent import ChatAgent
 from neura.brainstorm import extract_grounding_metadata
+from neura.observability.langfuse import (
+    feedback_score_id,
+    feedback_value_to_score,
+    submit_langfuse_user_thumbs_score,
+)
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import require_project_role_for_request
 
@@ -49,6 +54,8 @@ class ConversationMessageResponse(BaseModel):
     error_message: str | None = None
     tool_calls: list[dict[str, Any]] | None = None
     attachments: list[dict[str, Any]] | None = None
+    langfuse_trace_id: str | None = None
+    langfuse_observation_id: str | None = None
     source_pills: list[dict[str, Any]] = Field(default_factory=list)
     graph_context: dict[str, Any] | None = None
     graph_context_entities: list[dict[str, Any]] = Field(default_factory=list)
@@ -57,6 +64,24 @@ class ConversationMessageResponse(BaseModel):
     per_asker_addenda: list[dict[str, Any]] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
     slash_command_response: dict[str, Any] | None = None
+    created_at: datetime | str | None = None
+
+
+class ConversationMessageFeedbackRequest(BaseModel):
+    value: Literal["thumbs_up", "thumbs_down"]
+
+
+class ConversationMessageFeedbackResponse(BaseModel):
+    id: int
+    conversation_id: int
+    message_id: int
+    user_id: str | None = None
+    source: str
+    value: str
+    score: int
+    langfuse_trace_id: str | None = None
+    langfuse_observation_id: str | None = None
+    langfuse_score_id: str | None = None
     created_at: datetime | str | None = None
 
 
@@ -328,6 +353,59 @@ async def get_conversation_messages(
     return [
         ConversationMessageResponse.model_validate(_message_response_payload(row)) for row in rows
     ]
+
+
+@chat_router.post(
+    "/{conversation_id}/messages/{message_id}/feedback",
+    response_model=ConversationMessageFeedbackResponse,
+    status_code=201,
+)
+async def submit_conversation_message_feedback(
+    request: Request,
+    conversation_id: int,
+    message_id: int,
+    body: ConversationMessageFeedbackRequest,
+) -> ConversationMessageFeedbackResponse:
+    await _require_access(request, conversation_id)
+    repo = _repo(request)
+    message = await repo.get_message(message_id)
+    if not message or int(message.get("conversation_id") or 0) != conversation_id:
+        raise HTTPException(404, "Message not found")
+    if message.get("role") != "assistant":
+        raise HTTPException(400, "Feedback can only be attached to assistant messages")
+
+    user_id = _user_id(request)
+    score_id = feedback_score_id(
+        source="neura-chat",
+        message_id=message_id,
+        user_key=user_id,
+    )
+    metadata = {
+        "source": "neura_chat",
+        "neura_message_id": message_id,
+        "conversation_id": conversation_id,
+        "user_id": user_id,
+    }
+    row = await repo.record_message_feedback(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        value=body.value,
+        score=feedback_value_to_score(body.value),
+        source="neura_chat",
+        user_id=user_id,
+        langfuse_trace_id=message.get("langfuse_trace_id"),
+        langfuse_observation_id=message.get("langfuse_observation_id"),
+        langfuse_score_id=score_id,
+        metadata=metadata,
+    )
+    submit_langfuse_user_thumbs_score(
+        trace_id=message.get("langfuse_trace_id"),
+        observation_id=message.get("langfuse_observation_id"),
+        value=body.value,
+        score_id=score_id,
+        metadata=metadata,
+    )
+    return ConversationMessageFeedbackResponse.model_validate(row)
 
 
 @chat_router.post("/{conversation_id}/messages")

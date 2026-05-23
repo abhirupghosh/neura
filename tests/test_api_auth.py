@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import aiomysql
 import pytest
 from fastapi import HTTPException
 
@@ -15,6 +14,7 @@ from neura.db.models.user import User
 from neura.server.api_auth import (
     RateLimiter,
     _populate_user_from_proxy,
+    _rate_limit_key,
     _verify_user_id_signature,
     api_auth_dependency,
     verify_api_token,
@@ -126,6 +126,32 @@ class TestRateLimiter:
         limiter.reset()
         assert limiter.is_allowed("a") is True
         assert limiter.is_allowed("b") is True
+
+
+class TestRateLimitKey:
+    def test_uses_verified_proxy_user_when_present(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(user={"id": "better-auth-user-id"}),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+
+        assert _rate_limit_key(request, "shared-token") == "user:better-auth-user-id"
+
+    def test_falls_back_to_token_without_proxy_user(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+
+        assert _rate_limit_key(request, "shared-token") == "shared-token"
+
+    def test_falls_back_to_client_without_token(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+
+        assert _rate_limit_key(request, "") == "203.0.113.10"
 
 
 class TestPopulateUserFromProxy:
@@ -368,29 +394,6 @@ class TestPopulateUserFromProxy:
 
     @pytest.mark.asyncio
     async def test_recovers_when_concurrent_create_wins_race(self) -> None:
-        request = self._request(
-            {
-                "x-user-email": "new.person@abhirupghosh.com",
-                "x-user-name": "New Person",
-                "x-user-role": "viewer",
-            }
-        )
-        repo = AsyncMock()
-        repo.get_by_id.side_effect = [
-            None,
-            self._user("better-auth-user-id", "new.person@abhirupghosh.com", "New Person"),
-        ]
-        repo.get_by_email_any_status.return_value = None
-        repo.create.side_effect = aiomysql.IntegrityError(1062, "Duplicate entry")
-
-        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
-            await _populate_user_from_proxy(request, "better-auth-user-id")
-
-        assert request.state.user.id == "better-auth-user-id"
-        repo.create.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_recovers_when_postgres_concurrent_create_wins_race(self) -> None:
         class PostgresDuplicateKeyError(Exception):
             sqlstate = "23505"
 

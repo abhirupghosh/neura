@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { X, ExternalLink } from "lucide-react";
+import { X, ExternalLink, ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
   getLinearIssue,
   getLinearLabels,
@@ -44,6 +45,7 @@ export function IssueDetailPanel({
   const [loadingMetadata, setLoadingMetadata] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     setLoadingMetadata(true);
@@ -152,36 +154,72 @@ export function IssueDetailPanel({
   };
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 flex">
-      {/* Backdrop */}
-      <div
-        className="flex-1 bg-black/20"
-        onClick={onClose}
-      />
+    <div
+      className={
+        isMobile
+          ? "fixed inset-0 z-50 flex"
+          : "fixed inset-y-0 right-0 z-50 flex"
+      }
+      data-testid="issue-detail-panel"
+      data-mobile={isMobile ? "true" : "false"}
+    >
+      {/* Backdrop — desktop only. On mobile the sheet covers the full
+          viewport so a backdrop would be invisible anyway. */}
+      {!isMobile && (
+        <div
+          className="flex-1 bg-black/20"
+          onClick={onClose}
+          data-testid="issue-detail-backdrop"
+        />
+      )}
 
-      {/* Panel */}
-      <div className="w-[480px] bg-background border-l shadow-xl overflow-y-auto">
-        <div className="flex items-center justify-between border-b px-4 py-3">
-          <span className="text-sm text-muted-foreground">
-            {issueData.identifier}
-          </span>
+      {/* Panel: full-screen sheet on mobile, fixed-width side panel on desktop */}
+      <div
+        className={
+          isMobile
+            ? "flex h-full w-full flex-col bg-background overflow-y-auto"
+            : "w-[480px] bg-background border-l shadow-xl overflow-y-auto"
+        }
+        data-testid="issue-detail-content"
+      >
+        <div className="flex items-center justify-between border-b px-4 py-3 sticky top-0 bg-background z-10">
+          <div className="flex items-center gap-2 min-w-0">
+            {isMobile && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Back"
+                data-testid="issue-detail-back"
+                className="-ml-2 flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+            )}
+            <span className="text-sm text-muted-foreground truncate">
+              {issueData.identifier}
+            </span>
+          </div>
           <div className="flex items-center gap-2">
             {issueData.url && (
               <a
                 href={issueData.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-muted-foreground hover:text-foreground"
+                aria-label="Open in Linear"
+                className="flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <ExternalLink className="h-4 w-4" />
               </a>
             )}
-            <button
-              onClick={onClose}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {!isMobile && (
+              <button
+                onClick={onClose}
+                aria-label="Close"
+                className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 

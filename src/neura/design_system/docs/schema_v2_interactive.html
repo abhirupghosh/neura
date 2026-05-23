@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Neura Design-System Schema — Interactive Map (v2.2 base, v2.3 banner)</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    background: #0f0f17;
+    color: #e7e7ee;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  header {
+    padding: 22px 32px 16px;
+    border-bottom: 1px solid #22222c;
+    background: linear-gradient(180deg, #16161f 0%, #11111a 100%);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .subtitle {
+    color: #8a8a96;
+    font-size: 13px;
+    margin-bottom: 14px;
+  }
+  .tabs {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tab {
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: #1d1d28;
+    border: 1px solid #2a2a36;
+    color: #b5b5c0;
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .tab:hover { background: #25253a; color: #e7e7ee; }
+  .tab.active {
+    background: #7c3aed;
+    border-color: #7c3aed;
+    color: #fff;
+  }
+  main {
+    display: grid;
+    grid-template-columns: 1fr 360px;
+    gap: 0;
+    min-height: calc(100vh - 96px);
+  }
+  #canvas-wrap {
+    position: relative;
+    overflow: auto;
+    padding: 24px;
+  }
+  svg {
+    display: block;
+    width: 1500px;
+    height: 1080px;
+  }
+  aside {
+    border-left: 1px solid #22222c;
+    background: #13131c;
+    padding: 24px;
+    overflow-y: auto;
+    max-height: calc(100vh - 96px);
+    position: sticky;
+    top: 96px;
+  }
+  aside h2 {
+    margin: 0 0 6px;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 12px;
+  }
+  .b-hierarchy { background: #3b2b7a; color: #c4b5fd; }
+  .b-junction { background: #2a3140; color: #94a3b8; }
+  .b-satellite { background: #4a3a1a; color: #fcd34d; }
+  .b-sequence { background: #1a4a3a; color: #6ee7b7; }
+  .b-token { background: #1a3a4a; color: #67e8f9; }
+  .b-view { background: #4a1a3a; color: #f0abfc; }
+  .b-new { background: #14532d; color: #86efac; margin-left: 6px; }
+  aside p { line-height: 1.55; color: #c4c4cf; font-size: 14px; margin: 0 0 14px; }
+  .field-list {
+    margin: 12px 0 16px;
+    padding: 0;
+    list-style: none;
+  }
+  .field-list li {
+    padding: 8px 0;
+    border-bottom: 1px solid #1f1f2a;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .field-list li:last-child { border-bottom: none; }
+  .field-list code {
+    background: #1f1f2a;
+    color: #c4b5fd;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 12px;
+    font-family: "JetBrains Mono", "Menlo", monospace;
+  }
+  .relations {
+    margin: 16px 0 0;
+    padding: 14px;
+    background: #1a1a24;
+    border-radius: 8px;
+    border-left: 3px solid #7c3aed;
+  }
+  .relations h3 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #8a8a96;
+  }
+  .relations a {
+    display: block;
+    color: #a78bfa;
+    text-decoration: none;
+    font-size: 13px;
+    padding: 4px 0;
+    cursor: pointer;
+  }
+  .relations a:hover { color: #c4b5fd; text-decoration: underline; }
+  .empty-state {
+    color: #8a8a96;
+    font-style: italic;
+    font-size: 14px;
+  }
+  /* SVG node styles */
+  .node {
+    cursor: pointer;
+    transition: opacity 0.2s ease;
+  }
+  .node rect {
+    transition: stroke-width 0.15s ease, filter 0.15s ease;
+  }
+  .node:hover rect {
+    stroke-width: 2.5;
+    filter: brightness(1.2);
+  }
+  .node.dimmed { opacity: 0.15; }
+  .node.selected rect {
+    stroke: #fff !important;
+    stroke-width: 3 !important;
+    filter: drop-shadow(0 0 12px rgba(255,255,255,0.3));
+  }
+  .node text {
+    pointer-events: none;
+    font-size: 13px;
+    font-weight: 500;
+    fill: #fff;
+    text-anchor: middle;
+    dominant-baseline: middle;
+  }
+  .node .sublabel {
+    font-size: 10px;
+    font-weight: 400;
+    fill: rgba(255,255,255,0.65);
+  }
+  .edge { transition: opacity 0.2s ease, stroke-width 0.15s ease; }
+  .edge.dimmed { opacity: 0.08; }
+  .edge.highlighted { stroke-width: 3 !important; opacity: 1 !important; }
+  .edge-label {
+    font-size: 10px;
+    fill: #8a8a96;
+    pointer-events: none;
+    font-family: "JetBrains Mono", "Menlo", monospace;
+  }
+  /* Concept callouts */
+  .callout-box {
+    fill: #1a1a24;
+    stroke: #2a2a36;
+    stroke-width: 1;
+    rx: 8;
+  }
+  .callout-text {
+    font-size: 11px;
+    fill: #b5b5c0;
+    pointer-events: none;
+  }
+  .callout-title {
+    font-size: 11px;
+    fill: #fcd34d;
+    font-weight: 600;
+    pointer-events: none;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  /* Legend */
+  .legend {
+    padding: 16px 32px;
+    border-top: 1px solid #22222c;
+    background: #11111a;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    align-items: center;
+    font-size: 12px;
+    color: #b5b5c0;
+  }
+  .legend-item { display: flex; align-items: center; gap: 8px; }
+  .legend-swatch { width: 14px; height: 14px; border-radius: 3px; }
+  .legend-line { width: 28px; height: 0; border-top: 2px solid; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Neura Design-System Schema — Interactive Map</h1>
+  <div class="subtitle">Diagram base is v2.2. The current shipped schema is <strong>v2.3</strong> — see the banner below for what changed. Click any node for details; use filters to isolate patterns.</div>
+  <div style="margin-top:10px; padding:10px 14px; background:#1f1530; border:1px solid #4a2e7a; border-radius:8px; font-size:12.5px; color:#cbb8ee;">
+    <strong style="color:#fff;">v2.3 update (not yet redrawn here):</strong>
+    <code style="background:#0f0f17; padding:1px 5px; border-radius:3px; color:#e7e7ee;">flows.surface</code> column and the <code style="background:#0f0f17; padding:1px 5px; border-radius:3px; color:#e7e7ee;">surface</code> enum were dropped. A new junction
+    <code style="background:#0f0f17; padding:1px 5px; border-radius:3px; color:#e7e7ee;">flow_flows</code> nests child flows under parent flows; a parent's action_sequence is computed from its children rather than stored.
+    For the v2.3 mapping see <a href="flows_schema_mapping_pepper.html" style="color:#a78bfa;">flows_schema_mapping_pepper.html</a>.
+  </div>
+  <div style="margin-top:10px; padding:10px 14px; background:#13241f; border:1px solid #2e6a4a; border-radius:8px; font-size:12.5px; color:#b8eed3;">
+    <strong style="color:#fff;">Migrations 003–006 + PR #100 applied (2026-05-15):</strong>
+    003 (drop <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">flows.surface</code> + add <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">flow_flows</code>),
+    004 (<code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">shell_area</code> += <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">footer_bar</code>),
+    005 (<code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">screen_sections</code> += <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">slot_name</code> + <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">props_override</code>),
+    006 (drop <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">screens_one_per_position_per_page</code> unique index so wizard pages can host multiple screens in <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">position='main'</code>),
+    PR #100 (writer rename <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">sequence_signal</code>→<code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">signal_kind</code> — sequence creation has never worked in prod before this fix).
+    MCP tool count 32→36 (added <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">add_flow_flow</code>, <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">create_action</code>, <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">list_actions</code>, <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">get_action</code>).
+  </div>
+  <div style="margin-top:10px; padding:10px 14px; background:#1a2030; border:1px solid #3a4a7a; border-radius:8px; font-size:12.5px; color:#b8c5ee;">
+    <strong style="color:#fff;">Seed snapshot (Pepper hero flows, 2026-05-15):</strong>
+    25 flows / 22 flow_flows / 6 pages / 13 screens / 64 sections / 40 screen_sections /
+    <strong>248</strong> section_components (+158 new) /
+    <strong>23</strong> action_sequences /
+    <strong>65</strong> sequence_steps /
+    <strong>66</strong> actions /
+    <strong>65</strong> design_tokens (60 color + 5 radius).
+    All draft; promotion to <code style="background:#0f0f17; padding:1px 4px; border-radius:3px;">approved</code> is a human UI action.
+    Animations + non-color/radius token families remain unseeded — they need design input.
+  </div>
+  <div class="tabs" style="margin-top:12px;">
+    <div class="tab active" data-filter="all">Everything</div>
+    <div class="tab" data-filter="hierarchy">Hierarchy</div>
+    <div class="tab" data-filter="polymorphic">Polymorphic Pattern</div>
+    <div class="tab" data-filter="sequences">Sequences (v2.1)</div>
+    <div class="tab" data-filter="views">Materialized Views</div>
+  </div>
+</header>
+
+<main>
+  <div id="canvas-wrap">
+    <svg id="canvas" viewBox="0 0 1500 1080" preserveAspectRatio="xMidYMid meet">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#5d5d6e" />
+        </marker>
+        <marker id="arrow-poly" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#f59e0b" />
+        </marker>
+        <marker id="arrow-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#10b981" />
+        </marker>
+      </defs>
+
+      <!-- ============ CONCEPT BACKGROUND BANDS ============ -->
+      <g id="bands" opacity="0.4">
+        <rect x="40" y="60" width="1420" height="120" fill="#1d1834" rx="12"/>
+        <text x="56" y="86" class="callout-title">Block Hierarchy — the spine</text>
+
+        <rect x="40" y="210" width="1420" height="140" fill="#241f1a" rx="12"/>
+        <text x="56" y="236" class="callout-title">Polymorphic Satellites — attach to ANY block via (owner_kind, owner_id)</text>
+
+        <rect x="40" y="380" width="700" height="200" fill="#1a2a24" rx="12"/>
+        <text x="56" y="406" class="callout-title">Action Sequences (NEW v2.1) — cross-block journeys with branching</text>
+
+        <rect x="780" y="380" width="700" height="200" fill="#2a1a2e" rx="12"/>
+        <text x="796" y="406" class="callout-title">Materialized Views (v2.2: one per block level) — one-query agent context loads</text>
+
+        <rect x="40" y="610" width="700" height="160" fill="#1a242e" rx="12"/>
+        <text x="56" y="636" class="callout-title">Tokens &amp; Animations — first-class siblings of the hierarchy</text>
+
+        <rect x="780" y="610" width="680" height="160" fill="#2a2418" rx="12"/>
+        <text x="796" y="636" class="callout-title">Junction Tables — the membership links</text>
+      </g>
+
+      <!-- ============ EDGES (drawn before nodes) ============ -->
+      <g id="edges"></g>
+
+      <!-- ============ NODES (rendered by JS) ============ -->
+      <g id="nodes"></g>
+
+      <!-- ============ CONCEPT CALLOUTS ============ -->
+      <g id="callouts">
+        <!-- Polymorphic pattern callout -->
+        <g transform="translate(1180, 230)">
+          <rect class="callout-box" width="260" height="100" />
+          <text x="14" y="22" class="callout-title">The Polymorphic Pattern</text>
+          <text x="14" y="44" class="callout-text">
+            <tspan x="14" dy="0">Each satellite has owner_kind + owner_id.</tspan>
+            <tspan x="14" dy="14">owner_kind is a block_kind enum, telling it</tspan>
+            <tspan x="14" dy="14">which table the id points at. One satellite</tspan>
+            <tspan x="14" dy="14">design = works for any block in the hierarchy.</tspan>
+          </text>
+        </g>
+
+        <!-- Four prose fields callout -->
+        <g transform="translate(1180, 80)">
+          <rect class="callout-box" width="260" height="80" />
+          <text x="14" y="22" class="callout-title">Agent-Facing Prose</text>
+          <text x="14" y="44" class="callout-text">
+            <tspan x="14" dy="0">Every block has: when_used, how_behaves,</tspan>
+            <tspan x="14" dy="14">interactions, information. Read by the LLM</tspan>
+            <tspan x="14" dy="14">at retrieval — written like a colleague's note.</tspan>
+          </text>
+        </g>
+      </g>
+    </svg>
+  </div>
+
+  <aside id="details">
+    <div class="empty-state">
+      Click any table to see what it stores, what it links to, and where it sits in the bigger picture.
+      <br><br>
+      Use the tabs at the top to isolate a pattern:
+      <br>
+      <strong>Hierarchy</strong> — the flow → component spine.<br>
+      <strong>Polymorphic Pattern</strong> — how satellites attach.<br>
+      <strong>Sequences</strong> — the v2.1 additions.<br>
+      <strong>Materialized Views</strong> — pre-computed agent reads.
+    </div>
+  </aside>
+</main>
+
+<div class="legend">
+  <div class="legend-item"><div class="legend-swatch" style="background:#7c3aed"></div>Block in hierarchy</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#475569"></div>Junction (membership)</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#f59e0b"></div>Polymorphic satellite</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#10b981"></div>Action sequence (v2.1)</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#06b6d4"></div>Token / Animation</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#c026d3"></div>Materialized view</div>
+  <div class="legend-item"><div class="legend-line" style="border-color:#5d5d6e"></div>Foreign key</div>
+  <div class="legend-item"><div class="legend-line" style="border-color:#f59e0b; border-top-style:dashed"></div>Polymorphic attachment (any block)</div>
+  <div class="legend-item"><div class="legend-line" style="border-color:#10b981"></div>Sequence link</div>
+</div>
+
+<script>
+// ============================================================================
+// SCHEMA DATA
+// ============================================================================
+const COLORS = {
+  hierarchy: { fill: '#7c3aed', stroke: '#a78bfa' },
+  junction:  { fill: '#475569', stroke: '#94a3b8' },
+  satellite: { fill: '#d97706', stroke: '#fcd34d' },
+  sequence:  { fill: '#059669', stroke: '#6ee7b7' },
+  token:     { fill: '#0891b2', stroke: '#67e8f9' },
+  view:      { fill: '#a21caf', stroke: '#f0abfc' },
+};
+
+// nodes: id, label, sublabel, category, x, y, w, h, description, fields, links, badge?
+const NODES = [
+  // Hierarchy spine (top row)
+  { id: 'flows', label: 'flows', sublabel: 'AI-context journeys', category: 'hierarchy', x: 80, y: 95, w: 160, h: 65, badge: 'v2.2',
+    description: 'A flow is a high-level user journey across pages. In v2.2 the metadata was refactored to focus on AI context — the fields that help a sub-component-building agent make good decisions about copy, density, layout, and behavior. feature_area and success_stories are gone; user_persona, surface, success_criteria, design_principles, and anti_patterns took their place.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['slug, name, description', '(string, required; slug unique)', 'identifiers and summary'],
+      ['user_persona', '(string, required)', 'who performs this flow (prose; drives copy, density, vocabulary)'],
+      ['surface', '(removed in v2.3 / migration 003)', 'was an enum (extension / workshop / both); dropped because a flow is a journey across blocks, not a place. Surface is now a block-level property.'],
+      ['success_criteria', '(string, required)', 'what success looks like at the end'],
+      ['design_principles', '(string, required)', 'UX patterns this flow MUST follow'],
+      ['anti_patterns', '(string, required)', 'what to NEVER do in this flow'],
+      ['use_cases', '(list of strings, optional)', 'tag-array of use-case slugs (retained from v2)'],
+      ['actions_summary', '(JSON, optional)', 'denormalized rollup of actions'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual reference'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['status, version, created_by, created_at, updated_at', '(lifecycle)', 'standard lifecycle fields'],
+    ],
+    links: ['flow_pages', 'prototypes', 'revisions'] },
+
+  { id: 'flow_pages', label: 'flow_pages', sublabel: 'flows ↔ pages', category: 'junction', x: 280, y: 95, w: 140, h: 65,
+    description: 'Junction table. A flow visits one or more pages in a specific order. Each row links one flow to one page with a position and entry/exit flags.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['flow_id', '(UUID, required, FK → flows, cascade)', 'the flow'],
+      ['page_id', '(UUID, required, FK → pages, restrict)', 'the page in the sequence'],
+      ['position', '(integer, required)', 'order within the flow; unique per (flow_id, position)'],
+      ['is_entry', '(boolean, required, default false)', 'flow start marker'],
+      ['is_exit', '(boolean, required, default false)', 'flow end marker'],
+      ['transitions', '(JSON, optional)', 'map of action_name → next_page_id'],
+    ],
+    links: ['flows', 'pages'] },
+
+  { id: 'pages', label: 'pages', sublabel: 'route-bound containers', category: 'hierarchy', x: 460, y: 95, w: 160, h: 65,
+    description: 'A page is the addressable unit — 1:1 with a route (URL). One page may own multiple screens that represent different states-with-structure at that URL (e.g. a wizard\'s steps). Flows traverse pages, not screens.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['slug', '(string, required, unique)', 'short identifier'],
+      ['name, description', '(string, required)', 'display name and summary'],
+      ['route_path', '(string, required, unique)', "the URL pattern, e.g. '/tickets/:id'"],
+      ['purpose', '(string, required)', 'short statement of intent'],
+      ['when_used, how_behaves, interactions, information', '(string, required)', 'the four agent-facing prose fields'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual reference'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['status, version, created_by, created_at, updated_at', '(lifecycle)', 'standard lifecycle fields'],
+    ],
+    links: ['flow_pages', 'screens', 'prototypes'] },
+
+  { id: 'screens', label: 'screens', sublabel: 'regions of a page', category: 'hierarchy', x: 660, y: 95, w: 160, h: 65, badge: 'v2.2',
+    description: 'A screen fills one layout region of its parent page (main, navbar, sidebar, modal, etc.). A page is composed of regions; each screen fills one. Linear wizard ordering is gone — action_sequences govern which screen comes after which.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['slug, name, description', '(string, required; slug unique)', 'identifiers'],
+      ['page_id', '(UUID, required, FK → pages)', 'parent page'],
+      ['position_in_screen', '(enum: main / navbar / left_sidebar / right_sidebar / header_bar / footer_bar / modal / overlay / drawer / bottom_sheet, required, default \'main\')', 'which layout region of the parent page this screen fills'],
+      ['is_default_screen', '(boolean, required, default false)', 'renders at the route by default; typically the main screen'],
+      ['four prose fields', '(string, required)', 'when_used, how_behaves, interactions, information'],
+      ['purpose', '(string, optional)', 'short description of intent'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual reference'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['status, version, created_by, created_at, updated_at', '(lifecycle)', 'standard lifecycle fields'],
+    ],
+    links: ['pages', 'screen_sections', 'prototypes', 'action_sequences'] },
+
+  { id: 'screen_sections', label: 'screen_sections', sublabel: 'screens ↔ sections', category: 'junction', x: 860, y: 95, w: 140, h: 65,
+    description: 'Junction table. A screen holds an ordered list of sections, with optional shell-area and config overrides.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['screen_id', '(UUID, required, FK → screens, cascade)', 'the screen'],
+      ['section_id', '(UUID, required, FK → sections, restrict)', 'the section slotted into it'],
+      ['position', '(integer, required)', 'order; unique per (screen_id, position)'],
+      ['shell_area', '(enum: main / sidebar_left / sidebar_right / header / modal, optional)', "override of section's default placement"],
+      ['config_override', '(JSON, optional)', "overrides to the section's layout config"],
+    ],
+    links: ['screens', 'sections'] },
+
+  { id: 'sections', label: 'sections', sublabel: 'regions inside screens', category: 'hierarchy', x: 1040, y: 95, w: 160, h: 65,
+    description: 'A section is a region inside a screen — a sidebar, modal, header. Made of components and optionally other sections (recursive).',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['slug, name', '(string, required; slug unique)', 'identifiers'],
+      ['parent_section_id', '(UUID, optional, FK → sections, cascade)', 'self-reference for nested sections'],
+      ['when_used, how_behaves, interactions, information', '(string, required)', 'the four agent-facing prose fields'],
+      ['shell_area', '(enum: main / sidebar_left / sidebar_right / header / modal, optional)', 'semantic placement hint'],
+      ['layout_config', '(JSON, optional)', 'describes internal layout (grid, flex, etc.)'],
+      ['storybook_ref', '(string, optional)', 'Storybook link'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual reference'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['status, version, lifecycle', '(lifecycle)', 'standard lifecycle fields'],
+    ],
+    links: ['screen_sections', 'section_components'] },
+
+  { id: 'section_components', label: 'section_components', sublabel: 'sections ↔ components', category: 'junction', x: 1240, y: 95, w: 160, h: 65,
+    description: 'Junction table. A section contains an ordered list of components, each with optional slot name and prop overrides.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['section_id', '(UUID, required, FK → sections, cascade)', 'the section'],
+      ['component_id', '(UUID, required, FK → components, restrict)', 'the component slotted into it'],
+      ['position', '(integer, required)', 'order within the section; unique per (section_id, position)'],
+      ['slot_name', '(string, optional)', 'if the section has named slots, which one this fills'],
+      ['props_override', '(JSON, optional)', "prop values that override the component's defaults"],
+      ['agent_notes', '(string, optional)', 'free-text guidance for the AI agent'],
+    ],
+    links: ['sections', 'components'] },
+
+  { id: 'components', label: 'components', sublabel: 'atomic UI bricks', category: 'hierarchy', x: 1240, y: 250, w: 160, h: 65,
+    description: 'The lowest-level reusable UI brick — buttons, inputs, tags. Each carries the four prose fields plus a Storybook reference, props schema, and code path.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['slug', '(string, required, unique)', 'short identifier (`primary-button`)'],
+      ['name', '(string, required)', 'display name (`Primary Button`)'],
+      ['when_used, how_behaves, interactions, information', '(string, required)', 'the four agent-facing prose fields'],
+      ['storybook_ref, component_path', '(string, optional)', 'links to code and docs'],
+      ['props_schema, default_props', '(JSON, optional)', 'JSON Schema for valid props + defaults'],
+      ['category', '(enum: form / navigation / feedback / data_display, optional)', 'coarse grouping'],
+      ['tags', '(list of strings, optional)', 'free-form tags'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual reference'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['status, version, created_by, created_at, updated_at', '(lifecycle)', 'standard lifecycle fields'],
+    ],
+    links: ['section_components', 'prototypes'] },
+
+  // Polymorphic satellites (middle row)
+  { id: 'prototypes', label: 'prototypes', sublabel: 'visual artifacts · live + reference', category: 'satellite', x: 80, y: 250, w: 160, h: 65, badge: 'v2.2',
+    description: 'The polymorphic visual artifact table. Each row is a visual sample — an LLM render, sketch, Figma export, screenshot, video, or a captured live rendition — pointing at any block via (target_kind, target_id). Linkage chain: block.canonical_prototype_id → prototypes.id → prototypes.image_url → object storage. Convention: any block\'s live rendition is sourced from a screenshot of its rendered code (is_live_rendition=TRUE). Storybook is the live visual reference for engineers and designers but does NOT live in this table.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['target_kind', '(enum: flow / page / screen / section / component / token / animation / sequence, required)', 'which kind of block this visualizes'],
+      ['target_id', '(UUID, required, polymorphic FK)', 'the specific block (table determined by target_kind)'],
+      ['source', '(enum: llm_generated / sketch / rendered / figma / screenshot / video, required)', "'rendered' is preferred for is_live_rendition=TRUE"],
+      ['image_url', '(string, required)', 'URL into object storage (S3/R2/CDN)'],
+      ['video_url, thumbnail_url', '(string, optional)', 'optional MP4/WebM and cached preview'],
+      ['image_embedding', '(vector, 1024 dim, optional)', 'CLIP-style visual vector for image retrieval'],
+      ['is_live_rendition', '(boolean, required, default false)', 'true iff this is the always-current code screenshot; at most one per block'],
+      ['prompt', '(string, optional)', 'the LLM prompt, if generated'],
+      ['model', '(enum: claude_opus_4_7 / dalle_3 / figma_export / storybook_capture / other, optional)', 'which producer made this prototype'],
+      ['parent_id', '(UUID, optional, FK → prototypes)', 'lineage if this iterates on another'],
+      ['notes', '(string, optional)', 'free text (e.g. Figma frame URL when source=figma)'],
+    ],
+    links: ['flows', 'pages', 'screens', 'sections', 'components', 'design_tokens', 'animations', 'action_sequences'] },
+
+  { id: 'block_states', label: 'block_states', sublabel: 'hover / loading / empty', category: 'satellite', x: 280, y: 250, w: 160, h: 65, badge: 'v2.2',
+    description: 'A named state of any block — hover, disabled, loading, empty, error, etc. Polymorphic via (owner_kind, owner_id). Captures variants smaller than a whole new screen. In v2.2 the trigger column was promoted to a (trigger_kind enum + trigger_params JSON) pair, unified across block_states / state_transitions / block_animations.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['owner_kind', '(enum: flow / page / screen / section / component / token / animation / sequence, required)', 'which kind of block this state belongs to'],
+      ['owner_id', '(UUID, required, polymorphic FK)', 'the specific block'],
+      ['name', '(enum: default / hover / disabled / highlighted / focused / selected / loading / error / empty / collapsed / expanded / refreshing / transitional, required)', 'the named state'],
+      ['description', '(string, required)', 'agent-readable explanation'],
+      ['trigger_kind', '(enum trigger_kind, optional)', "the kind of event that causes this state (e.g. 'mouse_hover', 'data_loading', 'prop_change')"],
+      ['trigger_params', '(JSON, optional)', 'kind-specific params, e.g. {"prop":"disabled","to":true}'],
+      ['visual_changes', '(JSON, optional)', 'declarative diff from base render, e.g. {"bg_token":"primary-700"}'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual sample'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['is_default', '(boolean, required, default false)', 'marks the base state'],
+    ],
+    links: ['state_transitions', 'sequence_steps'] },
+
+  { id: 'state_transitions', label: 'state_transitions', sublabel: 'edges of the state graph', category: 'satellite', x: 480, y: 250, w: 160, h: 65, badge: 'v2.2',
+    description: 'The directed graph of state changes for a block. Where block_states captures the nodes, this captures the edges (from → to with a trigger). In v2.2 the trigger column was promoted to (trigger_kind enum + trigger_params JSON).',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['owner_kind, owner_id', '(enum + UUID, required, polymorphic FK)', 'the block this transition belongs to'],
+      ['from_state_id', '(UUID, optional, FK → block_states)', "starting state; NULL = 'from any state'"],
+      ['to_state_id', '(UUID, required, FK → block_states)', 'destination state'],
+      ['trigger_kind', '(enum trigger_kind, required)', "kind of event causing the change (e.g. 'click', 'timer', 'event_fire')"],
+      ['trigger_params', '(JSON, optional)', 'kind-specific params, e.g. {"duration_ms":200}'],
+      ['description', '(string, optional)', 'agent-readable note'],
+      ['conditions', '(JSON, optional)', 'gate, e.g. {"prop":"disabled","value":false}'],
+      ['animation_id', '(UUID, optional, FK → animations)', 'optional choreography'],
+      ['action_id', '(UUID, optional, FK → actions)', 'optional action to fire on transition'],
+      ['priority', '(integer, required, default 100)', 'tiebreaker when multiple transitions match'],
+    ],
+    links: ['block_states', 'animations', 'actions'] },
+
+  { id: 'actions', label: 'actions', sublabel: 'structured event surface', category: 'satellite', x: 680, y: 250, w: 160, h: 65, badge: 'v2.2',
+    description: 'Named events a user can perform on a block — clicks, submits, navigations, shortcuts. Polymorphic. Sequence steps reference these to capture what happens at each step. In v2.2 the kind column was promoted to an action_kind enum.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['owner_kind, owner_id', '(enum + UUID, required, polymorphic FK)', 'which block emits this action'],
+      ['name', '(string, required)', 'short identifier'],
+      ['kind', '(enum: click / submit / change / navigate / shortcut, required)', 'the action kind'],
+      ['description', '(string, optional)', 'explanation'],
+      ['event_name', '(string, optional)', "the emitted event, e.g. 'ticket.submitted'"],
+      ['destination_screen', '(UUID, optional, FK → screens)', 'navigation target'],
+      ['destination_page', '(UUID, optional, FK → pages)', 'navigation target'],
+      ['payload_schema', '(JSON, optional)', 'JSON Schema for the event payload'],
+    ],
+    links: ['screens', 'pages', 'state_transitions', 'sequence_steps'] },
+
+  { id: 'revisions', label: 'revisions', sublabel: 'approve / reject loop', category: 'satellite', x: 880, y: 250, w: 160, h: 65,
+    description: 'The audit trail. Every proposed change to any block creates a revision row with a full snapshot, a status, and who decided what when.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['target_kind, target_id', '(enum + UUID, required, polymorphic FK)', 'what is being revised'],
+      ['payload', '(JSON, required)', 'snapshot of the proposed state'],
+      ['parent_id', '(UUID, optional, FK → revisions)', 'prior revision (lineage)'],
+      ['status', '(enum: draft / proposed / approved / rejected / deprecated, required, default \'proposed\')', 'lifecycle state'],
+      ['proposed_by', '(string, required)', 'who proposed this revision'],
+      ['decided_by, decided_at, rationale', '(string / timestamp / string, optional)', 'review trail'],
+      ['creation_strategy', '(string, optional)', 'workflow that produced this (from-components / from-page / dream / etc.) — kept as string for extensibility'],
+      ['created_at', '(timestamp, default now)', 'when proposed'],
+    ],
+    links: [] },
+
+  { id: 'block_animations', label: 'block_animations', sublabel: 'animations ↔ blocks', category: 'satellite', x: 1080, y: 250, w: 160, h: 65, badge: 'v2.2',
+    description: 'Binds reusable animations to specific blocks at specific triggers. Polymorphic. In v2.2 the trigger column was promoted to (trigger_kind enum + trigger_params JSON), unified with block_states and state_transitions.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['owner_kind, owner_id', '(enum + UUID, required, polymorphic FK)', 'what gets animated'],
+      ['animation_id', '(UUID, required, FK → animations)', 'which animation'],
+      ['trigger_kind', '(enum trigger_kind, required)', "when to play (e.g. 'mount', 'enter_viewport', 'state_change', 'action_fire')"],
+      ['trigger_params', '(JSON, optional)', 'kind-specific params (e.g. {"to_state_id":"uuid"})'],
+      ['config_override', '(JSON, optional)', 'per-binding overrides (duration, easing)'],
+    ],
+    links: ['animations'] },
+
+  // Sequences (v2.1)
+  { id: 'action_sequences', label: 'action_sequences', sublabel: 'canonical user journeys', category: 'sequence', x: 100, y: 470, w: 180, h: 65, badge: 'NEW',
+    description: 'A canonical, designed user journey that crosses one or more blocks. Standalone — not owned by a single block. The steps inside it carry their own block context.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['slug, name, description', '(string, required; slug unique)', 'identifiers'],
+      ['feature_area', '(string, optional)', 'free-text grouping tag; retained in v2.3 (the v2.2 removal flag was reverted — feature_area is still useful as a filter).'],
+      ['starts_on_kind, starts_on_id', '(enum + UUID, optional, polymorphic FK)', 'entry anchor'],
+      ['ends_on_kind, ends_on_id', '(enum + UUID, optional, polymorphic FK)', 'terminal anchor'],
+      ['when_used, user_goal', '(string, required)', 'agent-facing prose'],
+      ['preconditions, expected_outcome', '(string, optional)', 'agent-facing prose'],
+      ['emits_signals', '(list of enum signal_kind, optional, derived from steps via trigger)', "e.g. {'signal_1','signal_2'}"],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual reference'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['status, version, lifecycle', '(lifecycle)', 'standard lifecycle fields'],
+    ],
+    links: ['sequence_steps', 'prototypes'] },
+
+  { id: 'sequence_steps', label: 'sequence_steps', sublabel: 'tree-shaped steps', category: 'sequence', x: 340, y: 470, w: 180, h: 65, badge: 'NEW',
+    description: 'Each step in a sequence. Tree-shaped via parent_step_id + branch_label, so a journey can fan out at a decision point or loop back. branch_label is NULL on the primary path; named on alternates.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['sequence_id', '(UUID, required, FK → action_sequences)', 'parent sequence'],
+      ['parent_step_id', '(UUID, optional, FK → sequence_steps)', 'tree parent; NULL on root'],
+      ['branch_label', '(enum: primary / cancel / error / regenerate / retry / edit / discard / high_conf / med_conf / low_conf / alternative, optional)', 'NULL on root primary; named on alternates'],
+      ['position', '(integer, required)', 'order within siblings of same parent + branch'],
+      ['action_id', '(UUID, optional, FK → actions)', 'which action is performed'],
+      ['on_kind, on_id', '(enum + UUID, required, polymorphic FK)', 'WHICH block this step happens on'],
+      ['precondition_state_id, postcondition_state_id', '(UUID, optional, FK → block_states)', 'expected block state before/after'],
+      ['branch_condition', '(JSON, optional)', 'gate, e.g. {"field":"assessment.confidence","op":">=","value":0.75}'],
+      ['emits_signal', '(enum: signal_1 / signal_2 / signal_3, optional)', 'learning signal emitted at this step'],
+      ['input_example', '(JSON, optional)', 'illustrative payload'],
+      ['notes', '(string, optional)', 'free text'],
+    ],
+    links: ['action_sequences', 'actions', 'block_states'] },
+
+  { id: 'analytics_traces', label: '(analytics store)', sublabel: 'recorded traces live elsewhere', category: 'sequence', x: 560, y: 470, w: 160, h: 65,
+    description: 'Recorded user traces (runtime telemetry) do NOT live in this Postgres DB. They live in a separate analytics store (Snowflake/BigQuery) that mirrors the sequence_steps shape and adds runtime-only fields: occurred_at, duration_ms, output_observed, session_id, user_id. Each loop iteration in a trace is its own row.',
+    fields: [
+      ['Storage', 'separate analytics warehouse'],
+      ['Mirrors', 'sequence_steps shape'],
+      ['Adds', 'occurred_at, duration_ms, output_observed, session_id'],
+      ['Comparison', 'canonical ↔ recorded via ETL, not JOIN'],
+    ],
+    links: ['sequence_steps'] },
+
+  // Materialized views — v2.2 added 3 new + enhanced existing 2
+  { id: 'component_full', label: 'component_full', sublabel: 'atom-level context', category: 'view', x: 790, y: 470, w: 132, h: 65, badge: 'NEW',
+    description: 'NEW in v2.2. Returns a component row plus its states, prototypes (ordered with is_live_rendition first), actions, animations (with their binding triggers), and revisions. The atom-level context load.',
+    fields: [
+      ['Returns', 'component + states + prototypes + actions + animations + revisions'],
+      ['Used by', 'UI-composition agent when asked about a specific component'],
+    ],
+    links: ['components', 'block_states', 'prototypes', 'actions', 'animations', 'revisions'] },
+
+  { id: 'section_full', label: 'section_full', sublabel: 'section + components + sat.', category: 'view', x: 928, y: 470, w: 132, h: 65, badge: 'NEW',
+    description: 'NEW in v2.2. Returns a section plus its components (with position, slot_name, props overrides), any nested child sections, and the full set of satellites.',
+    fields: [
+      ['Returns', 'section + components[] + nested_sections + states + prototypes + actions + animations + revisions'],
+    ],
+    links: ['sections', 'components', 'block_states', 'prototypes', 'actions'] },
+
+  { id: 'screen_full', label: 'screen_full', sublabel: 'screen + sections + sat.', category: 'view', x: 1066, y: 470, w: 132, h: 65, badge: 'NEW',
+    description: 'NEW in v2.2. Returns a screen plus its sections (ordered, with per-screen shell-area and config overrides), and the full set of satellites.',
+    fields: [
+      ['Returns', 'screen + sections[] + states + prototypes + actions + animations + revisions'],
+    ],
+    links: ['screens', 'sections', 'block_states', 'prototypes', 'actions'] },
+
+  { id: 'page_full', label: 'page_full', sublabel: 'enhanced', category: 'view', x: 1204, y: 470, w: 132, h: 65, badge: 'v2.2',
+    description: 'Enhanced in v2.2. Returns a page plus all its screens (each with sections and screen-level states), and the page-level satellites. Screens are ordered with the default screen first, then by position_in_screen.',
+    fields: [
+      ['Returns', 'page + screens[].sections + screens[].states + page-level states/prototypes/actions/revisions'],
+    ],
+    links: ['pages', 'screens', 'sections', 'block_states'] },
+
+  { id: 'flow_full', label: 'flow_full', sublabel: 'enhanced', category: 'view', x: 1342, y: 470, w: 132, h: 65, badge: 'v2.2',
+    description: 'Enhanced in v2.2. Returns a flow plus all its pages (in flow-position order with entry/exit flags) and the flow-level satellites.',
+    fields: [
+      ['Returns', 'flow + pages[] + states + prototypes + revisions'],
+    ],
+    links: ['flows', 'pages'] },
+
+  // Tokens & animations (bottom)
+  { id: 'design_tokens', label: 'design_tokens', sublabel: '10 families · NEW shapes', category: 'token', x: 80, y: 700, w: 160, h: 65, badge: 'v2.2',
+    description: 'The named atoms of the visual language. A typed list of color, spacing, typography, radius, shadow, motion, opacity, z-index, breakpoint, and icon tokens. Each family has a documented JSON value shape (e.g. color = {hex,rgb,hsl}, icon = {type:svg|png|lottie, source_url, ...}).',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['family', '(enum: color / spacing / typography / radius / shadow / motion / opacity / z_index / breakpoint / icon, required)', 'one of the 10 token families'],
+      ['name', '(string, required)', "'primary-600' / 'space-4' / 'heading-1' / 'icon-info'"],
+      ['value', '(JSON, required)', 'shape determined by family (see schema docs)'],
+      ['description', '(string, optional)', 'short label, e.g. "primary brand purple"'],
+      ['usage_notes', '(string, optional)', 'plain-text guidance for AI agents — when/where to use, what to avoid'],
+      ['alias_of', '(UUID, optional, FK → design_tokens)', 'optional pointer to another token (rename)'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'visual sample'],
+      ['embedding', '(vector, 1536 dimensions, optional)', 'semantic vector built from family + name + description + usage_notes'],
+      ['created_at, updated_at', '(timestamp, default now)', 'provenance'],
+    ],
+    links: ['prototypes'] },
+
+  { id: 'animations', label: 'animations', sublabel: 'reusable library', category: 'token', x: 280, y: 700, w: 160, h: 65, badge: 'v2.2',
+    description: 'Library of named, parameterized animations (fade-in-200, slide-up-soft, shake-on-error). Reusable across blocks via block_animations bindings.',
+    fields: [
+      ['id', '(UUID, required, row id)', 'row identifier'],
+      ['slug, name, description', '(string, required; slug unique)', 'identifiers and prose'],
+      ['duration_ms', '(integer, required)', 'animation duration in ms'],
+      ['delay_ms', '(integer, required, default 0)', 'optional pre-animation delay'],
+      ['easing', '(string, required)', "'ease-in-out', cubic-bezier, 'spring' (kept as string — open-ended curve syntax)"],
+      ['keyframes / framer_motion_config / css_class', '(JSON / JSON / string, at least one required)', 'one implementation form must be present'],
+      ['preview_video_url', '(string, optional)', 'cached pointer to preview video'],
+      ['canonical_prototype_id', '(UUID, optional, FK → prototypes)', 'richer prototype reference'],
+      ['category', '(enum: entrance / exit / attention / transition / micro, optional)', 'coarse grouping'],
+      ['tags', '(list of strings, optional)', 'free-form tags'],
+      ['embedding', '(vector, 1536 dim, optional)', 'semantic vector'],
+      ['status, version, lifecycle', '(lifecycle)', 'standard lifecycle fields'],
+    ],
+    links: ['block_animations'] },
+];
+
+// Edges: from_id, to_id, type (fk | poly | seq), optional label
+const EDGES = [
+  // Hierarchy spine
+  { from: 'flows', to: 'flow_pages', type: 'fk' },
+  { from: 'flow_pages', to: 'pages', type: 'fk' },
+  { from: 'pages', to: 'screens', type: 'fk' },
+  { from: 'screens', to: 'screen_sections', type: 'fk' },
+  { from: 'screen_sections', to: 'sections', type: 'fk' },
+  { from: 'sections', to: 'section_components', type: 'fk' },
+  { from: 'section_components', to: 'components', type: 'fk' },
+  { from: 'sections', to: 'sections', type: 'fk', label: 'parent_section_id (recursive)' },
+
+  // Polymorphic — represented as dashed lines from satellites pointing up to the "hierarchy band"
+  // We draw one representative line per satellite to indicate "attaches to any block".
+  { from: 'prototypes', to: 'hierarchy_band', type: 'poly' },
+  { from: 'block_states', to: 'hierarchy_band', type: 'poly' },
+  { from: 'state_transitions', to: 'hierarchy_band', type: 'poly' },
+  { from: 'actions', to: 'hierarchy_band', type: 'poly' },
+  { from: 'revisions', to: 'hierarchy_band', type: 'poly' },
+  { from: 'block_animations', to: 'hierarchy_band', type: 'poly' },
+
+  // State graph internal
+  { from: 'block_states', to: 'state_transitions', type: 'fk', label: 'from / to' },
+  { from: 'state_transitions', to: 'actions', type: 'fk' },
+  { from: 'state_transitions', to: 'animations', type: 'fk' },
+
+  // Animations
+  { from: 'animations', to: 'block_animations', type: 'fk' },
+
+  // Sequences (v2.1)
+  { from: 'action_sequences', to: 'sequence_steps', type: 'seq' },
+  { from: 'sequence_steps', to: 'actions', type: 'seq', label: 'action_id' },
+  { from: 'sequence_steps', to: 'block_states', type: 'seq', label: 'pre/post' },
+  { from: 'sequence_steps', to: 'sequence_steps', type: 'seq', label: 'parent_step_id (tree)' },
+  { from: 'sequence_steps', to: 'analytics_traces', type: 'seq', label: 'mirrored shape' },
+
+  // Materialized views — one per block level
+  { from: 'component_full', to: 'components', type: 'fk', label: 'aggregates' },
+  { from: 'section_full',   to: 'sections',   type: 'fk', label: 'aggregates' },
+  { from: 'screen_full',    to: 'screens',    type: 'fk', label: 'aggregates' },
+  { from: 'page_full',      to: 'pages',      type: 'fk', label: 'aggregates' },
+  { from: 'page_full',      to: 'screens',    type: 'fk' },
+  { from: 'flow_full',      to: 'flows',      type: 'fk', label: 'aggregates' },
+
+  // Tokens / prototypes
+  { from: 'prototypes', to: 'design_tokens', type: 'fk', label: 'canonical_prototype_id' },
+];
+
+// Filter sets — node ids that belong in each tab
+const FILTERS = {
+  all: NODES.map(n => n.id),
+  hierarchy: ['flows', 'flow_pages', 'pages', 'screens', 'screen_sections', 'sections', 'section_components', 'components'],
+  polymorphic: ['flows', 'pages', 'screens', 'sections', 'components', 'design_tokens', 'animations', 'action_sequences',
+                'prototypes', 'block_states', 'state_transitions', 'actions', 'revisions', 'block_animations'],
+  sequences: ['action_sequences', 'sequence_steps', 'analytics_traces', 'actions', 'block_states', 'screens', 'sections', 'components'],
+  views: ['component_full', 'section_full', 'screen_full', 'page_full', 'flow_full',
+          'components', 'sections', 'screens', 'pages', 'flows', 'flow_pages', 'block_states', 'prototypes', 'actions'],
+};
+
+// ============================================================================
+// RENDER
+// ============================================================================
+const edgesG = document.getElementById('edges');
+const nodesG = document.getElementById('nodes');
+
+function nodeCenter(n) { return { x: n.x + n.w / 2, y: n.y + n.h / 2 }; }
+function nodeById(id) { return NODES.find(n => n.id === id); }
+
+function bandCenter() { return { x: 740, y: 130 }; }  // center of the hierarchy band
+
+function edgeEndpoints(edge) {
+  const from = nodeById(edge.from);
+  let toX, toY;
+  if (edge.to === 'hierarchy_band') {
+    const c = bandCenter();
+    toX = from.x + from.w / 2;
+    toY = 180;
+    return [from.x + from.w / 2, from.y, toX, toY];
+  }
+  if (edge.from === edge.to) {
+    // self-loop — draw a small arc on the right side
+    return [from.x + from.w, from.y + from.h * 0.3, from.x + from.w + 40, from.y + from.h * 0.7];
+  }
+  const to = nodeById(edge.to);
+  const fc = nodeCenter(from);
+  const tc = nodeCenter(to);
+  return [fc.x, fc.y, tc.x, tc.y];
+}
+
+function renderEdges() {
+  edgesG.innerHTML = '';
+  EDGES.forEach((e, i) => {
+    const [x1, y1, x2, y2] = edgeEndpoints(e);
+    const isSelf = e.from === e.to;
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    let d;
+    if (isSelf) {
+      d = `M ${x1} ${y1} Q ${x1 + 80} ${(y1+y2)/2} ${x2} ${y2}`;
+    } else {
+      // gentle curve
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2 - Math.abs(x2 - x1) * 0.04;
+      d = `M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`;
+    }
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'none');
+    path.classList.add('edge');
+    path.setAttribute('data-from', e.from);
+    path.setAttribute('data-to', e.to);
+    path.setAttribute('data-type', e.type);
+
+    if (e.type === 'poly') {
+      path.setAttribute('stroke', '#f59e0b');
+      path.setAttribute('stroke-width', '1.5');
+      path.setAttribute('stroke-dasharray', '6,5');
+      path.setAttribute('marker-end', 'url(#arrow-poly)');
+      path.setAttribute('opacity', '0.6');
+    } else if (e.type === 'seq') {
+      path.setAttribute('stroke', '#10b981');
+      path.setAttribute('stroke-width', '2');
+      path.setAttribute('marker-end', 'url(#arrow-seq)');
+      path.setAttribute('opacity', '0.75');
+    } else {
+      path.setAttribute('stroke', '#5d5d6e');
+      path.setAttribute('stroke-width', '1.5');
+      path.setAttribute('marker-end', 'url(#arrow)');
+      path.setAttribute('opacity', '0.55');
+    }
+    edgesG.appendChild(path);
+
+    if (e.label) {
+      const lbl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      lbl.classList.add('edge-label');
+      lbl.setAttribute('x', (x1 + x2) / 2);
+      lbl.setAttribute('y', (y1 + y2) / 2 - 8);
+      lbl.setAttribute('text-anchor', 'middle');
+      lbl.textContent = e.label;
+      lbl.setAttribute('data-from', e.from);
+      lbl.setAttribute('data-to', e.to);
+      edgesG.appendChild(lbl);
+    }
+  });
+}
+
+function renderNodes() {
+  nodesG.innerHTML = '';
+  NODES.forEach(n => {
+    const c = COLORS[n.category];
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.classList.add('node');
+    g.setAttribute('data-id', n.id);
+    g.setAttribute('transform', `translate(${n.x}, ${n.y})`);
+
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.setAttribute('width', n.w);
+    rect.setAttribute('height', n.h);
+    rect.setAttribute('rx', 8);
+    rect.setAttribute('fill', c.fill);
+    rect.setAttribute('stroke', c.stroke);
+    rect.setAttribute('stroke-width', 1.5);
+    g.appendChild(rect);
+
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    title.setAttribute('x', n.w / 2);
+    title.setAttribute('y', n.h / 2 - 6);
+    title.textContent = n.label;
+    g.appendChild(title);
+
+    if (n.sublabel) {
+      const sub = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      sub.classList.add('sublabel');
+      sub.setAttribute('x', n.w / 2);
+      sub.setAttribute('y', n.h / 2 + 12);
+      sub.textContent = n.sublabel;
+      g.appendChild(sub);
+    }
+
+    if (n.badge) {
+      // Color the badge differently for NEW vs version markers
+      const isNew = n.badge === 'NEW';
+      const badgeFill   = isNew ? '#14532d' : '#1e3a8a';
+      const badgeStroke = isNew ? '#86efac' : '#93c5fd';
+      const badgeText   = isNew ? '#86efac' : '#93c5fd';
+      const badgeWidth  = n.badge.length > 3 ? 40 : 32;
+      const bgrp = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      bgrp.setAttribute('transform', `translate(${n.w - badgeWidth - 6}, 6)`);
+      const brect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      brect.setAttribute('width', badgeWidth);
+      brect.setAttribute('height', 16);
+      brect.setAttribute('rx', 8);
+      brect.setAttribute('fill', badgeFill);
+      brect.setAttribute('stroke', badgeStroke);
+      brect.setAttribute('stroke-width', 1);
+      bgrp.appendChild(brect);
+      const btxt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      btxt.setAttribute('x', badgeWidth / 2);
+      btxt.setAttribute('y', 8);
+      btxt.setAttribute('font-size', '9');
+      btxt.setAttribute('fill', badgeText);
+      btxt.setAttribute('font-weight', '700');
+      btxt.textContent = n.badge;
+      bgrp.appendChild(btxt);
+      g.appendChild(bgrp);
+    }
+
+    g.addEventListener('click', () => selectNode(n.id));
+    g.addEventListener('mouseenter', () => highlightConnected(n.id));
+    g.addEventListener('mouseleave', () => clearHighlights());
+
+    nodesG.appendChild(g);
+  });
+}
+
+function highlightConnected(id) {
+  // Dim everything, then un-dim node + connected edges + connected nodes
+  document.querySelectorAll('.node').forEach(el => el.classList.add('dimmed'));
+  document.querySelectorAll('.edge').forEach(el => el.classList.add('dimmed'));
+
+  const myNode = document.querySelector(`.node[data-id="${id}"]`);
+  if (myNode) myNode.classList.remove('dimmed');
+
+  const connectedIds = new Set();
+  EDGES.forEach(e => {
+    if (e.from === id || e.to === id) {
+      connectedIds.add(e.from);
+      connectedIds.add(e.to);
+      const sel = `path.edge[data-from="${e.from}"][data-to="${e.to}"]`;
+      document.querySelectorAll(sel).forEach(p => {
+        p.classList.remove('dimmed');
+        p.classList.add('highlighted');
+      });
+    }
+  });
+  connectedIds.forEach(cid => {
+    const el = document.querySelector(`.node[data-id="${cid}"]`);
+    if (el) el.classList.remove('dimmed');
+  });
+}
+
+function clearHighlights() {
+  document.querySelectorAll('.node').forEach(el => el.classList.remove('dimmed'));
+  document.querySelectorAll('.edge').forEach(el => {
+    el.classList.remove('dimmed');
+    el.classList.remove('highlighted');
+  });
+  // re-apply current filter
+  applyFilter(currentFilter);
+}
+
+let currentSelectedId = null;
+let currentFilter = 'all';
+
+function selectNode(id) {
+  currentSelectedId = id;
+  document.querySelectorAll('.node').forEach(el => el.classList.remove('selected'));
+  const el = document.querySelector(`.node[data-id="${id}"]`);
+  if (el) el.classList.add('selected');
+  renderDetails(id);
+}
+
+function renderDetails(id) {
+  const n = nodeById(id);
+  if (!n) return;
+  const c = n.category;
+  const badgeMap = {
+    hierarchy: 'Block in hierarchy',
+    junction: 'Junction table',
+    satellite: 'Polymorphic satellite',
+    sequence: 'Action sequence',
+    token: 'Token / Animation library',
+    view: 'Materialized view',
+  };
+  const aside = document.getElementById('details');
+  const versionLabel = n.badge === 'NEW' ? 'v2.1' : (n.badge === 'v2.2' ? 'changed in v2.2' : n.badge);
+  aside.innerHTML = `
+    <span class="badge b-${c}">${badgeMap[c]}</span>${n.badge ? `<span class="badge b-new">${versionLabel}</span>` : ''}
+    <h2>${n.label}</h2>
+    <p>${n.description}</p>
+    <h3 style="font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#8a8a96;margin:18px 0 4px;">Columns</h3>
+    <ul class="field-list">
+      ${n.fields.map(f => {
+        // Supports 2-tuple [name, desc] OR 3-tuple [name, type, desc]
+        if (f.length >= 3) {
+          return `<li><code>${f[0]}</code> <span style="color:#a78bfa;font-size:11px;font-style:italic">${f[1]}</span><br><span style="color:#8a8a96">${f[2]}</span></li>`;
+        }
+        return `<li><code>${f[0]}</code><br><span style="color:#8a8a96">${f[1]}</span></li>`;
+      }).join('')}
+    </ul>
+    ${n.links && n.links.length ? `
+      <div class="relations">
+        <h3>Linked tables</h3>
+        ${n.links.map(l => `<a data-link="${l}">${l}</a>`).join('')}
+      </div>
+    ` : ''}
+  `;
+  aside.querySelectorAll('a[data-link]').forEach(a => {
+    a.addEventListener('click', () => selectNode(a.dataset.link));
+  });
+}
+
+// ============================================================================
+// FILTERS
+// ============================================================================
+function applyFilter(name) {
+  currentFilter = name;
+  const allowed = new Set(FILTERS[name]);
+  if (name === 'polymorphic') allowed.add('hierarchy_band');  // for the dashed lines
+  document.querySelectorAll('.node').forEach(el => {
+    const id = el.dataset.id;
+    if (allowed.has(id)) el.classList.remove('dimmed');
+    else el.classList.add('dimmed');
+  });
+  document.querySelectorAll('.edge').forEach(el => {
+    const f = el.dataset.from;
+    const t = el.dataset.to;
+    const fOk = allowed.has(f);
+    const tOk = t === 'hierarchy_band' ? true : allowed.has(t);
+    if (fOk && tOk) el.classList.remove('dimmed');
+    else el.classList.add('dimmed');
+  });
+  document.querySelectorAll('.edge-label').forEach(el => {
+    const f = el.dataset.from;
+    const t = el.dataset.to;
+    const fOk = allowed.has(f);
+    const tOk = t === 'hierarchy_band' ? true : allowed.has(t);
+    el.style.opacity = (fOk && tOk) ? 1 : 0.1;
+  });
+}
+
+document.querySelectorAll('.tab').forEach(t => {
+  t.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    applyFilter(t.dataset.filter);
+  });
+});
+
+// ============================================================================
+// INIT
+// ============================================================================
+renderEdges();
+renderNodes();
+applyFilter('all');
+</script>
+</body>
+</html>

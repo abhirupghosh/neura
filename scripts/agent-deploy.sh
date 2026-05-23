@@ -31,6 +31,30 @@ die() {
     exit 1
 }
 
+pg_host() { echo "${POSTGRES_HOST:-localhost}"; }
+pg_port() { echo "${POSTGRES_PORT:-5433}"; }
+pg_user() { echo "${POSTGRES_USER:-neura}"; }
+pg_password() { echo "${POSTGRES_PASSWORD:-neura-dev}"; }
+
+postgres_database_url() {
+    local db_name="$1"
+    python3 - "$db_name" <<'PY'
+import os
+import sys
+from urllib.parse import quote
+
+db_name = sys.argv[1]
+host = os.environ.get("POSTGRES_HOST") or "localhost"
+port = os.environ.get("POSTGRES_PORT") or "5433"
+user = os.environ.get("POSTGRES_USER") or "neura"
+password = os.environ.get("POSTGRES_PASSWORD") or "neura-dev"
+userinfo = quote(user, safe="")
+if password:
+    userinfo += ":" + quote(password, safe="")
+print(f"postgresql+asyncpg://{userinfo}@{host}:{port}/{quote(db_name, safe='')}")
+PY
+}
+
 validate_slot() {
     local slot="$1"
     for reserved in "${RESERVED_SLOTS[@]}"; do
@@ -94,6 +118,8 @@ cmd_deploy() {
     # 2. Read port info from registry
     read_ports_from_registry "$slot"
     local db_name="neura__${slot//-/_}"
+    local database_url
+    database_url="$(postgres_database_url "$db_name")"
 
     echo "Deploying to slot '$slot'..."
     echo "  Frontend port: $FE_PORT"
@@ -187,7 +213,9 @@ cmd_deploy() {
     if $needs_migration; then
         if [[ -d "$worktree/src/neura/db/migrations" ]]; then
             echo "Running database migrations..."
-            (cd "$worktree" && MYSQL_DATABASE="$db_name" uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head)
+            (cd "$worktree" && \
+                PGHOST="$(pg_host)" PGPORT="$(pg_port)" PGUSER="$(pg_user)" PGPASSWORD="$(pg_password)" \
+                DATABASE_URL="$database_url" uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head)
         fi
     fi
 

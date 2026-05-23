@@ -81,7 +81,10 @@ export default function ProjectsPage() {
           </div>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div
+          className="grid gap-4 md:grid-cols-2 lg:grid-cols-3"
+          data-testid="projects-grid"
+        >
           {projects.map((p) => {
             const repoName = getGitHubRepo(p);
             const linearConnected = hasLinear(p);
@@ -89,7 +92,8 @@ export default function ProjectsPage() {
               <Link
                 key={p.project_id}
                 href={`/projects/${p.project_id}/board`}
-                className="group block rounded-lg border p-4 transition-colors hover:bg-accent"
+                data-testid="project-card"
+                className="group block min-h-[44px] rounded-lg border p-4 transition-colors hover:bg-accent active:bg-accent/70"
               >
                 <div className="flex items-start justify-between">
                   <h3 className="font-medium">

@@ -72,7 +72,10 @@ export function Composer({
   }
 
   return (
-    <div className="relative rounded-[28px] border bg-card px-3 py-2 shadow-sm">
+    <div
+      data-testid="chat-composer"
+      className="relative rounded-[28px] border bg-card px-3 py-2 shadow-sm"
+    >
       <Textarea
         value={value}
         onChange={(event) => handleComposerChange(event.target.value)}
@@ -109,7 +112,8 @@ export function Composer({
         }}
         aria-label="Message composer"
         placeholder="Message Neura"
-        className="min-h-11 resize-none border-0 bg-transparent px-1 py-2 text-[16px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0"
+        rows={1}
+        className="max-h-[40dvh] min-h-11 resize-none overflow-y-auto border-0 bg-transparent px-1 py-2 text-[16px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-0 md:text-sm"
       />
       {commandOptions.length > 0 && (
         <div className="absolute bottom-full left-3 z-20 mb-2 w-72 rounded-md border bg-popover p-1 text-sm shadow-lg">
@@ -133,7 +137,7 @@ export function Composer({
         </div>
       )}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <ArtifactPicker
             projectId={projectId}
             selected={selectedArtifacts}
@@ -147,13 +151,13 @@ export function Composer({
             onReasoningEffortChange={onReasoningEffortChange}
           />
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <MicButton onText={(text) => onChange(value ? `${value} ${text}` : text)} />
           <VoiceModePlaceholder />
           <Button
             type="button"
             size="icon"
-            className="h-8 w-8"
+            className="h-9 w-9 md:h-8 md:w-8"
             disabled={disabled || !value.trim()}
             onClick={onSubmit}
             aria-label="Send message"

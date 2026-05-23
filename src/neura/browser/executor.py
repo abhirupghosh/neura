@@ -14,6 +14,15 @@ from neura.agents.providers.base import CodingTask
 from neura.agents.providers.browser_test_provider import BrowserTestProvider
 from neura.config import get_settings
 from neura.errors import BrowserTestError, CredentialDecryptionError
+from neura.llm_usage import LLMUsage
+from neura.observability.langfuse import (
+    cost_details_from_llm_usage,
+    end_langfuse_observation,
+    get_langfuse_client,
+    start_langfuse_observation,
+    update_langfuse_observation,
+    usage_details_from_llm_usage,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -87,22 +96,46 @@ async def _translate_instructions(
         return instructions
 
     system_prompt = _build_translation_prompt(target_url, credentials)
+    observation = start_langfuse_observation(
+        get_langfuse_client(),
+        name="neura.browser_test.translate_instructions",
+        as_type="generation",
+        input={
+            "system": system_prompt,
+            "instructions": instructions,
+            "target_url": target_url,
+            "has_credentials": credentials is not None,
+        },
+        model=model,
+        model_parameters={"temperature": 0.0},
+        metadata={"source": "browser_test"},
+    )
 
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": instructions},
-                ],
-                "temperature": 0.0,
-            },
-            headers={"Authorization": f"Bearer {api_key}"},
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        try:
+            resp = await client.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": instructions},
+                    ],
+                    "temperature": 0.0,
+                },
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            update_langfuse_observation(
+                observation,
+                level="ERROR",
+                status_message=str(exc),
+                output={"error": str(exc)},
+            )
+            end_langfuse_observation(observation)
+            raise
 
     translated = data["choices"][0]["message"]["content"].strip()
     # Strip markdown fencing if the LLM wraps in ```
@@ -115,6 +148,14 @@ async def _translate_instructions(
         original=instructions[:200],
         translated=translated[:200],
     )
+    usage = LLMUsage.from_openrouter_response(data)
+    update_langfuse_observation(
+        observation,
+        output={"translated": translated, "response": data},
+        usage_details=usage_details_from_llm_usage(usage),
+        cost_details=cost_details_from_llm_usage(usage),
+    )
+    end_langfuse_observation(observation)
     return translated
 
 

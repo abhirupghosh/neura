@@ -1,0 +1,99 @@
+<!---
+doc_id: architecture.tenant-context-propagation
+title: "Neura Tenant Context Propagation"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-10'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: "Code-grounded architecture note for propagating tenant and owner context through request, queue, ingest, cron, admin, migration, and test paths protected by Postgres RLS."
+machine_summary: "Tenant context propagation guidance for app.current_tenant_id, app.current_owner_user_id, tenant_scope, owner_user_scope, with_tenant, TenantContextMiddleware, org-brain RLS policies, ingest repositories, and admin purge paths."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- tenant-isolation
+- database
+- rls
+- org-brain
+related_docs:
+  implements: []
+  depends_on:
+  - architecture.overview
+  - architecture.postgres-cutover
+  governed_by:
+  - decisions.0005-postgres-with-rls-for-multitenancy
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - architecture.postgres-cutover
+  - architecture.org-brain
+  - architecture.security
+recommended_next_docs:
+- architecture.security
+- architecture.postgres-cutover
+disclosure_group: reference
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Polished structure during Phase 2 PR3 — added component table, failure modes, governing-ADR refs, fixed migration changelog dupes. Body content preserved from the existing migrated doc.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: updated
+  summary: Migrated to docs/architecture/ during Phase 1 of the documentation overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Added required metadata, review ownership, typed relationship fields, and initialized the page changelog.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-20'
+  author: codex
+  change_type: updated
+  summary: Rewrote tenant-context guidance against current middleware, transaction GUC helpers, org-brain RLS policies, ingest repositories, crons, and tests.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 40
+summary: "Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths."
+source_paths:
+  md: docs/architecture/tenant-context-propagation.md
+  html: docs/architecture/tenant-context-propagation.html
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Neura Tenant Context Propagation</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Neura Tenant Context Propagation</h1>
+<p><em>Code-grounded architecture note for propagating tenant and owner context through Postgres RLS-protected request, queue, ingest, cron, admin, migration, and test paths.</em></p>
+<p>See the paired <a href="tenant-context-propagation.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
+</body>
+</html>

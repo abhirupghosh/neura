@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useParams } from "next/navigation";
 import {
@@ -10,7 +11,9 @@ import {
   LayoutDashboard,
   ListTodo,
   LogOut,
+  Menu,
   MessageSquare,
+  Palette,
   Settings,
   Terminal,
 } from "lucide-react";
@@ -18,6 +21,12 @@ import { useSession, signOut } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { ProjectPicker } from "@/components/project-picker";
 import { cn } from "@/lib/utils";
 
@@ -35,10 +44,27 @@ const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
   { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
   { href: "/library", label: "Library", icon: BookOpen },
+  { href: "/design-system", label: "Design System", icon: Palette },
   { href: "/settings", label: "Global Settings", icon: Settings },
 ];
 
-export function Sidebar() {
+function NeuraWordmark() {
+  return (
+    <div className="flex items-center gap-2">
+      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
+        N
+      </div>
+      <span className="text-lg font-semibold">Neura</span>
+    </div>
+  );
+}
+
+/**
+ * Sidebar nav contents — rendered identically inside the desktop rail and
+ * the mobile Sheet. Receives an `onNavigate` callback so the mobile Sheet
+ * can close itself after a link is followed.
+ */
+function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const params = useParams();
   const { data: session } = useSession();
@@ -55,13 +81,10 @@ export function Sidebar() {
     : "?";
 
   return (
-    <aside className="flex h-screen w-56 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
+    <>
       {/* Logo */}
       <div className="flex h-14 items-center gap-2 px-4">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
-          N
-        </div>
-        <span className="text-lg font-semibold">Neura</span>
+        <NeuraWordmark />
       </div>
 
       <Separator />
@@ -74,7 +97,7 @@ export function Sidebar() {
       <Separator />
 
       {/* Project-scoped Nav */}
-      <nav className="flex-1 space-y-1 px-2 py-3">
+      <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-3">
         <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-sidebar-foreground/50">
           Project
         </p>
@@ -103,6 +126,7 @@ export function Sidebar() {
             <Link
               key={item.href}
               href={href}
+              onClick={onNavigate}
               className={cn(
                 "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
                 isActive
@@ -128,6 +152,7 @@ export function Sidebar() {
             <Link
               key={item.href}
               href={item.href}
+              onClick={onNavigate}
               className={cn(
                 "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
                 isActive
@@ -145,7 +170,7 @@ export function Sidebar() {
       <Separator />
 
       {/* User */}
-      <div className="flex items-center gap-2 px-3 py-3">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-3 pb-[max(env(safe-area-inset-bottom),0.5rem)]">
         <Avatar className="h-8 w-8">
           <AvatarFallback className="text-xs">{initials}</AvatarFallback>
         </Avatar>
@@ -168,6 +193,73 @@ export function Sidebar() {
           <LogOut className="h-4 w-4" />
         </Button>
       </div>
-    </aside>
+    </>
+  );
+}
+
+/**
+ * Top app bar for mobile (`<md`). Sticky to the top of the viewport, contains
+ * the Neura wordmark and a hamburger trigger that opens the sidebar Sheet.
+ *
+ * Mirrors the established mobile pattern from
+ * `frontend/src/components/chat/ChatWorkspace.tsx:275-289`.
+ */
+function MobileTopBar() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <header
+      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar px-3 text-sidebar-foreground pt-safe md:hidden"
+      data-mobile-topbar
+    >
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Open navigation"
+            data-testid="mobile-nav-trigger"
+          >
+            <Menu className="h-5 w-5" />
+          </Button>
+        </SheetTrigger>
+        <SheetContent
+          side="left"
+          className="w-72 max-w-[85vw] bg-sidebar p-0 text-sidebar-foreground"
+          aria-describedby={undefined}
+        >
+          <SheetTitle className="sr-only">Neura navigation</SheetTitle>
+          <div className="flex h-full flex-col" data-testid="mobile-sidebar-content">
+            <SidebarContent onNavigate={() => setOpen(false)} />
+          </div>
+        </SheetContent>
+      </Sheet>
+      <NeuraWordmark />
+    </header>
+  );
+}
+
+/**
+ * Responsive sidebar.
+ *
+ * - `≥md`: renders a fixed `w-56` rail on the left of the viewport.
+ * - `<md`: renders a sticky top app bar with a hamburger that opens a `Sheet`
+ *   containing the same nav contents.
+ *
+ * Both branches share `SidebarContent` so the project picker, project nav,
+ * global nav, and user footer stay identical between the rail and the Sheet.
+ */
+export function Sidebar() {
+  return (
+    <>
+      <MobileTopBar />
+      <aside
+        className="hidden h-dvh w-56 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground md:flex"
+        data-testid="sidebar-rail"
+      >
+        <SidebarContent />
+      </aside>
+    </>
   );
 }

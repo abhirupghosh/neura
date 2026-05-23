@@ -1,11 +1,8 @@
-"""Phase 0a Step 3 — verify repos emit dialect-correct upsert SQL.
+"""Verify repositories emit Postgres upsert SQL.
 
 These tests run each upsert-using repository against an in-memory fake pool
-twice: once with ``dialect="mysql"`` (legacy behaviour) and once with
-``dialect="postgres"`` (cutover target). They assert that the SQL string the
-repo sends down to the pool matches the expected dialect's idiom — MySQL gets
-``ON DUPLICATE KEY UPDATE`` with ``%s`` placeholders, Postgres gets
-``ON CONFLICT … DO UPDATE`` with ``$N`` placeholders.
+with ``dialect="postgres"``. They assert that the SQL string the repo sends
+down to the pool uses ``ON CONFLICT ... DO UPDATE`` with ``$N`` placeholders.
 
 The fake pool captures ``(query, args)`` for each call and never connects to
 a real database, so this is fast and deterministic.
@@ -56,7 +53,7 @@ class CapturePool:
         return self.queries[-1]
 
 
-@pytest.fixture(params=["mysql", "postgres"])
+@pytest.fixture(params=["postgres"])
 def dialect(request: pytest.FixtureRequest) -> str:
     return request.param
 
@@ -67,16 +64,13 @@ def pool(dialect: str) -> CapturePool:
 
 
 def _assert_dialect_idiom(query: str, dialect: str) -> None:
-    """Both upsert call sites should produce the dialect-native phrasing."""
-    if dialect == "mysql":
-        assert "ON DUPLICATE KEY UPDATE" in query
-        assert "%s" in query
-        assert "ON CONFLICT" not in query
-    else:
-        assert "ON CONFLICT" in query
-        assert "EXCLUDED" in query
-        assert "$1" in query
-        assert "ON DUPLICATE KEY UPDATE" not in query
+    """Upsert call sites should produce Postgres-native phrasing."""
+    assert dialect == "postgres"
+    assert "ON CONFLICT" in query
+    assert "EXCLUDED" in query
+    assert "$1" in query
+    assert "ON DUPLICATE KEY UPDATE" not in query
+    assert "%s" not in query
 
 
 class TestUpsertDialectMatrix:
@@ -92,13 +86,8 @@ class TestUpsertDialectMatrix:
         await repo.upsert(team_id="t1", name="Eng", key="ENG")
         query = pool.last[0]
         _assert_dialect_idiom(query, dialect)
-        # Quoting differs by dialect even though the column is the same.
-        if dialect == "mysql":
-            assert "`key`" in query
-            assert '"key"' not in query
-        else:
-            assert '"key"' in query
-            assert "`key`" not in query
+        assert '"key"' in query
+        assert "`key`" not in query
 
     async def test_linear_issue_repo_dynamic_columns(self, pool: CapturePool, dialect: str) -> None:
         repo = LinearIssueRepository(pool)  # type: ignore[arg-type]
@@ -198,14 +187,7 @@ class TestUpsertDialectMatrix:
 
 
 class TestProjectMemberOrdering:
-    """list_members emits dialect-portable role ordering (FIELD vs CASE)."""
-
-    async def test_mysql_uses_field(self) -> None:
-        pool = CapturePool(dialect="mysql")
-        repo = ProjectMemberRepository(pool)  # type: ignore[arg-type]
-        await repo.list_members("p1")
-        assert "FIELD(pm.role" in pool.last[0]
-        assert "CASE pm.role" not in pool.last[0]
+    """list_members emits Postgres role ordering."""
 
     async def test_postgres_uses_case(self) -> None:
         pool = CapturePool(dialect="postgres")

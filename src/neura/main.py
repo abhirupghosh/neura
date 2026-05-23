@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import dotenv
 import structlog
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
+from neura.agent_workbench.evidence_mcp import register_pr_evidence_mcp
+from neura.agent_workbench.memory_mcp import register_agent_memory_mcp
+from neura.agent_workbench.pool import close_pool as close_agent_workbench_pool
+from neura.design_system import router as design_system_router
+from neura.design_system.mcp_server import register_design_system_mcp
+from neura.design_system.pool import close_pool as close_design_system_pool
 from neura.server.api import api_router
 from neura.server.api_artifacts import artifact_router
 from neura.server.api_browser_tests import browser_test_router
@@ -17,6 +26,7 @@ from neura.server.api_devin import devin_router
 from neura.server.api_files import file_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_linear import linear_public_router, linear_router
+from neura.server.api_me import register_api_me
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_slack_oauth import slack_oauth_public_router, slack_oauth_router
@@ -55,7 +65,17 @@ def create_app() -> FastAPI:
     settings = get_settings()
     setup_logging(settings.LOG_LEVEL)
 
+    # Lifespan is constructed AFTER the rest of create_app() finishes
+    # registering routers and on_event handlers, then attached to the
+    # FastAPI app via app.router.lifespan_context below. This lets us
+    # invoke every startup/shutdown handler that was registered with the
+    # legacy on_event decorator — FastAPI silently ignores those when a
+    # lifespan is passed to the constructor (NEURA-539). We work around it
+    # by walking the app's startup/shutdown handler lists ourselves, in
+    # the same task that enters the MCP session managers.
+
     application = FastAPI(title="Neura", version="0.1.0")
+    application.state.mcp_session_starters = []
 
     # Middleware stack (last registered = outermost = runs first)
     application.add_middleware(
@@ -84,6 +104,57 @@ def create_app() -> FastAPI:
     application.include_router(github_app_public_router)
     application.include_router(project_router)
     application.include_router(project_members_router)
+    application.include_router(design_system_router)
+    register_api_me(application)
+
+    # Hosted MCP server exposing the design-system DB to remote agents.
+    # Mounted at /mcp/design-system with bearer-auth middleware.
+    register_design_system_mcp(application)
+
+    # Agent-workbench MCP servers — PR ↔ Linear linkage + evidence
+    # uploads, and per-PR/per-repo learnings. Both mounted alongside
+    # /mcp/design-system with the same shared bearer-auth gate.
+    register_pr_evidence_mcp(application)
+    register_agent_memory_mcp(application)
+
+    # Static mount for prototype-shotgun assets. Wrapped in try/except so
+    # a missing directory at startup (clean CI checkout, fresh deploy
+    # before the first run) doesn't crash the server — the directory is
+    # created lazily by the storage backend when the first variant
+    # lands.
+    #
+    # NEURA-532: on ephemeral container filesystems (Railway without a
+    # mounted Volume) every redeploy wipes the directory but the
+    # ``prototypes`` table rows survive, so old variant URLs 404. The
+    # frontend renders a graceful "image unavailable" placeholder; the
+    # durable fix is documented in
+    # ``src/neura/design_system/docs/shotgun_storage_durability.md``.
+    try:
+        settings.prototype_asset_dir.mkdir(parents=True, exist_ok=True)
+        application.mount(
+            settings.prototype_asset_url_prefix,
+            StaticFiles(directory=settings.prototype_asset_dir, check_dir=False),
+            name="prototype_assets",
+        )
+        # Heuristic durability check: a fresh container starts with zero
+        # subdirectories. If the DB has prototype rows for past runs
+        # (counted elsewhere) but the directory is empty, the operator
+        # likely hasn't attached a persistent volume. We log the on-disk
+        # snapshot here so the missing-bytes case is greppable.
+        existing_runs = sum(1 for _ in settings.prototype_asset_dir.iterdir())
+        logger.info(
+            "prototype_assets.mounted",
+            directory=str(settings.prototype_asset_dir),
+            url_prefix=settings.prototype_asset_url_prefix,
+            existing_run_subdirs=existing_runs,
+        )
+    except Exception:  # noqa: BLE001 — startup-resilience
+        logger.warning(
+            "prototype_assets.mount_failed",
+            directory=str(settings.prototype_asset_dir),
+            url_prefix=settings.prototype_asset_url_prefix,
+            exc_info=True,
+        )
 
     # Bootstrap all services
     ctx = create_app_context(settings)
@@ -111,6 +182,12 @@ def create_app() -> FastAPI:
             "slack_client": ctx.slack_client,
             "lifecycle_manager": ctx.lifecycle_manager,
             "work_dir": str(settings.WORK_DIR),
+            "conversation_repo": ctx.conversation_repo,
+            "project_integration_repo": ctx.project_integration_repo,
+            "artifact_repo": ctx.artifact_repo,
+            "mcp_manager": ctx.mcp_manager,
+            "llm_usage_repo": ctx.llm_usage_repo,
+            "graph_grounding_service": ctx.graph_grounding_service,
             "user_slack_tokens_repo": ctx.user_slack_tokens_repo,
             "user_repo": ctx.user_repo,
         }
@@ -132,10 +209,45 @@ def create_app() -> FastAPI:
             duration=result.duration_seconds,
         )
 
+    async def _on_slack_reaction(event: dict, context: dict) -> None:
+        """Record Slack thumbs reactions against persisted chat responses."""
+        if context.get("action") != "reaction_added":
+            return
+        if ctx.conversation_repo is None:
+            logger.info("slack.feedback_skipped", reason="conversation_repo_unavailable")
+            return
+        try:
+            from neura.slack.feedback import record_slack_reaction_feedback
+
+            await record_slack_reaction_feedback(
+                event=event,
+                conversation_repo=ctx.conversation_repo,
+            )
+        except Exception:
+            logger.warning("slack.feedback_record_failed", exc_info=True)
+
     @application.on_event("startup")
     async def _connect_db_pool() -> None:
+        # NEURA-562: Railway PR-preview envs inherit ``DATABASE_URL`` from
+        # production (``postgres.railway.internal:5432``) but don't run their
+        # own Postgres service, so ``asyncpg.create_pool`` raises
+        # ``socket.gaierror`` here and the whole lifespan crashes before
+        # ``/health`` can answer. Setting ``NEURA_SKIP_DB_LIFESPAN=1`` in the
+        # preview env skips the connect; DB-touching routes degrade
+        # gracefully via their own ``db_pool is None`` guards.
+        if settings.NEURA_SKIP_DB_LIFESPAN:
+            logger.warning(
+                "lifespan.db_skipped",
+                reason="NEURA_SKIP_DB_LIFESPAN=1 (preview env)",
+            )
+            return
         if ctx.db_pool:
             await ctx.db_pool.connect()
+
+    @application.on_event("startup")
+    async def _start_chat_mcp_servers() -> None:
+        if ctx.mcp_manager and ctx.mcp_configs:
+            await ctx.mcp_manager.start_all(ctx.mcp_configs)
 
     @application.on_event("startup")
     async def _load_workspace_tokens() -> None:
@@ -196,6 +308,7 @@ def create_app() -> FastAPI:
             bot_token=bot_token,
             signing_secret=signing_secret,
             event_callback=_on_slack_event,
+            reaction_callback=_on_slack_reaction,
         )
 
         mount_slack(application, bolt)
@@ -215,8 +328,27 @@ def create_app() -> FastAPI:
 
     @application.on_event("shutdown")
     async def _disconnect_db_pool() -> None:
+        # NEURA-562: mirror ``_connect_db_pool``'s skip so we don't call
+        # ``disconnect`` on an un-connected pool in preview envs. The pool
+        # itself short-circuits when ``_pool is None``, but skipping is
+        # clearer in the logs and avoids any future side-effects.
+        if settings.NEURA_SKIP_DB_LIFESPAN:
+            return
         if ctx.db_pool:
             await ctx.db_pool.disconnect()
+
+    @application.on_event("shutdown")
+    async def _stop_chat_mcp_servers() -> None:
+        if ctx.mcp_manager:
+            await ctx.mcp_manager.stop_all()
+
+    @application.on_event("shutdown")
+    async def _close_design_system_pool() -> None:
+        await close_design_system_pool()
+
+    @application.on_event("shutdown")
+    async def _close_agent_workbench_pool_handler() -> None:
+        await close_agent_workbench_pool()
 
     @application.on_event("shutdown")
     async def _shutdown_openrouter_proxy() -> None:
@@ -232,6 +364,48 @@ def create_app() -> FastAPI:
     @application.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
+
+    # NEURA-539: install a lifespan that explicitly invokes every on_event
+    # handler registered above. FastAPI silently ignores on_event handlers
+    # when a lifespan is attached, but we still need the MCP session
+    # managers to enter inside the same task as their exits — so we walk
+    # the app's startup/shutdown handler lists ourselves.
+    startup_handlers = list(application.router.on_startup)
+    shutdown_handlers = list(application.router.on_shutdown)
+    application.router.on_startup = []
+    application.router.on_shutdown = []
+
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Run on_event startup handlers, enter MCP session managers, yield,
+        run shutdown handlers in reverse on exit.
+        """
+        # Phase 1: run all startup handlers in registration order
+        for handler in startup_handlers:
+            try:
+                await handler()
+            except Exception:
+                logger.exception("lifespan.startup_handler_failed", handler=repr(handler))
+                raise
+
+        # Phase 2: enter every registered MCP session manager
+        starters = getattr(app.state, "mcp_session_starters", [])
+        async with AsyncExitStack() as stack:
+            for start_fn in starters:
+                await stack.enter_async_context(start_fn())
+                name = getattr(start_fn, "__qualname__", repr(start_fn))
+                logger.info("mcp.session_manager.started", starter=name)
+
+            yield
+
+        # Phase 3: run shutdown handlers in reverse registration order
+        for handler in reversed(shutdown_handlers):
+            try:
+                await handler()
+            except Exception:
+                logger.exception("lifespan.shutdown_handler_failed", handler=repr(handler))
+
+    application.router.lifespan_context = _lifespan
 
     return application
 

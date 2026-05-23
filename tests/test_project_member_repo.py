@@ -10,7 +10,7 @@ from neura.db.repositories.project_member_repo import ProjectMemberRepository
 
 
 class FakeDatabasePool:
-    def __init__(self, dialect: str = "mysql") -> None:
+    def __init__(self, dialect: str = "postgres") -> None:
         self._rows: list[dict[str, Any]] = []
         self.queries: list[tuple[str, tuple[Any, ...]]] = []
         self.last_query = ""
@@ -74,6 +74,7 @@ class FakeTransactionalCursor:
 class FakeTransactionalConnection:
     def __init__(self, cursor: FakeTransactionalCursor) -> None:
         self._cursor = cursor
+        self.tx = _FakePostgresTransaction(self)
         self.committed = False
         self.rolled_back = False
 
@@ -86,14 +87,39 @@ class FakeTransactionalConnection:
     async def begin(self) -> None:
         return None
 
+    def transaction(self) -> _FakePostgresTransaction:
+        return self.tx
+
     def cursor(self, *_: Any) -> FakeTransactionalCursor:
         return self._cursor
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        await self._cursor.execute(query, args)
+        return await self._cursor.fetchall()
+
+    async def execute(self, query: str, *args: Any) -> str:
+        await self._cursor.execute(query, args)
+        return f"UPDATE {self._cursor.rowcount}"
 
     async def commit(self) -> None:
         self.committed = True
 
     async def rollback(self) -> None:
         self.rolled_back = True
+
+
+class _FakePostgresTransaction:
+    def __init__(self, conn: FakeTransactionalConnection) -> None:
+        self._conn = conn
+
+    async def start(self) -> None:
+        return None
+
+    async def commit(self) -> None:
+        await self._conn.commit()
+
+    async def rollback(self) -> None:
+        await self._conn.rollback()
 
 
 class FakeTransactionalPool:
@@ -135,7 +161,7 @@ async def test_add_member_upserts_role(repo: ProjectMemberRepository, db: FakeDa
     row = await repo.add_member(project_id="p1", user_id="u1", role="editor", added_by="owner")
 
     assert row["role"] == "editor"
-    assert "ON DUPLICATE KEY UPDATE" in db.queries[0][0]
+    assert "ON CONFLICT (project_id, user_id) DO UPDATE SET" in db.queries[0][0]
     assert db.last_args == ("p1", "u1")
 
 

@@ -30,6 +30,21 @@ logger = structlog.get_logger(__name__)
 # When installed as a wheel (Docker), __file__ is under site-packages/ — fall back to cwd.
 _SRC_ROOT = Path(__file__).resolve().parent.parent.parent
 _AGENTS_DIR = _SRC_ROOT / "agents" if (_SRC_ROOT / "agents").is_dir() else Path.cwd() / "agents"
+_MCP_SERVERS_DIR = (
+    _SRC_ROOT / "mcp_servers"
+    if (_SRC_ROOT / "mcp_servers").is_dir()
+    else Path.cwd() / "mcp_servers"
+)
+_CHAT_MCP_SERVER_NAMES = {
+    "linear",
+    "github",
+    "notion",
+    "greptile",
+    "sentry",
+    "design-system",
+    "agent-memory",
+    "pr-evidence",
+}
 
 
 @dataclass
@@ -42,7 +57,7 @@ class AppContext:
     event_router: EventRouter
     slack_client: SlackClient | None
 
-    # Database — populated when MYSQL_HOST is configured (NEURA-273)
+    # Database — populated when Postgres is configured
     db_pool: Any | None = None
     session_repo: Any | None = None
     action_repo: Any | None = None
@@ -52,6 +67,7 @@ class AppContext:
 
     # MCP — populated when MCP servers are configured (NEURA-276)
     mcp_manager: Any | None = None
+    mcp_configs: list[Any] | None = None
 
     # PR Workflow (NEURA-287-291)
     pr_tracker: PRTracker | None = None
@@ -239,6 +255,22 @@ def create_app_context(settings: Settings) -> AppContext:
 
     queue_manager = QueueManager()
 
+    # 9b. MCP source tools for the persisted chat harness.
+    mcp_manager = None
+    mcp_configs: list[Any] = []
+    if _MCP_SERVERS_DIR.is_dir():
+        from neura.mcp.client_manager import MCPClientManager
+        from neura.mcp.server_config import load_mcp_configs
+
+        mcp_configs = [
+            config
+            for config in load_mcp_configs(_MCP_SERVERS_DIR)
+            if config.name in _CHAT_MCP_SERVER_NAMES and _mcp_config_has_required_auth(config)
+        ]
+        if mcp_configs:
+            mcp_manager = MCPClientManager()
+            logger.info("bootstrap.mcp_configs_loaded", count=len(mcp_configs))
+
     # 10. Validate browser test encryption key at startup
     if settings.BROWSER_TEST_ENCRYPTION_KEY:
         from neura.browser.crypto import validate_encryption_key
@@ -263,7 +295,7 @@ def create_app_context(settings: Settings) -> AppContext:
             )
         logger.info("bootstrap.codex_encryption_key_valid")
 
-    # 11. Browser test DB repositories (when MySQL is configured)
+    # 11. Browser test DB repositories (when Postgres is configured)
     browser_test_repo = None
     browser_test_run_repo = None
     browser_test_credential_repo = None
@@ -293,12 +325,7 @@ def create_app_context(settings: Settings) -> AppContext:
     user_github_installations_repo = None
     s3_storage = None
 
-    # Boot the DB pool when either MySQL or Postgres connection settings are configured.
-    # The dialect is sourced from settings.database_dialect (URL scheme +
-    # DATABASE_DIALECT override, see config.py). MYSQL_PASSWORD remains the
-    # primary "database is configured" gate for MySQL deployments; Postgres
-    # can be configured by URL or explicit host/database even without a password.
-    _db_dialect = settings.database_dialect
+    # Boot the Postgres DB pool when connection settings are configured.
     _db_configured = _is_database_configured(settings)
     if _db_configured:
         try:
@@ -354,24 +381,15 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.ingest.repository import IngestEventRepository
             from neura.meetings import MeetingPreferenceRepository
 
-            if _db_dialect == "postgres":
-                db_pool = DatabasePool(
-                    host=settings.POSTGRES_HOST,
-                    port=settings.POSTGRES_PORT,
-                    user=settings.POSTGRES_USER,
-                    password=settings.POSTGRES_PASSWORD,
-                    db=settings.POSTGRES_DATABASE,
-                    dialect="postgres",
-                    ssl=settings.postgres_ssl_mode,
-                )
-            else:
-                db_pool = DatabasePool(
-                    host=settings.MYSQL_HOST,
-                    port=settings.MYSQL_PORT,
-                    user=settings.MYSQL_USER,
-                    password=settings.MYSQL_PASSWORD,
-                    db=settings.MYSQL_DATABASE,
-                )
+            db_pool = DatabasePool(
+                host=settings.POSTGRES_HOST,
+                port=settings.POSTGRES_PORT,
+                user=settings.POSTGRES_USER,
+                password=settings.POSTGRES_PASSWORD,
+                db=settings.POSTGRES_DATABASE,
+                dialect="postgres",
+                ssl=settings.postgres_ssl_mode,
+            )
             browser_test_repo = BrowserTestRepository(db_pool)
             browser_test_run_repo = BrowserTestRunRepository(db_pool)
             browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
@@ -470,6 +488,8 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client=slack_client,
         pr_tracker=pr_tracker,
         github_client=github_client,
+        mcp_manager=mcp_manager,
+        mcp_configs=mcp_configs,
         orchestrator=orchestrator,
         queue_manager=queue_manager,
         db_pool=db_pool,
@@ -510,10 +530,20 @@ def create_app_context(settings: Settings) -> AppContext:
 
 def _is_database_configured(settings: Settings) -> bool:
     """Return whether settings carry enough DB config to attempt pool wiring."""
-    if settings.database_dialect == "mysql":
-        return bool(settings.MYSQL_PASSWORD)
+    default_local = settings.POSTGRES_HOST in ("localhost", "127.0.0.1", "::1")
     return bool(
         settings.DATABASE_URL
-        or settings.MYSQL_URL
-        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE)
+        or settings.POSTGRES_PASSWORD
+        or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE and not default_local)
+        or settings.POSTGRES_DATABASE != "neura"
     )
+
+
+def _mcp_config_has_required_auth(config: Any) -> bool:
+    """Skip chat MCP configs whose auth placeholders resolved empty."""
+    values = [*config.resolve_env().values(), *config.resolve_headers().values()]
+    for value in values:
+        stripped = value.strip()
+        if stripped in {"", "Bearer"} or stripped.endswith("Bearer"):
+            return False
+    return True

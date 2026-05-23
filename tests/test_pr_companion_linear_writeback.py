@@ -21,7 +21,7 @@ from neura.server.pr_companion_linear_writeback import (
 
 
 class RecordingWritebackDb:
-    dialect = "mysql"
+    dialect = "postgres"
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -29,6 +29,7 @@ class RecordingWritebackDb:
         self.entities_by_slug: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.edges_by_marker: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.edges_by_id: dict[str, dict[str, Any]] = {}
+        self.pool = _RecordingPool(self)
 
     async def execute(self, query: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         self.calls.append((query, args))
@@ -104,6 +105,55 @@ class RecordingWritebackDb:
             return []
 
         return []
+
+
+class _RecordingPool:
+    def __init__(self, db: RecordingWritebackDb) -> None:
+        self._db = db
+
+    def acquire(self) -> _RecordingAcquire:
+        return _RecordingAcquire(_RecordingConn(self._db))
+
+
+class _RecordingAcquire:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _RecordingConn:
+        return self._conn
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+
+class _RecordingTransaction:
+    def __init__(self, conn: _RecordingConn) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> _RecordingTransaction:
+        self._conn.in_transaction = True
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        self._conn.in_transaction = False
+
+
+class _RecordingConn:
+    def __init__(self, db: RecordingWritebackDb) -> None:
+        self._db = db
+        self.in_transaction = False
+
+    def transaction(self) -> _RecordingTransaction:
+        return _RecordingTransaction(self)
+
+    def is_in_transaction(self) -> bool:
+        return self.in_transaction
+
+    async def fetchval(self, _query: str, *_args: Any) -> None:
+        return None
+
+    async def execute(self, query: str, *args: Any) -> None:
+        await self._db.execute(query, args)
 
 
 class SuccessfulIngestRepository:
@@ -199,7 +249,7 @@ async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
             (
                 "PR #42 opens against this ticket.\n\n"
                 "GitHub: https://github.com/abhirupghosh/neura/pull/42\n"
-                "Companion: https://neura.abhirupghosh.com/pr/42"
+                "Companion: https://neura.abhirupghosh.com/pr/r/abhirupghosh/neura/42"
             ),
         )
     ]

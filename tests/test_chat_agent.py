@@ -96,6 +96,61 @@ class FakeUsageRepo:
         return len(self.events)
 
 
+class FakeLangfuseObservation:
+    def __init__(
+        self,
+        *,
+        name: str,
+        as_type: str,
+        input: Any = None,
+        metadata: Any = None,
+        trace_id: str = "0123456789abcdef0123456789abcdef",
+        observation_id: str = "0123456789abcdef",
+    ) -> None:
+        self.name = name
+        self.as_type = as_type
+        self.input = input
+        self.metadata = metadata
+        self.trace_id = trace_id
+        self.id = observation_id
+        self.children: list[FakeLangfuseObservation] = []
+        self.updates: list[dict[str, Any]] = []
+        self.ended = False
+
+    def start_observation(self, **kwargs: Any) -> FakeLangfuseObservation:
+        child = FakeLangfuseObservation(
+            name=kwargs["name"],
+            as_type=kwargs.get("as_type", "span"),
+            input=kwargs.get("input"),
+            metadata=kwargs.get("metadata"),
+            trace_id=self.trace_id,
+            observation_id=f"{len(self.children) + 1:016x}",
+        )
+        self.children.append(child)
+        return child
+
+    def update(self, **kwargs: Any) -> None:
+        self.updates.append(kwargs)
+
+    def end(self) -> None:
+        self.ended = True
+
+
+class FakeLangfuseClient:
+    def __init__(self) -> None:
+        self.roots: list[FakeLangfuseObservation] = []
+
+    def start_observation(self, **kwargs: Any) -> FakeLangfuseObservation:
+        root = FakeLangfuseObservation(
+            name=kwargs["name"],
+            as_type=kwargs.get("as_type", "span"),
+            input=kwargs.get("input"),
+            metadata=kwargs.get("metadata"),
+        )
+        self.roots.append(root)
+        return root
+
+
 @pytest.mark.asyncio
 async def test_run_chat_turn_persists_user_before_streaming(
     monkeypatch: pytest.MonkeyPatch,
@@ -524,3 +579,104 @@ async def test_run_chat_turn_records_openrouter_usage(
     assert usage_repo.events[0]["conversation_id"] == 42
     assert usage_repo.events[0]["usage"].total_tokens == 20
     assert usage_repo.events[1]["usage"].total_tokens == 8
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_records_langfuse_chat_generation_and_message_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    client = FakeLangfuseClient()
+    usage = LLMUsage(
+        model="openai/gpt-5.5",
+        prompt_tokens=12,
+        completion_tokens=8,
+        total_tokens=20,
+        cost_credits=0.001,
+    )
+
+    async def fake_stream_completion(**kwargs: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="observed")
+        yield DoneEvent(message_id="temp", model=kwargs["model"], usage=usage)
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Trace Title", None
+
+    monkeypatch.setattr(chat_agent, "get_langfuse_client", lambda: client)
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="trace this full prompt",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert events[-1].type == "done"
+    root = client.roots[0]
+    assert root.name == "neura.chat.turn"
+    assert root.input["message"] == "trace this full prompt"
+    assert root.metadata["conversation_id"] == 42
+    generation = next(child for child in root.children if child.as_type == "generation")
+    assert generation.name == "neura.openrouter.chat_completion"
+    assert generation.input["messages"][-1]["content"] == "trace this full prompt"
+    assert generation.updates[-1]["output"] == "observed"
+    assert generation.updates[-1]["usage_details"]["input_tokens"] == 12
+    assert generation.updates[-1]["cost_details"]["total"] == 0.001
+    assert repo.updated["langfuse_trace_id"] == root.trace_id
+    assert repo.updated["langfuse_observation_id"] == root.id
+    assert root.ended is True
+    assert all(child.ended for child in root.children)
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_records_langfuse_tool_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    repo.project_id = "p1"
+    manager = FakeMCPManager()
+    client = FakeLangfuseClient()
+
+    async def fake_stream_completion(**_: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield ToolStartEvent(
+            call_id="call-1",
+            tool_name="linear_search",
+            arguments={"query": "bug"},
+        )
+        yield MessageDeltaEvent(message_id="temp", delta="done")
+        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Tool Trace Title", None
+
+    monkeypatch.setattr(chat_agent, "get_langfuse_client", lambda: client)
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    _ = [
+        event
+        async for event in ChatAgent(
+            conversation_repo=repo,
+            project_integration_repo=FakeIntegrationRepo(),
+            mcp_manager=manager,
+        ).run_chat_turn(
+            conversation_id=42,
+            user_message="find NEURA-1",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    root = client.roots[0]
+    tool_observation = next(child for child in root.children if child.as_type == "tool")
+    assert tool_observation.name == "neura.tool.linear_search"
+    assert tool_observation.input == {"query": "bug"}
+    assert tool_observation.updates[-1]["output"] == {"results": [{"identifier": "NEURA-1"}]}
+    assert tool_observation.ended is True

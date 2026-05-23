@@ -1,0 +1,83 @@
+<!---
+doc_id: runbooks.langfuse-debugging
+title: "Runbook — Langfuse Debugging"
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: validated
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-21'
+review_cadence: 90d
+human_summary: Runbook for debugging Neura agent runs via Langfuse traces — finding a trace, slicing by user/session/release, interpreting chat-feedback scores, verifying redaction, and recovering from tracing outages.
+machine_summary: Langfuse debugging runbook covering trace search by trace_id/session_id, observation tree interpretation, user-thumbs score (LANGFUSE_USER_THUMBS_SCORE_NAME), token/cost details from LLMUsage, mask_langfuse_payload secret redaction verification, and LANGFUSE_ENABLED + sample rate troubleshooting.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- observability
+- langfuse
+- llm
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - runbooks.secret-rotation
+disclosure_group: procedure
+source_paths:
+  md: docs/runbooks/langfuse-debugging.md
+  html: docs/runbooks/langfuse-debugging.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Authored body content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 60
+summary: Runbook for debugging Neura agent runs via Langfuse traces.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Runbook — Langfuse Debugging</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Runbook — Langfuse Debugging</h1>
+<p>See the <a href="langfuse-debugging.md">Markdown source</a> for the full runbook body.</p>
+<h2>Flavors</h2>
+<ul>
+<li><strong>Finding a trace</strong> — by trace_id, user, session, or timestamp.</li>
+<li><strong>Interpreting the observation tree</strong> — spans, generations, MCP tool calls.</li>
+<li><strong>Chat-feedback score</strong> — user-thumbs score interpretation.</li>
+<li><strong>Tracing offline</strong> — diagnose via <code>langfuse.</code> log lines.</li>
+<li><strong>Redaction miss</strong> — SEV-1; rotate the leaked secret first, then fix <code>_SECRET_PATTERNS</code>.</li>
+</ul>
+</body>
+</html>

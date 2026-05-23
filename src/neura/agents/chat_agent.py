@@ -26,6 +26,15 @@ from neura.brainstorm import (
 from neura.config import get_settings
 from neura.llm_usage import LLMUsage
 from neura.mcp.toolset_selector import MCPToolsetSelector
+from neura.observability.langfuse import (
+    cost_details_from_llm_usage,
+    end_langfuse_observation,
+    get_langfuse_client,
+    observation_ids,
+    start_langfuse_observation,
+    update_langfuse_observation,
+    usage_details_from_llm_usage,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -138,164 +147,410 @@ class ChatAgent:
         project_id = (
             str(conversation["project_id"]) if conversation.get("project_id") is not None else None
         )
-        grounding_context = GroundingContext(
-            asker_user_id=user_id,
-            tenant_id=str(conversation.get("tenant_id") or "platform"),
-            conversation_id=conversation_id,
-            project_id=project_id,
-            has_prior_sapna_touchpoint=_has_prior_touchpoint(
-                prior_messages,
-                "sapna",
-                user_id,
-            ),
+        tenant_id = str(conversation.get("tenant_id") or "platform")
+        chat_metadata = {
+            "source": "chat",
+            "conversation_id": conversation_id,
+            "assistant_message_id": assistant_id,
+            "user_id": user_id,
+            "project_id": project_id,
+            "tenant_id": tenant_id,
+            "legacy_session_id": conversation.get("legacy_session_id"),
+            "model": model,
+            "reasoning_effort": reasoning_effort,
+            "first_user_message": first_user_message,
+            "attachment_count": len(attachments or []),
+        }
+        chat_trace = start_langfuse_observation(
+            get_langfuse_client(),
+            name="neura.chat.turn",
+            as_type="span",
+            input={"message": user_message, "attachments": attachments or []},
+            metadata=chat_metadata,
         )
-        slash_command = parse_slash_command(user_message)
-        if slash_command is not None:
-            grounding = await self._graph_grounding_service.respond_to_slash_command(
-                slash_command,
-                grounding_context,
-            )
-            response = grounding.slash_command_response or {}
-            content = str(response.get("content") or "")
-            tool_calls = [grounding.to_tool_result()]
-            yield MessageCreatedEvent(message_id=str(assistant_id), role="assistant")
-            if content:
-                yield MessageDeltaEvent(message_id=str(assistant_id), delta=content)
-            await self._conversation_repo.update_message(
-                assistant_id,
-                content=content,
-                status="complete",
-                finish_reason="stop",
-                tool_calls=tool_calls,
-            )
-            yield DoneEvent(message_id=str(assistant_id), model=model)
-            return
+        langfuse_trace_id, langfuse_observation_id = observation_ids(chat_trace)
 
-        grounding = await self._graph_grounding_service.ground(user_message, grounding_context)
-        grounding_prompt_context = grounding.to_prompt_context()
-
-        tools = []
-        if self._project_integration_repo:
-            selector = MCPToolsetSelector(
-                project_integration_repo=self._project_integration_repo,
-                mcp_manager=self._mcp_manager,
+        try:
+            grounding_context = GroundingContext(
+                asker_user_id=user_id,
+                tenant_id=tenant_id,
+                conversation_id=conversation_id,
+                project_id=project_id,
+                has_prior_sapna_touchpoint=_has_prior_touchpoint(
+                    prior_messages,
+                    "sapna",
+                    user_id,
+                ),
             )
-            tools = await selector.select_for_project(conversation.get("project_id"), user_id)
-
-        system_content = "Answer using project tools when relevant."
-        if grounding_prompt_context:
-            system_content = f"{system_content}\n\n{grounding_prompt_context}"
-        messages = [{"role": "system", "content": system_content}]
-        messages.extend(_row_to_openai_message(row) for row in prior_messages)
-        attachment_context = _attachment_summary(attached_artifacts)
-        messages.append(
-            {
-                "role": "user",
-                "content": f"{user_message}\n\n{attachment_context}"
-                if attachment_context
-                else user_message,
-            }
-        )
-        content_parts: list[str] = []
-        tool_calls: list[dict[str, Any]] = []
-        tool_by_name = {tool.name: tool for tool in tools}
-
-        yield MessageCreatedEvent(message_id=str(assistant_id), role="assistant")
-        if grounding.source_pills or grounding.graph_context or grounding.cited_entity_ids:
-            yield ToolResultEvent(
-                call_id="graph-grounding",
-                result=grounding.to_metadata(),
-                error=None,
-            )
-        async for event in stream_completion(
-            model=model,
-            messages=messages,
-            tools=[tool.to_openai_tool() for tool in tools] or None,
-            reasoning_effort=reasoning_effort,  # type: ignore[arg-type]
-            max_tool_calls=settings.chat_max_tool_calls,
-        ):
-            if isinstance(event, MessageCreatedEvent):
-                continue
-            if isinstance(event, MessageDeltaEvent):
-                content_parts.append(event.delta)
-                yield event.model_copy(update={"message_id": str(assistant_id)})
-            elif isinstance(event, ToolStartEvent):
-                tool_calls.append(event.model_dump())
-                yield event
-                tool = tool_by_name.get(event.tool_name)
-                if tool is None:
-                    result_event = ToolResultEvent(
-                        call_id=event.call_id,
-                        result=None,
-                        error={
-                            "type": "ToolUnavailable",
-                            "message": f"Tool {event.tool_name} is not available",
-                        },
+            slash_command = parse_slash_command(user_message)
+            if slash_command is not None:
+                slash_observation = start_langfuse_observation(
+                    chat_trace,
+                    name="neura.chat.slash_command",
+                    as_type="span",
+                    input={"command": slash_command.name, "argument": slash_command.argument},
+                    metadata={"conversation_id": conversation_id},
+                )
+                try:
+                    grounding = await self._graph_grounding_service.respond_to_slash_command(
+                        slash_command,
+                        grounding_context,
                     )
-                else:
-                    try:
-                        result_event = ToolResultEvent(
-                            call_id=event.call_id,
-                            result=await tool.invoke(event.arguments),
-                            error=None,
-                        )
-                    except Exception as exc:
-                        result_event = ToolResultEvent(
-                            call_id=event.call_id,
-                            result=None,
-                            error={"type": "ToolError", "message": str(exc)},
-                        )
-                tool_calls.append(result_event.model_dump())
-                yield result_event
-            elif isinstance(event, ToolResultEvent):
-                continue
-            elif isinstance(event, DoneEvent):
-                title_updated = None
-                title_usage = None
-                if first_user_message:
-                    title_updated, title_usage = await summarize_title_with_usage(user_message)
-                    await self._conversation_repo.update_title(conversation_id, title_updated)
+                    update_langfuse_observation(slash_observation, output=grounding.to_metadata())
+                except Exception as exc:
+                    update_langfuse_observation(
+                        slash_observation,
+                        level="ERROR",
+                        status_message=str(exc),
+                    )
+                    raise
+                finally:
+                    end_langfuse_observation(slash_observation)
+
+                response = grounding.slash_command_response or {}
+                content = str(response.get("content") or "")
+                tool_calls = [grounding.to_tool_result()]
+                yield MessageCreatedEvent(message_id=str(assistant_id), role="assistant")
+                if content:
+                    yield MessageDeltaEvent(message_id=str(assistant_id), delta=content)
                 await self._conversation_repo.update_message(
                     assistant_id,
-                    content="".join(content_parts),
+                    content=content,
                     status="complete",
                     finish_reason="stop",
-                    tool_calls=[*tool_calls, grounding.to_tool_result()],
+                    tool_calls=tool_calls,
+                    langfuse_trace_id=langfuse_trace_id,
+                    langfuse_observation_id=langfuse_observation_id,
                 )
-                await self._record_usage(
-                    usage=event.usage,
-                    source="chat",
-                    user_id=user_id,
-                    conversation=conversation,
-                    message_id=assistant_id,
-                    model=event.model,
+                update_langfuse_observation(
+                    chat_trace,
+                    output={"message_id": assistant_id, "content": content},
                 )
-                await self._record_usage(
-                    usage=title_usage,
-                    source="title_summary",
-                    user_id=user_id,
-                    conversation=conversation,
-                    message_id=assistant_id,
-                    model=None,
-                )
-                yield DoneEvent(
-                    message_id=str(assistant_id),
-                    model=event.model,
-                    title_updated=title_updated,
-                    usage=event.usage,
-                )
+                yield DoneEvent(message_id=str(assistant_id), model=model)
                 return
-            elif isinstance(event, ErrorEvent):
-                await self._conversation_repo.update_message(
-                    assistant_id,
-                    content="".join(content_parts),
-                    status="errored",
-                    error_type=event.error_type,
-                    error_message=event.message,
-                    tool_calls=[*tool_calls, grounding.to_tool_result()],
+
+            grounding_observation = start_langfuse_observation(
+                chat_trace,
+                name="neura.chat.graph_grounding",
+                as_type="retriever",
+                input={
+                    "message": user_message,
+                    "context": {
+                        "asker_user_id": grounding_context.asker_user_id,
+                        "tenant_id": grounding_context.tenant_id,
+                        "conversation_id": grounding_context.conversation_id,
+                        "project_id": grounding_context.project_id,
+                    },
+                },
+            )
+            try:
+                grounding = await self._graph_grounding_service.ground(
+                    user_message,
+                    grounding_context,
                 )
-                yield event
-                return
+                update_langfuse_observation(
+                    grounding_observation,
+                    output=grounding.to_metadata(),
+                )
+            except Exception as exc:
+                update_langfuse_observation(
+                    grounding_observation,
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+                raise
+            finally:
+                end_langfuse_observation(grounding_observation)
+
+            grounding_prompt_context = grounding.to_prompt_context()
+            tools = []
+            if self._project_integration_repo:
+                tool_selection_observation = start_langfuse_observation(
+                    chat_trace,
+                    name="neura.chat.tool_selection",
+                    as_type="span",
+                    input={"project_id": conversation.get("project_id"), "user_id": user_id},
+                )
+                try:
+                    selector = MCPToolsetSelector(
+                        project_integration_repo=self._project_integration_repo,
+                        mcp_manager=self._mcp_manager,
+                    )
+                    tools = await selector.select_for_project(
+                        conversation.get("project_id"),
+                        user_id,
+                    )
+                    update_langfuse_observation(
+                        tool_selection_observation,
+                        output={"tools": [tool.name for tool in tools]},
+                    )
+                except Exception as exc:
+                    update_langfuse_observation(
+                        tool_selection_observation,
+                        level="ERROR",
+                        status_message=str(exc),
+                    )
+                    raise
+                finally:
+                    end_langfuse_observation(tool_selection_observation)
+
+            system_content = "Answer using project tools when relevant."
+            if grounding_prompt_context:
+                system_content = f"{system_content}\n\n{grounding_prompt_context}"
+            messages = [{"role": "system", "content": system_content}]
+            messages.extend(_row_to_openai_message(row) for row in prior_messages)
+            attachment_context = _attachment_summary(attached_artifacts)
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"{user_message}\n\n{attachment_context}"
+                    if attachment_context
+                    else user_message,
+                }
+            )
+            content_parts: list[str] = []
+            tool_calls: list[dict[str, Any]] = []
+            tool_by_name = {tool.name: tool for tool in tools}
+            openai_tools = [tool.to_openai_tool() for tool in tools] or None
+            generation_observation = start_langfuse_observation(
+                chat_trace,
+                name="neura.openrouter.chat_completion",
+                as_type="generation",
+                input={
+                    "messages": messages,
+                    "tools": openai_tools or [],
+                    "reasoning_effort": reasoning_effort,
+                },
+                model=model,
+                model_parameters={
+                    "reasoning_effort": reasoning_effort,
+                    "max_tool_calls": settings.chat_max_tool_calls,
+                },
+                metadata={
+                    "provider": "openrouter",
+                    "conversation_id": conversation_id,
+                    "assistant_message_id": assistant_id,
+                },
+            )
+
+            yield MessageCreatedEvent(message_id=str(assistant_id), role="assistant")
+            if grounding.source_pills or grounding.graph_context or grounding.cited_entity_ids:
+                yield ToolResultEvent(
+                    call_id="graph-grounding",
+                    result=grounding.to_metadata(),
+                    error=None,
+                )
+
+            try:
+                async for event in stream_completion(
+                    model=model,
+                    messages=messages,
+                    tools=openai_tools,
+                    reasoning_effort=reasoning_effort,  # type: ignore[arg-type]
+                    max_tool_calls=settings.chat_max_tool_calls,
+                ):
+                    if isinstance(event, MessageCreatedEvent):
+                        continue
+                    if isinstance(event, MessageDeltaEvent):
+                        content_parts.append(event.delta)
+                        yield event.model_copy(update={"message_id": str(assistant_id)})
+                    elif isinstance(event, ToolStartEvent):
+                        tool_calls.append(event.model_dump())
+                        yield event
+                        tool_observation = start_langfuse_observation(
+                            chat_trace,
+                            name=f"neura.tool.{event.tool_name}",
+                            as_type="tool",
+                            input=event.arguments,
+                            metadata={
+                                "call_id": event.call_id,
+                                "tool_name": event.tool_name,
+                                "conversation_id": conversation_id,
+                            },
+                        )
+                        tool = tool_by_name.get(event.tool_name)
+                        if tool is None:
+                            result_event = ToolResultEvent(
+                                call_id=event.call_id,
+                                result=None,
+                                error={
+                                    "type": "ToolUnavailable",
+                                    "message": f"Tool {event.tool_name} is not available",
+                                },
+                            )
+                        else:
+                            try:
+                                result_event = ToolResultEvent(
+                                    call_id=event.call_id,
+                                    result=await tool.invoke(event.arguments),
+                                    error=None,
+                                )
+                            except Exception as exc:
+                                result_event = ToolResultEvent(
+                                    call_id=event.call_id,
+                                    result=None,
+                                    error={"type": "ToolError", "message": str(exc)},
+                                )
+                        update_langfuse_observation(
+                            tool_observation,
+                            output=result_event.result,
+                            level="ERROR" if result_event.error else None,
+                            status_message=result_event.error.get("message")
+                            if result_event.error
+                            else None,
+                            metadata={
+                                "call_id": event.call_id,
+                                "tool_name": event.tool_name,
+                                "error": result_event.error,
+                            },
+                        )
+                        end_langfuse_observation(tool_observation)
+                        tool_calls.append(result_event.model_dump())
+                        yield result_event
+                    elif isinstance(event, ToolResultEvent):
+                        continue
+                    elif isinstance(event, DoneEvent):
+                        assistant_content = "".join(content_parts)
+                        update_langfuse_observation(
+                            generation_observation,
+                            output=assistant_content,
+                            model=event.model,
+                            usage_details=usage_details_from_llm_usage(event.usage),
+                            cost_details=cost_details_from_llm_usage(event.usage),
+                        )
+                        title_updated = None
+                        title_usage = None
+                        if first_user_message:
+                            title_observation = start_langfuse_observation(
+                                chat_trace,
+                                name="neura.openrouter.title_summary",
+                                as_type="generation",
+                                input={"message": user_message[:2000]},
+                                model=settings.chat_title_model,
+                                metadata={
+                                    "provider": "openrouter",
+                                    "conversation_id": conversation_id,
+                                    "assistant_message_id": assistant_id,
+                                },
+                            )
+                            try:
+                                title_updated, title_usage = await summarize_title_with_usage(
+                                    user_message
+                                )
+                                update_langfuse_observation(
+                                    title_observation,
+                                    output=title_updated,
+                                    usage_details=usage_details_from_llm_usage(title_usage),
+                                    cost_details=cost_details_from_llm_usage(title_usage),
+                                )
+                            except Exception as exc:
+                                update_langfuse_observation(
+                                    title_observation,
+                                    level="ERROR",
+                                    status_message=str(exc),
+                                )
+                                raise
+                            finally:
+                                end_langfuse_observation(title_observation)
+                            await self._conversation_repo.update_title(
+                                conversation_id,
+                                title_updated,
+                            )
+                        await self._conversation_repo.update_message(
+                            assistant_id,
+                            content=assistant_content,
+                            status="complete",
+                            finish_reason="stop",
+                            tool_calls=[*tool_calls, grounding.to_tool_result()],
+                            langfuse_trace_id=langfuse_trace_id,
+                            langfuse_observation_id=langfuse_observation_id,
+                        )
+                        await self._record_usage(
+                            usage=event.usage,
+                            source="chat",
+                            user_id=user_id,
+                            conversation=conversation,
+                            message_id=assistant_id,
+                            model=event.model,
+                        )
+                        await self._record_usage(
+                            usage=title_usage,
+                            source="title_summary",
+                            user_id=user_id,
+                            conversation=conversation,
+                            message_id=assistant_id,
+                            model=None,
+                        )
+                        update_langfuse_observation(
+                            chat_trace,
+                            output={
+                                "message_id": assistant_id,
+                                "content": assistant_content,
+                                "title_updated": title_updated,
+                            },
+                            metadata={
+                                **chat_metadata,
+                                "tool_call_count": len(
+                                    [
+                                        call
+                                        for call in tool_calls
+                                        if call.get("type") == "tool.start"
+                                    ]
+                                ),
+                                "grounding_cited_entity_count": len(
+                                    grounding.cited_entity_ids or []
+                                ),
+                            },
+                        )
+                        yield DoneEvent(
+                            message_id=str(assistant_id),
+                            model=event.model,
+                            title_updated=title_updated,
+                            usage=event.usage,
+                        )
+                        return
+                    elif isinstance(event, ErrorEvent):
+                        assistant_content = "".join(content_parts)
+                        update_langfuse_observation(
+                            generation_observation,
+                            output=assistant_content,
+                            level="ERROR",
+                            status_message=event.message,
+                            metadata={
+                                **chat_metadata,
+                                "error_type": event.error_type,
+                                "http_status": event.http_status,
+                            },
+                        )
+                        await self._conversation_repo.update_message(
+                            assistant_id,
+                            content=assistant_content,
+                            status="errored",
+                            error_type=event.error_type,
+                            error_message=event.message,
+                            tool_calls=[*tool_calls, grounding.to_tool_result()],
+                            langfuse_trace_id=langfuse_trace_id,
+                            langfuse_observation_id=langfuse_observation_id,
+                        )
+                        update_langfuse_observation(
+                            chat_trace,
+                            output={"message_id": assistant_id, "content": assistant_content},
+                            level="ERROR",
+                            status_message=event.message,
+                            metadata={
+                                "error_type": event.error_type,
+                                "http_status": event.http_status,
+                            },
+                        )
+                        yield event
+                        return
+            finally:
+                end_langfuse_observation(generation_observation)
+        except Exception as exc:
+            update_langfuse_observation(chat_trace, level="ERROR", status_message=str(exc))
+            raise
+        finally:
+            end_langfuse_observation(chat_trace)
 
 
 def _has_prior_touchpoint(rows: list[dict[str, Any]], token: str, user_id: str) -> bool:

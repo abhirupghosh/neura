@@ -26,6 +26,7 @@ class User:
     created_at: datetime
     updated_at: datetime
     model_reasoning_prefs: dict[str, Any] | str | None = None
+    api_token_issued_at: datetime | None = None
 
     @staticmethod
     def hash_password(password: str) -> str:

@@ -1,0 +1,85 @@
+<!---
+doc_id: architecture.deployment
+title: "Deployment Architecture"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks, migrations on boot."
+machine_summary: "Three Railway services (neura-api, neura-worker, neura-frontend) per railway.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- architecture
+- deployment
+- railway
+- infisical
+related_docs:
+  implements: []
+  depends_on:
+  - architecture.overview
+  - architecture.postgres-cutover
+  governed_by:
+  - decisions.0014-infisical-secrets-management
+  - decisions.0013-postgres-cutover-from-mysql
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - architecture.security
+  - architecture.connector-readiness
+recommended_next_docs:
+- architecture.security
+- architecture.postgres-cutover
+disclosure_group: reference
+source_paths:
+  md: docs/architecture/deployment.md
+  html: docs/architecture/deployment.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 10
+summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks."
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Deployment Architecture</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Deployment Architecture</h1>
+<p><em>Architecture of the Railway deployment — services, env vars, preview envs, health checks.</em></p>
+<p>See the paired <a href="deployment.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
+</body>
+</html>

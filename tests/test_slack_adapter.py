@@ -135,3 +135,33 @@ class TestParseSlackEvent:
         result = parse_slack_event(event)
         assert result.action == "mention"
         assert result.event_type == "app_mention"
+
+    def test_direct_message_marks_private_scope_inputs(self) -> None:
+        event = {
+            "type": "message",
+            "text": "private request",
+            "channel": "D001",
+            "channel_type": "im",
+            "user": "U999",
+            "ts": "111.222",
+        }
+        result = parse_slack_event(event, is_dm=True)
+        assert result.event_type == "app_mention"
+        assert result.action == "direct_message"
+        assert result.payload["is_dm"] is True
+        assert result.payload["channel_type"] == "im"
+
+    def test_group_chat_message_is_ingested_without_rewriting_event_type(self) -> None:
+        event = {
+            "type": "message",
+            "text": "group request",
+            "channel": "G001",
+            "channel_type": "mpim",
+            "user": "U999",
+            "ts": "111.222",
+        }
+        result = parse_slack_event(event, is_group_chat=True)
+        assert result.event_type == "message"
+        assert result.action == "group_message"
+        assert result.payload["is_group_chat"] is True
+        assert result.payload["channel_type"] == "mpim"

@@ -66,36 +66,6 @@ class TestWorkerStartup:
 
         assert "db_pool" not in ctx
 
-    async def test_initialises_mysql_pool(self) -> None:
-        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
-            settings = Settings(
-                _env_file=None,
-                MYSQL_HOST="mysql.local",
-                MYSQL_PORT=3307,
-                MYSQL_USER="neura_mysql",
-                MYSQL_PASSWORD="mysql-pass",
-                MYSQL_DATABASE="neura_mysql",
-            )
-        pool = AsyncMock()
-
-        with (
-            patch("neura.queue.worker.get_settings", return_value=settings),
-            patch("neura.db.connection.DatabasePool", return_value=pool) as database_pool,
-        ):
-            ctx: dict[str, object] = {}
-            await _on_startup(ctx)
-
-        database_pool.assert_called_once_with(
-            host="mysql.local",
-            port=3307,
-            user="neura_mysql",
-            password="mysql-pass",
-            db="neura_mysql",
-        )
-        pool.connect.assert_awaited_once()
-        assert ctx["db_pool"] is pool
-        assert "ingest_event_repo" in ctx
-
     async def test_initialises_postgres_pool(self) -> None:
         with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
             settings = Settings(

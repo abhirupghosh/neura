@@ -1,0 +1,25 @@
+-- =============================================================================
+-- 004 — Add ``footer_bar`` to the shell_area enum
+-- =============================================================================
+-- Target DB: design-system Postgres (NOT neura's main MySQL).
+--
+-- Context: surfaced by the Pepper hero-flows MCP seed run on 2026-05-14
+-- (see ``.context/seed-pepper-flows/README.md`` gap #3). The F4 hero flow's
+-- ``composer-send-controls`` section declares ``shell_area='footer_bar'``
+-- but the live enum is only
+--   ('main', 'sidebar_left', 'sidebar_right', 'header', 'modal').
+-- That single section failed to insert; the rest of F4 went through.
+--
+-- ``footer_bar`` describes the fixed bottom region of a chat composer
+-- screen — send button, model picker, attach button, etc. Distinct from
+-- ``main`` (the scrollable transcript), ``header`` (top bar), and the two
+-- sidebars. Other chat-style products will want it too, so this is a
+-- generalisable addition rather than a Pepper-specific hack.
+--
+-- ``ADD VALUE IF NOT EXISTS`` is safe to re-run (Postgres 12+). Note: the
+-- statement cannot run inside a transaction block on older Postgres, but
+-- on Postgres 12+ that restriction was relaxed — we still avoid BEGIN/COMMIT
+-- here so this file is portable across versions and pg-restore.
+-- =============================================================================
+
+ALTER TYPE shell_area ADD VALUE IF NOT EXISTS 'footer_bar';

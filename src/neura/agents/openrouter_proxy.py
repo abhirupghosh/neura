@@ -24,6 +24,13 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
+from neura.observability.langfuse import (
+    end_langfuse_observation,
+    get_langfuse_client,
+    start_langfuse_observation,
+    update_langfuse_observation,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -177,9 +184,11 @@ class OpenRouterProxy:
         # Read and optionally transform the request body
         body = await request.read()
         transformed = False
+        langfuse_input: Any = body.decode(errors="replace") if body else None
         if request.method == "POST" and body:
             try:
                 payload = json.loads(body)
+                langfuse_input = payload
                 if "messages" in payload:
                     payload["messages"] = _sanitize_messages(payload["messages"])
                     transformed = True
@@ -192,6 +201,18 @@ class OpenRouterProxy:
             request.method,
             upstream_url,
             transformed,
+        )
+        observation = start_langfuse_observation(
+            get_langfuse_client(),
+            name="neura.openrouter.proxy_request",
+            as_type="generation",
+            input=langfuse_input,
+            metadata={
+                "method": request.method,
+                "path": path,
+                "upstream_url": upstream_url,
+                "transformed": transformed,
+            },
         )
 
         # Forward headers (except host)
@@ -218,16 +239,34 @@ class OpenRouterProxy:
                 stream = web.StreamResponse(status=resp.status, headers=resp_headers)
                 await stream.prepare(request)
                 usage_buffer = ""
+                response_chunks: list[str] = []
                 async for chunk in resp.content.iter_any():
                     await stream.write(chunk)
+                    response_chunks.append(chunk.decode(errors="replace"))
                     if self._usage_callback is not None:
                         usage_buffer += chunk.decode(errors="ignore")
                         usage_buffer = await self._record_stream_usage(usage_buffer)
                 await stream.write_eof()
+                update_langfuse_observation(
+                    observation,
+                    output={"status": resp.status, "stream": "".join(response_chunks)},
+                    metadata={
+                        "method": request.method,
+                        "path": path,
+                        "upstream_url": upstream_url,
+                        "transformed": transformed,
+                        "status": resp.status,
+                        "streaming": True,
+                    },
+                    level="ERROR" if resp.status >= 400 else None,
+                    status_message=f"HTTP {resp.status}" if resp.status >= 400 else None,
+                )
+                end_langfuse_observation(observation)
                 return stream
 
             # Non-streaming: buffer and return
             resp_body = await resp.read()
+            response_text = resp_body.decode(errors="replace")
             if self._usage_callback is not None:
                 try:
                     payload = json.loads(resp_body)
@@ -242,6 +281,21 @@ class OpenRouterProxy:
                     upstream_url,
                     resp_body[:500].decode(errors="replace"),
                 )
+            update_langfuse_observation(
+                observation,
+                output={"status": resp.status, "body": response_text},
+                metadata={
+                    "method": request.method,
+                    "path": path,
+                    "upstream_url": upstream_url,
+                    "transformed": transformed,
+                    "status": resp.status,
+                    "streaming": False,
+                },
+                level="ERROR" if resp.status >= 400 else None,
+                status_message=f"HTTP {resp.status}" if resp.status >= 400 else None,
+            )
+            end_langfuse_observation(observation)
             return web.Response(
                 status=resp.status,
                 headers={

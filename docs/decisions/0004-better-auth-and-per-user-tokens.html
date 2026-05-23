@@ -1,0 +1,89 @@
+<!---
+doc_id: decisions.0004-better-auth-and-per-user-tokens
+title: 0004. Better Auth + Per-User Tokens
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-23'
+review_cadence: 90d
+human_summary: Browser users authenticate via Better Auth (magic-link + credentials)
+  running in the standalone auth-server. Programmatic clients (agents, scripts, MCP
+  callers) authenticate via per-user API tokens stored in users.api_token, verified
+  by the shared bearer-auth middleware. The same bearer can be used for browser-equivalent
+  privileges on MCP write endpoints.
+machine_summary: Two-track auth. Track 1 — Better Auth on auth-server (Next.js subapp)
+  handles browser sessions via magic link and credentials; cookies proxied through
+  frontend /api/auth/*. Track 2 — per-user API tokens stored on users.api_token; bearer
+  middleware (src/neura/server/mcp_auth.py) accepts shared API_AUTH_TOKEN (reads)
+  or per-user token (writes). Login endpoint POST /api/auth/login returns api_token
+  alongside session.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- auth
+- mcp
+- frontend
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0005-postgres-with-rls-for-multitenancy
+  - decisions.0001-agent-workbench-mcp
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0004-better-auth-and-per-user-tokens.md
+  html: docs/decisions/0004-better-auth-and-per-user-tokens.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-adr-author
+  change_type: created
+  summary: Authored ADR body — Better Auth on auth-server for browser sessions; per-user
+    API tokens on users.api_token for programmatic and MCP callers; shared bearer
+    middleware mediates both.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 40
+summary: Architecture decision — Better Auth handles browser sessions, per-user API
+  tokens handle programmatic and MCP traffic.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0004. Better Auth + Per-User Tokens</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>0004. Better Auth + Per-User Tokens</h1>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0004-better-auth-and-per-user-tokens.md">0004-better-auth-and-per-user-tokens.md</a>.</em></p>
+</body>
+</html>

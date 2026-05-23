@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlparse
 
 from pydantic import Field, model_validator
@@ -38,22 +39,14 @@ class Settings(BaseSettings):
     # API Keys
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
+    NOTION_TOKEN: str = ""
 
-    # Database URL (composite — alternative to individual MYSQL_*/POSTGRES_* fields)
-    # Railway sets MYSQL_URL automatically via ${{MySQL.MYSQL_URL}}.
-    # The URL scheme determines the active dialect; see `database_dialect`.
+    # Database URL (composite — alternative to individual POSTGRES_* fields).
+    # Postgres is the only supported app database.
     DATABASE_URL: str = ""
-    MYSQL_URL: str = ""  # Railway alias for DATABASE_URL (MySQL plugin)
-    DATABASE_DIALECT: str = ""  # explicit override: "" (auto), "mysql", or "postgres"
+    DATABASE_DIALECT: str = ""  # explicit override: "" (auto) or "postgres"
 
-    # MySQL
-    MYSQL_HOST: str = "localhost"
-    MYSQL_PORT: int = 3306
-    MYSQL_USER: str = "neura"
-    MYSQL_PASSWORD: str = ""
-    MYSQL_DATABASE: str = "neura"
-
-    # Postgres (Phase 0a cutover; see docs/designs/neura-postgres-cutover.md)
+    # Postgres
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_USER: str = "neura"
@@ -67,59 +60,28 @@ class Settings(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def _parse_database_url(cls, values: dict) -> dict:
-        url = values.get("DATABASE_URL") or values.get("MYSQL_URL") or ""
+        explicit_dialect = str(values.get("DATABASE_DIALECT") or "").strip().lower()
+        if explicit_dialect and explicit_dialect != "postgres":
+            raise ValueError("DATABASE_DIALECT must be empty or 'postgres'")
+
+        url = values.get("DATABASE_URL") or ""
         if not url:
             return values
         parsed = urlparse(url)
         dialect = _detect_dialect_from_scheme(parsed.scheme)
-        if dialect == "postgres":
-            values["POSTGRES_HOST"] = parsed.hostname or "localhost"
-            values["POSTGRES_PORT"] = parsed.port or 5432
-            values["POSTGRES_USER"] = parsed.username or "neura"
-            values["POSTGRES_PASSWORD"] = parsed.password or ""
-            values["POSTGRES_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
-        else:
-            # MySQL parsing (default for unknown schemes preserves legacy behaviour).
-            values["MYSQL_HOST"] = parsed.hostname or "localhost"
-            values["MYSQL_PORT"] = parsed.port or 3306
-            values["MYSQL_USER"] = parsed.username or "neura"
-            values["MYSQL_PASSWORD"] = parsed.password or ""
-            values["MYSQL_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
+        if dialect != "postgres":
+            raise ValueError("DATABASE_URL must use a Postgres URL scheme")
+        values["POSTGRES_HOST"] = parsed.hostname or "localhost"
+        values["POSTGRES_PORT"] = parsed.port or 5432
+        values["POSTGRES_USER"] = parsed.username or "neura"
+        values["POSTGRES_PASSWORD"] = parsed.password or ""
+        values["POSTGRES_DATABASE"] = (parsed.path or "/neura").lstrip("/") or "neura"
         return values
 
     @property
     def database_dialect(self) -> str:
-        """Return the active database dialect: 'mysql' or 'postgres'.
-
-        Resolution order:
-        1. Explicit `DATABASE_DIALECT` env (only 'mysql' or 'postgres' honoured).
-        2. URL scheme of `DATABASE_URL` / `MYSQL_URL`.
-        3. Default: 'mysql'.
-        """
-        if self.DATABASE_DIALECT in ("mysql", "postgres"):
-            return self.DATABASE_DIALECT
-        url = self.DATABASE_URL or self.MYSQL_URL
-        if url:
-            detected = _detect_dialect_from_scheme(urlparse(url).scheme)
-            if detected:
-                return detected
-        return "mysql"
-
-    @property
-    def database_url_mysql_sync(self) -> str:
-        """SQLAlchemy sync URL for MySQL (used by Alembic via pymysql)."""
-        user = quote(self.MYSQL_USER, safe="")
-        password = quote(self.MYSQL_PASSWORD, safe="")
-        database = quote(self.MYSQL_DATABASE, safe="")
-        return f"mysql+pymysql://{user}:{password}@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{database}"
-
-    @property
-    def database_url_mysql_async(self) -> str:
-        """SQLAlchemy async URL for MySQL (used by aiomysql via SQLAlchemy or directly)."""
-        user = quote(self.MYSQL_USER, safe="")
-        password = quote(self.MYSQL_PASSWORD, safe="")
-        database = quote(self.MYSQL_DATABASE, safe="")
-        return f"mysql+aiomysql://{user}:{password}@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{database}"
+        """Return the active database dialect."""
+        return "postgres"
 
     @property
     def database_url_postgres_async(self) -> str:
@@ -134,15 +96,8 @@ class Settings(BaseSettings):
 
     @property
     def database_url_sqlalchemy(self) -> str:
-        """Dialect-aware SQLAlchemy URL.
-
-        For MySQL → `mysql+pymysql://...` (sync, drives Alembic directly).
-        For Postgres → `postgresql+asyncpg://...` (async; Alembic env runs it via
-        `create_async_engine` + `connection.run_sync`).
-        """
-        if self.database_dialect == "postgres":
-            return self.database_url_postgres_async
-        return self.database_url_mysql_sync
+        """SQLAlchemy async Postgres URL for Alembic/runtime helpers."""
+        return self.database_url_postgres_async
 
     @property
     def postgres_ssl_mode(self) -> str | None:
@@ -150,9 +105,7 @@ class Settings(BaseSettings):
 
         Resolution order:
         1. Explicit ``POSTGRES_SSL`` env (validated, then returned as-is).
-        2. ``?ssl=`` or ``?sslmode=`` query string on ``DATABASE_URL`` only
-           (never ``MYSQL_URL`` — MySQL SSL params must not bleed into Postgres
-           resolution).
+        2. ``?ssl=`` or ``?sslmode=`` query string on ``DATABASE_URL``.
         3. Auto: ``"require"`` when ``POSTGRES_HOST`` is anything other than
            localhost; ``None`` (no SSL) for local development.
 
@@ -170,7 +123,6 @@ class Settings(BaseSettings):
                     f"got {self.POSTGRES_SSL!r}"
                 )
             return self.POSTGRES_SSL
-        # Scan only the Postgres DATABASE_URL — never MYSQL_URL.
         url = self.DATABASE_URL
         if url:
             from urllib.parse import parse_qs
@@ -214,6 +166,32 @@ class Settings(BaseSettings):
     SENTRY_ORG: str = ""
     SENTRY_AUTH_TOKEN: str = ""
 
+    # Langfuse
+    LANGFUSE_ENABLED: bool = True
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: str = ""
+    LANGFUSE_HOST: str = ""
+    LANGFUSE_BASE_URL: str = ""
+    LANGFUSE_TRACING_ENVIRONMENT: str = "development"
+    LANGFUSE_RELEASE: str = ""
+    LANGFUSE_SAMPLE_RATE: float = 1.0
+    LANGFUSE_TIMEOUT_SECONDS: int = 10
+
+    @property
+    def langfuse_base_url(self) -> str:
+        """Return the configured Langfuse host/base URL."""
+        return self.LANGFUSE_BASE_URL or self.LANGFUSE_HOST
+
+    @property
+    def langfuse_configured(self) -> bool:
+        """Return whether Langfuse tracing can be initialized."""
+        return bool(
+            self.LANGFUSE_ENABLED
+            and self.LANGFUSE_PUBLIC_KEY
+            and self.LANGFUSE_SECRET_KEY
+            and self.langfuse_base_url
+        )
+
     # Greptile
     GREPTILE_API_KEY: str = ""
 
@@ -232,6 +210,17 @@ class Settings(BaseSettings):
     RAILWAY_PROJECT_ID: str = ""
     RAILWAY_ENVIRONMENT_ID: str = ""
     RAILWAY_SERVICE_IDS: str = ""
+
+    # NEURA-562: Skip the FastAPI lifespan handlers that connect to Postgres
+    # (the main ``db_pool`` plus the design-system + agent-workbench pools).
+    # Used by Railway PR-preview envs, which are duplicated from production
+    # but do NOT spin up their own Postgres service. With this flag set, the
+    # app boots, ``/health`` answers 200, and any route that hits the DB
+    # returns ``external/db_not_configured`` (or the per-pool equivalent)
+    # instead of crashing the lifespan with ``socket.gaierror`` on
+    # ``postgres.railway.internal``. Default is False — production and any
+    # env with a reachable Postgres must NOT set this.
+    NEURA_SKIP_DB_LIFESPAN: bool = False
 
     # Codex / ChatGPT subscription
     CODEX_API_KEY: str = ""
@@ -306,6 +295,49 @@ class Settings(BaseSettings):
         if self.S3_ENDPOINT_URL:
             return f"{self.S3_ENDPOINT_URL.rstrip('/')}/{self.S3_BUCKET}"
         return ""
+
+    # Agent Workbench / R2
+    # Cloudflare R2 (S3v4-compatible) bucket backing the /mcp/pr-evidence MCP
+    # server. One bucket, all keys prefixed `agents/`. Postgres metadata lives
+    # in the `agent_workbench` schema on the same instance as the design-system
+    # DB; AGENT_WORKBENCH_DATABASE_URL defaults to DESIGN_SYSTEM_DATABASE_URL
+    # when blank (resolved at pool-init time, not here).
+    R2_ACCESS_KEY_ID: str = ""
+    R2_SECRET_ACCESS_KEY: str = ""
+    R2_BUCKET: str = "neura-agent-workbench"
+    R2_ENDPOINT_URL: str = ""
+    R2_PUBLIC_BASE_URL: str = ""
+    R2_REGION: str = "auto"
+    R2_PUBLIC_BY_DEFAULT: bool = False
+    AGENT_WORKBENCH_DATABASE_URL: str = ""
+    AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+    AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
+        "api.neura.abhirupghosh.com,"
+        "neura-api.up.railway.app,"
+        "127.0.0.1:*,localhost:*,[::1]:*"
+    )
+
+    # Prototype Shotgun (design-system image generation)
+    # ``openai_api_key`` mirrors ``OPENAI_API_KEY`` for lowercase access from
+    # the shotgun engine; required only when the shotgun is invoked.
+    openai_api_key: str | None = None
+    prototype_asset_dir: Path = Path("./var/prototype-assets")
+    prototype_asset_url_prefix: str = "/static/prototypes"
+    shotgun_default_image_size: Literal["1024x1024", "1024x1536", "1536x1024"] = "1024x1024"
+    # Cap on parallel variant generations within a single run; image API is
+    # rate-limited so the fan-out stays small.
+    shotgun_max_concurrent_variants: int = 4
+
+    @model_validator(mode="after")
+    def _sync_openai_keys(self) -> Settings:
+        """Fall back to ``OPENAI_API_KEY`` when ``openai_api_key`` isn't set.
+
+        Lets callers reach either casing; the env loader populates the
+        uppercase variant by default, so the lowercase property mirrors it.
+        """
+        if self.openai_api_key is None and self.OPENAI_API_KEY:
+            object.__setattr__(self, "openai_api_key", self.OPENAI_API_KEY)
+        return self
 
 
 @lru_cache

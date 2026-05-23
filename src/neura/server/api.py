@@ -573,7 +573,7 @@ async def _run_agent_for_chat(
     user_id: str | None = None,
     conversation_id: int | None = None,
     usage_repo: Any | None = None,
-) -> str:
+) -> tuple[str, str | None, str | None]:
     """Run the real Neura agent and return the response text.
 
     Uses the same code path as the Slack mention flow:
@@ -590,6 +590,13 @@ async def _run_agent_for_chat(
     from neura.agents.registry import AgentRegistry
     from neura.config import get_settings
     from neura.llm_usage import LLMUsage
+    from neura.observability.langfuse import (
+        end_langfuse_observation,
+        get_langfuse_client,
+        observation_ids,
+        start_langfuse_observation,
+        update_langfuse_observation,
+    )
     from neura.server.chat_renderer import ChatStreamRenderer
 
     settings = get_settings()
@@ -597,6 +604,7 @@ async def _run_agent_for_chat(
     from neura.redis_keys import stream_key as _stream_key
 
     channel = _stream_key(session_id)
+    observation: Any | None = None
 
     try:
         # Ensure agents are loaded
@@ -614,6 +622,19 @@ async def _run_agent_for_chat(
 
         # Build prompt with conversation history
         prompt = _build_chat_prompt(session_id, user_message)
+        observation = start_langfuse_observation(
+            get_langfuse_client(),
+            name="neura.legacy_chat.turn",
+            as_type="span",
+            input={"message": user_message, "prompt": prompt},
+            metadata={
+                "session_id": session_id,
+                "user_id": user_id,
+                "conversation_id": conversation_id,
+                "source": "legacy_chat",
+            },
+        )
+        trace_id, observation_id = observation_ids(observation)
 
         async def _record_openrouter_usage(payload: dict[str, Any]) -> None:
             usage = LLMUsage.from_openrouter_response(payload)
@@ -643,15 +664,35 @@ async def _run_agent_for_chat(
             **extra,
         )
 
-        return result.output or result.error or "No response from agent."
+        reply = result.output or result.error or "No response from agent."
+        update_langfuse_observation(
+            observation,
+            output={
+                "output": result.output,
+                "error": result.error,
+                "exit_code": result.exit_code,
+                "backend": result.backend,
+            },
+            level="ERROR" if not result.success else None,
+            status_message=result.error if not result.success else None,
+        )
+        end_langfuse_observation(observation)
+        return reply, trace_id, observation_id
 
     except Exception as exc:
         logger.error("api.chat_agent_error", error=str(exc), session_id=session_id)
+        update_langfuse_observation(
+            observation,
+            level="ERROR",
+            status_message=str(exc),
+            output={"error": str(exc)},
+        )
+        end_langfuse_observation(observation)
         # Notify SSE subscribers of the error
         import json
 
         await redis.publish(channel, json.dumps({"_event": "error", "message": str(exc)}))
-        return f"Error: {exc}"
+        return f"Error: {exc}", None, None
     finally:
         await redis.aclose()
 
@@ -708,19 +749,29 @@ async def send_chat_message(request: Request, body: ChatMessageRequest) -> ChatS
             )
             for row in persisted_messages
         ]
-        reply = await _run_agent_for_chat(
+        agent_reply = await _run_agent_for_chat(
             session_id,
             body.message,
             user_id=user_id,
             conversation_id=conversation_id,
             usage_repo=getattr(ctx, "llm_usage_repo", None) if ctx else None,
         )
-        assistant_msg = await repo.append_message(
-            conversation_id=conversation_id,
-            role="assistant",
-            content=reply,
-            model="legacy-neura-agent",
-        )
+        if isinstance(agent_reply, tuple):
+            reply, langfuse_trace_id, langfuse_observation_id = agent_reply
+        else:
+            reply = str(agent_reply)
+            langfuse_trace_id = None
+            langfuse_observation_id = None
+        assistant_kwargs: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "role": "assistant",
+            "content": reply,
+            "model": "legacy-neura-agent",
+        }
+        if langfuse_trace_id or langfuse_observation_id:
+            assistant_kwargs["langfuse_trace_id"] = langfuse_trace_id
+            assistant_kwargs["langfuse_observation_id"] = langfuse_observation_id
+        assistant_msg = await repo.append_message(**assistant_kwargs)
         _chat_messages[session_id].append(
             ChatMessageResponse(
                 id=str(assistant_msg["id"]),
@@ -765,12 +816,13 @@ async def send_chat_message(request: Request, body: ChatMessageRequest) -> ChatS
     logger.info("api.chat_message", session_id=session_id)
 
     # Run the real agent (same path as Slack mentions)
-    reply = await _run_agent_for_chat(
+    agent_reply = await _run_agent_for_chat(
         session_id,
         body.message,
         user_id=user_id,
         usage_repo=getattr(ctx, "llm_usage_repo", None) if ctx else None,
     )
+    reply = agent_reply[0] if isinstance(agent_reply, tuple) else str(agent_reply)
 
     assistant_msg = ChatMessageResponse(
         id=uuid.uuid4().hex[:12],

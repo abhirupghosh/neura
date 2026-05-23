@@ -1,0 +1,1269 @@
+version: 1
+sections:
+- id: docs
+  title: Documentation Hubs
+  order: 5
+  md_root: docs
+  html_root: docs
+  summary: "Top-level documentation router and Di\xE1taxis landing page."
+- id: projects
+  title: Projects
+  order: 10
+  md_root: docs/projects
+  html_root: docs/projects
+  summary: Per-initiative specs and delivery plans.
+- id: decisions
+  title: Decisions
+  order: 20
+  md_root: docs/decisions
+  html_root: docs/decisions
+  summary: Architecture decision records (MADR format).
+- id: architecture
+  title: Architecture
+  order: 30
+  md_root: docs/architecture
+  html_root: docs/architecture
+  summary: System architecture and explanation docs.
+- id: encyclopedia
+  title: Encyclopedia
+  order: 40
+  md_root: docs/encyclopedia
+  html_root: docs/encyclopedia
+  summary: Domain glossary and per-area reference (db, agents, mcp, etc.).
+- id: reference
+  title: Reference
+  order: 45
+  md_root: docs/reference
+  html_root: docs/reference
+  summary: Reference docs for flows, MCP, tools, skills, memory, agents, webhooks.
+- id: api
+  title: API
+  order: 48
+  md_root: docs/api
+  html_root: docs/api
+  summary: FastAPI router reference.
+- id: runbooks
+  title: Runbooks
+  order: 50
+  md_root: docs/runbooks
+  html_root: docs/runbooks
+  summary: Operational procedures (deploy, rollback, secret rotation, etc.).
+- id: reviews
+  title: Reviews
+  order: 60
+  md_root: docs/pr
+  html_root: docs/pr
+  summary: Pull request retrospectives and review artifacts.
+- id: integrations
+  title: Integrations
+  order: 70
+  md_root: docs/integrations
+  html_root: docs/integrations
+  summary: Drop-in snippets for consumed MCP servers and external integrations.
+- id: schema
+  title: Schema
+  order: 80
+  md_root: docs/api
+  html_root: docs/api
+  summary: Generated or source-controlled schema and OpenAPI documents.
+pairs:
+- md_path: docs/CLAUDE.md
+  html_path: docs/CLAUDE.html
+  section: docs
+  title: "Neura \u2014 Docs Agent Router"
+  order: 2
+  summary: "Agent-facing entry router for the Neura docs tree \u2014 filing rules and navigation table."
+- md_path: docs/index.md
+  html_path: docs/index.html
+  section: docs
+  title: "Neura \u2014 Documentation Index"
+  order: 1
+  summary: "Di\xE1taxis landing page \u2014 human-facing entry router for the Neura docs tree."
+- md_path: docs/projects/000-template/spec.md
+  html_path: docs/projects/000-template/spec.html
+  section: projects
+  title: "000 \u2014 Project Spec Template"
+  order: 0
+  summary: Template for project specs.
+- md_path: docs/projects/001-postgres-cutover/changelog.md
+  html_path: docs/projects/001-postgres-cutover/changelog.html
+  section: projects
+  title: "001 \u2014 Postgres Cutover \u2014 Changelog"
+  order: 11
+  summary: Phase-by-phase landing changelog for the Postgres cutover initiative.
+- md_path: docs/projects/001-postgres-cutover/spec.md
+  html_path: docs/projects/001-postgres-cutover/spec.html
+  section: projects
+  title: 001. Postgres Cutover (from MySQL)
+  order: 1
+  summary: "Project spec for the Postgres cutover initiative \u2014 schema migration, RLS enablement, repository rewiring."
+- md_path: docs/projects/002-agent-workbench/spec.md
+  html_path: docs/projects/002-agent-workbench/spec.html
+  section: projects
+  title: 002. Agent Workbench (PR Evidence + Agent Memory)
+  order: 2
+  summary: "Project spec for NEURA-535 \u2014 PR-scoped evidence (R2) + per-PR agent learnings (Postgres FTS) via hosted MCP."
+- md_path: docs/projects/003-design-system/spec.md
+  html_path: docs/projects/003-design-system/spec.html
+  section: projects
+  title: "003 \u2014 Design System"
+  order: 33
+  summary: "Design system project spec \u2014 absorbed from /DESIGN.md (root planning doc)."
+- md_path: docs/projects/004-mobile-first/spec.md
+  html_path: docs/projects/004-mobile-first/spec.html
+  section: projects
+  title: 004. Mobile-First Frontend
+  order: 3
+  summary: "Project spec for the mobile-first initiative \u2014 NEURA-501 epic, Phases 0-7, five-device Playwright matrix."
+- md_path: docs/projects/005-observability/spec.md
+  html_path: docs/projects/005-observability/spec.html
+  section: projects
+  title: 005. Observability
+  order: 4
+  summary: "Project spec for observability rollout \u2014 Langfuse tracing, chat feedback, structured logs."
+- md_path: docs/projects/006-orchestrator/spec.md
+  html_path: docs/projects/006-orchestrator/spec.html
+  section: projects
+  title: "006 \u2014 Orchestrator"
+  order: 66
+  summary: "PRD-to-PR orchestrator project spec \u2014 absorbed from /ORCHESTRATION_PLAN.md."
+- md_path: docs/projects/007-streaming/spec.md
+  html_path: docs/projects/007-streaming/spec.html
+  section: projects
+  title: "007 \u2014 Streaming"
+  order: 77
+  summary: "Claude Code and Codex streaming project spec \u2014 absorbed from root planning doc."
+- md_path: docs/projects/008-compliance-audit/spec.md
+  html_path: docs/projects/008-compliance-audit/spec.html
+  section: projects
+  title: "008 \u2014 Compliance Audit"
+  order: 88
+  summary: "Compliance audit project spec \u2014 absorbed from /NEURA_COMPLIANCE_REPORT.md."
+- md_path: docs/projects/009-langfuse-integration/spec.md
+  html_path: docs/projects/009-langfuse-integration/spec.html
+  section: projects
+  title: 009. Langfuse Integration
+  order: 5
+  summary: "Project spec for the Langfuse integration \u2014 tracing setup, prompt registry, evaluation harness."
+- md_path: docs/projects/010-design-system-nested-sections/spec.md
+  html_path: docs/projects/010-design-system-nested-sections/spec.html
+  section: projects
+  title: 010. Design System Nested Sections
+  order: 6
+  summary: "Project spec for the design-system schema v2 \u2014 nested sections, batch composition, set_children dupe-fix."
+- md_path: docs/projects/011-prd-orchestration/spec.md
+  html_path: docs/projects/011-prd-orchestration/spec.html
+  section: projects
+  title: 011. PRD-to-PR Orchestration
+  order: 7
+  summary: "Project spec for the autonomous PRD-to-PR pipeline \u2014 worktree, agent subprocess, stream-json tracking."
+- md_path: docs/projects/012-documentation-overhaul/spec.md
+  html_path: docs/projects/012-documentation-overhaul/spec.html
+  section: projects
+  title: 012. Documentation Overhaul
+  order: 12
+  summary: "Project spec for the entire documentation overhaul \u2014 north star for the scaffolder, content-filler, and polish agents."
+- md_path: docs/projects/CLAUDE.md
+  html_path: docs/projects/CLAUDE.html
+  section: projects
+  title: "Projects \u2014 Per-Initiative Specs"
+  order: 999
+  summary: Agent router for docs/projects/. Indexes per-initiative specs and lifecycle rules.
+- md_path: docs/decisions/0000-template.md
+  html_path: docs/decisions/0000-template.html
+  section: decisions
+  title: 0000. ADR Template
+  order: 0
+  summary: MADR template for ADRs.
+- md_path: docs/decisions/0001-agent-workbench-mcp.md
+  html_path: docs/decisions/0001-agent-workbench-mcp.html
+  section: decisions
+  title: 0001. Agent Workbench MCP
+  order: 1
+  summary: "Existing ADR for the agent workbench MCP \u2014 kept as-is."
+- md_path: docs/decisions/0002-agent-backend-choice.md
+  html_path: docs/decisions/0002-agent-backend-choice.html
+  section: decisions
+  title: 0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)
+  order: 2
+  summary: "Architecture decision record \u2014 Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy)."
+- md_path: docs/decisions/0003-mcp-transport-streamable-http.md
+  html_path: docs/decisions/0003-mcp-transport-streamable-http.html
+  section: decisions
+  title: "0003. MCP Transport \u2014 Streamable HTTP via FastMCP"
+  order: 3
+  summary: "Architecture decision record \u2014 MCP Transport \u2014 Streamable HTTP via FastMCP."
+- md_path: docs/decisions/0004-better-auth-and-per-user-tokens.md
+  html_path: docs/decisions/0004-better-auth-and-per-user-tokens.html
+  section: decisions
+  title: 0004. Better Auth + Per-User Tokens
+  order: 4
+  summary: "Architecture decision record \u2014 Better Auth + Per-User Tokens."
+- md_path: docs/decisions/0005-postgres-with-rls-for-multitenancy.md
+  html_path: docs/decisions/0005-postgres-with-rls-for-multitenancy.html
+  section: decisions
+  title: 0005. Postgres + RLS for Multi-Tenancy
+  order: 5
+  summary: "Architecture decision record \u2014 Postgres + RLS for Multi-Tenancy."
+- md_path: docs/decisions/0006-paired-md-html-docs.md
+  html_path: docs/decisions/0006-paired-md-html-docs.html
+  section: decisions
+  title: 0006. Paired MD/HTML Docs + .docs-pairs.yaml Manifest
+  order: 6
+  summary: "Architecture decision record \u2014 Paired MD/HTML Docs + .docs-pairs.yaml Manifest."
+- md_path: docs/decisions/0007-langfuse-observability-and-chat-feedback.md
+  html_path: docs/decisions/0007-langfuse-observability-and-chat-feedback.html
+  section: decisions
+  title: 0007. Langfuse Observability + Chat Feedback
+  order: 7
+  summary: "Architecture decision record \u2014 Langfuse Observability + Chat Feedback."
+- md_path: docs/decisions/0008-cloudflare-r2-for-agent-evidence.md
+  html_path: docs/decisions/0008-cloudflare-r2-for-agent-evidence.html
+  section: decisions
+  title: 0008. Cloudflare R2 Evidence Storage (agent_workbench)
+  order: 8
+  summary: "Architecture decision record \u2014 Cloudflare R2 Evidence Storage (agent_workbench)."
+- md_path: docs/decisions/0009-fastmcp-mounted-inside-fastapi.md
+  html_path: docs/decisions/0009-fastmcp-mounted-inside-fastapi.html
+  section: decisions
+  title: 0009. FastMCP Mounts Inside FastAPI
+  order: 9
+  summary: "Architecture decision record \u2014 FastMCP Mounts Inside FastAPI."
+- md_path: docs/decisions/0010-design-system-nested-sections.md
+  html_path: docs/decisions/0010-design-system-nested-sections.html
+  section: decisions
+  title: "0010. Design-System Schema v2 \u2014 Nested Sections"
+  order: 10
+  summary: "Architecture decision record \u2014 Design-System Schema v2 \u2014 Nested Sections."
+- md_path: docs/decisions/0011-prd-to-pr-orchestrator-subprocess.md
+  html_path: docs/decisions/0011-prd-to-pr-orchestrator-subprocess.html
+  section: decisions
+  title: "0011. PRD-to-PR Orchestrator \u2014 Subprocess Pipeline"
+  order: 11
+  summary: "Architecture decision record \u2014 PRD-to-PR Orchestrator \u2014 Subprocess Pipeline."
+- md_path: docs/decisions/0012-three-layer-docs-schema-rule.md
+  html_path: docs/decisions/0012-three-layer-docs-schema-rule.html
+  section: decisions
+  title: 0012. Three-Layer Docs Schema Rule
+  order: 12
+  summary: "Architecture decision record \u2014 Three-Layer Docs Schema Rule."
+- md_path: docs/decisions/0013-postgres-cutover-from-mysql.md
+  html_path: docs/decisions/0013-postgres-cutover-from-mysql.html
+  section: decisions
+  title: 0013. Postgres Cutover (from MySQL)
+  order: 13
+  summary: "Architecture decision record \u2014 Postgres Cutover (from MySQL)."
+- md_path: docs/decisions/0014-infisical-secrets-management.md
+  html_path: docs/decisions/0014-infisical-secrets-management.html
+  section: decisions
+  title: 0014. Infisical Secrets Management
+  order: 14
+  summary: "Architecture decision record \u2014 Infisical Secrets Management."
+- md_path: docs/decisions/0015-slack-socket-mode-opt-in.md
+  html_path: docs/decisions/0015-slack-socket-mode-opt-in.html
+  section: decisions
+  title: 0015. Slack Socket Mode (opt-in via SLACK_APP_TOKEN)
+  order: 15
+  summary: "Architecture decision record \u2014 Slack Socket Mode (opt-in via SLACK_APP_TOKEN)."
+- md_path: docs/decisions/0016-github-app-auth-model.md
+  html_path: docs/decisions/0016-github-app-auth-model.html
+  section: decisions
+  title: 0016. GitHub App Auth Model (vs PAT)
+  order: 16
+  summary: "Architecture decision record \u2014 GitHub App Auth Model (vs PAT)."
+- md_path: docs/decisions/CLAUDE.md
+  html_path: docs/decisions/CLAUDE.html
+  section: decisions
+  title: "Decisions \u2014 ADRs"
+  order: 999
+  summary: Agent router for docs/decisions/. Indexes ADRs in MADR format.
+- md_path: docs/architecture/CLAUDE.md
+  html_path: docs/architecture/CLAUDE.html
+  section: architecture
+  title: "Architecture \u2014 System Design"
+  order: 999
+  summary: Agent router for docs/architecture/. Indexes system-design docs.
+- md_path: docs/architecture/_template.md
+  html_path: docs/architecture/_template.html
+  section: architecture
+  title: Architecture Doc Template
+  order: 0
+  summary: Template for architecture docs.
+- md_path: docs/architecture/agent-backends.md
+  html_path: docs/architecture/agent-backends.html
+  section: architecture
+  title: "Agent Backends \u2014 Architecture"
+  order: 3
+  summary: "Architecture of the agent-backend abstraction \u2014 Claude SDK, Claude CLI, Codex, OpenRouter proxy."
+- md_path: docs/architecture/connector-readiness.md
+  html_path: docs/architecture/connector-readiness.html
+  section: architecture
+  title: "Connector Readiness \u2014 Architecture"
+  order: 50
+  summary: "Migrated design doc \u2014 connector-readiness criteria for new integrations."
+- md_path: docs/architecture/deployment.md
+  html_path: docs/architecture/deployment.html
+  section: architecture
+  title: Deployment Architecture
+  order: 10
+  summary: "Architecture of the Railway deployment \u2014 services, env vars, preview envs, healthchecks."
+- md_path: docs/architecture/flow-runner.md
+  html_path: docs/architecture/flow-runner.html
+  section: architecture
+  title: Flow Runner
+  order: 4
+  summary: "Architecture of the event-driven flow runner \u2014 dispatch, state, retries, observability."
+- md_path: docs/architecture/mcp-transport.md
+  html_path: docs/architecture/mcp-transport.html
+  section: architecture
+  title: MCP Transport
+  order: 5
+  summary: "Architecture of Streamable HTTP MCP \u2014 FastMCP mounted in FastAPI, auth gate, session model."
+- md_path: docs/architecture/memory-architecture.md
+  html_path: docs/architecture/memory-architecture.html
+  section: architecture
+  title: Memory Architecture
+  order: 7
+  summary: "Architecture of chat/repo/user memory stores \u2014 read/write paths, summarization, retention."
+- md_path: docs/architecture/observability.md
+  html_path: docs/architecture/observability.html
+  section: architecture
+  title: Observability Architecture
+  order: 6
+  summary: Architecture of tracing (Langfuse), structured logs, chat feedback, Sentry posture.
+- md_path: docs/architecture/org-brain.md
+  html_path: docs/architecture/org-brain.html
+  section: architecture
+  title: "Org Brain \u2014 Architecture"
+  order: 51
+  summary: "Migrated design doc \u2014 org-brain subsystem architecture (ingest, entities, retrieval)."
+- md_path: docs/architecture/overview.md
+  html_path: docs/architecture/overview.html
+  section: architecture
+  title: "Neura \u2014 Architecture Overview"
+  order: 1
+  summary: "Top-level system overview \u2014 FastAPI app, agent backends, flows, MCP transport, db, observability."
+- md_path: docs/architecture/postgres-cutover.md
+  html_path: docs/architecture/postgres-cutover.html
+  section: architecture
+  title: "Postgres Cutover \u2014 Architecture"
+  order: 52
+  summary: "Migrated design doc \u2014 Postgres cutover architecture (from MySQL)."
+- md_path: docs/architecture/request-lifecycle.md
+  html_path: docs/architecture/request-lifecycle.html
+  section: architecture
+  title: Request Lifecycle
+  order: 2
+  summary: How an inbound request flows from FastAPI middleware through dependencies, route, repository, response.
+- md_path: docs/architecture/security.md
+  html_path: docs/architecture/security.html
+  section: architecture
+  title: Security Architecture
+  order: 11
+  summary: "Architecture of auth and tenancy \u2014 Better Auth, per-user tokens, RLS, secret rotation."
+- md_path: docs/architecture/tenant-context-propagation.md
+  html_path: docs/architecture/tenant-context-propagation.html
+  section: architecture
+  title: "Tenant Context Propagation \u2014 Architecture"
+  order: 53
+  summary: "Migrated design doc \u2014 tenant context propagation through async boundaries."
+- md_path: docs/architecture/tasks-linear-sync-stacked-prs.md
+  html_path: docs/architecture/tasks-linear-sync-stacked-prs.html
+  section: architecture
+  title: "Tasks + Linear Sync — Stacked-PR Implementation Plan"
+  order: 100
+  summary: Five-PR stacked plan for Tasks + Linear bidirectional sync.
+- md_path: docs/architecture/tool-budget.md
+  html_path: docs/architecture/tool-budget.html
+  section: architecture
+  title: Tool Budget Architecture
+  order: 8
+  summary: "Architecture of the per-session/per-flow tool budget \u2014 accounting, enforcement, escalation."
+- md_path: docs/architecture/webhook-fanout.md
+  html_path: docs/architecture/webhook-fanout.html
+  section: architecture
+  title: Webhook Fan-out
+  order: 9
+  summary: "Architecture of the webhook fan-out layer \u2014 HMAC, dispatch, idempotency, dead-letter."
+- md_path: docs/encyclopedia/CLAUDE.md
+  html_path: docs/encyclopedia/CLAUDE.html
+  section: encyclopedia
+  title: "Encyclopedia \u2014 Domain Glossary"
+  order: 999
+  summary: Agent router for docs/encyclopedia/. Indexes domain glossary files and per-table db references.
+- md_path: docs/encyclopedia/_template.md
+  html_path: docs/encyclopedia/_template.html
+  section: encyclopedia
+  title: Encyclopedia Doc Template
+  order: 0
+  summary: Template for encyclopedia entries.
+- md_path: docs/encyclopedia/agents.md
+  html_path: docs/encyclopedia/agents.html
+  section: encyclopedia
+  title: "Agents \u2014 Glossary"
+  order: 2
+  summary: "Glossary for the agent surface \u2014 Claude SDK backend, Claude CLI backend, Codex backend, OpenRouter proxy, session manager, registry."
+- md_path: docs/encyclopedia/auth.md
+  html_path: docs/encyclopedia/auth.html
+  section: encyclopedia
+  title: "Auth \u2014 Glossary"
+  order: 1
+  summary: "Glossary for the auth surface \u2014 Better Auth, per-user tokens, session cookies, OAuth flows for Slack/Linear/GitHub/Codex/Devin."
+- md_path: docs/encyclopedia/db/CLAUDE.md
+  html_path: docs/encyclopedia/db/CLAUDE.html
+  section: encyclopedia
+  title: "Encyclopedia \u2014 Database Tables"
+  order: 999
+  summary: Agent router for docs/encyclopedia/db/. Indexes per-table reference docs.
+- md_path: docs/encyclopedia/db/agent-actions.md
+  html_path: docs/encyclopedia/db/agent-actions.html
+  section: encyclopedia
+  title: '`agent_actions` Table'
+  order: 100
+  summary: "Reference for the `agent_actions` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/agent-sessions.md
+  html_path: docs/encyclopedia/db/agent-sessions.html
+  section: encyclopedia
+  title: '`agent_sessions` Table'
+  order: 101
+  summary: "Reference for the `agent_sessions` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/ambiguous-reference.md
+  html_path: docs/encyclopedia/db/ambiguous-reference.html
+  section: encyclopedia
+  title: '`ambiguous_reference` Table'
+  order: 102
+  summary: "Reference for the `ambiguous_reference` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/artifacts.md
+  html_path: docs/encyclopedia/db/artifacts.html
+  section: encyclopedia
+  title: '`artifacts` Table'
+  order: 103
+  summary: "Reference for the `artifacts` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/browser-test-credentials.md
+  html_path: docs/encyclopedia/db/browser-test-credentials.html
+  section: encyclopedia
+  title: '`browser_test_credentials` Table'
+  order: 104
+  summary: "Reference for the `browser_test_credentials` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/browser-test-runs.md
+  html_path: docs/encyclopedia/db/browser-test-runs.html
+  section: encyclopedia
+  title: '`browser_test_runs` Table'
+  order: 105
+  summary: "Reference for the `browser_test_runs` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/browser-tests.md
+  html_path: docs/encyclopedia/db/browser-tests.html
+  section: encyclopedia
+  title: '`browser_tests` Table'
+  order: 106
+  summary: "Reference for the `browser_tests` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/conversation-message-feedback.md
+  html_path: docs/encyclopedia/db/conversation-message-feedback.html
+  section: encyclopedia
+  title: '`conversation_message_feedback` Table'
+  order: 107
+  summary: "Reference for the `conversation_message_feedback` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/conversation-messages.md
+  html_path: docs/encyclopedia/db/conversation-messages.html
+  section: encyclopedia
+  title: '`conversation_messages` Table'
+  order: 108
+  summary: "Reference for the `conversation_messages` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/conversations.md
+  html_path: docs/encyclopedia/db/conversations.html
+  section: encyclopedia
+  title: '`conversations` Table'
+  order: 109
+  summary: "Reference for the `conversations` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/edges-personal.md
+  html_path: docs/encyclopedia/db/edges-personal.html
+  section: encyclopedia
+  title: '`edges_personal` Table'
+  order: 111
+  summary: "Reference for the `edges_personal` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/edges.md
+  html_path: docs/encyclopedia/db/edges.html
+  section: encyclopedia
+  title: '`edges` Table'
+  order: 110
+  summary: "Reference for the `edges` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/enrich-queue.md
+  html_path: docs/encyclopedia/db/enrich-queue.html
+  section: encyclopedia
+  title: '`enrich_queue` Table'
+  order: 112
+  summary: "Reference for the `enrich_queue` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/entities-personal.md
+  html_path: docs/encyclopedia/db/entities-personal.html
+  section: encyclopedia
+  title: '`entities_personal` Table'
+  order: 114
+  summary: "Reference for the `entities_personal` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/entities.md
+  html_path: docs/encyclopedia/db/entities.html
+  section: encyclopedia
+  title: '`entities` Table'
+  order: 113
+  summary: "Reference for the `entities` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/entity-audit-log.md
+  html_path: docs/encyclopedia/db/entity-audit-log.html
+  section: encyclopedia
+  title: '`entity_audit_log` Table'
+  order: 115
+  summary: "Reference for the `entity_audit_log` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/fact-schema.md
+  html_path: docs/encyclopedia/db/fact-schema.html
+  section: encyclopedia
+  title: '`fact_schema` Table'
+  order: 116
+  summary: "Reference for the `fact_schema` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/github-app-config.md
+  html_path: docs/encyclopedia/db/github-app-config.html
+  section: encyclopedia
+  title: '`github_app_config` Table'
+  order: 117
+  summary: "Reference for the `github_app_config` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/github-app-installations.md
+  html_path: docs/encyclopedia/db/github-app-installations.html
+  section: encyclopedia
+  title: '`github_app_installations` Table'
+  order: 118
+  summary: "Reference for the `github_app_installations` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/github-oauth-config.md
+  html_path: docs/encyclopedia/db/github-oauth-config.html
+  section: encyclopedia
+  title: '`github_oauth_config` Table'
+  order: 119
+  summary: "Reference for the `github_oauth_config` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/index.md
+  html_path: docs/encyclopedia/db/index.html
+  section: encyclopedia
+  title: "Database \u2014 Index"
+  order: 10
+  summary: Master index for per-table reference docs under docs/encyclopedia/db/. Lists every Alembic-created table and its governing area.
+- md_path: docs/encyclopedia/db/ingest-events.md
+  html_path: docs/encyclopedia/db/ingest-events.html
+  section: encyclopedia
+  title: '`ingest_events` Table'
+  order: 120
+  summary: "Reference for the `ingest_events` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/linear-issues.md
+  html_path: docs/encyclopedia/db/linear-issues.html
+  section: encyclopedia
+  title: '`linear_issues` Table'
+  order: 121
+  summary: "Reference for the `linear_issues` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/linear-oauth-config.md
+  html_path: docs/encyclopedia/db/linear-oauth-config.html
+  section: encyclopedia
+  title: '`linear_oauth_config` Table'
+  order: 122
+  summary: "Reference for the `linear_oauth_config` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/linear-teams.md
+  html_path: docs/encyclopedia/db/linear-teams.html
+  section: encyclopedia
+  title: '`linear_teams` Table'
+  order: 123
+  summary: "Reference for the `linear_teams` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/linear-workflow-states.md
+  html_path: docs/encyclopedia/db/linear-workflow-states.html
+  section: encyclopedia
+  title: '`linear_workflow_states` Table'
+  order: 124
+  summary: "Reference for the `linear_workflow_states` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/llm-usage-events.md
+  html_path: docs/encyclopedia/db/llm-usage-events.html
+  section: encyclopedia
+  title: '`llm_usage_events` Table'
+  order: 125
+  summary: "Reference for the `llm_usage_events` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/meeting-brief-deliveries.md
+  html_path: docs/encyclopedia/db/meeting-brief-deliveries.html
+  section: encyclopedia
+  title: '`meeting_brief_deliveries` Table'
+  order: 126
+  summary: "Reference for the `meeting_brief_deliveries` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/meeting-user-preferences.md
+  html_path: docs/encyclopedia/db/meeting-user-preferences.html
+  section: encyclopedia
+  title: '`meeting_user_preferences` Table'
+  order: 127
+  summary: "Reference for the `meeting_user_preferences` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/memories.md
+  html_path: docs/encyclopedia/db/memories.html
+  section: encyclopedia
+  title: '`memories` Table'
+  order: 128
+  summary: "Reference for the `memories` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/person-identifier.md
+  html_path: docs/encyclopedia/db/person-identifier.html
+  section: encyclopedia
+  title: '`person_identifier` Table'
+  order: 129
+  summary: "Reference for the `person_identifier` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/project-integrations.md
+  html_path: docs/encyclopedia/db/project-integrations.html
+  section: encyclopedia
+  title: '`project_integrations` Table'
+  order: 130
+  summary: "Reference for the `project_integrations` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/project-members.md
+  html_path: docs/encyclopedia/db/project-members.html
+  section: encyclopedia
+  title: '`project_members` Table'
+  order: 132
+  summary: "Reference for the `project_members` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/projection-dependency.md
+  html_path: docs/encyclopedia/db/projection-dependency.html
+  section: encyclopedia
+  title: '`projection_dependency` Table'
+  order: 131
+  summary: "Reference for the `projection_dependency` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/projects.md
+  html_path: docs/encyclopedia/db/projects.html
+  section: encyclopedia
+  title: '`projects` Table'
+  order: 133
+  summary: "Reference for the `projects` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/redactions.md
+  html_path: docs/encyclopedia/db/redactions.html
+  section: encyclopedia
+  title: '`redactions` Table'
+  order: 134
+  summary: "Reference for the `redactions` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/repositories.md
+  html_path: docs/encyclopedia/db/repositories.html
+  section: encyclopedia
+  title: '`repositories` Table'
+  order: 135
+  summary: "Reference for the `repositories` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/retrieval-audit-log.md
+  html_path: docs/encyclopedia/db/retrieval-audit-log.html
+  section: encyclopedia
+  title: '`retrieval_audit_log` Table'
+  order: 136
+  summary: "Reference for the `retrieval_audit_log` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/skills.md
+  html_path: docs/encyclopedia/db/skills.html
+  section: encyclopedia
+  title: '`skills` Table'
+  order: 137
+  summary: "Reference for the `skills` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/slack-oauth-config.md
+  html_path: docs/encyclopedia/db/slack-oauth-config.html
+  section: encyclopedia
+  title: '`slack_oauth_config` Table'
+  order: 138
+  summary: "Reference for the `slack_oauth_config` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/source-acl-state.md
+  html_path: docs/encyclopedia/db/source-acl-state.html
+  section: encyclopedia
+  title: '`source_acl_state` Table'
+  order: 139
+  summary: "Reference for the `source_acl_state` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/tasks.md
+  html_path: docs/encyclopedia/db/tasks.html
+  section: encyclopedia
+  title: '`tasks` Table'
+  order: 140
+  summary: "Reference for the `tasks` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/tool-definitions.md
+  html_path: docs/encyclopedia/db/tool-definitions.html
+  section: encyclopedia
+  title: '`tool_definitions` Table'
+  order: 141
+  summary: "Reference for the `tool_definitions` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/typed-facts.md
+  html_path: docs/encyclopedia/db/typed-facts.html
+  section: encyclopedia
+  title: '`typed_facts` Table'
+  order: 142
+  summary: "Reference for the `typed_facts` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/user-chatgpt-tokens.md
+  html_path: docs/encyclopedia/db/user-chatgpt-tokens.html
+  section: encyclopedia
+  title: '`user_chatgpt_tokens` Table'
+  order: 143
+  summary: "Reference for the `user_chatgpt_tokens` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/user-devin-tokens.md
+  html_path: docs/encyclopedia/db/user-devin-tokens.html
+  section: encyclopedia
+  title: '`user_devin_tokens` Table'
+  order: 144
+  summary: "Reference for the `user_devin_tokens` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/user-github-installations.md
+  html_path: docs/encyclopedia/db/user-github-installations.html
+  section: encyclopedia
+  title: '`user_github_installations` Table'
+  order: 145
+  summary: "Reference for the `user_github_installations` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/user-github-tokens.md
+  html_path: docs/encyclopedia/db/user-github-tokens.html
+  section: encyclopedia
+  title: '`user_github_tokens` Table'
+  order: 146
+  summary: "Reference for the `user_github_tokens` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/user-linear-tokens.md
+  html_path: docs/encyclopedia/db/user-linear-tokens.html
+  section: encyclopedia
+  title: '`user_linear_tokens` Table'
+  order: 147
+  summary: "Reference for the `user_linear_tokens` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/user-slack-tokens.md
+  html_path: docs/encyclopedia/db/user-slack-tokens.html
+  section: encyclopedia
+  title: '`user_slack_tokens` Table'
+  order: 149
+  summary: "Reference for the `user_slack_tokens` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/db/users.md
+  html_path: docs/encyclopedia/db/users.html
+  section: encyclopedia
+  title: '`users` Table'
+  order: 148
+  summary: "Reference for the `users` table \u2014 columns, indexes, RLS posture, owning migration, and consuming repositories."
+- md_path: docs/encyclopedia/flows.md
+  html_path: docs/encyclopedia/flows.html
+  section: encyclopedia
+  title: "Flows \u2014 Glossary"
+  order: 3
+  summary: "Glossary for event-driven workflows \u2014 coding task, CLI coding task, PR comment reviewer, Slack mention/thread reply, review response, merge cleanup, project construct."
+- md_path: docs/encyclopedia/mcp.md
+  html_path: docs/encyclopedia/mcp.html
+  section: encyclopedia
+  title: "MCP \u2014 Glossary"
+  order: 4
+  summary: "Glossary for the MCP surface \u2014 hosted servers (design-system, pr-evidence, agent-memory), consumed servers (linear, greptile, sentry, github, notion, codex, slack), transport, auth gate."
+- md_path: docs/encyclopedia/memory.md
+  html_path: docs/encyclopedia/memory.html
+  section: encyclopedia
+  title: "Memory \u2014 Glossary"
+  order: 6
+  summary: "Glossary for memory stores \u2014 chat memory, repo memory, user memory, summarization heuristics, retention windows."
+- md_path: docs/encyclopedia/observability.md
+  html_path: docs/encyclopedia/observability.html
+  section: encyclopedia
+  title: "Observability \u2014 Glossary"
+  order: 5
+  summary: "Glossary for observability \u2014 Langfuse tracing, chat feedback, structured logs, Sentry SDK posture, metric surfaces."
+- md_path: docs/encyclopedia/org-brain.md
+  html_path: docs/encyclopedia/org-brain.html
+  section: encyclopedia
+  title: "Org Brain \u2014 Glossary"
+  order: 9
+  summary: "Glossary for the org-brain subsystem \u2014 autolink, brainstorm, entities, identity, ingest, retrieval, crons, queue, meetings, notion, outlook, teams, figma."
+- md_path: docs/encyclopedia/tools-and-skills.md
+  html_path: docs/encyclopedia/tools-and-skills.html
+  section: encyclopedia
+  title: "Tools & Skills \u2014 Glossary"
+  order: 7
+  summary: Glossary for the tool registry, executor, budget tracking, and skill discovery/loading/execution.
+- md_path: docs/encyclopedia/webhooks.md
+  html_path: docs/encyclopedia/webhooks.html
+  section: encyclopedia
+  title: "Webhooks \u2014 Glossary"
+  order: 8
+  summary: "Glossary for webhook adapters \u2014 GitHub HMAC, Linear HMAC, Slack signing, dispatch fan-out, idempotency."
+- md_path: docs/reference/CLAUDE.md
+  html_path: docs/reference/CLAUDE.html
+  section: reference
+  title: Reference Root
+  order: 999
+  summary: Agent router for docs/reference/. Indexes flows, MCP, agents, tools, skills, memory, webhooks reference.
+- md_path: docs/reference/agents/CLAUDE.md
+  html_path: docs/reference/agents/CLAUDE.html
+  section: reference
+  title: "Reference \u2014 Agents"
+  order: 999
+  summary: Agent router for docs/reference/agents/. Indexes per-backend reference docs.
+- md_path: docs/reference/agents/claude-cli.md
+  html_path: docs/reference/agents/claude-cli.html
+  section: reference
+  title: Claude CLI Agent Backend
+  order: 2
+  summary: "Reference for the Claude CLI agent backend \u2014 subprocess invocation with stream-json output."
+- md_path: docs/reference/agents/claude-sdk.md
+  html_path: docs/reference/agents/claude-sdk.html
+  section: reference
+  title: Claude SDK Agent Backend
+  order: 1
+  summary: "Reference for the Claude SDK agent backend \u2014 async streaming, tool calls, MCP integration."
+- md_path: docs/reference/agents/codex.md
+  html_path: docs/reference/agents/codex.html
+  section: reference
+  title: Codex Agent Backend
+  order: 3
+  summary: "Reference for the Codex agent backend \u2014 OpenAI Codex CLI via subprocess."
+- md_path: docs/reference/agents/openrouter-proxy.md
+  html_path: docs/reference/agents/openrouter-proxy.html
+  section: reference
+  title: OpenRouter Proxy
+  order: 4
+  summary: "Reference for the OpenRouter proxy \u2014 model routing, key fan-in, cost accounting."
+- md_path: docs/reference/agents/registry.md
+  html_path: docs/reference/agents/registry.html
+  section: reference
+  title: Agent Registry
+  order: 5
+  summary: "Reference for the agent registry \u2014 discovers `.claude/agents/*.md` definitions and exposes them to flows."
+- md_path: docs/reference/agents/session-manager.md
+  html_path: docs/reference/agents/session-manager.html
+  section: reference
+  title: Agent Session Manager
+  order: 6
+  summary: "Reference for the agent session manager \u2014 lifecycle, state persistence, worktree allocation."
+- md_path: docs/reference/config.md
+  html_path: docs/reference/config.html
+  section: reference
+  title: Configuration & Secrets
+  order: 5
+  summary: Reference for every Pydantic Setting in neura/config.py and the corresponding Infisical key.
+- md_path: docs/reference/flows/CLAUDE.md
+  html_path: docs/reference/flows/CLAUDE.html
+  section: reference
+  title: "Reference \u2014 Flows"
+  order: 999
+  summary: Agent router for docs/reference/flows/. Indexes per-flow reference docs.
+- md_path: docs/reference/flows/cli-coding-task.md
+  html_path: docs/reference/flows/cli-coding-task.html
+  section: reference
+  title: CLI Coding Task Flow
+  order: 2
+  summary: "Reference for the CLI coding-task flow \u2014 terminal-initiated agent coding sessions over the /v1/cli-sessions surface."
+- md_path: docs/reference/flows/coding-task.md
+  html_path: docs/reference/flows/coding-task.html
+  section: reference
+  title: Coding Task Flow
+  order: 1
+  summary: "Reference for the coding-task flow \u2014 agent-led code changes triggered by Linear, GitHub, or chat."
+- md_path: docs/reference/flows/merge-cleanup.md
+  html_path: docs/reference/flows/merge-cleanup.html
+  section: reference
+  title: Merge Cleanup Flow
+  order: 7
+  summary: "Reference for the merge-cleanup flow \u2014 post-merge housekeeping: worktree cleanup, branch deletion, Linear state advance."
+- md_path: docs/reference/flows/pr-comment-reviewer.md
+  html_path: docs/reference/flows/pr-comment-reviewer.html
+  section: reference
+  title: PR Comment Reviewer Flow
+  order: 3
+  summary: "Reference for the pr-comment-reviewer flow \u2014 handles inbound PR comments (Greptile, Devin, human) and dispatches reviews/fixes."
+- md_path: docs/reference/flows/project-construct.md
+  html_path: docs/reference/flows/project-construct.html
+  section: reference
+  title: Project Construct Flow
+  order: 8
+  summary: "Reference for the project-construct flow \u2014 builds Linear project + initial board state from a PRD or scoping conversation."
+- md_path: docs/reference/flows/review-response.md
+  html_path: docs/reference/flows/review-response.html
+  section: reference
+  title: Review Response Flow
+  order: 6
+  summary: "Reference for the review-response flow \u2014 wraps Greptile/Devin/human PR review feedback into actionable agent tasks."
+- md_path: docs/reference/flows/slack-mention.md
+  html_path: docs/reference/flows/slack-mention.html
+  section: reference
+  title: Slack Mention Flow
+  order: 4
+  summary: "Reference for the slack-mention flow \u2014 entry point for top-level @mentions of the Neura Slack bot."
+- md_path: docs/reference/flows/slack-thread-reply.md
+  html_path: docs/reference/flows/slack-thread-reply.html
+  section: reference
+  title: Slack Thread Reply Flow
+  order: 5
+  summary: "Reference for the slack-thread-reply flow \u2014 handles follow-up messages inside an existing Neura-bot thread."
+- md_path: docs/reference/mcp/CLAUDE.md
+  html_path: docs/reference/mcp/CLAUDE.html
+  section: reference
+  title: "Reference \u2014 MCP"
+  order: 999
+  summary: Agent router for docs/reference/mcp/. Indexes hosted and consumed MCP servers.
+- md_path: docs/reference/mcp/consumed-agent-memory.md
+  html_path: docs/reference/mcp/consumed-agent-memory.html
+  section: reference
+  title: "Consumed MCP \u2014 Agent Memory (workbench)"
+  order: 17
+  summary: "Reference for the consumed `agent-memory` MCP server \u2014 configured in mcp_servers/agent-memory.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-codex.md
+  html_path: docs/reference/mcp/consumed-codex.html
+  section: reference
+  title: "Consumed MCP \u2014 Codex"
+  order: 15
+  summary: "Reference for the consumed `codex` MCP server \u2014 configured in mcp_servers/codex.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-design-system.md
+  html_path: docs/reference/mcp/consumed-design-system.html
+  section: reference
+  title: "Consumed MCP \u2014 Design System"
+  order: 19
+  summary: "Reference for the consumed `design-system` MCP server \u2014 configured in mcp_servers/design-system.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-github.md
+  html_path: docs/reference/mcp/consumed-github.html
+  section: reference
+  title: "Consumed MCP \u2014 GitHub"
+  order: 13
+  summary: "Reference for the consumed `github` MCP server \u2014 configured in mcp_servers/github.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-greptile.md
+  html_path: docs/reference/mcp/consumed-greptile.html
+  section: reference
+  title: "Consumed MCP \u2014 Greptile"
+  order: 11
+  summary: "Reference for the consumed `greptile` MCP server \u2014 configured in mcp_servers/greptile.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-linear.md
+  html_path: docs/reference/mcp/consumed-linear.html
+  section: reference
+  title: "Consumed MCP \u2014 Linear"
+  order: 10
+  summary: "Reference for the consumed `linear` MCP server \u2014 configured in mcp_servers/linear.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-notion.md
+  html_path: docs/reference/mcp/consumed-notion.html
+  section: reference
+  title: "Consumed MCP \u2014 Notion"
+  order: 14
+  summary: "Reference for the consumed `notion` MCP server \u2014 configured in mcp_servers/notion.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-pr-evidence.md
+  html_path: docs/reference/mcp/consumed-pr-evidence.html
+  section: reference
+  title: "Consumed MCP \u2014 PR Evidence (workbench)"
+  order: 18
+  summary: "Reference for the consumed `pr-evidence` MCP server \u2014 configured in mcp_servers/pr-evidence.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-sentry.md
+  html_path: docs/reference/mcp/consumed-sentry.html
+  section: reference
+  title: "Consumed MCP \u2014 Sentry"
+  order: 12
+  summary: "Reference for the consumed `sentry` MCP server \u2014 configured in mcp_servers/sentry.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/consumed-slack.md
+  html_path: docs/reference/mcp/consumed-slack.html
+  section: reference
+  title: "Consumed MCP \u2014 Slack"
+  order: 16
+  summary: "Reference for the consumed `slack` MCP server \u2014 configured in mcp_servers/slack.yaml, available to all agents via the project MCP scope."
+- md_path: docs/reference/mcp/hosted-agent-memory.md
+  html_path: docs/reference/mcp/hosted-agent-memory.html
+  section: reference
+  title: "Hosted MCP \u2014 Agent Memory"
+  order: 3
+  summary: "Reference for the hosted /mcp/agent-memory MCP server \u2014 structured learnings tied to (repo, pr_number, agent_id)."
+- md_path: docs/reference/mcp/hosted-design-system.md
+  html_path: docs/reference/mcp/hosted-design-system.html
+  section: reference
+  title: "Hosted MCP \u2014 Design System"
+  order: 1
+  summary: "Reference for the hosted /mcp/design-system MCP server \u2014 62 tools spanning reads, writes, deletes, prototype promotion."
+- md_path: docs/reference/mcp/hosted-pr-evidence.md
+  html_path: docs/reference/mcp/hosted-pr-evidence.html
+  section: reference
+  title: "Hosted MCP \u2014 PR Evidence"
+  order: 2
+  summary: "Reference for the hosted /mcp/pr-evidence MCP server \u2014 link PR-to-ticket, upload screenshots/videos/logs to R2."
+- md_path: docs/reference/memory.md
+  html_path: docs/reference/memory.html
+  section: reference
+  title: Memory Stores
+  order: 3
+  summary: "Reference for memory stores \u2014 chat memory, repo memory, user memory, retention."
+- md_path: docs/reference/scripts.md
+  html_path: docs/reference/scripts.html
+  section: reference
+  title: Scripts Directory
+  order: 6
+  summary: "Reference for every operator/dev script under scripts/ \u2014 purpose, inputs, side effects."
+- md_path: docs/reference/skills.md
+  html_path: docs/reference/skills.html
+  section: reference
+  title: Skill Discovery & Execution
+  order: 2
+  summary: "Reference for skill discovery \u2014 local skill loading, agent-skills sync, execution path."
+- md_path: docs/reference/tools.md
+  html_path: docs/reference/tools.html
+  section: reference
+  title: Tool Registry & Executor
+  order: 1
+  summary: "Reference for the tool registry \u2014 declaration, dispatch, budget tracking, executor."
+- md_path: docs/reference/webhooks.md
+  html_path: docs/reference/webhooks.html
+  section: reference
+  title: Webhook Adapters
+  order: 4
+  summary: "Reference for webhook adapters \u2014 HMAC verification, dispatch fan-out, idempotency."
+- md_path: docs/api/CLAUDE.md
+  html_path: docs/api/CLAUDE.html
+  section: api
+  title: "API \u2014 Router Reference"
+  order: 999
+  summary: Agent router for docs/api/. Indexes per-router reference docs and filing rules.
+- md_path: docs/api/_template.md
+  html_path: docs/api/_template.html
+  section: api
+  title: API Reference Doc Template
+  order: 0
+  summary: Template for API reference docs.
+- md_path: docs/api/admin-orchestration.md
+  html_path: docs/api/admin-orchestration.html
+  section: api
+  title: Admin Orchestration Router
+  order: 17
+  summary: "Reference for the admin orchestration router \u2014 PRD-to-PR pipeline controls and admin observability."
+- md_path: docs/api/admin-purge.md
+  html_path: docs/api/admin-purge.html
+  section: api
+  title: "Admin Purge Router \u2014 /admin/purge"
+  order: 13
+  summary: "Reference for the /admin/purge router \u2014 tenant data purge endpoints for compliance and dev cleanup."
+- md_path: docs/api/artifacts.md
+  html_path: docs/api/artifacts.html
+  section: api
+  title: "Artifacts Router \u2014 /api/artifacts"
+  order: 2
+  summary: "Reference for the /api/artifacts router \u2014 agent-produced file/image artifacts attached to chats."
+- md_path: docs/api/auth.md
+  html_path: docs/api/auth.html
+  section: api
+  title: "Auth Router \u2014 Better Auth surface"
+  order: 16
+  summary: "Reference for the Better Auth router \u2014 sign-in, sign-up, session, password reset."
+- md_path: docs/api/browser-tests.md
+  html_path: docs/api/browser-tests.html
+  section: api
+  title: "Browser Tests Router \u2014 /api/browser-tests"
+  order: 3
+  summary: "Reference for the /api/browser-tests router \u2014 record/replay browser tests with credential handling."
+- md_path: docs/api/chats.md
+  html_path: docs/api/chats.html
+  section: api
+  title: "Chats Router \u2014 /api/chats"
+  order: 1
+  summary: "Reference for the /api/chats router \u2014 chat CRUD, message append, streaming SSE, feedback."
+- md_path: docs/api/cli-sessions.md
+  html_path: docs/api/cli-sessions.html
+  section: api
+  title: "CLI Sessions Router \u2014 /v1/cli-sessions"
+  order: 14
+  summary: "Reference for the /v1/cli-sessions router \u2014 token-vended sessions for the agent CLI surface."
+- md_path: docs/api/codex-oauth.md
+  html_path: docs/api/codex-oauth.html
+  section: api
+  title: "Codex OAuth Router \u2014 /api/codex"
+  order: 9
+  summary: "Reference for the Codex OAuth router \u2014 ChatGPT/Codex token vending for the Codex agent backend."
+- md_path: docs/api/design-system.md
+  html_path: docs/api/design-system.html
+  section: api
+  title: "Design System Router \u2014 /design-system (HTTP)"
+  order: 15
+  summary: "Reference for the HTTP /design-system router \u2014 read/write surface for canonical UI primitives. Not the MCP server."
+- md_path: docs/api/devin.md
+  html_path: docs/api/devin.html
+  section: api
+  title: "Devin Router \u2014 /api/devin"
+  order: 10
+  summary: "Reference for the /api/devin router \u2014 Devin agent session creation and status polling."
+- md_path: docs/api/entities.md
+  html_path: docs/api/entities.html
+  section: api
+  title: "Entities Router \u2014 /entities"
+  order: 12
+  summary: "Reference for the /entities router \u2014 org-brain entity CRUD, identity resolution, audit log."
+- md_path: docs/api/github-app.md
+  html_path: docs/api/github-app.html
+  section: api
+  title: "GitHub App Router \u2014 /api/github-app"
+  order: 11
+  summary: "Reference for the /api/github-app router \u2014 installation events, repository scoping, app-level webhooks."
+- md_path: docs/api/linear.md
+  html_path: docs/api/linear.html
+  section: api
+  title: "Linear Router \u2014 /api/linear"
+  order: 7
+  summary: "Reference for the /api/linear router \u2014 Linear OAuth callbacks, ticket linkage, workflow state writes."
+- md_path: docs/api/me.md
+  html_path: docs/api/me.html
+  section: api
+  title: "Me Router \u2014 /api/me"
+  order: 6
+  summary: "Reference for the /api/me router \u2014 current-user profile, token operations, settings."
+- md_path: docs/api/project-members.md
+  html_path: docs/api/project-members.html
+  section: api
+  title: "Project Members Router \u2014 /api/projects/{id}/members"
+  order: 5
+  summary: "Reference for the project-members sub-router \u2014 adding, removing, role assignment for project membership."
+- md_path: docs/api/projects.md
+  html_path: docs/api/projects.html
+  section: api
+  title: "Projects Router \u2014 /api/projects"
+  order: 4
+  summary: "Reference for the /api/projects router \u2014 project CRUD, integrations, scoping."
+- md_path: docs/api/slack-oauth.md
+  html_path: docs/api/slack-oauth.html
+  section: api
+  title: "Slack OAuth Router \u2014 /api/slack"
+  order: 8
+  summary: "Reference for the Slack OAuth router \u2014 install/uninstall, token storage, workspace lifecycle."
+- md_path: docs/api/webhook-github.md
+  html_path: docs/api/webhook-github.html
+  section: api
+  title: "GitHub Webhook \u2014 /webhook/github"
+  order: 18
+  summary: "Reference for the GitHub webhook \u2014 HMAC-verified payloads, flow dispatch."
+- md_path: docs/api/webhook-linear.md
+  html_path: docs/api/webhook-linear.html
+  section: api
+  title: "Linear Webhook \u2014 /webhook/linear"
+  order: 19
+  summary: "Reference for the Linear webhook \u2014 HMAC-verified payloads, ticket-event dispatch."
+- md_path: docs/runbooks/CLAUDE.md
+  html_path: docs/runbooks/CLAUDE.html
+  section: runbooks
+  title: "Runbooks \u2014 How-To Procedures"
+  order: 999
+  summary: Agent router for docs/runbooks/. Indexes operational procedures.
+- md_path: docs/runbooks/_template.md
+  html_path: docs/runbooks/_template.html
+  section: runbooks
+  title: Runbook Template
+  order: 0
+  summary: Template for runbooks.
+- md_path: docs/runbooks/agent-e2e-testing.md
+  html_path: docs/runbooks/agent-e2e-testing.html
+  section: runbooks
+  title: "Runbook \u2014 Agent E2E Frontend Testing"
+  order: 100
+  summary: Migrated runbook for agent-led browser validation of Neura frontend changes.
+- md_path: docs/runbooks/agent-workbench-r2-setup.md
+  html_path: docs/runbooks/agent-workbench-r2-setup.html
+  section: runbooks
+  title: "Runbook \u2014 Agent Workbench R2 Setup"
+  order: 102
+  summary: Migrated runbook for setting up Cloudflare R2 for the agent workbench MCP.
+- md_path: docs/runbooks/docs-cli-agent-index.md
+  html_path: docs/runbooks/docs-cli-agent-index.html
+  section: runbooks
+  title: "Runbook \u2014 Docs CLI Agent Index"
+  order: 103
+  summary: Migrated runbook for the neura docs CLI agent index generation.
+- md_path: docs/runbooks/docs-ci-gate.md
+  html_path: docs/runbooks/docs-ci-gate.html
+  section: runbooks
+  title: "Runbook \u2014 Docs CI Gate"
+  order: 104
+  summary: Runbook for the docs CI job that enforces paired-docs parity, frontmatter completeness, and agent-index freshness.
+- md_path: docs/runbooks/greptile-review-loop.md
+  html_path: docs/runbooks/greptile-review-loop.html
+  section: runbooks
+  title: "Runbook \u2014 Greptile Review Loop"
+  order: 6
+  summary: "Runbook for the /check-pr-loop workflow \u2014 polling Greptile reviews, fixing comments, re-requesting."
+- md_path: docs/runbooks/infisical-railway-sync.md
+  html_path: docs/runbooks/infisical-railway-sync.html
+  section: runbooks
+  title: "Runbook \u2014 Infisical / Railway Sync"
+  order: 104
+  summary: Migrated runbook for syncing Infisical secrets to Railway.
+- md_path: docs/runbooks/langfuse-debugging.md
+  html_path: docs/runbooks/langfuse-debugging.html
+  section: runbooks
+  title: "Runbook \u2014 Langfuse Debugging"
+  order: 7
+  summary: "Runbook for debugging agent runs via Langfuse traces \u2014 searching, slicing, score interpretation."
+- md_path: docs/runbooks/migration-rollback.md
+  html_path: docs/runbooks/migration-rollback.html
+  section: runbooks
+  title: "Runbook \u2014 Migration Rollback"
+  order: 10
+  summary: "Runbook for rolling back an Alembic migration \u2014 when safe, when not, escalation when not."
+- md_path: docs/runbooks/mobile-e2e-execution.md
+  html_path: docs/runbooks/mobile-e2e-execution.html
+  section: runbooks
+  title: "Runbook \u2014 Mobile E2E Execution"
+  order: 5
+  summary: Runbook for executing the Playwright mobile suite locally and against HTTPS prod-pointed harness.
+- md_path: docs/runbooks/production-deploy.md
+  html_path: docs/runbooks/production-deploy.html
+  section: runbooks
+  title: "Runbook \u2014 Production Deploy"
+  order: 1
+  summary: Runbook for releasing neura-api/neura-frontend/neura-worker to Railway production.
+- md_path: docs/runbooks/production-rollback.md
+  html_path: docs/runbooks/production-rollback.html
+  section: runbooks
+  title: "Runbook \u2014 Production Rollback"
+  order: 2
+  summary: "Runbook for rolling back a failed production deploy \u2014 Railway revert, db sanity, smoke."
+- md_path: docs/runbooks/railway-postgres-cutover.md
+  html_path: docs/runbooks/railway-postgres-cutover.html
+  section: runbooks
+  title: "Runbook \u2014 Railway Postgres Cutover"
+  order: 101
+  summary: Migrated runbook for the Railway Postgres cutover initiative.
+- md_path: docs/runbooks/railway-preview-envs.md
+  html_path: docs/runbooks/railway-preview-envs.html
+  section: runbooks
+  title: "Runbook \u2014 Railway Preview Envs"
+  order: 105
+  summary: Migrated runbook for Railway PR preview environments.
+- md_path: docs/runbooks/railway-preview-postgres-seeding.md
+  html_path: docs/runbooks/railway-preview-postgres-seeding.html
+  section: runbooks
+  title: "Runbook \u2014 Railway Preview Postgres Seeding"
+  order: 106
+  summary: Migrated runbook for seeding Railway preview-env Postgres from production.
+- md_path: docs/runbooks/rls-verification.md
+  html_path: docs/runbooks/rls-verification.html
+  section: runbooks
+  title: "Runbook \u2014 RLS Verification"
+  order: 4
+  summary: Runbook for verifying row-level security policies are active across all tenant-scoped tables.
+- md_path: docs/runbooks/secret-rotation.md
+  html_path: docs/runbooks/secret-rotation.html
+  section: runbooks
+  title: "Runbook \u2014 Secret Rotation"
+  order: 3
+  summary: Runbook for rotating Infisical secrets and propagating to Railway + reseeding agents.
+- md_path: docs/runbooks/seed-preview-postgres.md
+  html_path: docs/runbooks/seed-preview-postgres.html
+  section: runbooks
+  title: "Runbook \u2014 Seed Preview Postgres"
+  order: 9
+  summary: Runbook for seeding a preview-env Postgres from production via scripts/seed-preview-postgres-from-production.sh.
+- md_path: docs/runbooks/smoke-mcp-tools.md
+  html_path: docs/runbooks/smoke-mcp-tools.html
+  section: runbooks
+  title: "Runbook \u2014 Smoke MCP Tools"
+  order: 8
+  summary: "Runbook for the scripts/smoke-mcp-tools.py harness \u2014 confirming hosted MCP tools answer correctly."
+- md_path: docs/pr/66-driver-config.md
+  html_path: docs/pr/66-driver-config.html
+  section: reviews
+  title: "PR #66 \u2014 Driver Config"
+  order: 66
+  summary: 'Retrospective for PR #66.'
+- md_path: docs/pr/67-migrations-and-repos.md
+  html_path: docs/pr/67-migrations-and-repos.html
+  section: reviews
+  title: "PR #67 \u2014 Migrations + Repos"
+  order: 67
+  summary: 'Retrospective for PR #67.'
+- md_path: docs/pr/68-rls-ci-perf-auth.md
+  html_path: docs/pr/68-rls-ci-perf-auth.html
+  section: reviews
+  title: "PR #68 \u2014 RLS CI Perf Auth"
+  order: 68
+  summary: 'Retrospective for PR #68.'
+- md_path: docs/pr/69-railway-ssl.md
+  html_path: docs/pr/69-railway-ssl.html
+  section: reviews
+  title: "PR #69 \u2014 Railway SSL"
+  order: 69
+  summary: 'Retrospective for PR #69.'
+- md_path: docs/pr/index.md
+  html_path: docs/pr/index.html
+  section: reviews
+  title: "PR Retrospectives \u2014 Index"
+  order: 1
+  summary: Index of PR retrospectives.
+- md_path: docs/integrations/neura-mcp-claude-md-snippet.md
+  html_path: docs/integrations/neura-mcp-claude-md-snippet.html
+  section: integrations
+  title: "Neura MCP \u2014 CLAUDE.md Snippet"
+  order: 1
+  summary: Drop-in CLAUDE.md snippet for other Neura repos wiring up Neura's hosted MCP servers.

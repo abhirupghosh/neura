@@ -1,0 +1,141 @@
+/**
+ * Prototypes tab — list of every prototype attached to this component,
+ * live-rendition first, then by created_at desc. Each row has a stubbed
+ * "Set canonical" button that fires a toast (write-back ships in v2).
+ */
+"use client";
+
+import { useMemo } from "react";
+import { Camera, Check } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import type { DSComponent, Prototype } from "@/lib/design-system/types";
+import { useInspectorToast } from "./toast";
+
+interface PrototypesTabProps {
+  component: DSComponent;
+  prototypes: Prototype[] | undefined;
+}
+
+export function PrototypesTab({ component, prototypes }: PrototypesTabProps) {
+  const { showToast } = useInspectorToast();
+  const sorted = useMemo(() => {
+    if (!prototypes) return [];
+    return [...prototypes].sort((a, b) => {
+      if (a.is_live_rendition !== b.is_live_rendition) {
+        return a.is_live_rendition ? -1 : 1;
+      }
+      return (b.created_at ?? "").localeCompare(a.created_at ?? "");
+    });
+  }, [prototypes]);
+
+  if (!sorted || sorted.length === 0) {
+    return (
+      <div
+        className="flex items-start gap-3 rounded-md border border-dashed bg-muted/30 p-4 text-sm"
+        data-testid="inspector-tab-prototypes"
+      >
+        <Camera className="mt-0.5 h-4 w-4 text-muted-foreground" />
+        <div className="flex flex-col gap-1">
+          <p className="font-medium">No prototypes yet.</p>
+          <p className="text-xs text-muted-foreground">
+            Run the live-rendition pipeline or attach a screenshot to{" "}
+            <code className="font-mono">{component.slug}</code>.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ul
+      className="flex flex-col gap-2"
+      data-testid="inspector-tab-prototypes"
+    >
+      {sorted.map((p) => {
+        const isCanonical = p.id === component.canonical_prototype_id;
+        return (
+          <li
+            key={p.id}
+            className={cn(
+              "flex items-center gap-3 rounded-md border bg-background p-2 text-sm",
+              isCanonical && "ring-1 ring-primary/40",
+            )}
+          >
+            <div
+              className={cn(
+                "relative h-12 w-16 shrink-0 overflow-hidden rounded border bg-muted/40",
+              )}
+            >
+              {p.image_url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={p.thumbnail_url ?? p.image_url}
+                  alt={p.source}
+                  className="absolute inset-0 h-full w-full object-contain"
+                  loading="lazy"
+                />
+              ) : null}
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge
+                  variant="outline"
+                  className="font-mono text-[10px] uppercase"
+                >
+                  {p.source}
+                </Badge>
+                {p.model ? (
+                  <Badge
+                    variant="outline"
+                    className="font-mono text-[10px]"
+                  >
+                    {p.model}
+                  </Badge>
+                ) : null}
+                {p.is_live_rendition ? (
+                  <Badge className="bg-emerald-500/15 text-emerald-700 text-[10px] hover:bg-emerald-500/20">
+                    live rendition
+                  </Badge>
+                ) : null}
+                {isCanonical ? (
+                  <Badge className="bg-primary/15 text-primary text-[10px] hover:bg-primary/20">
+                    canonical
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {p.notes ?? p.image_url}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={isCanonical ? "secondary" : "outline"}
+              disabled={isCanonical}
+              onClick={() =>
+                showToast(
+                  "Write-back coming in v2 (design_system_editor role).",
+                  "info",
+                )
+              }
+              className="shrink-0 text-[11px]"
+              data-testid={`set-canonical-${p.id}`}
+            >
+              {isCanonical ? (
+                <>
+                  <Check className="mr-1 h-3 w-3" />
+                  canonical
+                </>
+              ) : (
+                "set canonical"
+              )}
+            </Button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

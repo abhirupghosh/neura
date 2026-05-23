@@ -16,7 +16,7 @@ _SLACK_AUTH_URL = "https://slack.com/oauth/v2/authorize"
 _SLACK_TOKEN_URL = "https://slack.com/api/oauth.v2.access"
 _DEFAULT_BOT_SCOPES = (
     "channels:read,chat:write,groups:read,im:history,im:read,im:write,"
-    "mpim:read,reactions:write,users:read,users:read.email"
+    "mpim:read,reactions:read,reactions:write,users:read,users:read.email"
 )
 _DEFAULT_USER_SCOPES = ""
 

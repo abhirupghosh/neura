@@ -1,30 +1,5 @@
 services:
-  mysql:
-    image: mysql:8
-    environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: neura
-      MYSQL_USER: neura
-      MYSQL_PASSWORD: neura-dev
-    ports:
-      - "${DOCKER_MYSQL_PORT:-3307}:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-
   postgres:
-    # Phase 0a cutover (see docs/designs/neura-postgres-cutover.md).
-    # Coexists with the mysql service during the dual-write window — do
-    # not remove `mysql` until Step 9 cleanup ships.
-    #
-    # Only activated with the ``with-postgres`` profile:
-    #   docker compose --profile with-postgres up
-    profiles: ["with-postgres"]
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: neura
@@ -57,15 +32,11 @@ services:
     ports:
       - "${DOCKER_AUTH_PORT:-4000}:4000"
     environment:
-      # Override AUTH_DATABASE_URL to point at Postgres for the cutover, e.g.
-      # AUTH_DATABASE_URL=postgres://neura:neura-dev@postgres:5432/neura. Then
-      # run ``bun x auth@latest migrate`` once to create Better Auth's tables
-      # on Postgres.
-      DATABASE_URL: ${AUTH_DATABASE_URL:-mysql://neura:neura-dev@mysql:3306/neura}
+      DATABASE_URL: ${AUTH_DATABASE_URL:-postgres://neura:neura-dev@postgres:5432/neura}
       FRONTEND_URL: http://localhost:${DOCKER_FRONTEND_PORT:-7891}
       BETTER_AUTH_SECRET: dev-auth-secret
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "bun -e \"fetch('http://localhost:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
@@ -84,15 +55,16 @@ services:
       - .env
     environment:
       PORT: 7892
-      MYSQL_HOST: mysql
-      MYSQL_PORT: 3306
-      MYSQL_USER: neura
-      MYSQL_PASSWORD: neura-dev
-      MYSQL_DATABASE: neura
+      DATABASE_URL: postgresql+asyncpg://neura:neura-dev@postgres:5432/neura
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: neura
+      POSTGRES_PASSWORD: neura-dev
+      POSTGRES_DATABASE: neura
       REDIS_URL: redis://redis:6379
       FRONTEND_URL: http://localhost:${DOCKER_FRONTEND_PORT:-7891}
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -112,11 +84,12 @@ services:
       - .env
     environment:
       PORT: 8001
-      MYSQL_HOST: mysql
-      MYSQL_PORT: 3306
-      MYSQL_USER: neura
-      MYSQL_PASSWORD: neura-dev
-      MYSQL_DATABASE: neura
+      DATABASE_URL: postgresql+asyncpg://neura:neura-dev@postgres:5432/neura
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: neura
+      POSTGRES_PASSWORD: neura-dev
+      POSTGRES_DATABASE: neura
       REDIS_URL: redis://redis:6379
     command: ["python", "-m", "neura.queue.run_worker"]
     depends_on:
@@ -144,5 +117,4 @@ services:
         condition: service_healthy
 
 volumes:
-  mysql_data:
   postgres_data:

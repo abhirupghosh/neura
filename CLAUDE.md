@@ -1,13 +1,26 @@
 # Neura — Multi-Source Agent Platform
 
+> **Skills:** This repo's Claude/Codex skills come from [agent-skills](https://github.com/abhirupghosh/agent-skills). Run `~/code/agent-skills/scripts/setup.sh` once per machine; per-repo install is automatic via the SessionStart hook.
+
 ## Quick Reference
 
 ```bash
-uv sync --extra dev          # Install all dependencies
-uv run pytest                # Run tests with coverage
-uv run ruff check src tests  # Lint
-uv run ruff format src tests # Auto-format
+uv sync --extra dev                    # Install all dependencies
+infisical run -- uv run uvicorn neura.main:app  # Run app with secrets injected from Infisical
+uv run pytest                          # Run tests with coverage
+uv run ruff check src tests            # Lint
+uv run ruff format src tests           # Auto-format
 ```
+
+## Agent Documentation Retrieval
+
+- Discover the project-local CLI script from package metadata before assuming a global command is on `PATH`. In this repo, `uv run neura ...` is the reliable form.
+- Start unknown documentation tasks with `<project-script> docs plan "<task>" --format json`.
+- Use `<project-script> docs explain <path-or-doc-id> --format json` for a specific doc path or `doc_id`.
+- Use `<project-script> docs read <path-or-doc-id> --format json` to read the bounded source document returned by `plan` or `explain`.
+- Follow typed relationships and `recommended_next_docs` before broadening the search.
+- Do not load whole doc trees by default. Load the planned or explained page, then only the linked or retrieved pages needed for the task.
+- After changing docs, metadata, chunks, or embeddings, run `<project-script> docs index check --format json` and rebuild with `<project-script> docs index build --with-embeddings` when stale.
 
 ## Project Structure
 
@@ -70,6 +83,25 @@ Minimum chat/project UI coverage:
 
 For frontend changes, leave a PR comment with the environment, test user email prefix, covered flow, assertion, and MP4 video artifact location.
 
+### Mobile testing
+
+The mobile-friendly initiative (NEURA-501 epic, Phases 0-7) ships a dedicated Playwright config that emulates five real devices: iPhone SE (320), iPhone 14 (390), Pixel 7 (412), iPad Mini (768 — sits exactly on Tailwind `md`), and iPad Pro 11 (834). Specs live under `frontend/e2e/mobile/`.
+
+```bash
+cd frontend && bun run e2e:mobile                              # all 5 devices
+cd frontend && bun run e2e:mobile --project="iPhone 14"        # one device
+```
+
+Two run modes:
+- **CI / unauthed (default):** spins a local `bun run dev` over HTTP at `127.0.0.1:7894`; auth-gated tests auto-skip via `test.skip(!HAS_AUTH, ...)`.
+- **Local against prod:** spin the HTTPS frontend at `https://localhost:7893` per the runbook, then `E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile`.
+
+Per-device WebM videos + failure screenshots land in `/tmp/neura-e2e/mobile/` (or `$E2E_MOBILE_OUTPUT_DIR`). Convert WebM → MP4 with the ffmpeg snippet in the runbook, then attach to the relevant NEURA-### ticket via the Linear MCP three-step upload flow. **Do not commit videos or screenshots to the repo.**
+
+When backfilling evidence for an auth-gated spec that previously skipped: see `docs/agent-e2e-testing.md` → "Lessons from wave 2" → item 6.
+
+CI runs the `mobile-e2e` job in `.github/workflows/ci.yml` on every PR. Promote to a required check via GitHub branch protection once the suite has been green for ~10 PRs (`gh api repos/abhirupghosh/neura/branches/main/protection`).
+
 ## Linting
 
 - **ruff** — configured in `pyproject.toml` under `[tool.ruff]`
@@ -99,7 +131,7 @@ The users table is seeded via Alembic migration `005_seed_users`. Three default 
 | `test@abhirupghosh.com` | `***REMOVED***` | admin | QA / integration testing |
 | `agent@abhirupghosh.com` | `***REMOVED***` | agent | Agent self-service (slot: `default`) |
 
-**Management script** (requires `DATABASE_URL` or `MYSQL_*` env vars):
+**Management script** (requires `DATABASE_URL` or `POSTGRES_*` env vars; local Docker Compose default is `postgresql+asyncpg://neura:neura-dev@localhost:5433/neura`):
 
 ```bash
 uv run python scripts/seed_users.py          # Insert missing seed users
@@ -114,17 +146,27 @@ If login fails after a fresh deploy, verify:
 
 ## Environment Variables
 
+**Secrets live in Infisical, not `.env`.** Project: `neura` (workspace `***REMOVED***`). All environments (`dev`, `staging`, `prod`) resolve to the same set of values via secret-imports from `prod` — single source of truth. The repo is linked via `.infisical.json` with `prod` as the default.
+
+- **Run anything that needs env vars** through `infisical run -- <cmd>` (e.g. `infisical run -- uv run uvicorn neura.main:app`, `infisical run -- pytest`). Do **not** rely on `.env` for new work.
+- **Read a value:** `infisical secrets get <KEY> --env=prod --plain`
+- **Update a value:** `infisical secrets set --env=prod KEY=value` — propagates to all environments via the imports. Never set values on `dev`/`staging` directly; they're meant to stay empty so the import resolves to prod.
+- **Add a new secret:** set it on `prod` only. Update `.env.example` (not `.env`) if it should be documented.
+- **CI / containers:** authenticate with a machine identity and use `infisical run` or `infisical export`. Do not copy secrets into Dockerfiles or `.env` files.
+
 Required for production:
 - `GITHUB_WEBHOOK_SECRET` — HMAC signing secret for GitHub webhooks
 - `OPENROUTER_API_KEY` — LLM provider API key
 - `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` — Slack integration
 
 Optional:
+- `NOTION_TOKEN` — Notion internal connection token for workspace/page ingestion
 - `LINEAR_API_KEY`, `LINEAR_WEBHOOK_SECRET` — Linear MCP + webhooks
 - `GREPTILE_API_KEY` — Greptile MCP
 - `SENTRY_AUTH_TOKEN` — Sentry MCP
 - `SLACK_APP_TOKEN` — enables Slack Socket Mode
 - `REDIS_URL` — task queue (default: `redis://localhost:6379`)
+- `DESIGN_SYSTEM_DATABASE_URL` — design-system Postgres (read-only `design_system_reader` role). In production this points at the separate `design_system` database on the same Railway `Postgres` service/instance as the Neura project; it is **not** the main app `DATABASE_URL` database. Used by the backend `/design-system` API **and** at frontend build time by `frontend/scripts/sync-design-tokens.ts` to render `tokens.generated.css` / `tokens.generated.json`. Set this in the **root** `.env.local` (gitignored) — `frontend/.env.local` is tracked and must not hold credentials.
 
 ---
 
@@ -171,11 +213,11 @@ Specialized teammates for parallel implementation work. Each runs in an isolated
 |-------|----------|------|-------------|
 | `frontend` | `.claude/agents/frontend.md` | `frontend/` | Next.js 16, React 19, Tailwind 4, shadcn, SWR, SSE, NextAuth |
 | `backend` | `.claude/agents/backend.md` | `src/neura/` (app logic) | FastAPI, Pydantic, async agents, flows, webhooks, MCP, tools |
-| `database` | `.claude/agents/database.md` | `src/neura/db/`, `memory/`, `redis_keys.py` | MySQL (aiomysql), Alembic migrations, repository pattern, Redis |
+| `database` | `.claude/agents/database.md` | `src/neura/db/`, `memory/`, `redis_keys.py` | Postgres (asyncpg), Alembic migrations, repository pattern, Redis |
 | `frontend-testing` | `.claude/agents/frontend-testing.md` | `tests/test_browser_*` | Browser tests (agent-browser CLI), React component tests |
 | `e2e-testing` | `.claude/agents/e2e-testing.md` | Integration/E2E tests | Multi-layer tests: API → backend → DB → external services |
 | `backend-testing` | `.claude/agents/backend-testing.md` | `tests/test_*.py` | pytest unit tests for all src/neura/ modules (1200+ tests) |
-| `infrastructure` | `.claude/agents/infrastructure.md` | CI/CD, Docker, ops | GitHub Actions, uv, Alembic execution, Redis/MySQL config |
+| `infrastructure` | `.claude/agents/infrastructure.md` | CI/CD, Docker, ops | GitHub Actions, uv, Alembic execution, Redis/Postgres config |
 
 All agents use `permissionMode: bypassPermissions` (sandboxed environment) and preload the `neura-dev-workflow` skill. Each embeds full codebase patterns as its system prompt — they know the project conventions, commit workflow, quality gates, and Linear integration.
 
@@ -185,11 +227,11 @@ All agents use `permissionMode: bypassPermissions` (sandboxed environment) and p
 |------|-------------|-----|
 | React/Next.js components, pages, styling | `frontend` | Knows component patterns, SWR, Tailwind, routing |
 | FastAPI routes, Pydantic models, agents, flows | `backend` | Knows async patterns, middleware, MCP, error hierarchy |
-| Schema changes, migrations, repositories, Redis | `database` | Knows MySQL patterns, Alembic, repository pattern, key namespacing |
+| Schema changes, migrations, repositories, Redis | `database` | Knows Postgres patterns, Alembic, repository pattern, key namespacing |
 | Browser test definitions, frontend test infra | `frontend-testing` | Knows agent-browser CLI, TestClient, browser test API |
 | Full-stack integration tests, webhook pipelines | `e2e-testing` | Knows respx, multi-layer assertions, E2E patterns |
 | Unit tests for src/neura/ modules | `backend-testing` | Knows 1200+ test codebase, fixtures, mocking patterns |
-| CI/CD, Docker, deployment, env config | `infrastructure` | Knows uv, GitHub Actions, Alembic ops, Redis/MySQL config |
+| CI/CD, Docker, deployment, env config | `infrastructure` | Knows uv, GitHub Actions, Alembic ops, Redis/Postgres config |
 | Linear ticket management | `linear-manager` | Scoped to Linear MCP + git context |
 | Greptile review monitoring | `greptile-monitor` | Scoped to Greptile MCP + file editing for fixes |
 | Internal code review before PR | `pre-pr-reviewer` | Read-only analysis with full context |
@@ -200,11 +242,28 @@ All agents use `permissionMode: bypassPermissions` (sandboxed environment) and p
 
 ### Skills
 
-| Skill | Location | Purpose |
-|-------|----------|---------|
-| `neura-dev-workflow` | `.claude/skills/workflow/SKILL.md` | Encodes golden rules: no direct main commits, one commit per phase, tests before PR, Linear always current, Greptile >= 4/5 |
-| `config-summary` | `.claude/skills/workflow/CONFIG-SUMMARY.md` | Full system reference: file map, MCP subagent patterns, how-to-modify recipes for self-maintenance |
-| `docs` | `.claude/skills/docs/SKILL.md` | Router for documentation work. Reads as a small routing table that points to focused sub-skills (`pr-page`, `feature-spec`, `adr`, `runbook`) and references (`frontmatter`, `html-components`, `agent-context-pack`, `governance`). Designed for progressive disclosure — agents load only what they need |
+Skills come from the central [agent-skills](https://github.com/abhirupghosh/agent-skills) registry.
+One-time machine setup installs everything (gstack, shared engineering/docs/security
+skills, gitnexus wrappers, settings, SessionStart hook):
+
+```bash
+git clone https://github.com/abhirupghosh/agent-skills.git ~/code/agent-skills
+~/code/agent-skills/scripts/bootstrap.sh
+```
+
+After that, the first Claude/Codex session in this repo auto-installs neura's
+repo-specific skills (`neura-dev-workflow`) into `.claude/skills/` and
+`.agents/skills/`. No manual command needed.
+
+| Skill | Source | Purpose |
+|-------|--------|---------|
+| `neura-dev-workflow` | agent-skills (`repo-specific/neura/`) | Encodes golden rules: no direct main commits, one commit per phase, tests before PR, Linear always current, Greptile >= 4/5 |
+| `docs-system` | agent-skills (`docs/`) | Router for documentation work: progressive-disclosure sub-skills for `pr-page`, `feature-spec`, `adr`, `runbook` plus shared references and templates |
+| `gitnexus-*` | agent-skills (`engineering/`) | Six skills wrapping the GitNexus MCP tools (guide, cli, exploring, impact-analysis, debugging, refactoring) |
+| pepper/scaffold/secret-scanner/plan/etc. | agent-skills (`engineering/`, `security/`) | Generic Neura engineering skills available in every repo |
+
+To edit any skill, edit it in agent-skills and push there — changes propagate
+on the next sync (within a session via the SessionStart hook).
 
 ### MCP Servers (`.mcp.json`)
 
@@ -214,6 +273,12 @@ Project-scoped MCP servers are available to **all agents including subagents**:
 |--------|-----|---------|
 | `linear` | `https://mcp.linear.app/sse` | Linear ticket management (create, update, comment, status transitions) |
 | `greptile` | `https://mcp.greptile.com/sse` | Greptile PR review (fetch reviews, scores, comments) |
+
+#### Neura also **hosts** an MCP server
+
+In addition to consuming the third-party MCP servers above, Neura serves its own MCP endpoint at `POST /mcp/design-system` (Streamable HTTP transport, bearer-auth — shared `API_AUTH_TOKEN` for reads, per-user tokens required for writes and destructive operations). It exposes both read and write access to the design-system Postgres (62 tools total: 26 reads — `search_components`, `get_section`, `get_canonical_image`, `search_schema_docs`, … — plus 21 writes — 12 create/add (`create_component`, `add_section_component`, …) + 1 batch composition (`set_children`) + 1 bulk seed (`seed_block_graph`) + 1 lifecycle (`submit_for_review`, draft → proposed) + 1 natural-key token patch (`update_token`) + 1 prototype promotion (`promote_prototype_to_canonical`) + 1 block-code write (`set_block_code`) + 3 shotgun writes (`trigger_shotgun`, `submit_prototype_feedback`, …) — plus 7 block deletes (`delete_component`, …, `delete_token` — soft sets `status='deprecated'`; hard issues `DELETE FROM` with structured FK protection) — plus 4 link removes (`remove_section_component`, …, re-densify positions in the same transaction) — plus 2 introspection (`fetch_docs`, `list_block_schemas`) — plus 1 refresh (`refresh_views`)) and three doc resources (`design-system://schema-doc`, `design-system://agent-guide`, `design-system://field-docs`). Wiring instructions and the full tool list live in `src/neura/design_system/docs/MCP_CLIENT_SETUP.md`. This is how external Claude Code / Codex agents (pepper, design-system-schema) compose UI from canonical primitives without re-implementing SQL. **Write surface:** designer agents holding a per-user bearer can seed components/sections/screens/pages/flows/sequences/tokens end-to-end via MCP — `seed_block_graph` lands a full block tree in one transaction with natural-key idempotency (re-running the same tree is a no-op; `idempotency_key` short-circuits via the `seed_runs` audit table), and `set_children` reconciles a single parent's child list. Each create stamps `status='draft'` with a paired `revisions` audit row in the same transaction. `submit_for_review` lifts a block from `draft` → `proposed`; approval past `proposed` (to `approved` / `rejected`) stays a human UI action. **Status gate:** every `list_*` / `search_*` tool defaults to `status='approved'`; during the bootstrap phase (today) every block is `status='draft'`, so callers should pass `include_drafts=true` to see the seeded library. The flag widens to `['approved', 'draft']` only — `proposed`/`rejected`/`deprecated` stay hidden, and an explicit `status=…` always wins. **Refresh:** `refresh_views` is per-user-gated and available to every authenticated Neura user — call it after seeding rows to make them surface in the view-backed `list_*` / `search_*` tools without waiting for a cron tick. Public setup URL: https://api.neura.abhirupghosh.com/mcp/design-system/setup
+
+Neura also hosts two **agent-workbench** MCP servers for PR-scoped state ([NEURA-535](https://linear.app/platform/issue/NEURA-535)). **`POST /mcp/pr-evidence`** (Streamable HTTP, bearer-auth, 7 tools) lets agents link a `(repo, pr_number)` to a Linear ticket and upload screenshots / e2e videos / logs / JSON to Cloudflare R2 via base64 (25 MB decoded cap). Tools: `link_pr_ticket`, `unlink_pr_ticket`, `get_pr_context` (SessionStart bundle: linked ticket + counts + last 5 evidence/learnings), `upload_evidence`, `list_evidence` (filter by kind / agent_id / tags), `get_evidence` (returns a short-lived presigned GET URL when the bucket is private), `delete_evidence`. R2 keys: `agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{filename}`. **`POST /mcp/agent-memory`** (Streamable HTTP, bearer-auth, 6 tools) lets agents record and search structured learnings tied to `(repo, pr_number, agent_id)`: `record_learning` (kinds: `root_cause`/`pattern`/`surprise`/`gotcha`/`decision`/`reference`; severities: `info`/`warn`/`blocker`; `tags: TEXT[]`), `search_learnings` (Postgres `tsvector` full-text ranked via `ts_rank_cd` when a query is set; `created_at DESC` recency otherwise; `tags_any` + `tags_all` filters), `list_learnings_for_pr`, `get_learning`, `delete_learning`, `tag_learning` (idempotent add/remove via `array_agg(DISTINCT)`). Both servers share the bearer-auth gate promoted into `src/neura/server/mcp_auth.py` — shared `API_AUTH_TOKEN` for reads, per-user tokens for writes. Tables (Postgres schema `agent_workbench`): `pr_link`, `pr_evidence`, `agent_learning`. Public setup URLs: https://api.neura.abhirupghosh.com/mcp/pr-evidence/setup and https://api.neura.abhirupghosh.com/mcp/agent-memory/setup. Full client-setup guide (install commands, scenarios, error reference): `src/neura/agent_workbench/docs/MCP_CLIENT_SETUP.md`. Drop-in CLAUDE.md snippet for any other repo: `docs/integrations/neura-mcp-claude-md-snippet.md`.
 
 ### Permissions (Sandboxed Environment)
 
@@ -243,7 +308,7 @@ Workflow enforcement is handled by Claude Code hooks and slash commands configur
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **damascus-v1** (7309 symbols, 25066 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **neura** (30167 symbols, 56175 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
 
@@ -255,19 +320,6 @@ This project is indexed by GitNexus as **damascus-v1** (7309 symbols, 25066 rela
 - When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
 - When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
 
-## When Debugging
-
-1. `gitnexus_query({query: "<error or symptom>"})` — find execution flows related to the issue
-2. `gitnexus_context({name: "<suspect function>"})` — see all callers, callees, and process participation
-3. `READ gitnexus://repo/damascus-v1/process/{processName}` — trace the full execution flow step by step
-4. For regressions: `gitnexus_detect_changes({scope: "compare", base_ref: "main"})` — see what your branch changed
-
-## When Refactoring
-
-- **Renaming**: MUST use `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` first. Review the preview — graph edits are safe, text_search edits need manual review. Then run with `dry_run: false`.
-- **Extracting/Splitting**: MUST run `gitnexus_context({name: "target"})` to see all incoming/outgoing refs, then `gitnexus_impact({target: "target", direction: "upstream"})` to find all external callers before moving code.
-- After any refactor: run `gitnexus_detect_changes({scope: "all"})` to verify only expected files changed.
-
 ## Never Do
 
 - NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
@@ -275,59 +327,14 @@ This project is indexed by GitNexus as **damascus-v1** (7309 symbols, 25066 rela
 - NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
 - NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
 
-## Tools Quick Reference
-
-| Tool | When to use | Command |
-|------|-------------|---------|
-| `query` | Find code by concept | `gitnexus_query({query: "auth validation"})` |
-| `context` | 360-degree view of one symbol | `gitnexus_context({name: "validateUser"})` |
-| `impact` | Blast radius before editing | `gitnexus_impact({target: "X", direction: "upstream"})` |
-| `detect_changes` | Pre-commit scope check | `gitnexus_detect_changes({scope: "staged"})` |
-| `rename` | Safe multi-file rename | `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` |
-| `cypher` | Custom graph queries | `gitnexus_cypher({query: "MATCH ..."})` |
-
-## Impact Risk Levels
-
-| Depth | Meaning | Action |
-|-------|---------|--------|
-| d=1 | WILL BREAK — direct callers/importers | MUST update these |
-| d=2 | LIKELY AFFECTED — indirect deps | Should test |
-| d=3 | MAY NEED TESTING — transitive | Test if critical path |
-
 ## Resources
 
 | Resource | Use for |
 |----------|---------|
-| `gitnexus://repo/damascus-v1/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/damascus-v1/clusters` | All functional areas |
-| `gitnexus://repo/damascus-v1/processes` | All execution flows |
-| `gitnexus://repo/damascus-v1/process/{name}` | Step-by-step execution trace |
-
-## Self-Check Before Finishing
-
-Before completing any code modification task, verify:
-1. `gitnexus_impact` was run for all modified symbols
-2. No HIGH/CRITICAL risk warnings were ignored
-3. `gitnexus_detect_changes()` confirms changes match expected scope
-4. All d=1 (WILL BREAK) dependents were updated
-
-## Keeping the Index Fresh
-
-After committing code changes, the GitNexus index becomes stale. Re-run analyze to update it:
-
-```bash
-npx gitnexus analyze
-```
-
-If the index previously included embeddings, preserve them by adding `--embeddings`:
-
-```bash
-npx gitnexus analyze --embeddings
-```
-
-To check whether embeddings exist, inspect `.gitnexus/meta.json` — the `stats.embeddings` field shows the count (0 means no embeddings). **Running analyze without `--embeddings` will delete any previously generated embeddings.**
-
-> Claude Code users: A PostToolUse hook handles this automatically after `git commit` and `git merge`.
+| `gitnexus://repo/neura/context` | Codebase overview, check index freshness |
+| `gitnexus://repo/neura/clusters` | All functional areas |
+| `gitnexus://repo/neura/processes` | All execution flows |
+| `gitnexus://repo/neura/process/{name}` | Step-by-step execution trace |
 
 ## CLI
 

@@ -34,6 +34,29 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check src tests
 
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Validate docs pairs and frontmatter
+        run: uv run neura docs check --format json
+
+      - name: Validate docs agent index
+        run: uv run neura docs index check --format json
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -42,17 +65,6 @@ jobs:
       redis:
         image: redis:7
         ports: ["6379:6379"]
-      mysql:
-        image: mysql:8
-        env:
-          MYSQL_ROOT_PASSWORD: test
-          MYSQL_DATABASE: neura_test
-        ports: ["3306:3306"]
-        options: >-
-          --health-cmd="mysqladmin ping"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=3
       postgres:
         image: pgvector/pgvector:pg16
         env:
@@ -102,12 +114,7 @@ jobs:
 
       - name: Run tests
         env:
-          DATABASE_URL: mysql+pymysql://root:test@127.0.0.1:3306/neura_test
-          MYSQL_HOST: 127.0.0.1
-          MYSQL_PORT: "3306"
-          MYSQL_USER: root
-          MYSQL_PASSWORD: test
-          MYSQL_DATABASE: neura_test
+          DATABASE_URL: postgresql+asyncpg://neura:neura@127.0.0.1:5432/neura_test
           POSTGRES_HOST: 127.0.0.1
           POSTGRES_PORT: "5432"
           POSTGRES_USER: neura
@@ -146,6 +153,53 @@ jobs:
         env:
           CI: "true"
         run: bun run a11y
+
+  mobile-e2e:
+    name: Mobile E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Mirrors the structure of `frontend-a11y`. Runs on every CI invocation
+    # (push / pull_request / schedule) — keeping the job cheap (single
+    # Chromium engine, ~3-4 min wall clock) is what makes that affordable.
+    # When mobile coverage grows past ~5 minutes, gate this on a path filter
+    # (`dorny/paths-filter@v3` with `permissions: pull-requests: read` on the
+    # job) so it only runs when `frontend/**` changes.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.18"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run mobile E2E suite
+        working-directory: frontend
+        env:
+          CI: "true"
+          E2E_MOBILE_OUTPUT_DIR: /tmp/neura-e2e/mobile
+        run: bun run e2e:mobile
+
+      - name: Upload mobile E2E artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-e2e-artifacts
+          path: /tmp/neura-e2e/
+          if-no-files-found: ignore
+          retention-days: 7
 
   gitnexus-impact:
     name: GitNexus Impact Analysis

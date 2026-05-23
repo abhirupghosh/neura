@@ -158,7 +158,16 @@ def build_github_companion_comment_body(companion_url: str) -> str:
 
 
 def companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
-    """Return the Neura PR Companion URL for a GitHub PR payload."""
+    """Return the Neura PR Companion URL for a GitHub PR payload.
+
+    Emits a repo-aware URL shape (``/pr/r/{owner}/{repo}/{number}``) so PR
+    numbers stay collide-free across repos. The ``/r/`` segment is a static
+    disambiguator that prevents a Next.js route-slug collision with the
+    legacy ``/pr/{number}`` route (Next refuses two sibling dynamic
+    segments with different slug names at the same depth). Falls back to
+    the legacy ``/pr/{number}`` shape only when owner or repo cannot be
+    determined from the payload, so the bot still emits a usable link.
+    """
     for key in ("companion_url", "neura_companion_url", "pr_companion_url"):
         value = raw_event.get(key)
         if isinstance(value, str) and value.strip():
@@ -175,7 +184,59 @@ def companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
     frontend_url = get_settings().FRONTEND_URL.strip().rstrip("/")
     if not frontend_url:
         return None
+
+    owner, repo = _companion_link_owner_repo(raw_event)
+    if owner and repo:
+        return f"{frontend_url}/pr/r/{owner}/{repo}/{number}"
+
+    logger.warning(
+        "pr_companion.companion_link_repo_unavailable",
+        number=number,
+        has_owner=bool(owner),
+        has_repo=bool(repo),
+    )
     return f"{frontend_url}/pr/{number}"
+
+
+def _companion_link_owner_repo(raw_event: dict[str, Any]) -> tuple[str, str]:
+    """Best-effort extraction of (owner, repo) from a GitHub PR webhook payload."""
+    pull_request = raw_event.get("pull_request")
+    if isinstance(pull_request, dict):
+        base = pull_request.get("base")
+        if isinstance(base, dict):
+            repo = base.get("repo")
+            if isinstance(repo, dict):
+                owner_login = _login_value(repo.get("owner"))
+                repo_name = repo.get("name")
+                if owner_login and isinstance(repo_name, str) and repo_name:
+                    return owner_login, repo_name
+                full_name = repo.get("full_name")
+                if isinstance(full_name, str) and "/" in full_name:
+                    owner, name = full_name.split("/", 1)
+                    if owner and name:
+                        return owner, name
+
+    repository = raw_event.get("repository")
+    if isinstance(repository, dict):
+        owner_login = _login_value(repository.get("owner"))
+        repo_name = repository.get("name")
+        if owner_login and isinstance(repo_name, str) and repo_name:
+            return owner_login, repo_name
+        full_name = repository.get("full_name")
+        if isinstance(full_name, str) and "/" in full_name:
+            owner, name = full_name.split("/", 1)
+            if owner and name:
+                return owner, name
+
+    return "", ""
+
+
+def _login_value(owner: Any) -> str:
+    if isinstance(owner, dict):
+        login = owner.get("login")
+        if isinstance(login, str) and login.strip():
+            return login.strip()
+    return ""
 
 
 async def _github_client_for_owner(owner: str) -> Any | None:

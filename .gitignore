@@ -27,8 +27,13 @@ frontend/.next/
 !.claude/commands/
 !.claude/hooks/
 !.claude/agents/
-!.claude/skills/
 !.claude/bugs/
+# .claude/skills/ is install-managed by agent-skills (symlinks, not source).
+# See `~/code/agent-skills/scripts/install-repo-skills.sh neura .` —
+# but the SessionStart hook auto-runs this. Same for .agents/skills/.
+/.agents/skills/
+ecosystem.agent-*.config.js
+*.bak.*
 *.log
 
 # OS
@@ -47,3 +52,6 @@ coverage.xml
 .mypy_cache/
 .gstack/
 .gitnexus
+
+# Prototype / shotgun local asset cache (e.g. LocalFilesystemImageStorage root).
+var/

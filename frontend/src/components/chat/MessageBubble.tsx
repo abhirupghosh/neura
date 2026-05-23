@@ -1,15 +1,21 @@
 "use client";
 
-import type { ConversationMessage } from "@/lib/api";
+import { ThumbsDown, ThumbsUp } from "lucide-react";
+import type { ConversationMessage, ConversationMessageFeedbackValue } from "@/lib/api";
 import { SourcePillGroup } from "@/components/ui/source-pill-group";
+import { cn } from "@/lib/utils";
 import { extractMessageGrounding, isGraphGroundingToolCall, sourcePillToEvidence } from "./grounding";
 import { ToolCallBlock } from "./ToolCallBlock";
 
 export function MessageBubble({
   message,
+  feedbackValue,
+  onFeedback,
   onFollowupSelect,
 }: {
   message: ConversationMessage;
+  feedbackValue?: ConversationMessageFeedbackValue;
+  onFeedback?: (message: ConversationMessage, value: ConversationMessageFeedbackValue) => void;
   onFollowupSelect?: (text: string) => void;
 }) {
   const isUser = message.role === "user";
@@ -20,7 +26,13 @@ export function MessageBubble({
   );
   return (
     <div className={isUser ? "flex justify-end" : "flex justify-start"}>
-      <div className={isUser ? "max-w-[78%]" : "max-w-[82%]"}>
+      <div
+        className={
+          isUser
+            ? "max-w-[92%] sm:max-w-[85%] md:max-w-[78%]"
+            : "max-w-[94%] sm:max-w-[88%] md:max-w-[82%]"
+        }
+      >
         {!isUser && message.model && (
           <div className="mb-1 text-xs text-muted-foreground">{message.model}</div>
         )}
@@ -77,6 +89,34 @@ export function MessageBubble({
                 {followup}
               </button>
             ))}
+          </div>
+        )}
+        {!isUser && message.status === "complete" && (
+          <div className="mt-2 flex items-center gap-1">
+            <button
+              type="button"
+              className={cn(
+                "flex h-7 w-7 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+                feedbackValue === "thumbs_up" && "border-primary bg-primary/10 text-primary"
+              )}
+              aria-label="Thumbs up"
+              aria-pressed={feedbackValue === "thumbs_up"}
+              onClick={() => onFeedback?.(message, "thumbs_up")}
+            >
+              <ThumbsUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              className={cn(
+                "flex h-7 w-7 items-center justify-center rounded-md border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+                feedbackValue === "thumbs_down" && "border-primary bg-primary/10 text-primary"
+              )}
+              aria-label="Thumbs down"
+              aria-pressed={feedbackValue === "thumbs_down"}
+              onClick={() => onFeedback?.(message, "thumbs_down")}
+            >
+              <ThumbsDown className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
       </div>

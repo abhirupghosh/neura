@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -15,6 +17,82 @@ _DEFAULT_BASE_URL = "https://api.github.com"
 _DEFAULT_TIMEOUT = 30.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = 1.0
+
+# Auto-pagination cap. 5 pages × 100 items = 500 items max per resource. Beyond
+# this we set ``has_more=True`` so callers can degrade gracefully instead of
+# blocking on an unbounded fetch loop.
+_DEFAULT_PAGE_CAP = 5
+_DEFAULT_PER_PAGE = 100
+
+_LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+
+@dataclass(frozen=True)
+class PaginatedResult:
+    """List of items plus a flag indicating whether more pages exist beyond the cap."""
+
+    items: list[dict[str, Any]]
+    has_more: bool
+
+
+@dataclass(frozen=True)
+class PRDiff:
+    """Unified-diff text for a PR along with the head/base commit SHAs."""
+
+    diff: str
+    head_sha: str
+    base_sha: str
+
+
+@dataclass(frozen=True)
+class OpenPRsIndex:
+    """Open PRs indexed for stack-resolution lookups.
+
+    ``by_head_ref`` maps ``head.ref`` → PR record (single PR per head ref by
+    GitHub invariant: one open PR per head/base pair, head refs aren't shared
+    across open PRs in the same repo).
+
+    ``by_base_ref`` maps ``base.ref`` → list of PR records (multiple open PRs
+    can share a base ref — that's how the stack tip branches).
+
+    ``has_more`` is ``True`` when the underlying paginator hit its cap and
+    GitHub still advertised another page. Stack resolution beyond ~500 open
+    PRs is best-effort.
+    """
+
+    by_head_ref: dict[str, dict[str, Any]]
+    by_base_ref: dict[str, list[dict[str, Any]]]
+    has_more: bool
+
+
+@dataclass(frozen=True)
+class ReviewThreadsResult:
+    """GraphQL review-thread state for a PR plus the conversation comment slice.
+
+    ``threads`` are the raw GraphQL ``ReviewThread`` nodes (with their nested
+    ``comments.nodes`` carrying ``databaseId``/``isMinimized``/``minimizedReason``).
+    ``issue_comments`` are the PR-level (issue) comments with the same
+    GraphQL minimized state — fetched in the same round-trip so the caller
+    can merge both sides of the comments endpoint without a second request.
+    ``has_more`` mirrors the ``has_more`` flag used by the REST paginator so
+    the consuming UI can render a "load more" affordance consistently.
+    """
+
+    threads: list[dict[str, Any]]
+    issue_comments: list[dict[str, Any]]
+    has_more: bool
+
+
+def _next_page_url(link_header: str | None) -> str | None:
+    """Extract the ``rel="next"`` URL from a GitHub ``Link`` header.
+
+    GitHub uses RFC 5988 link headers for pagination; we only consume ``next``
+    since we walk pages forward until the cap.
+    """
+    if not link_header:
+        return None
+    match = _LINK_NEXT_RE.search(link_header)
+    return match.group(1) if match else None
 
 
 class GitHubAPIError(Exception):
@@ -154,15 +232,34 @@ class GitHubClient:
         commit_id: str,
         path: str,
         line: int,
+        *,
+        side: str | None = None,
+        start_line: int | None = None,
+        start_side: str | None = None,
     ) -> dict[str, Any]:
-        """Post an inline review comment on a pull request."""
+        """Post an inline review comment on a pull request.
+
+        ``side``, ``start_line``, and ``start_side`` are forwarded only when
+        non-``None`` so existing callers (single-line right-side comments) keep
+        their previous payload shape exactly. Multi-line comments require
+        ``start_line`` and ``start_side`` to both be set; GitHub also expects
+        ``side`` to be present alongside them, but callers can pass it
+        independently for single-line comments that need to anchor to the
+        left/deleted side.
+        """
         url = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments"
-        payload = {
+        payload: dict[str, Any] = {
             "body": body,
             "commit_id": commit_id,
             "path": path,
             "line": line,
         }
+        if side is not None:
+            payload["side"] = side
+        if start_line is not None:
+            payload["start_line"] = start_line
+        if start_side is not None:
+            payload["start_side"] = start_side
         response = await self._request("POST", url, json=payload)
         return response.json()
 
@@ -364,3 +461,338 @@ class GitHubClient:
         payload = {"body": body}
         response = await self._request("POST", url, json=payload)
         return response.json()
+
+    # -----------------------------------------------------------------
+    # PR Companion / review-page reads (NEURA-500 phase 1)
+    # -----------------------------------------------------------------
+
+    async def _paginate(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+        per_page: int = _DEFAULT_PER_PAGE,
+    ) -> PaginatedResult:
+        """Walk ``rel="next"`` Link headers up to ``page_cap`` pages.
+
+        Returns the accumulated items plus ``has_more=True`` when the cap is
+        reached and the server still advertises another page. The first request
+        targets ``url`` with ``params`` (auto-injecting ``per_page``); subsequent
+        requests follow the absolute ``next`` URL verbatim so server-emitted
+        cursors stay intact.
+        """
+        merged_params = {"per_page": per_page, **(params or {})}
+        items: list[dict[str, Any]] = []
+        # First page: relative URL + params.
+        response = await self._request("GET", url, params=merged_params)
+        page_items = response.json()
+        if isinstance(page_items, list):
+            items.extend(page_items)
+        next_url = _next_page_url(response.headers.get("link"))
+        pages_fetched = 1
+        while next_url and pages_fetched < page_cap:
+            # Follow next URLs verbatim; httpx accepts absolute URLs and
+            # ignores the AsyncClient ``base_url`` for them.
+            response = await self._request("GET", next_url)
+            page_items = response.json()
+            if isinstance(page_items, list):
+                items.extend(page_items)
+            next_url = _next_page_url(response.headers.get("link"))
+            pages_fetched += 1
+        has_more = bool(next_url) and pages_fetched >= page_cap
+        return PaginatedResult(items=items, has_more=has_more)
+
+    async def get_pr_diff_with_shas(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> PRDiff:
+        """Get a PR's unified diff plus the head + base commit SHAs.
+
+        Makes two requests: a JSON GET to surface ``head.sha``/``base.sha``,
+        then a follow-up GET with the ``application/vnd.github.diff`` Accept
+        header to retrieve the unified diff. Returning both in one call lets
+        the UI pin the diff to its commit pair without a second round-trip.
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}"
+        meta_response = await self._request("GET", url)
+        meta = meta_response.json()
+        head_sha = (meta.get("head") or {}).get("sha", "")
+        base_sha = (meta.get("base") or {}).get("sha", "")
+        diff_response = await self._request(
+            "GET",
+            url,
+            headers={"Accept": "application/vnd.github.diff"},
+        )
+        return PRDiff(diff=diff_response.text, head_sha=head_sha, base_sha=base_sha)
+
+    async def list_pr_files_paginated(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List PR-changed files with bounded auto-pagination."""
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/files"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    async def get_pr_review_comments(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List inline review comments (file/line-anchored) on a PR.
+
+        GET /repos/{owner}/{repo}/pulls/{pr_number}/comments
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    async def get_pr_issue_comments(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List PR-level (conversation) comments via the Issues API.
+
+        GET /repos/{owner}/{repo}/issues/{pr_number}/comments
+        """
+        url = f"/repos/{owner}/{repo}/issues/{pr_number}/comments"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    async def list_pr_reviews_paginated(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List PR reviews with bounded auto-pagination.
+
+        Returns the canonical paginated wrapper; the existing
+        ``get_pr_reviews`` method stays single-page for backward compatibility
+        with flows that only need a small handful.
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    # -----------------------------------------------------------------
+    # PR Companion / review-page reads (NEURA-500 phase 2): GraphQL overlay
+    # -----------------------------------------------------------------
+
+    async def _graphql(
+        self,
+        query: str,
+        variables: dict[str, Any],
+    ) -> dict[str, Any]:
+        """POST a GraphQL query and return the ``data`` envelope.
+
+        Normalizes GraphQL rate-limit responses (HTTP 200 with
+        ``errors[0].type == "RATE_LIMITED"``) into the same
+        :class:`GitHubAPIError(403, ...)` shape the REST path produces so
+        callers don't need a second error-handling branch. Other GraphQL
+        errors raise :class:`GitHubAPIError(502, ...)` to flag a malformed
+        server response distinct from a rate-limit.
+        """
+        token = await self._resolve_token()
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+        }
+        response = await self._client.post(
+            "https://api.github.com/graphql",
+            json={"query": query, "variables": variables},
+            headers=headers,
+        )
+        if response.status_code >= 400:
+            raise GitHubAPIError(response.status_code, response.text)
+        payload = response.json()
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if isinstance(errors, list) and errors:
+            first = errors[0] if isinstance(errors[0], dict) else {}
+            error_type = first.get("type")
+            if error_type == "RATE_LIMITED":
+                logger.warning("github_graphql_rate_limited", message=first.get("message"))
+                raise GitHubAPIError(403, f"GraphQL rate limit: {first.get('message')}")
+            raise GitHubAPIError(502, f"GraphQL error: {errors}")
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    async def get_review_threads(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        *,
+        first: int = 100,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> ReviewThreadsResult:
+        """Fetch ``reviewThreads`` + PR-level ``comments`` minimized state via GraphQL.
+
+        Returns thread-level ``isResolved`` / ``isOutdated`` / ``isCollapsed``
+        / ``resolvedBy`` along with each thread's comment-level
+        ``isMinimized`` / ``minimizedReason``. Also returns the PR's
+        conversation-level (issue) comments' minimized state in the same
+        round-trip so the caller can merge both sides of the comments
+        endpoint without a second request.
+
+        Pagination is capped at ``page_cap`` pages of ``first`` threads. When
+        the cap is hit and GitHub reports more threads, ``has_more=True`` is
+        surfaced so the UI can degrade gracefully (same convention as
+        :meth:`list_pr_files_paginated`). The issue-comment slice is fetched
+        once on the first page only (PRs almost never need a second page of
+        conversation comments and the GraphQL field doesn't share the same
+        cursor as ``reviewThreads``).
+        """
+        query = """
+        query($owner: String!, $name: String!, $number: Int!, $first: Int!, $after: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              comments(first: 100) {
+                nodes {
+                  databaseId
+                  isMinimized
+                  minimizedReason
+                }
+              }
+              reviewThreads(first: $first, after: $after) {
+                pageInfo { endCursor hasNextPage }
+                nodes {
+                  id
+                  isResolved
+                  isCollapsed
+                  isOutdated
+                  path
+                  line
+                  startLine
+                  diffSide
+                  resolvedBy { login }
+                  comments(first: 50) {
+                    nodes {
+                      databaseId
+                      isMinimized
+                      minimizedReason
+                      replyTo { databaseId }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
+        variables: dict[str, Any] = {
+            "owner": owner,
+            "name": repo,
+            "number": number,
+            "first": first,
+            "after": None,
+        }
+        threads: list[dict[str, Any]] = []
+        issue_comments: list[dict[str, Any]] = []
+        pages_fetched = 0
+        has_next = True
+        cursor: str | None = None
+        while has_next and pages_fetched < page_cap:
+            variables["after"] = cursor
+            data = await self._graphql(query, variables)
+            pr_node = (data.get("repository") or {}).get("pullRequest") or {}
+            if pages_fetched == 0:
+                # Issue (PR-level) comments share the same query but a single
+                # page is enough for this UI; we only collect them once.
+                comments_node = pr_node.get("comments") or {}
+                nodes = comments_node.get("nodes") if isinstance(comments_node, dict) else None
+                if isinstance(nodes, list):
+                    issue_comments.extend(n for n in nodes if isinstance(n, dict))
+            review_threads_node = pr_node.get("reviewThreads") or {}
+            thread_nodes = review_threads_node.get("nodes")
+            if isinstance(thread_nodes, list):
+                threads.extend(n for n in thread_nodes if isinstance(n, dict))
+            page_info = review_threads_node.get("pageInfo") or {}
+            has_next = bool(page_info.get("hasNextPage"))
+            cursor = page_info.get("endCursor")
+            pages_fetched += 1
+        has_more = has_next and pages_fetched >= page_cap
+        return ReviewThreadsResult(
+            threads=threads,
+            issue_comments=issue_comments,
+            has_more=has_more,
+        )
+
+    async def list_open_prs_index(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> OpenPRsIndex:
+        """Return all open PRs in a repo indexed by ``head.ref`` and ``base.ref``.
+
+        GET /repos/{owner}/{repo}/pulls?state=open
+
+        Auto-paginates via Link headers up to ``page_cap`` × ``per_page``
+        records (default 500). Used by Graphite-style stack resolution where
+        each PR's ``base.ref`` points at another open PR's ``head.ref`` — the
+        two-way index makes parent + child lookups O(1) per step instead of
+        re-scanning the full list.
+
+        ``by_base_ref`` is a list-valued dict because multiple PRs can share
+        a base ref (branching tip in a non-linear stack); ``by_head_ref`` is
+        single-valued (GitHub enforces one open PR per head/base pair).
+        """
+        url = f"/repos/{owner}/{repo}/pulls"
+        result = await self._paginate(
+            url,
+            params={"state": "open"},
+            per_page=per_page,
+            page_cap=page_cap,
+        )
+        by_head_ref: dict[str, dict[str, Any]] = {}
+        by_base_ref: dict[str, list[dict[str, Any]]] = {}
+        for pr in result.items:
+            head = pr.get("head") or {}
+            base = pr.get("base") or {}
+            head_ref = head.get("ref")
+            base_ref = base.get("ref")
+            if isinstance(head_ref, str) and head_ref:
+                by_head_ref[head_ref] = pr
+            if isinstance(base_ref, str) and base_ref:
+                by_base_ref.setdefault(base_ref, []).append(pr)
+        return OpenPRsIndex(
+            by_head_ref=by_head_ref,
+            by_base_ref=by_base_ref,
+            has_more=result.has_more,
+        )
+
+    async def get_check_runs(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+    ) -> list[dict[str, Any]]:
+        """List check-runs for a commit SHA, flattened from GitHub's envelope.
+
+        GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns
+        ``{"total_count": N, "check_runs": [...]}``. We return just the list.
+        """
+        url = f"/repos/{owner}/{repo}/commits/{sha}/check-runs"
+        response = await self._request("GET", url, params={"per_page": _DEFAULT_PER_PAGE})
+        payload = response.json()
+        runs = payload.get("check_runs") if isinstance(payload, dict) else None
+        return runs if isinstance(runs, list) else []

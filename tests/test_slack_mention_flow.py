@@ -23,6 +23,16 @@ class TestSlackMentionFlowMatches:
         )
         assert flow.matches(event) is True
 
+    def test_matches_slack_group_message(self) -> None:
+        flow = SlackMentionFlow()
+        event = NormalizedEvent(
+            source="slack",
+            event_type="message",
+            action="group_message",
+            payload={"text": "hello"},
+        )
+        assert flow.matches(event) is True
+
     def test_does_not_match_github(self) -> None:
         flow = SlackMentionFlow()
         event = NormalizedEvent(

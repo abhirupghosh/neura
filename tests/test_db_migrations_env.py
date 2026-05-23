@@ -46,80 +46,48 @@ def _import_get_database_url():
 class TestGetDatabaseUrlDialectOverride:
     """DATABASE_DIALECT takes highest priority over the host-presence heuristic."""
 
-    def test_dialect_postgres_overrides_mysql_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When DATABASE_DIALECT=postgres and MYSQL_HOST is set, Postgres URL is returned."""
+    def test_dialect_postgres_routes_to_postgres(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """When DATABASE_DIALECT=postgres, Postgres URL is returned."""
         monkeypatch.setenv("DATABASE_DIALECT", "postgres")
         monkeypatch.setenv("POSTGRES_HOST", "pg.example.com")
         monkeypatch.setenv("POSTGRES_PORT", "5432")
         monkeypatch.setenv("POSTGRES_USER", "pguser")
         monkeypatch.setenv("POSTGRES_PASSWORD", "pgpass")
         monkeypatch.setenv("POSTGRES_DATABASE", "pgdb")
-        # A leftover MYSQL_HOST that should be ignored.
-        monkeypatch.setenv("MYSQL_HOST", "mysql.local")
         monkeypatch.delenv("DATABASE_URL", raising=False)
-        monkeypatch.delenv("MYSQL_URL", raising=False)
 
         get_url = _import_get_database_url()
         url = get_url()
 
         assert url.startswith("postgresql+asyncpg://"), f"Expected Postgres URL, got: {url}"
         assert "pg.example.com" in url
-        assert "mysql.local" not in url
+        assert "pg.example.com" in url
 
-    def test_dialect_mysql_overrides_postgres_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When DATABASE_DIALECT=mysql, MySQL URL is used even if POSTGRES_HOST is set."""
+    def test_dialect_mysql_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """DATABASE_DIALECT=mysql is rejected."""
         monkeypatch.setenv("DATABASE_DIALECT", "mysql")
-        monkeypatch.setenv("MYSQL_HOST", "mysql.example.com")
-        monkeypatch.setenv("MYSQL_PORT", "3306")
-        monkeypatch.setenv("MYSQL_USER", "myuser")
-        monkeypatch.setenv("MYSQL_PASSWORD", "mypass")
-        monkeypatch.setenv("MYSQL_DATABASE", "mydb")
         monkeypatch.setenv("POSTGRES_HOST", "pg.example.com")
         monkeypatch.delenv("DATABASE_URL", raising=False)
-        monkeypatch.delenv("MYSQL_URL", raising=False)
-
-        get_url = _import_get_database_url()
-        url = get_url()
-
-        assert url.startswith("mysql+pymysql://"), f"Expected MySQL URL, got: {url}"
-        assert "mysql.example.com" in url
-        assert "pg.example.com" not in url
+        with pytest.raises(RuntimeError, match="DATABASE_DIALECT"):
+            _import_get_database_url()
 
     def test_no_dialect_heuristic_postgres_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Without DATABASE_DIALECT, POSTGRES_HOST set + no MYSQL_HOST → Postgres."""
+        """Without DATABASE_DIALECT, POSTGRES_HOST set → Postgres."""
         monkeypatch.delenv("DATABASE_DIALECT", raising=False)
         monkeypatch.setenv("POSTGRES_HOST", "pg.host")
-        monkeypatch.delenv("MYSQL_HOST", raising=False)
         monkeypatch.delenv("DATABASE_URL", raising=False)
-        monkeypatch.delenv("MYSQL_URL", raising=False)
 
         get_url = _import_get_database_url()
         url = get_url()
 
         assert url.startswith("postgresql+asyncpg://"), f"Expected Postgres URL, got: {url}"
 
-    def test_no_dialect_heuristic_both_hosts_uses_mysql(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Without DATABASE_DIALECT, both hosts set → falls back to MySQL (heuristic)."""
-        monkeypatch.delenv("DATABASE_DIALECT", raising=False)
-        monkeypatch.setenv("POSTGRES_HOST", "pg.host")
-        monkeypatch.setenv("MYSQL_HOST", "mysql.host")
-        monkeypatch.delenv("DATABASE_URL", raising=False)
-        monkeypatch.delenv("MYSQL_URL", raising=False)
-
-        get_url = _import_get_database_url()
-        url = get_url()
-
-        assert url.startswith("mysql+pymysql://"), f"Expected MySQL URL, got: {url}"
-
     def test_database_url_env_takes_precedence_over_dialect(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An explicit DATABASE_URL short-circuits the dialect logic entirely."""
         monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@explicit.host/db")
-        monkeypatch.setenv("DATABASE_DIALECT", "mysql")
-        monkeypatch.setenv("MYSQL_HOST", "mysql.host")
+        monkeypatch.setenv("DATABASE_DIALECT", "postgres")
 
         get_url = _import_get_database_url()
         url = get_url()
@@ -130,42 +98,31 @@ class TestGetDatabaseUrlDialectOverride:
     def test_fallback_url_used_when_no_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """With no env vars, the fallback_url argument is returned (normalized)."""
         monkeypatch.delenv("DATABASE_URL", raising=False)
-        monkeypatch.delenv("MYSQL_URL", raising=False)
         monkeypatch.delenv("DATABASE_DIALECT", raising=False)
         monkeypatch.delenv("POSTGRES_HOST", raising=False)
-        monkeypatch.delenv("MYSQL_HOST", raising=False)
 
         get_url = _import_get_database_url()
-        fallback = "mysql+pymysql://u:p@fallback.host/db"
+        fallback = "postgres://u:p@fallback.host/db"
         url = get_url(fallback)
 
-        assert url == fallback
+        assert url == "postgresql+asyncpg://u:p@fallback.host/db"
 
-    def test_explicit_postgres_without_host_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """DATABASE_DIALECT=postgres but POSTGRES_HOST unset → loud failure, not MySQL fallback.
-
-        ``_get_database_url`` runs at import time via Alembic's top-level dispatch
-        (the test helper stubs the offline path so the call surfaces here), so the
-        RuntimeError raises during ``_import_get_database_url()`` itself.
-        """
+    def test_explicit_postgres_without_host_returns_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """DATABASE_DIALECT=postgres with no URL/host returns no URL."""
         monkeypatch.setenv("DATABASE_DIALECT", "postgres")
         monkeypatch.delenv("POSTGRES_HOST", raising=False)
-        # MYSQL_HOST is set, but it must NOT silently take over.
-        monkeypatch.setenv("MYSQL_HOST", "mysql.local")
         monkeypatch.delenv("DATABASE_URL", raising=False)
-        monkeypatch.delenv("MYSQL_URL", raising=False)
 
-        with pytest.raises(RuntimeError, match="DATABASE_DIALECT=postgres but POSTGRES_HOST"):
-            _import_get_database_url()
+        get_url = _import_get_database_url()
+        assert get_url() == ""
 
-    def test_explicit_mysql_without_host_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """DATABASE_DIALECT=mysql but MYSQL_HOST unset → loud failure, not Postgres fallback."""
+    def test_explicit_mysql_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """DATABASE_DIALECT=mysql raises."""
         monkeypatch.setenv("DATABASE_DIALECT", "mysql")
-        monkeypatch.delenv("MYSQL_HOST", raising=False)
-        # POSTGRES_HOST is set, but it must NOT silently take over.
         monkeypatch.setenv("POSTGRES_HOST", "pg.local")
         monkeypatch.delenv("DATABASE_URL", raising=False)
-        monkeypatch.delenv("MYSQL_URL", raising=False)
 
-        with pytest.raises(RuntimeError, match="DATABASE_DIALECT=mysql but MYSQL_HOST"):
+        with pytest.raises(RuntimeError, match="DATABASE_DIALECT"):
             _import_get_database_url()

@@ -8,10 +8,6 @@ from neura.db.sql_dialect import placeholder, placeholders, quote_ident, upsert_
 
 
 class TestPlaceholder:
-    def test_mysql_returns_percent_s(self) -> None:
-        assert placeholder(1, "mysql") == "%s"
-        assert placeholder(7, "mysql") == "%s"
-
     def test_postgres_uses_position(self) -> None:
         assert placeholder(1, "postgres") == "$1"
         assert placeholder(42, "postgres") == "$42"
@@ -26,9 +22,6 @@ class TestPlaceholder:
 
 
 class TestPlaceholders:
-    def test_mysql_run(self) -> None:
-        assert placeholders(3, "mysql") == "%s, %s, %s"
-
     def test_postgres_run_starts_at_one(self) -> None:
         assert placeholders(3, "postgres") == "$1, $2, $3"
 
@@ -36,65 +29,20 @@ class TestPlaceholders:
         assert placeholders(2, "postgres", start=4) == "$4, $5"
 
     def test_zero_count_returns_empty_string(self) -> None:
-        assert placeholders(0, "mysql") == ""
         assert placeholders(0, "postgres") == ""
 
     def test_negative_count_rejected(self) -> None:
         with pytest.raises(ValueError, match="count must be >= 0"):
-            placeholders(-1, "mysql")
+            placeholders(-1, "postgres")
 
 
 class TestQuoteIdent:
-    def test_mysql_uses_backticks(self) -> None:
-        assert quote_ident("key", "mysql") == "`key`"
-        assert quote_ident("order", "mysql") == "`order`"
-
     def test_postgres_uses_double_quotes(self) -> None:
         assert quote_ident("key", "postgres") == '"key"'
         assert quote_ident("order", "postgres") == '"order"'
 
-    def test_mysql_escapes_inner_backticks(self) -> None:
-        assert quote_ident("a`b", "mysql") == "`a``b`"
-
     def test_postgres_escapes_inner_double_quotes(self) -> None:
         assert quote_ident('a"b', "postgres") == '"a""b"'
-
-
-class TestUpsertSqlMysql:
-    def test_basic_upsert(self) -> None:
-        sql = upsert_sql(
-            table="users",
-            insert_columns=["id", "email"],
-            conflict_columns=["id"],
-            update_columns=["email"],
-            dialect="mysql",
-        )
-        assert sql == (
-            "INSERT INTO users (id, email) VALUES (%s, %s) "
-            "ON DUPLICATE KEY UPDATE email=VALUES(email)"
-        )
-
-    def test_quoted_column_uses_backticks(self) -> None:
-        sql = upsert_sql(
-            table="linear_teams",
-            insert_columns=["id", "name", "key"],
-            conflict_columns=["id"],
-            update_columns=["name", "key"],
-            dialect="mysql",
-            quoted_columns={"key"},
-        )
-        assert "`key`" in sql
-        assert sql.endswith("ON DUPLICATE KEY UPDATE name=VALUES(name), `key`=VALUES(`key`)")
-
-    def test_no_update_columns_emits_insert_ignore(self) -> None:
-        sql = upsert_sql(
-            table="t",
-            insert_columns=["id", "v"],
-            conflict_columns=["id"],
-            update_columns=[],
-            dialect="mysql",
-        )
-        assert sql == "INSERT IGNORE INTO t (id, v) VALUES (%s, %s)"
 
 
 class TestUpsertSqlPostgres:
@@ -160,6 +108,16 @@ class TestUpsertSqlPostgres:
 
 
 class TestUpsertSqlValidation:
+    def test_mysql_dialect_rejected(self) -> None:
+        with pytest.raises(ValueError, match="dialect must be one of"):
+            upsert_sql(
+                table="users",
+                insert_columns=["id", "email"],
+                conflict_columns=["id"],
+                update_columns=["email"],
+                dialect="mysql",
+            )
+
     def test_empty_insert_columns_rejected(self) -> None:
         with pytest.raises(ValueError, match="at least one insert column"):
             upsert_sql(
@@ -167,7 +125,7 @@ class TestUpsertSqlValidation:
                 insert_columns=[],
                 conflict_columns=["id"],
                 update_columns=["x"],
-                dialect="mysql",
+                dialect="postgres",
             )
 
     def test_empty_conflict_columns_rejected(self) -> None:

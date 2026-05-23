@@ -2,28 +2,16 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
 from neura.db.repositories.memories import MemoryRepository
 
 
-def _make_pool_mock(insert_id: int = 1) -> MagicMock:
-    """Create a mock pool that supports acquire() -> cursor() for _execute_insert."""
-    mock_cursor = AsyncMock()
-    mock_cursor.fetchone = AsyncMock(return_value={"id": insert_id})
-    mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
-    mock_cursor.__aexit__ = AsyncMock(return_value=False)
-
-    mock_conn = AsyncMock()
-    mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
-    mock_conn.__aexit__ = AsyncMock(return_value=False)
-    mock_conn.cursor = MagicMock(return_value=mock_cursor)
-
-    mock_pool = MagicMock()
-    mock_pool.acquire = MagicMock(return_value=mock_conn)
-    return mock_pool
+def _make_pool_mock() -> object:
+    """Return a truthy pool sentinel for _execute_insert's connected check."""
+    return object()
 
 
 @pytest.fixture
@@ -31,7 +19,9 @@ def mock_db() -> AsyncMock:
     """Mock DatabasePool that returns empty results by default."""
     db = AsyncMock()
     db.execute = AsyncMock(return_value=[])
-    db.pool = _make_pool_mock(insert_id=1)
+    db.fetchval_postgres = AsyncMock(return_value=1)
+    db.pool = _make_pool_mock()
+    db.dialect = "postgres"
     return db
 
 
@@ -42,12 +32,6 @@ def repo(mock_db: AsyncMock) -> MemoryRepository:
 
 
 class TestMemoryRepositoryCreate:
-    def _get_pool_cursor(self, mock_db: AsyncMock) -> AsyncMock:
-        conn_ctx = mock_db.pool.acquire.return_value
-        conn = conn_ctx.__aenter__.return_value
-        cursor_ctx = conn.cursor.return_value
-        return cursor_ctx.__aenter__.return_value
-
     async def test_create_executes_insert(
         self,
         repo: MemoryRepository,
@@ -58,9 +42,9 @@ class TestMemoryRepositoryCreate:
             scope_key="U12345",
             content='{"key":"lang","value":"python"}',
         )
-        cursor = self._get_pool_cursor(mock_db)
-        sql = cursor.execute.call_args_list[0][0][0]
+        sql = mock_db.fetchval_postgres.call_args_list[0][0][0]
         assert "INSERT INTO memories" in sql
+        assert "RETURNING id" in sql
 
     async def test_create_passes_correct_args(
         self,
@@ -73,8 +57,7 @@ class TestMemoryRepositoryCreate:
             content='{"key":"k","value":"v"}',
             metadata_json='{"user_id":"U1"}',
         )
-        cursor = self._get_pool_cursor(mock_db)
-        sql, args = cursor.execute.call_args_list[0][0]
+        sql, *args = mock_db.fetchval_postgres.call_args_list[0][0]
         assert "scope" in sql
         assert "scope_key" in sql
         assert "content" in sql

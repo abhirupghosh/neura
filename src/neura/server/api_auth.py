@@ -15,7 +15,7 @@ import time
 from collections import defaultdict
 from datetime import UTC, datetime
 
-import aiomysql
+import asyncpg
 import structlog
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -198,9 +198,9 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
 
 
 def _is_integrity_error(exc: Exception) -> bool:
-    if isinstance(exc, aiomysql.IntegrityError):
-        return True
-    return getattr(exc, "sqlstate", None) == "23505" or getattr(exc, "pgcode", None) == "23505"
+    return (
+        isinstance(exc, asyncpg.UniqueViolationError) or getattr(exc, "sqlstate", None) == "23505"
+    )
 
 
 async def api_auth_dependency(
@@ -295,6 +295,22 @@ def get_rate_limiter() -> RateLimiter:
     return _rate_limiter
 
 
+def _rate_limit_key(request: Request, token: str) -> str:
+    """Return the limiter bucket for an authenticated request.
+
+    Browser traffic reaches FastAPI through the Next.js proxy with the shared
+    ``API_AUTH_TOKEN`` plus a signed per-user identity header.  Auth has already
+    verified that signature and populated ``request.state.user`` before this
+    helper runs, so prefer the user ID when present.  Direct shared-token calls
+    and per-user API-token calls keep the existing token/user-id bucket.
+    """
+    user = getattr(request.state, "user", None)
+    user_id = _user_value(user, "id") if user is not None else None
+    if isinstance(user_id, str) and user_id:
+        return f"user:{user_id}"
+    return token if token else (request.client.host if request.client else "unknown")
+
+
 async def rate_limit_dependency(
     request: Request,
     token: str = Depends(api_auth_dependency),
@@ -307,7 +323,7 @@ async def rate_limit_dependency(
         HTTPException 429: When the rate limit is exceeded.
     """
     limiter = get_rate_limiter()
-    key = token if token else (request.client.host if request.client else "unknown")
+    key = _rate_limit_key(request, token)
     if not limiter.is_allowed(key):
         logger.warning("api.rate_limited", key=key[:8] if len(key) >= 8 else "***")
         raise HTTPException(status_code=429, detail="Rate limit exceeded")

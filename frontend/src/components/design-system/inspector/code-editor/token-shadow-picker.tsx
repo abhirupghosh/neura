@@ -1,0 +1,183 @@
+/**
+ * Token-aware drop-shadow picker for the Props panel (Phase 13).
+ *
+ * Reads shadow tokens via ``useTokensByFamily("shadow")`` and renders
+ * preview boxes with the resolved value applied as ``box-shadow``.
+ * Custom escape hatch accepts an arbitrary CSS shadow shorthand
+ * (``"0 2px 4px rgba(0,0,0,0.1)"``) or a JSON object.
+ */
+"use client";
+
+import { useMemo, useState } from "react";
+import { ChevronDown } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { useTokensByFamily } from "@/lib/design-system/hooks";
+import type { Token } from "@/lib/design-system/types";
+
+import { TokenPickerShell } from "./picker-shell";
+
+interface TokenShadowPickerProps {
+  value: unknown;
+  onChange: (value: unknown) => void;
+  placeholder?: string;
+}
+
+function resolveShadowValue(token: Token): string {
+  const raw = token.value as unknown;
+  if (typeof raw === "string") return raw;
+  if (raw && typeof raw === "object") {
+    const candidate =
+      (raw as { value?: unknown }).value ??
+      (raw as { shadow?: unknown }).shadow ??
+      (raw as { boxShadow?: unknown }).boxShadow ??
+      null;
+    if (typeof candidate === "string") return candidate;
+  }
+  return "none";
+}
+
+function tokenGroup(name: string): string {
+  const idx = name.search(/[-./]/);
+  return idx === -1 ? name : name.slice(0, idx);
+}
+
+export function TokenShadowPicker({
+  value,
+  onChange,
+  placeholder = "Pick a shadow token",
+}: TokenShadowPickerProps) {
+  const { data: tokens, isLoading } = useTokensByFamily("shadow");
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [customValue, setCustomValue] = useState("");
+
+  const grouped = useMemo(() => {
+    const all = tokens ?? [];
+    const filtered = query
+      ? all.filter((t) => t.name.toLowerCase().includes(query.toLowerCase()))
+      : all;
+    const map = new Map<string, Token[]>();
+    for (const tok of filtered) {
+      const group = tokenGroup(tok.name);
+      if (!map.has(group)) map.set(group, []);
+      map.get(group)!.push(tok);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [tokens, query]);
+
+  const displayLabel =
+    typeof value === "string" && value.length > 0 ? value : placeholder;
+
+  const trigger = (
+    <button
+      type="button"
+      onClick={() => setOpen((prev) => !prev)}
+      className="flex h-11 w-full items-center gap-2 rounded-md border border-input bg-background px-2 text-base sm:h-8 sm:text-xs"
+      data-testid="token-shadow-picker-trigger"
+    >
+      <span className="flex-1 truncate text-left font-mono">
+        {displayLabel}
+      </span>
+      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+    </button>
+  );
+
+  const body = (
+    <>
+      <input
+        type="search"
+        placeholder="Search shadow tokens…"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className="mb-2 h-11 w-full rounded-md border border-input bg-background px-2 text-base sm:h-7 sm:text-xs"
+        data-testid="token-shadow-picker-search"
+      />
+
+      <div className="max-h-[60vh] space-y-3 overflow-y-auto sm:max-h-72">
+            {isLoading ? (
+              <div className="text-[11px] text-muted-foreground">
+                Loading tokens…
+              </div>
+            ) : grouped.length === 0 ? (
+              <div className="text-[11px] text-muted-foreground">
+                No shadow tokens match.
+              </div>
+            ) : (
+              grouped.map(([group, items]) => (
+                <div key={group} data-testid={`token-shadow-group-${group}`}>
+                  <div className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+                    {group}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {items.map((tok) => {
+                      const resolved = resolveShadowValue(tok);
+                      return (
+                        <button
+                          key={tok.id}
+                          type="button"
+                          onClick={() => {
+                            onChange(tok.name);
+                            setOpen(false);
+                          }}
+                          className="flex min-h-11 flex-col items-center gap-1 rounded border border-input bg-background p-2 hover:bg-accent sm:min-h-0"
+                          data-testid={`token-shadow-row-${tok.name}`}
+                          title={`${tok.name} — ${resolved}`}
+                        >
+                          <span
+                            aria-hidden
+                            className="inline-block h-6 w-6 rounded bg-background"
+                            style={{ boxShadow: resolved }}
+                          />
+                          <span className="w-full truncate font-mono text-[10px]">
+                            {tok.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+      <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
+        <input
+          type="text"
+          placeholder='e.g. 0 2px 4px rgba(0,0,0,0.1)'
+          value={customValue}
+          onChange={(e) => setCustomValue(e.target.value)}
+          className="h-11 flex-1 rounded-md border border-input bg-background px-2 text-base font-mono sm:h-7 sm:text-xs"
+          data-testid="token-shadow-picker-custom"
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            if (customValue.trim()) {
+              onChange(customValue.trim());
+              setOpen(false);
+              setCustomValue("");
+            }
+          }}
+        >
+          Use
+        </Button>
+      </div>
+    </>
+  );
+
+  return (
+    <div data-testid="token-shadow-picker">
+      <TokenPickerShell
+        open={open}
+        onOpenChange={setOpen}
+        trigger={trigger}
+        body={body}
+        title="Pick a shadow token"
+        popoverTestId="token-shadow-picker-popover"
+      />
+    </div>
+  );
+}

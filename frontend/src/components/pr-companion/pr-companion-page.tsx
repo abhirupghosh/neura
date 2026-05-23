@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -33,6 +34,10 @@ import { SourcePillGroup } from "@/components/ui/source-pill-group";
 import type { SourceEvidence } from "@/components/ui/source-evidence";
 import { getPrCompanion } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
+import { RelatedPRsRailSection } from "@/components/pr-companion/related-prs/related-prs-rail-section";
+import { extractLinearIdentifiers } from "@/components/pr-companion/related-prs/extract-linear-identifiers";
+import { PRStackProvider } from "@/components/pr-companion/stack/pr-stack-context";
 import type {
   PrCompanion,
   PrCompanionAddendum,
@@ -47,6 +52,43 @@ import type {
 } from "@/lib/types";
 
 const SECTION_SHELL_CLASS = "rounded-lg border bg-card p-4 text-card-foreground";
+
+// `@pierre/diffs/react` is a Shadow-DOM client island. Lazy-load to keep the
+// initial PR Companion bundle slim and to avoid any SSR/hydration mismatch
+// from the diff library's internal worker setup.
+const PrDiffView = dynamic(
+  () => import("./diff/pr-diff-view").then((mod) => mod.PrDiffView),
+  { ssr: false, loading: () => <PrDiffLoading /> }
+);
+
+// Conversation panel (Phase 6) lives directly below the diff so the inline
+// findings on the diff stay vertically close to the review cards that wrap
+// them. Lazy-loaded to keep the initial bundle slim, matching the diff view.
+const PrConversationPanel = dynamic(
+  () =>
+    import("./conversation/pr-conversation-panel").then(
+      (mod) => mod.PrConversationPanel
+    ),
+  { ssr: false }
+);
+
+// CI checks panel (Phase 8) renders above the diff so a failing build is
+// the first signal a reviewer sees on the PR companion. Lazy-loaded for
+// the same reason as the diff/conversation islands — keep initial JS small.
+const PrChecksPanel = dynamic(
+  () =>
+    import("./checks/pr-checks-panel").then((mod) => mod.PrChecksPanel),
+  { ssr: false }
+);
+
+// Stacked-PR sidebar (Phase 9) renders in the right rail when the
+// current PR is part of a stack. Self-hides for lone PRs; lazy-loaded
+// for parity with the other islands above.
+const PRStackSidebar = dynamic(
+  () =>
+    import("./stack/pr-stack-sidebar").then((mod) => mod.PRStackSidebar),
+  { ssr: false }
+);
 
 const statusStyles: Record<
   PrCompanionReadinessStatus,
@@ -90,21 +132,31 @@ const statusStyles: Record<
 };
 
 export function PrCompanionPage() {
-  const { prNumber } = useParams<{ prNumber: string }>();
+  // The repo-aware route exposes `owner` and `repo` as path params; the
+  // legacy `/pr/[prNumber]` route only has `prNumber`. `useParams` returns
+  // strings or undefined depending on which route rendered us.
+  const params = useParams<{
+    prNumber: string;
+    owner?: string;
+    repo?: string;
+  }>();
+  const prNumber = params.prNumber;
+  const owner = params.owner ?? null;
+  const repo = params.repo ?? null;
   const {
     data,
     error,
     isLoading,
   } = useSWR<PrCompanion>(
-    prNumber ? ["pr-companion", prNumber] : null,
-    () => getPrCompanion(prNumber)
+    prNumber ? ["pr-companion", owner, repo, prNumber] : null,
+    () => getPrCompanion(prNumber, { owner, repo })
   );
 
   if (isLoading) {
     return <PrCompanionLoading prNumber={prNumber} />;
   }
 
-  const companion = data ?? buildEmptyCompanion(prNumber);
+  const companion = data ?? buildEmptyCompanion(prNumber, { owner, repo });
 
   return <PrCompanionSurface companion={companion} showBackendPendingBanner={Boolean(error)} />;
 }
@@ -127,9 +179,84 @@ export function PrCompanionSurface({
   const compiledSummary = ensureArray(companion.compiled_summary);
   const addenda = ensureArray(companion.per_asker_addenda);
   const rail = buildSourceRail(companion);
+  const diffTarget = resolveDiffTarget(companion);
 
+  // Phase 9: wrap the entire surface with a stack provider when we know
+  // the (owner, repo, number) triple. The provider returns null-safe
+  // values for lone PRs (sidebar self-hides, nav bar self-hides) so the
+  // wrap is free in the common case.
+  const surface = (
+    <PrCompanionSurfaceInner
+      companion={companion}
+      showBackendPendingBanner={showBackendPendingBanner}
+      readiness={readiness}
+      readinessStyle={readinessStyle}
+      ReadinessIcon={ReadinessIcon}
+      timeline={timeline}
+      linkedWork={linkedWork}
+      artifacts={artifacts}
+      testMedia={testMedia}
+      discussions={discussions}
+      compiledSummary={compiledSummary}
+      addenda={addenda}
+      rail={rail}
+      diffTarget={diffTarget}
+    />
+  );
+
+  if (diffTarget) {
+    return (
+      <PRStackProvider
+        owner={diffTarget.owner}
+        repo={diffTarget.repo}
+        number={diffTarget.number}
+      >
+        {surface}
+      </PRStackProvider>
+    );
+  }
+
+  return surface;
+}
+
+interface PrCompanionSurfaceInnerProps {
+  companion: PrCompanion;
+  showBackendPendingBanner: boolean;
+  readiness: PrCompanionReadiness;
+  readinessStyle: (typeof statusStyles)[PrCompanionReadinessStatus];
+  ReadinessIcon: LucideIcon;
+  timeline: PrCompanionTimelineEvent[];
+  linkedWork: PrCompanionLinkedItem[];
+  artifacts: PrCompanionLinkedItem[];
+  testMedia: PrCompanionTestMedia[];
+  discussions: PrCompanionDiscussion[];
+  compiledSummary: PrCompanionClaim[];
+  addenda: PrCompanionAddendum[];
+  rail: SourceRailData;
+  diffTarget: { owner: string; repo: string; number: number } | null;
+}
+
+function PrCompanionSurfaceInner({
+  companion,
+  showBackendPendingBanner,
+  readiness,
+  readinessStyle,
+  ReadinessIcon,
+  timeline,
+  linkedWork,
+  artifacts,
+  testMedia,
+  discussions,
+  compiledSummary,
+  addenda,
+  rail,
+  diffTarget,
+}: PrCompanionSurfaceInnerProps) {
   return (
-    <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
+    // Phase 3 (NEURA-505): drop the 1480px clamp on `<lg` so PR Companion content
+    // bleeds to the viewport edges on phone/tablet — every saved horizontal
+    // pixel matters when the diff and Checks panel both stack vertically.
+    <div className="mx-auto flex w-full flex-col gap-5 lg:max-w-[1480px]">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -228,6 +355,30 @@ export function PrCompanionSurface({
             </div>
           </section>
 
+          {diffTarget ? (
+            <PrChecksPanel
+              owner={diffTarget.owner}
+              repo={diffTarget.repo}
+              prNumber={diffTarget.number}
+            />
+          ) : null}
+
+          {diffTarget ? (
+            <PrDiffView
+              owner={diffTarget.owner}
+              repo={diffTarget.repo}
+              prNumber={diffTarget.number}
+            />
+          ) : null}
+
+          {diffTarget ? (
+            <PrConversationPanel
+              owner={diffTarget.owner}
+              repo={diffTarget.repo}
+              prNumber={diffTarget.number}
+            />
+          ) : null}
+
           <section
             aria-labelledby="evidence-timeline-heading"
             className={SECTION_SHELL_CLASS}
@@ -311,7 +462,10 @@ export function PrCompanionSurface({
           </section>
         </div>
 
-        <PrCompanionSourceRail rail={rail} />
+        <div className="flex min-w-0 flex-col gap-4">
+          {diffTarget ? <PRStackSidebar /> : null}
+          <PrCompanionSourceRail rail={rail} />
+        </div>
       </div>
     </div>
   );
@@ -319,7 +473,7 @@ export function PrCompanionSurface({
 
 export function PrCompanionLoading({ prNumber }: { prNumber: string }) {
   return (
-    <div className="mx-auto flex w-full max-w-[1480px] flex-col gap-5">
+    <div className="mx-auto flex w-full flex-col gap-5 lg:max-w-[1480px]">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden />
         Building your companion...
@@ -448,6 +602,18 @@ interface SourceRailData {
   relatedLinearTickets: SourceRailItem[];
   contributors: SourceRailContributor[];
   sourceCount: number;
+  /**
+   * Linear identifiers (e.g. ["NEURA-500"]) extracted from `linked_work`.
+   * Drives the live "Related PRs" rail fetch — empty means the section
+   * hides itself entirely.
+   */
+  linkedLinearIdentifiers: string[];
+  /**
+   * Lowercased `${owner}/${repo}#${number}` key for the current PR,
+   * used to exclude self from the related-PRs result.
+   * Null when the companion payload lacks a resolvable owner/repo.
+   */
+  currentPRKey: string | null;
 }
 
 function PrCompanionSourceRail({ rail }: { rail: SourceRailData }) {
@@ -480,13 +646,24 @@ function PrCompanionSourceRail({ rail }: { rail: SourceRailData }) {
             items={rail.linkedArtifacts}
             emptyText="No linked artifacts yet."
           />
-          <SourceRailSection
-            id="source-rail-related-prs"
-            icon={GitPullRequest}
-            title="Related PRs"
-            items={rail.relatedPrs}
-            emptyText="No related PR evidence yet."
-          />
+          {rail.linkedLinearIdentifiers.length > 0 && rail.currentPRKey ? (
+            <RelatedPRsRailSection
+              linkedIdentifiers={rail.linkedLinearIdentifiers}
+              currentPRKey={rail.currentPRKey}
+            />
+          ) : (
+            // No Linear tickets linked -> fall back to the legacy evidence-
+            // derived list rather than hiding the slot entirely; reviewers
+            // still benefit from the PR-evidence rollup when Linear isn't
+            // wired up for this repo.
+            <SourceRailSection
+              id="source-rail-related-prs"
+              icon={GitPullRequest}
+              title="Related PRs"
+              items={rail.relatedPrs}
+              emptyText="No related PR evidence yet."
+            />
+          )}
           <SourceRailSection
             id="source-rail-linear"
             icon={Ticket}
@@ -909,6 +1086,39 @@ function getReadinessStyle(status: PrCompanionReadinessStatus) {
   return statusStyles[status] ?? statusStyles.not_ready;
 }
 
+/**
+ * Pull `owner` and `repo` from the companion payload so the diff view can hit
+ * the repo-aware `/api/prs/{owner}/{repo}/{number}/files` endpoint.
+ *
+ * Prefers the structured `repository` field (`owner/repo`), then falls back to
+ * parsing the canonical `github_url` of the form
+ * `https://github.com/{owner}/{repo}/pull/{number}`.
+ */
+function resolveDiffTarget(
+  companion: PrCompanion
+): { owner: string; repo: string; number: number } | null {
+  if (!Number.isFinite(companion.number) || companion.number <= 0) {
+    return null;
+  }
+  const fromRepository = companion.repository?.split("/").filter(Boolean) ?? [];
+  if (fromRepository.length >= 2) {
+    return {
+      owner: fromRepository[0],
+      repo: fromRepository[1],
+      number: companion.number,
+    };
+  }
+  if (companion.github_url) {
+    const match = companion.github_url.match(
+      /github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\//
+    );
+    if (match) {
+      return { owner: match[1], repo: match[2], number: companion.number };
+    }
+  }
+  return null;
+}
+
 function buildPendingReadiness(): PrCompanionReadiness {
   return {
     status: "not_ready",
@@ -922,13 +1132,19 @@ function buildPendingReadiness(): PrCompanionReadiness {
   };
 }
 
-function buildEmptyCompanion(prNumber: string): PrCompanion {
+function buildEmptyCompanion(
+  prNumber: string,
+  options: { owner?: string | null; repo?: string | null } = {}
+): PrCompanion {
   const parsedNumber = Number.parseInt(prNumber, 10);
+  const owner = options.owner?.trim() || null;
+  const repo = options.repo?.trim() || null;
+  const repository = owner && repo ? `${owner}/${repo}` : null;
 
   return {
     number: Number.isFinite(parsedNumber) ? parsedNumber : 0,
     title: "PR Companion",
-    repository: null,
+    repository,
     author: null,
     state: "pending",
     base_branch: null,
@@ -962,6 +1178,8 @@ function buildSourceRail(companion: PrCompanion): SourceRailData {
   ]);
   const contributors = buildContributorRail(companion);
   const sourceCount = uniqueSources(collectAllSources(companion)).length;
+  const linkedLinearIdentifiers = extractLinearIdentifiers(linkedWork);
+  const currentPRKey = buildCurrentPRKey(companion);
 
   return {
     linkedArtifacts,
@@ -969,7 +1187,15 @@ function buildSourceRail(companion: PrCompanion): SourceRailData {
     relatedLinearTickets,
     contributors,
     sourceCount,
+    linkedLinearIdentifiers,
+    currentPRKey,
   };
+}
+
+function buildCurrentPRKey(companion: PrCompanion): string | null {
+  const target = resolveDiffTarget(companion);
+  if (!target) return null;
+  return `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}#${target.number}`;
 }
 
 function linkedItemToRailItem(item: PrCompanionLinkedItem): SourceRailItem {
