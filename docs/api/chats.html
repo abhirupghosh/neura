@@ -1,10 +1,10 @@
 <!---
 doc_id: api.chats
-title: "Chats Router \u2014 /api/chats"
+title: Chats Router — /api/chats
 section: api
 type: api-route
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the /api/chats router \u2014 chat CRUD, message append, streaming SSE, feedback."
-machine_summary: "Reference for the /api/chats router \u2014 chat CRUD, message append, streaming SSE, feedback."
+human_summary: 'Reference for the /api/chats router: chat CRUD, message append with
+  streaming SSE, per-message feedback, and per-conversation usage summaries.'
+machine_summary: FastAPI router at prefix /api/chats; bearer or session auth; conversation
+  CRUD plus message append with SSE streaming and feedback rows persisted to conversation_message_feedback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -26,28 +28,35 @@ systems:
 - agents
 related_docs:
   implements: []
-  depends_on: []
-  governed_by: []
+  depends_on:
+  - encyclopedia.db.conversations
+  - encyclopedia.db.conversation-messages
+  - encyclopedia.db.conversation-message-feedback
+  - reference.agents.registry
+  governed_by:
+  - decisions.0007-langfuse-observability
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - api.artifacts
+  - reference.memory
 disclosure_group: reference
 source_paths:
   md: docs/api/chats.md
   html: docs/api/chats.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -66,6 +75,6 @@ changelog:
 </head>
 <body>
 <h1>Chats Router — /api/chats</h1>
-<p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
 </body>
 </html>

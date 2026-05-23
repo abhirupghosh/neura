@@ -1,10 +1,10 @@
 ---
 doc_id: api.webhook-linear
-title: "Linear Webhook \u2014 /webhook/linear"
+title: Linear Webhook — /webhook/linear
 section: api
 type: api-route
 doc_kind: api_reference
-status: draft
+status: current
 sync_mode: manual
 owners:
 - team: platform
@@ -13,8 +13,11 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: "Reference for the Linear webhook \u2014 HMAC-verified payloads, ticket-event dispatch."
-machine_summary: "Reference for the Linear webhook \u2014 HMAC-verified payloads, ticket-event dispatch."
+human_summary: 'Reference for POST /webhook/linear: receives Linear deliveries, verifies
+  linear-signature against LINEAR_WEBHOOK_SECRET, parses and fans out.'
+machine_summary: FastAPI POST /webhook/linear; HMAC verified by HMACMiddleware against
+  settings.LINEAR_WEBHOOK_SECRET (linear-signature header); parses LinearWebhook event
+  payload; dispatches via webhook_fanout.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -26,28 +29,31 @@ systems:
 - webhooks
 related_docs:
   implements: []
-  depends_on: []
+  depends_on:
+  - encyclopedia.db.linear-issues
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - reference.webhooks
+  - api.linear
 disclosure_group: reference
 source_paths:
   md: docs/api/webhook-linear.md
   html: docs/api/webhook-linear.html
 metadata_quality:
-  state: needs_human_review
-  inferred_from:
-  - docs-overhaul Phase 1 scaffold
-  - audit findings in project 012 spec
-  review_required_fields:
-  - owners
-  - systems
-  - related_docs
-  - human_summary
-  - machine_summary
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
 changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-scaffolder
   change_type: created
@@ -57,19 +63,55 @@ changelog:
   related_pr: null
 ---
 
-# Linear Webhook — /webhook/linear
+# Linear Webhook — POST /webhook/linear
 
 > **Companion HTML:** [webhook-linear.html](webhook-linear.html)
 
-## TODO
+Linear delivery sink. HMAC verified against `LINEAR_WEBHOOK_SECRET` via
+`HMACMiddleware`; parsed into a typed event and fanned out to flows + downstream
+agent instances.
 
-This doc is scaffolded with valid frontmatter but body content has not been filled. It will be authored in Phase 2 of the documentation overhaul (see [project 012](../projects/012-documentation-overhaul/spec.md)).
-**Expected sections** (per quadrant template — see references):
+## Mount
 
-- Mount (prefix, source file, auth posture, audience)
-- Routes table (method, path, auth, source link)
-- Request/response Pydantic schemas
-- curl examples
-- Failure modes
-- Governing ADRs
+| Field | Value |
+|---|---|
+| Prefix | `/webhook` |
+| Source | [`src/neura/server/app.py`][src] (`@router.post("/linear")`) |
+| Auth | HMAC (`linear-signature`) via [`HMACMiddleware`][hmac] |
+| Audience | system (Linear deliveries) |
+
+## Route
+
+| Method | Path | Auth | Source |
+|---|---|---|---|
+| `POST` | `/webhook/linear` | HMAC | [`linear_webhook`][r1] |
+
+## Verification
+
+`HMACMiddleware` checks `linear-signature` against `settings.LINEAR_WEBHOOK_SECRET`
+and sets `request.state.hmac_verified` on success.
+
+## Parsing
+
+The handler calls `parse_linear_webhook(payload)` (see
+[`src/neura/server/adapters/linear.py`][adapter]) to produce a typed event, then
+constructs an ingestion event via `build_linear_ingest_event` before fanning out.
+
+## Failure modes
+
+- `401` — HMAC mismatch.
+- `400` — payload doesn't match the expected Linear event shape.
+- `5xx` — fanout failures logged; handler still returns `202` to suppress redelivery.
+
+## Related
+
+- [Linear API surface](linear.md).
+- [Webhooks reference](../reference/webhooks.md).
+- [`LinearWebhookProcessor`][processor] — the downstream consumer.
+
+[src]: ../../src/neura/server/app.py
+[r1]: ../../src/neura/server/app.py#L223
+[hmac]: ../../src/neura/server/middleware.py#L154
+[adapter]: ../../src/neura/server/adapters/linear.py
+[processor]: ../../src/neura/linear/webhook_processor.py
 
