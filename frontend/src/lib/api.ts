@@ -50,6 +50,9 @@ import type {
   Artifact,
   ArtifactKind,
   ArtifactScope,
+  FileMeta,
+  FileScope,
+  FileVisibility,
   ProjectMember,
   ProjectMemberCandidate,
   ProjectRole,
@@ -81,24 +84,13 @@ import type {
   SlackChannel,
 } from "./types";
 
-export async function listTasks(status?: string): Promise<TaskResponse[]> {
-  const qs = status ? `?status=${status}` : "";
-  const res = await apiFetch<{ tasks: TaskResponse[]; count: number }>(
-    `/api/tasks${qs}`
-  );
-  return res.tasks;
-}
-
-export async function createTask(data: {
-  title: string;
-  description?: string;
-  assigned_to?: string;
-}): Promise<TaskResponse> {
-  return apiFetch<TaskResponse>("/api/tasks", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
+// ---------- Tasks ----------
+//
+// The legacy global `listTasks`/`createTask` helpers were retired in PR 2
+// of the tasks-linear-sync stack — the global `/api/tasks` endpoint they
+// hit no longer exists. Tasks are now project-scoped; the per-project
+// client helpers (`listProjectTasks`, `createProjectTask`, etc.) are
+// added in PR 3 alongside the kanban UI.
 
 // ---------- Sessions ----------
 
@@ -551,6 +543,57 @@ export async function patchArtifact(
 
 export async function deleteArtifact(id: number): Promise<void> {
   const res = await fetch(`${API_BASE}${proxyPath(`/api/artifacts/${id}`)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+}
+
+// ---------- Files (binary uploads) ----------
+
+export async function uploadFile(args: {
+  file: File;
+  projectId?: string | null;
+  visibility?: FileVisibility;
+}): Promise<FileMeta> {
+  const form = new FormData();
+  form.append("file", args.file);
+  form.append("visibility", args.visibility ?? "private");
+  if (args.projectId) {
+    form.append("project_id", args.projectId);
+  }
+  // IMPORTANT: do NOT set Content-Type — the browser must set the multipart
+  // boundary itself. Manually setting "multipart/form-data" without the
+  // boundary breaks server-side parsing.
+  const res = await fetch(`${API_BASE}${proxyPath("/api/files")}`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+  return res.json() as Promise<FileMeta>;
+}
+
+export async function listFiles(args: {
+  scope: FileScope;
+  projectId?: string;
+}): Promise<FileMeta[]> {
+  const qs = new URLSearchParams({ scope: args.scope });
+  if (args.projectId) qs.set("project_id", args.projectId);
+  return apiFetch<FileMeta[]>(`/api/files?${qs}`);
+}
+
+export async function getFile(id: number): Promise<FileMeta> {
+  return apiFetch<FileMeta>(`/api/files/${id}`);
+}
+
+export async function deleteFile(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/files/${id}`)}`, {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
   });

@@ -1,0 +1,82 @@
+<!---
+doc_id: architecture.webhook-fanout
+title: "Webhook Fan-out"
+section: architecture
+type: system
+doc_kind: architecture_detail
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: "Architecture of the webhook fan-out layer — HMAC, normalization, dispatch, agent forwarding, idempotency."
+machine_summary: "Webhook routes (GitHub, Linear, Teams, Outlook) verify HMAC then parse_*_event → NormalizedEvent → EventRouter.route. Parallel fanout via fanout_webhook reads port-registry.json and re-signs payloads to active agent worktrees over HTTP. IngestEventRepository persists raw + normalized events for durability."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- architecture
+- server
+- flows
+related_docs:
+  implements: []
+  depends_on:
+  - architecture.overview
+  - architecture.request-lifecycle
+  governed_by:
+  - decisions.0016-github-app-auth-model
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - architecture.flow-runner
+  - encyclopedia.webhooks
+recommended_next_docs:
+- architecture.flow-runner
+- encyclopedia.webhooks
+disclosure_group: reference
+source_paths:
+  md: docs/architecture/webhook-fanout.md
+  html: docs/architecture/webhook-fanout.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-architecture-author
+  change_type: updated
+  summary: Filled body content during Phase 2 PR3 of the docs overhaul (project 012).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+order: 9
+summary: "Architecture of the webhook fan-out layer — HMAC, dispatch, idempotency, agent forwarding."
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Webhook Fan-out</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Webhook Fan-out</h1>
+<p><em>Architecture of the webhook fan-out layer — HMAC, dispatch, idempotency, agent forwarding.</em></p>
+<p>See the paired <a href="webhook-fanout.md">Markdown source</a> for the full content. HTML revamp is out of scope for project 012 — Markdown is the agent-facing surface of truth.</p>
+</body>
+</html>

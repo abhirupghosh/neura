@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Neura: Multi-Source Agent Platform"
 requires-python = ">=3.12"
 dependencies = [
+    "aioboto3>=13.0.0",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
     "arq>=0.26.0",

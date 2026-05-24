@@ -1,0 +1,79 @@
+<!---
+doc_id: api.webhook-github
+title: GitHub Webhook — /webhook/github
+section: api
+type: api-route
+doc_kind: api_reference
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-06-23'
+review_cadence: 90d
+human_summary: 'Reference for POST /webhook/github: receives GitHub deliveries, verifies
+  x-hub-signature-256 against GITHUB_WEBHOOK_SECRET, fans out via webhook_fanout.'
+machine_summary: FastAPI POST /webhook/github; HMAC verified by HMACMiddleware against
+  settings.GITHUB_WEBHOOK_SECRET (x-hub-signature-256); dispatches to webhook_fanout
+  which forwards to flows + downstream agent instances.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- api
+- github-integration
+- webhooks
+related_docs:
+  implements: []
+  depends_on:
+  - encyclopedia.db.github-app-installations
+  governed_by:
+  - decisions.0016-github-app-auth-model
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - reference.webhooks
+  - reference.flows.pr-comment-reviewer
+  - reference.flows.merge-cleanup
+disclosure_group: reference
+source_paths:
+  md: docs/api/webhook-github.md
+  html: docs/api/webhook-github.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-reference-author
+  change_type: updated
+  summary: Authored content during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GitHub Webhook — POST /webhook/github</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>GitHub Webhook — POST /webhook/github</h1>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
+</body>
+</html>

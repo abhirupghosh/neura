@@ -24,6 +24,19 @@ from neura.server.api_admin_purge import admin_purge_router
 from neura.server.api_auth import rate_limit_dependency
 from neura.server.api_entities import entity_router
 
+# Re-export the canonical task models so callers that still import them from
+# ``neura.server.api`` (the pre-split path) keep working. The canonical home
+# is :mod:`neura.server.models.tasks`; new code should import from there.
+# PR 2 retired the legacy in-memory ``/api/tasks`` placeholder routes and
+# the ``_LegacyTask*`` shapes that backed them — only the model re-exports
+# remain.
+from neura.server.models.tasks import (
+    TaskCreateRequest,
+    TaskCreateResponse,
+    TaskListResponse,
+    TaskResponse,
+)
+
 logger = structlog.get_logger(__name__)
 
 api_router = APIRouter(
@@ -32,47 +45,17 @@ api_router = APIRouter(
     dependencies=[Depends(rate_limit_dependency)],
 )
 
+__all__ = [
+    "TaskCreateRequest",
+    "TaskCreateResponse",
+    "TaskListResponse",
+    "TaskResponse",
+]
+
 
 # ---------------------------------------------------------------------------
 # Pydantic response / request models
 # ---------------------------------------------------------------------------
-
-
-class TaskCreateRequest(BaseModel):
-    """Request body for creating a new task."""
-
-    title: str
-    description: str = ""
-    assigned_to: str = ""
-
-
-class TaskResponse(BaseModel):
-    """A single task returned by the API."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    title: str
-    description: str = ""
-    assigned_to: str = ""
-    status: str = "pending"
-    result: str | None = None
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-
-
-class TaskCreateResponse(BaseModel):
-    """Response after creating a task."""
-
-    id: str
-    status: str = "created"
-
-
-class TaskListResponse(BaseModel):
-    """Paginated list of tasks."""
-
-    tasks: list[TaskResponse]
-    count: int
 
 
 class SessionResponse(BaseModel):
@@ -256,7 +239,6 @@ class CLISessionListResponse(BaseModel):
 # production deployment to support multi-instance scaling.
 # ---------------------------------------------------------------------------
 
-_tasks: dict[str, TaskResponse] = {}
 _sessions: dict[str, SessionResponse] = {}
 _actions: dict[str, list[ActionResponse]] = {}  # session_id -> actions
 _memory: dict[str, dict[str, MemoryEntry]] = {}  # namespace -> {key -> entry}
@@ -267,41 +249,11 @@ _mcp_servers: dict[str, MCPServerStatusResponse] = {}
 # ---------------------------------------------------------------------------
 # Task endpoints
 # ---------------------------------------------------------------------------
-
-
-@api_router.post("/tasks", response_model=TaskCreateResponse, status_code=201)
-async def create_task(body: TaskCreateRequest) -> TaskCreateResponse:
-    """Create a new task.
-
-    Returns the task ID and status.
-    """
-    import uuid
-
-    task_id = uuid.uuid4().hex[:12]
-    now = datetime.now(UTC)
-    task = TaskResponse(
-        id=task_id,
-        title=body.title,
-        description=body.description,
-        assigned_to=body.assigned_to,
-        status="pending",
-        created_at=now,
-        updated_at=now,
-    )
-    _tasks[task_id] = task
-    logger.info("api.task_created", task_id=task_id, title=body.title)
-    return TaskCreateResponse(id=task_id, status="created")
-
-
-@api_router.get("/tasks", response_model=TaskListResponse)
-async def list_tasks(
-    status: str | None = Query(default=None),
-) -> TaskListResponse:
-    """List all tasks, optionally filtered by status."""
-    tasks = list(_tasks.values())
-    if status is not None:
-        tasks = [t for t in tasks if t.status == status]
-    return TaskListResponse(tasks=tasks, count=len(tasks))
+#
+# The legacy global ``POST /api/tasks`` and ``GET /api/tasks`` placeholder
+# routes (in-memory ``_tasks`` dict) were retired in PR 2 of the
+# tasks-linear-sync stack. The canonical task surface is project-scoped:
+# see :mod:`neura.server.api_projects` for the new routes.
 
 
 # ---------------------------------------------------------------------------

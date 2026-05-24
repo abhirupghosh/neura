@@ -1,0 +1,140 @@
+---
+doc_id: runbooks.router
+title: "Runbooks — How-To Procedures"
+section: runbooks
+type: index
+doc_kind: encyclopedia_index
+status: validated
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-23'
+last_updated: '2026-05-23'
+last_reviewed_at: '2026-05-23'
+review_due_at: '2026-08-21'
+review_cadence: 90d
+human_summary: Agent router for docs/runbooks/. Indexes all 17 operational procedures with a "Read when..." column so agents pick the right runbook without scanning files.
+machine_summary: Agent router for docs/runbooks/ indexing 10 new + 7 migrated runbooks across deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, and infrastructure setup.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- docs-governance
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.012-documentation-overhaul
+disclosure_group: reference
+source_paths:
+  md: docs/runbooks/CLAUDE.md
+  html: docs/runbooks/CLAUDE.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-23'
+  author: docs-overhaul-scaffolder
+  change_type: created
+  summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-23'
+  author: docs-overhaul-runbook-author
+  change_type: updated
+  summary: Rewrote router with full "Read when..." table for all 17 runbooks during Phase 2 of docs overhaul.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+---
+
+# Runbooks — How-To Procedures
+
+> **Read when:** an agent or engineer needs to navigate or file work under `docs/runbooks/`.
+
+Neura's operational runbooks. Each follows the 4-section template (Scope / Alert-signal / Severity / Cause-per-flavor + Recovery / Escalation / Changelog). Per-runbook SQL pins tenant via `SET LOCAL app.current_tenant_id` where the query is tenant-scoped.
+
+## Files in this directory
+
+### Deploy and release
+
+| Doc | Read when… |
+|---|---|
+| [production-deploy.md](production-deploy.md) | You're shipping a release to Railway production via `scripts/deploy-production.sh`. |
+| [production-rollback.md](production-rollback.md) | A deploy degraded production and you need to revert (Railway redeploy / git revert / point-in-time restore). |
+| [migration-rollback.md](migration-rollback.md) | An Alembic migration failed mid-apply, or you need to undo a destructive schema change. |
+| [greptile-review-loop.md](greptile-review-loop.md) | You just pushed a PR and need to drive Greptile to >= 4/5 before tagging a human reviewer. |
+
+### Infrastructure and secrets
+
+| Doc | Read when… |
+|---|---|
+| [infisical-railway-sync.md](infisical-railway-sync.md) | A Railway service is missing an env var, or you need to propagate an Infisical change. |
+| [secret-rotation.md](secret-rotation.md) | You're rotating an API token, webhook secret, or per-user Neura bearer (scheduled or emergency). |
+| [agent-workbench-r2-setup.md](agent-workbench-r2-setup.md) | You're provisioning or repairing the Cloudflare R2 + Infisical setup for Agent Workbench evidence uploads. |
+| [railway-postgres-cutover.md](railway-postgres-cutover.md) | You're wiring or operating Neura's Postgres / pgvector deployment on Railway. |
+
+### Database operations
+
+| Doc | Read when… |
+|---|---|
+| [rls-verification.md](rls-verification.md) | You need to confirm row-level security policies are active and correctly scoped on tenant tables. |
+| [seed-preview-postgres.md](seed-preview-postgres.md) | A preview env needs default users, an agent-slot user, or a production-replay seed. |
+| [railway-preview-postgres-seeding.md](railway-preview-postgres-seeding.md) | You're running the production-dump-and-restore flow into a preview Postgres. |
+
+### Preview environments
+
+| Doc | Read when… |
+|---|---|
+| [railway-preview-envs.md](railway-preview-envs.md) | A PR's preview env is failing healthchecks, or you need to understand degraded-mode boot. |
+
+### Testing and validation
+
+| Doc | Read when… |
+|---|---|
+| [agent-e2e-testing.md](agent-e2e-testing.md) | A PR touches frontend, chat, auth, or any user-visible flow and needs browser E2E evidence. |
+| [mobile-e2e-execution.md](mobile-e2e-execution.md) | You're running the Playwright mobile suite locally, or interpreting a CI `mobile-e2e` failure. |
+| [smoke-mcp-tools.md](smoke-mcp-tools.md) | You need to verify all three hosted MCP servers (design-system, pr-evidence, agent-memory) post-deploy. |
+
+### Observability
+
+| Doc | Read when… |
+|---|---|
+| [langfuse-debugging.md](langfuse-debugging.md) | You're debugging a chat run, score, or trace via Langfuse — or chasing a secret-in-trace SEV-1. |
+
+### Docs operations
+
+| Doc | Read when… |
+|---|---|
+| [docs-cli-agent-index.md](docs-cli-agent-index.md) | You're validating, building, or querying the paired-docs index via `uv run neura docs ...`. |
+| [docs-ci-gate.md](docs-ci-gate.md) | The `docs` job in CI is red, or you need to recover from a stale `docs/_agent/` index or a missing pair. |
+
+## Filing rules
+
+- Numbered recovery steps; each step states the expected observation.
+- Section order: Scope, Alert / signal, Severity, Cause (per flavor) + Recovery, Escalation, Changelog.
+- Group by area if a surface has multiple runbooks (e.g., `runbooks/salesforce/` in pepper).
+- Every `SET LOCAL app.current_tenant_id` pin precedes the tenant-scoped SQL it gates.
+- `disclosure_group: procedure` on every runbook; `reference` only on this router; `overview` only on `_template.md`.
+
+## Severity conventions
+
+- **SEV-1** — page on-call (Abhirup), `#eng-incidents`, Linear ticket within 1 hour, postmortem within 7 days. Triggered by data corruption / RLS bypass / both api+auth down / secret confirmed public / partial-apply migration.
+- **SEV-2** — notify the relevant owner (merge author for deploy issues, PR author for migration issues). One critical service degraded.
+- **SEV-3** — fix forward; no paging.
+
+## Related
+
+- [Architecture root](../architecture/CLAUDE.md)
+- [Reference root](../reference/CLAUDE.md)
+- [Project 012 spec](../projects/012-documentation-overhaul/spec.md)
+- [Runbook template](_template.md)
