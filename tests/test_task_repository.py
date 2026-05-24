@@ -1,16 +1,26 @@
 """Unit tests for :class:`neura.db.repositories.tasks.TaskRepository`.
 
 These tests are deterministic and do not require a running database.
-Each test instantiates an :class:`_InMemoryTasksPool` — a tiny aiomysql-
-compatible pool that implements just enough of the SQL surface we use
-(``INSERT INTO tasks``, ``SELECT * FROM tasks WHERE …``, the ``UPDATE``
-variant we issue, ``DELETE``, the ``COUNT(*)`` variant, the LIMIT/OFFSET
-list path, and the MySQL ``ON DUPLICATE KEY UPDATE`` upsert) so we can
-assert behavioural contracts (pagination math, whitelist enforcement,
-sync-state idempotency) without a network round-trip.
+Each test instantiates an :class:`_InMemoryTasksPool` — a tiny
+asyncpg-compatible pool that implements just enough of the SQL surface
+we use (``INSERT INTO tasks``, ``SELECT * FROM tasks WHERE …``, the
+``UPDATE`` variant we issue, ``DELETE``, the ``COUNT(*)`` variant, the
+LIMIT/OFFSET list path, and the Postgres ``ON CONFLICT (...) DO UPDATE
+SET col = EXCLUDED.col`` upsert) so we can assert behavioural contracts
+(pagination math, whitelist enforcement, sync-state idempotency) without
+a network round-trip.
 
-A real-MySQL e2e for the migration shape lives at the alembic gate; the
-behaviour of this repo is what we exercise here.
+The fake declares ``dialect = "postgres"`` so the Postgres-only invariant
+in :mod:`neura.db.sql_dialect` is honoured. SQL coming in may use either
+``%s`` placeholders (the form most repo methods write at the call site,
+which the production pool translates to ``$N`` before sending to asyncpg)
+or ``$N`` placeholders (emitted directly by :func:`upsert_sql`). The fake
+normalises both styles to ``%s`` before its narrow SQL parsers run, which
+keeps the parsing logic agnostic to which half of the pipeline produced
+the query.
+
+A real-Postgres e2e for the migration shape lives at the alembic gate;
+the behaviour of this repo is what we exercise here.
 """
 
 from __future__ import annotations
@@ -25,8 +35,24 @@ import pytest
 from neura.db.repositories.tasks import TaskRepository
 
 # ---------------------------------------------------------------------------
-# In-memory MySQL-compatible fake
+# In-memory Postgres-compatible fake
 # ---------------------------------------------------------------------------
+
+_DOLLAR_N_RE = re.compile(r"\$\d+")
+
+
+def _normalise_placeholders(sql: str) -> str:
+    """Collapse asyncpg-style ``$N`` placeholders to ``%s``.
+
+    The repository writes most SQL with ``%s`` and lets the production
+    pool re-number into ``$N`` before sending to asyncpg. The upsert
+    helper :func:`neura.db.sql_dialect.upsert_sql` skips that step and
+    emits ``$N`` directly. The fake's parsers only need to recognise one
+    style, so we rewrite ``$N`` back to ``%s`` here. Positional args are
+    already in the order the repo passed them — that ordering is preserved
+    by the rewrite because both styles are positional.
+    """
+    return _DOLLAR_N_RE.sub("%s", sql)
 
 
 class _InMemoryTasksPool:
@@ -39,14 +65,14 @@ class _InMemoryTasksPool:
     below.
     """
 
-    dialect = "mysql"
+    dialect = "postgres"
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
-        self.pool = object()  # truthy, mimics aiomysql.Pool reference
+        self.pool = object()  # truthy, mimics asyncpg.Pool reference
 
     async def execute(self, query: str, args: tuple = ()) -> list[dict[str, Any]]:
-        sql = query.strip()
+        sql = _normalise_placeholders(query.strip())
         upper = sql.upper()
         if upper.startswith("INSERT INTO TASKS"):
             return self._insert(sql, args)
@@ -63,13 +89,25 @@ class _InMemoryTasksPool:
     # --- INSERT --------------------------------------------------------
 
     def _insert(self, sql: str, args: tuple) -> list[dict[str, Any]]:
-        # Detect upsert (ON DUPLICATE KEY UPDATE) and split off the
-        # update tail — we only need to know which columns the INSERT
-        # writes; on conflict we re-route to update.
+        # Detect Postgres upsert (ON CONFLICT (...) DO UPDATE / DO NOTHING)
+        # and split off the conflict tail — we only need to know which
+        # columns the INSERT writes plus the conflict target; on conflict
+        # we re-route to update.
         upsert = False
-        if "ON DUPLICATE KEY UPDATE" in sql.upper():
+        conflict_cols: list[str] = []
+        upper = sql.upper()
+        if "ON CONFLICT" in upper:
             upsert = True
-            sql_insert, _ = sql.split("ON DUPLICATE KEY", 1)
+            head, tail = sql.split("ON CONFLICT", 1)
+            sql_insert = head
+            # Parse the conflict target: ``(col1, col2, ...)`` immediately
+            # after ``ON CONFLICT``. Identifiers may be quoted with
+            # double quotes for reserved words.
+            conflict_match = re.match(r"\s*\((?P<cols>[^)]+)\)", tail)
+            if conflict_match:
+                conflict_cols = [
+                    c.strip().strip('"') for c in conflict_match.group("cols").split(",")
+                ]
         else:
             sql_insert = sql
 
@@ -80,16 +118,19 @@ class _InMemoryTasksPool:
         )
         if not match:
             raise NotImplementedError(f"Cannot parse INSERT: {sql_insert!r}")
-        cols = [c.strip() for c in match.group("cols").split(",")]
+        cols = [c.strip().strip('"') for c in match.group("cols").split(",")]
         if len(cols) != len(args):
             raise AssertionError(f"INSERT column/arg mismatch: cols={cols} args={args}")
         row = dict(zip(cols, args, strict=True))
         row.setdefault("created_at", datetime.now(UTC))
         row.setdefault("updated_at", datetime.now(UTC))
 
-        if upsert and "linear_issue_id" in row:
+        if upsert and conflict_cols:
+            # Look for an existing row matching the conflict target on all
+            # specified columns. Mirrors Postgres ``ON CONFLICT (cols)``
+            # unique-constraint semantics.
             existing = next(
-                (r for r in self.rows if r.get("linear_issue_id") == row["linear_issue_id"]),
+                (r for r in self.rows if all(r.get(c) == row.get(c) for c in conflict_cols)),
                 None,
             )
             if existing is not None:
