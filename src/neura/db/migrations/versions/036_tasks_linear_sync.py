@@ -1,7 +1,7 @@
 """Add Linear-sync columns and indexes to the tasks table.
 
-Revision ID: 032_tasks_linear_sync
-Revises: 031_files
+Revision ID: 036_tasks_linear_sync
+Revises: 035_files
 Create Date: 2026-05-13
 
 Foundation migration for the tasks + Linear bidirectional sync stack
@@ -66,8 +66,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import mysql
 
-revision = "032_tasks_linear_sync"
-down_revision = "031_files"
+revision = "036_tasks_linear_sync"
+down_revision = "035_files"
 branch_labels = None
 depends_on = None
 

@@ -1,7 +1,7 @@
 """Add scoped uploaded files.
 
-Revision ID: 030_files
-Revises: 029_org_brain_rls
+Revision ID: 035_files
+Revises: 034_msg_feedback
 Create Date: 2026-05-13
 """
 
@@ -17,8 +17,8 @@ from neura.db.migrations.dialect_helpers import (
     updated_at_default,
 )
 
-revision = "031_files"
-down_revision = "030_meeting_user_preferences"
+revision = "035_files"
+down_revision = "034_msg_feedback"
 branch_labels = None
 depends_on = None
 
