@@ -124,9 +124,14 @@ The hosted FastMCP server that exposes the schema above to remote agents. Mounte
 
 Client-setup guide: [`src/neura/agent_orchestrator/docs/MCP_CLIENT_SETUP.md`](../../src/neura/agent_orchestrator/docs/MCP_CLIENT_SETUP.md). Public setup URL (no bearer required): https://api.neura.abhirupghosh.com/mcp/agent-orchestrator/setup.
 
+## Kanban surface
+
+NEU-6 (Phase 5) adds the read-side HTTP API and the Next.js kanban that surfaces every orchestrator overlay to humans. Three endpoints — `GET /api/projects/{id}/board`, `GET /api/tickets/{linear_issue_id}/board`, `GET /api/tickets/{linear_issue_id}/timeline` — sit behind the shared rate-limit + api-auth dependencies and compute the overlay in a single round-trip per orchestrator repo via the new `list_*_for_issues` batch helpers. The frontend (`frontend/src/components/linear/kanban-board.tsx`, `ticket-kanban-board.tsx`, `agent-orchestrator-detail-drawer.tsx`) renders both the legacy Linear-states columns and a new **five-column Agent Activity view** (Open / Claimed / In Progress / Awaiting Human / Done). The classifier (`classifyAgentColumn` in `frontend/src/lib/api/agent-orchestrator.ts`) is pure and unit-tested. The toggle preference persists in `localStorage` under `neura.kanban.column_mode`. The right-side detail drawer streams the per-ticket timeline (latest 50 progress entries with mirror-state icons, every open question with a Slack link, recent learnings). SWR polls every 15s.
+
 ## Related
 
 - [Project 013 spec](../projects/013-mcp-ticket-orchestration/spec.md)
+- [Architecture: Agent Orchestration](../architecture/agent-orchestration.md)
 - [ADR-0017 — Ticket claim ownership](../decisions/0017-ticket-claim-ownership.md)
 - [ADR-0018 — Long-running MCP tools](../decisions/0018-long-running-mcp-tools.md)
 - [Schema reference](../reference/db/agent_orchestrator.md)

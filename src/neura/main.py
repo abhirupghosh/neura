@@ -19,6 +19,7 @@ from neura.design_system import router as design_system_router
 from neura.design_system.mcp_server import register_design_system_mcp
 from neura.design_system.pool import close_pool as close_design_system_pool
 from neura.server.api import api_router
+from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_artifacts import artifact_router
 from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
@@ -105,6 +106,7 @@ def create_app() -> FastAPI:
     application.include_router(github_app_public_router)
     application.include_router(project_router)
     application.include_router(project_members_router)
+    application.include_router(agent_orchestrator_router)
     application.include_router(design_system_router)
     register_api_me(application)
 

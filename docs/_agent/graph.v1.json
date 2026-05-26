@@ -559,6 +559,66 @@
       "type": "related_to"
     },
     {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "architecture.overview",
+      "type": "depends_on"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "external_or_missing",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "external_or_missing",
+      "to": "decisions.0018-long-running-mcp-tools",
+      "type": "governed_by"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "external_or_missing",
+      "to": "projects.013-mcp-ticket-orchestration",
+      "type": "implements"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "architecture.tasks-linear-sync-stacked-prs",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "encyclopedia.agent-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "reference.db.agent-orchestrator",
+      "type": "related_to"
+    },
+    {
       "from": "architecture.connector-readiness",
       "target_state": "known",
       "to": "architecture.overview",
@@ -1283,6 +1343,12 @@
       "target_state": "external_or_missing",
       "to": "decisions.0018-long-running-mcp-tools",
       "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "known",
+      "to": "architecture.agent-orchestration",
+      "type": "related_to"
     },
     {
       "from": "encyclopedia.agent-orchestration",
@@ -3685,6 +3751,15 @@
         "md": "docs/architecture/agent-backends.md"
       },
       "title": "Agent Backends \u2014 Architecture"
+    },
+    {
+      "doc_id": "architecture.agent-orchestration",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/agent-orchestration.html",
+        "md": "docs/architecture/agent-orchestration.md"
+      },
+      "title": "Agent Orchestration \u2014 Architecture"
     },
     {
       "doc_id": "architecture.connector-readiness",

@@ -341,6 +341,21 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "a965ee183ae0ccd7b9b663793009d2b8b8f9d8ff3a582d9bcb673eaf417898ea",
+      "doc_id": "architecture.agent-orchestration",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
       "content_hash": "721867b29501ba655ac2dba328b9008b1d99c88688baeae4e8fe461388fae640",
       "doc_id": "architecture.connector-readiness",
       "embedding_coverage": {
@@ -491,7 +506,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "32dfab16524baf4c44bb814c92260ee8614382564640bd3d82ab60f992471e0d",
+      "content_hash": "df4500ab8ca25ca076fc6f9d2ca377d895709988e5ad6fc15976b968797da361",
       "doc_id": "architecture.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -937,7 +952,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "741a89a7132a5042eccc1cbc0ddd33fa54c7dde1604072243f6a08b5bf1fb0d0",
+      "content_hash": "afecd2af8e25540234a5ad86d121933af540008ee41d4392fe3584e0efeb92f5",
       "doc_id": "encyclopedia.agent-orchestration",
       "embedding_coverage": {
         "expected_chunks": 1,

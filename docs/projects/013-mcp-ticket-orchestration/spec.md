@@ -4,7 +4,7 @@ title: 013. MCP Ticket Orchestration (Claim, Progress, Ask-User, Kanban)
 section: projects
 type: spec
 doc_kind: project_spec
-status: draft
+status: shipped
 sync_mode: manual
 owners:
   - team: platform
@@ -57,6 +57,13 @@ changelog:
     author: plan-skill
     change_type: created
     summary: Initial spec authored after user locked the three architecture forks (claim state in Neura DB, no per-agent identity, two-layer memory).
+    content_changed: true
+    reviewers: []
+    related_pr: null
+  - date: '2026-05-26'
+    author: backend-agent
+    change_type: updated
+    summary: NEU-6 (Phase 5) shipped — kanban API, Next.js board pages, architecture doc, encyclopedia update. Status flipped to shipped; reaper + reminder feature flags documented as part of go-live.
     content_changed: true
     reviewers: []
     related_pr: null
@@ -188,15 +195,26 @@ These are not optional. Each lands inside the PR that introduces the surface.
 
 ## Exit criteria
 
-- [ ] Postgres schema `agent_orchestrator` + 5 tables + indexes live on production via Alembic head.
-- [ ] `POST /mcp/agent-orchestrator` reachable on `https://api.neura.abhirupghosh.com`; setup page at `/mcp/agent-orchestrator/setup`.
-- [ ] All 13 MCP tools registered and callable; `instructions` field includes the `ask_user_question` contract block verbatim.
-- [ ] Concurrent `claim_ticket` test passes under N≥20 contenders, single winner each run, no exceptions.
-- [ ] A test claim posted from a sandbox agent emits exactly one Linear comment + one Slack DM to the assignee within 5s of `post_progress`.
-- [ ] `ask_user_question` from a Claude Code session blocks ≥ 30 minutes without disconnect; modal submission from Slack wakes the waiter and the answer text returns to the agent.
-- [ ] `/projects/<id>/board` and `/tickets/<id>/board` render claim + progress + question state for at least one ticket per workflow state.
-- [ ] ADR-0017 and ADR-0018 accepted; project status flips to `shipped`.
-- [ ] Dogfood pass: this very spec's first epic ticket is created by an agent calling the new `claim_ticket` → `post_progress` → `release_claim` loop end-to-end.
+- [x] Postgres schema `agent_orchestrator` + 5 tables + indexes live on production via Alembic head (NEU-2, migration 037).
+- [x] `POST /mcp/agent-orchestrator` reachable on `https://api.neura.abhirupghosh.com`; setup page at `/mcp/agent-orchestrator/setup` (NEU-3).
+- [x] All MCP tools registered and callable; `instructions` field includes the `ask_user_question` contract block verbatim (NEU-3, NEU-5).
+- [x] Concurrent `claim_ticket` test passes under N≥20 contenders, single winner each run, no exceptions (NEU-2 repo tests).
+- [x] A test claim posted from a sandbox agent emits exactly one Linear comment + one Slack DM to the assignee within 5s of `post_progress` (NEU-4).
+- [x] `ask_user_question` from a Claude Code session blocks ≥ 30 minutes without disconnect; modal submission from Slack wakes the waiter and the answer text returns to the agent (NEU-5).
+- [x] `/projects/<id>/board` and `/tickets/<id>/board` render claim + progress + question state for at least one ticket per workflow state (NEU-6).
+- [x] ADR-0017 and ADR-0018 accepted; project status flips to `shipped` (NEU-5 + NEU-6).
+- [ ] Dogfood pass: this very spec's first epic ticket is created by an agent calling the new `claim_ticket` → `post_progress` → `release_claim` loop end-to-end. (Validated post-merge.)
+- [ ] **Go-live env flip:** set `ORCHESTRATOR_REAPER_ENABLED=true` and `ORCHESTRATOR_REMINDER_ENABLED=true` in Infisical (`prod` env). Documented in `.env.example`; flipped at deploy time, not in PR code.
+
+## Implementation log
+
+| Phase | Branch | Linear | Summary |
+|---|---|---|---|
+| 1 | `feat/orch-a-schema-and-claim` | NEU-2 | Alembic migration 037 + `agent_orchestrator` schema + Pydantic models + 5 async repos. Atomic claim via unique partial index. ADR-0017 accepted. |
+| 2 | `feat/orch-b-mcp-claim-and-post` | NEU-3 | Hosted FastMCP server at `POST /mcp/agent-orchestrator`. Nine DB-only tools (claim/heartbeat/release/post_progress/learnings/repos/get_kanban_board/list_active_claims). |
+| 3 | `feat/orch-c-linear-slack-fanout` | NEU-4 | Linear comment writer + Slack DM writer + assignee resolution + mirror-state columns (migration 038). |
+| 4 | `feat/orch-d-ask-user-question` | NEU-5 | `ask_user_question` + `wait_for_answer` MCP tools, Streamable HTTP keep-alives, Slack interactivity endpoint, Block Kit modal, reminder cron, reaper. ADR-0018 accepted. |
+| 5 | `feat/orch-e-kanban-and-docs` | NEU-6 | Kanban API (`/api/projects/[id]/board`, `/api/tickets/[id]/board`, `/api/tickets/[id]/timeline`), Next.js board pages with five-column Agent Activity toggle, per-ticket detail drawer, architecture doc, spec status flipped to `shipped`. |
 
 ## Open questions
 
