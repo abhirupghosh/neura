@@ -35,7 +35,7 @@ export function TicketKanbanBoard({ ticketId }: TicketKanbanBoardProps) {
   // ``window`` inside the initializer — ``readColumnMode`` is also
   // SSR-safe but the lazy form keeps the bundle shape obvious.
   const [columnMode, setColumnMode] = useState<ColumnMode>(() =>
-    typeof window === "undefined" ? "agent_activity" : readColumnMode()
+    typeof window === "undefined" ? "linear_states" : readColumnMode()
   );
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
 
