@@ -185,23 +185,6 @@ class HMACMiddleware(BaseHTTPMiddleware):
             return self.linear_secret, request.headers.get("linear-signature"), False
         return None, None, False
 
-    async def _get_db_linear_secret(self, request: Request) -> str | None:
-        """Fall back to the DB-stored webhook_secret from admin config."""
-        ctx = getattr(request.app.state, "ctx", None)
-        repo = getattr(ctx, "linear_oauth_config_repo", None) if ctx else None
-        if not repo:
-            return None
-        try:
-            config = await repo.get()
-            encrypted = config.get("webhook_secret") if config else None
-            if not encrypted:
-                return None
-            from neura.linear.crypto import decrypt_token
-
-            return decrypt_token(encrypted)
-        except Exception:
-            return None
-
     async def _get_db_github_app_secret(self, request: Request) -> str | None:
         """Fall back to the DB-stored webhook_secret on the GitHub App config row."""
         ctx = getattr(request.app.state, "ctx", None)
@@ -225,19 +208,13 @@ class HMACMiddleware(BaseHTTPMiddleware):
 
         secret, signature_header, use_prefix = self._get_signature_info(request)
 
-        # DB-stored secrets win over env-var bootstrap secrets when the integration's
-        # admin config has been registered (manifest flow / OAuth setup wizard).
+        # DB-stored GitHub App secret wins over env-var bootstrap when the manifest
+        # flow has registered it. Linear has no DB fallback — env is the only source.
         path = request.url.path
         if path.startswith("/webhook/github"):
             db_secret = await self._get_db_github_app_secret(request)
             if db_secret:
                 secret = db_secret
-        elif path.startswith("/webhook/linear"):
-            db_secret = await self._get_db_linear_secret(request)
-            if db_secret:
-                secret = db_secret
-                signature_header = request.headers.get("linear-signature")
-                use_prefix = False
 
         # No secret configured for this provider — skip verification
         if not secret:

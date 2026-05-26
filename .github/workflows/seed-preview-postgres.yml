@@ -21,7 +21,7 @@ on:
 jobs:
   seed:
     name: Clone production data into preview Postgres
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, devbox]
     timeout-minutes: 30
     env:
       RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}

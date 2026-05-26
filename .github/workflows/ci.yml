@@ -2,10 +2,14 @@ name: CI
 
 on:
   push:
+    branches: [main, develop]
   pull_request:
     branches: [main, develop]
   schedule:
     - cron: "17 10 * * *"
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 env:
   GITHUB_WEBHOOK_SECRET: ci-test-secret
@@ -13,7 +17,7 @@ env:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, devbox]
     steps:
       - uses: actions/checkout@v4
 
@@ -36,7 +40,7 @@ jobs:
 
   docs:
     name: Docs
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, devbox]
     steps:
       - uses: actions/checkout@v4
 
@@ -59,19 +63,21 @@ jobs:
 
   test:
     name: Test
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, devbox]
     timeout-minutes: 20
     services:
+      # Bind to non-default host ports so we don't collide with whatever
+      # Postgres/Redis the self-hosted Devbox runner has on its host.
       redis:
         image: redis:7
-        ports: ["6379:6379"]
+        ports: ["16379:6379"]
       postgres:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: neura
           POSTGRES_PASSWORD: neura
           POSTGRES_DB: neura_test
-        ports: ["5432:5432"]
+        ports: ["15432:5432"]
         options: >-
           --health-cmd="pg_isready -U neura"
           --health-interval=10s
@@ -114,23 +120,23 @@ jobs:
 
       - name: Run tests
         env:
-          DATABASE_URL: postgresql+asyncpg://neura:neura@127.0.0.1:5432/neura_test
+          DATABASE_URL: postgresql+asyncpg://neura:neura@127.0.0.1:15432/neura_test
           POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "5432"
+          POSTGRES_PORT: "15432"
           POSTGRES_USER: neura
           POSTGRES_PASSWORD: neura
           POSTGRES_DATABASE: neura_test
-          REDIS_URL: redis://localhost:6379
+          REDIS_URL: redis://localhost:16379
         run: uv run pytest --tb=short -v --timeout=60 --timeout-method=signal
 
       - name: Verify Alembic migrations apply on Postgres
         env:
-          DATABASE_URL: postgresql+asyncpg://neura:neura@127.0.0.1:5432/neura_test
+          DATABASE_URL: postgresql+asyncpg://neura:neura@127.0.0.1:15432/neura_test
         run: uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head
 
   frontend-a11y:
     name: Frontend Accessibility
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, devbox]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -156,7 +162,7 @@ jobs:
 
   mobile-e2e:
     name: Mobile E2E
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, devbox]
     timeout-minutes: 25
     # Mirrors the structure of `frontend-a11y`. Runs on every CI invocation
     # (push / pull_request / schedule) — keeping the job cheap (single
@@ -203,7 +209,7 @@ jobs:
 
   gitnexus-impact:
     name: GitNexus Impact Analysis
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, devbox]
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v4
