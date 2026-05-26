@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 
 from neura.agent_orchestrator import orchestrator_mcp
-from neura.agent_workbench import pool as agent_workbench_pool
+from neura.agent_orchestrator import pool as agent_orchestrator_pool
 from neura.server import mcp_auth
 
 from .conftest import requires_pg
@@ -101,7 +101,7 @@ async def patched_pool(
     monkeypatch.setattr(orchestrator_mcp, "get_pool", _fake_get_pool)
     # ``_check_db_pool`` also calls ``pool_status`` which reads the shared
     # module pool slot — point that at the live pool too.
-    monkeypatch.setattr(agent_workbench_pool, "_pool", pg_pool)
+    monkeypatch.setattr(agent_orchestrator_pool, "_pool", pg_pool)
     yield pg_pool
 
 
@@ -544,11 +544,11 @@ class TestRegistration:
 
 class TestCheckPoolBreaker:
     async def test_not_configured(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from neura.agent_workbench.pool import AgentWorkbenchNotConfiguredError
+        from neura.agent_orchestrator.pool import AgentOrchestratorNotConfiguredError
         from neura.server.mcp_auth import MCPToolError
 
         async def _raises() -> Any:
-            raise AgentWorkbenchNotConfiguredError("nope")
+            raise AgentOrchestratorNotConfiguredError("nope")
 
         monkeypatch.setattr(orchestrator_mcp, "get_pool", _raises)
         with pytest.raises(MCPToolError) as ei:

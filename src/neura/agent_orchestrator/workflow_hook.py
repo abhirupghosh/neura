@@ -71,7 +71,7 @@ async def on_workflow_state_transition(
     if pool is None:
         # Late import keeps the unit-test import surface tiny.
         try:
-            from neura.agent_workbench.pool import get_pool
+            from neura.agent_orchestrator.pool import get_pool
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "workflow_hook.pool_resolution_failed",

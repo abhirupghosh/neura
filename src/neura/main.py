@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from neura.agent_orchestrator.orchestrator_mcp import register_agent_orchestrator_mcp
+from neura.agent_orchestrator.pool import close_pool as close_agent_orchestrator_pool
 from neura.agent_workbench.evidence_mcp import register_pr_evidence_mcp
 from neura.agent_workbench.memory_mcp import register_agent_memory_mcp
 from neura.agent_workbench.pool import close_pool as close_agent_workbench_pool
@@ -345,6 +346,7 @@ def create_app() -> FastAPI:
         """
         import os
 
+        from neura.agent_orchestrator.pool import get_pool as get_orchestrator_pool
         from neura.agent_orchestrator.reaper import (
             DEFAULT_REAPER_INTERVAL_SECONDS,
             run_reaper,
@@ -353,7 +355,6 @@ def create_app() -> FastAPI:
             DEFAULT_REMINDER_INTERVAL_SECONDS,
             run_reminder_cron,
         )
-        from neura.agent_workbench.pool import get_pool as get_orchestrator_pool
 
         application.state.orchestrator_tasks = []
 
@@ -440,6 +441,10 @@ def create_app() -> FastAPI:
     @application.on_event("shutdown")
     async def _close_agent_workbench_pool_handler() -> None:
         await close_agent_workbench_pool()
+
+    @application.on_event("shutdown")
+    async def _close_agent_orchestrator_pool_handler() -> None:
+        await close_agent_orchestrator_pool()
 
     @application.on_event("shutdown")
     async def _shutdown_openrouter_proxy() -> None:

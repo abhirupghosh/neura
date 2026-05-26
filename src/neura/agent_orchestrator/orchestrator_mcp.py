@@ -87,18 +87,18 @@ from neura.agent_orchestrator.models import (
     TicketProgress,
     TicketRepoLink,
 )
+from neura.agent_orchestrator.pool import (
+    AgentOrchestratorNotConfiguredError,
+    close_pool,
+    get_pool,
+    pool_status,
+)
 from neura.agent_orchestrator.repositories import (
     TicketClaimRepository,
     TicketLearningRepository,
     TicketProgressRepository,
     TicketQuestionRepository,
     TicketRepoRepository,
-)
-from neura.agent_workbench.pool import (
-    AgentWorkbenchNotConfiguredError,
-    close_pool,
-    get_pool,
-    pool_status,
 )
 from neura.server.mcp_auth import (
     BearerAuthASGIMiddleware,
@@ -109,6 +109,12 @@ from neura.server.mcp_auth import (
     now_iso,
     unauthorized_response,
 )
+
+# Backwards-compat alias — older tests + the registration path catch
+# ``AgentWorkbenchNotConfiguredError``. Aliasing here keeps the diff
+# bounded to the import + the alias; every other reference resolves
+# through the alias.
+AgentWorkbenchNotConfiguredError = AgentOrchestratorNotConfiguredError
 
 logger = structlog.get_logger(__name__)
 

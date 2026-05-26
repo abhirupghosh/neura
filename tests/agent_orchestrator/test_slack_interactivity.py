@@ -21,8 +21,8 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from neura.agent_orchestrator import pool as agent_workbench_pool
 from neura.agent_orchestrator import question_waiter
-from neura.agent_workbench import pool as agent_workbench_pool
 from neura.server.slack_interactivity import (
     SLACK_INTERACTIVITY_PATH,
     register_slack_interactivity,

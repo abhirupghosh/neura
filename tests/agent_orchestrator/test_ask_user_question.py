@@ -20,7 +20,7 @@ import pytest
 import pytest_asyncio
 
 from neura.agent_orchestrator import orchestrator_mcp, question_waiter
-from neura.agent_workbench import pool as agent_workbench_pool
+from neura.agent_orchestrator import pool as agent_workbench_pool
 from neura.server import mcp_auth
 
 from .conftest import requires_pg

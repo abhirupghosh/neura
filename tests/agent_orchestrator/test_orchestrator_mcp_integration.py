@@ -27,7 +27,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from neura.agent_orchestrator import orchestrator_mcp
-from neura.agent_workbench import pool as agent_workbench_pool
+from neura.agent_orchestrator import pool as agent_workbench_pool
 from neura.server import mcp_auth
 
 from .conftest import requires_pg
