@@ -16,6 +16,14 @@
     },
     {
       "doc_ids": [
+        "encyclopedia.agent-orchestration",
+        "reference.db.agent-orchestrator"
+      ],
+      "id": "6c0102d6c9c04408",
+      "question": "What should I read before changing agent-orchestration?"
+    },
+    {
+      "doc_ids": [
         "decisions.0001-agent-workbench-mcp",
         "decisions.0003-mcp-transport-streamable-http",
         "decisions.0008-cloudflare-r2-for-agent-evidence",
@@ -256,6 +264,7 @@
         "architecture.postgres-cutover",
         "architecture.tenant-context-propagation",
         "decisions.0013-postgres-cutover-from-mysql",
+        "encyclopedia.agent-orchestration",
         "encyclopedia.db.agent-actions",
         "encyclopedia.db.agent-sessions",
         "encyclopedia.db.ambiguous-reference",
@@ -310,6 +319,8 @@
         "projects.001-postgres-cutover",
         "projects.001-postgres-cutover.changelog",
         "projects.010-design-system-nested-sections",
+        "reference.db.agent-orchestrator",
+        "reference.db.router",
         "reviews.pr.66-driver-config",
         "reviews.pr.67-migrations-and-repos",
         "reviews.pr.68-rls-ci-perf-auth",
@@ -390,6 +401,7 @@
         "projects.000-template",
         "projects.router",
         "reference.agents.router",
+        "reference.db.router",
         "reference.flows.router",
         "reference.mcp.router",
         "reference.router",
@@ -592,6 +604,7 @@
         "decisions.0008-cloudflare-r2-for-agent-evidence",
         "decisions.0009-fastmcp-mounted-inside-fastapi",
         "decisions.0010-design-system-nested-sections",
+        "encyclopedia.agent-orchestration",
         "encyclopedia.mcp",
         "integrations.neura-mcp-claude-md-snippet",
         "projects.002-agent-workbench",
@@ -1391,6 +1404,13 @@
     },
     {
       "doc_ids": [
+        "encyclopedia.agent-orchestration"
+      ],
+      "id": "45828567b71d5862",
+      "question": "Explain Agent Orchestration \u2014 Glossary."
+    },
+    {
+      "doc_ids": [
         "encyclopedia.agents"
       ],
       "id": "340ef6bd4f53473d",
@@ -1997,6 +2017,20 @@
       ],
       "id": "8a2a937ade2c1559",
       "question": "Explain Configuration & Secrets."
+    },
+    {
+      "doc_ids": [
+        "reference.db.agent-orchestrator"
+      ],
+      "id": "85cbf9e12c034fa8",
+      "question": "Explain `agent_orchestrator` Schema Reference."
+    },
+    {
+      "doc_ids": [
+        "reference.db.router"
+      ],
+      "id": "5b11b67d7c2f8e60",
+      "question": "Explain Reference \u2014 Database Schemas."
     },
     {
       "doc_ids": [

@@ -3658,6 +3658,70 @@
     {
       "audiences": [
         "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/encyclopedia.agent-orchestration.jsonl",
+      "chunk_hashes": [
+        "b57f73aceb8b81416534b26f9acf876cd151aeea956b25a2ea805bcf77eb03cb"
+      ],
+      "content_hash": "14f5a7484b4d7ad8644ec802df3f833cdad7a77ca84e7c1d63ab88fbd3e27693",
+      "disclosure_group": "reference",
+      "doc_id": "encyclopedia.agent-orchestration",
+      "doc_kind": "encyclopedia_concept",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Agent Orchestration \u2014 Glossary Companion HTML: Domain terms for the agent orchestration substrate introduced by . The reference schema lives at ; the governing decisions are (claim state lives in Neura DB) and (long running MCP tool pattern). agent orchestrator schema The Postgres schema holding every table in this subsystem. Created by Alembic migration 037 agent orchestrator. Five tables, no FK constraints crossing",
+      "last_reviewed_at": "2026-05-26",
+      "last_updated": "2026-05-26",
+      "machine_summary": "Defines TicketClaim (atomic single-active enforced by uq_ticket_claim_active partial index), claim_token, heartbeat + reaper, TicketRepoLink, TicketProgress, TicketQuestion (blocking ask_user_question), TicketLearning (tsvector-ranked), and the agent_orchestrator schema introduced by migration 037 for project 013.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [
+          "decisions.0017-ticket-claim-ownership",
+          "decisions.0018-long-running-mcp-tools"
+        ],
+        "implements": [],
+        "related_to": [
+          "projects.013-mcp-ticket-orchestration",
+          "reference.db.agent-orchestrator",
+          "encyclopedia.mcp"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-26",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/agent-orchestration.html",
+        "md": "docs/encyclopedia/agent-orchestration.md"
+      },
+      "status": "current",
+      "systems": [
+        "agent-orchestration",
+        "mcp",
+        "database"
+      ],
+      "title": "Agent Orchestration \u2014 Glossary",
+      "type": "concept"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent"
       ],
       "chunk_count": 1,
@@ -7073,7 +7137,7 @@
       "chunk_hashes": [
         "4dc4747cbe133fc8cf68d32051a84cd2ce2e393b358dea034c65f58e78990ed0"
       ],
-      "content_hash": "bfe6f9d31452840130736cc33234a1e624c9b66a8050eee8e8308132944df67c",
+      "content_hash": "038231f9b07b58a5718f42688bb2ac6272f32724cd296442b25503b556b3529e",
       "disclosure_group": "reference",
       "doc_id": "encyclopedia.router",
       "doc_kind": "encyclopedia_index",
@@ -7081,7 +7145,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Encyclopedia \u2014 Domain Glossary Read when: an agent or engineer needs to navigate or file work under docs/encyclopedia/. Files in this directory Doc Read when\u2026 Status Define an agent backend, registry, slot, identity, prompt assembler. current Define user, session, API AUTH TOKEN, per user bearer, Better Auth, RLS, tenant id. current Define a flow, trigger, event, fanout, idempotency key, run record. current Define MC",
+      "excerpt": "Encyclopedia \u2014 Domain Glossary Read when: an agent or engineer needs to navigate or file work under docs/encyclopedia/. Files in this directory Doc Read when\u2026 Status Define ticket claim, claim token, heartbeat, reaper, ticket progress, ask user question, ticket scoped learning, the agent orchestrator schema. current Define an agent backend, registry, slot, identity, prompt assembler. current Define user, session, API",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Agent router for docs/encyclopedia/. Indexes domain glossary files and per-table db references.",
@@ -8775,6 +8839,124 @@
     {
       "audiences": [
         "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/reference.db.agent-orchestrator.jsonl",
+      "chunk_hashes": [
+        "75c1e8568fce3182dd5dbeea076c33f7159526dfad5d79fc228e5184775764d5"
+      ],
+      "content_hash": "7a206f6ba610caa1a58eb7c5bce937bf4b07bbf7a4af4559bfe8e65866a829c4",
+      "disclosure_group": "reference",
+      "doc_id": "reference.db.agent-orchestrator",
+      "doc_kind": "schema_reference",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "agent orchestrator Schema Reference Companion HTML: The Postgres schema that owns ticket claim, progress feed, ask user question, and ticket scoped learning state for project . Created by Alembic migration [037 agent orchestrator][mig]. Five tables, all under the agent orchestrator schema namespace; no FKs cross the schema boundary; no RLS in v1 (tenant id columns are present but unenforced \u2014 see project 013 non goal",
+      "last_reviewed_at": "2026-05-26",
+      "last_updated": "2026-05-26",
+      "machine_summary": "Schema reference. Tables ticket_claim (uq_ticket_claim_active partial unique on linear_issue_id WHERE released_at IS NULL), ticket_repos (unique linear_issue_id+repo_full_name), ticket_progress (FK claim_token ON DELETE SET NULL, JSONB evidence_refs, index on linear_issue_id+created_at DESC), ticket_question (FK claim_token, partial index on open questions, unique question_id), ticket_learning (generated tsvector tsv with weighted title A / body B, GIN tsv + tags, BTREE recency). All created by Alembic migration 037_agent_orchestrator.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [
+          "decisions.0017-ticket-claim-ownership"
+        ],
+        "implements": [],
+        "related_to": [
+          "projects.013-mcp-ticket-orchestration",
+          "encyclopedia.agent-orchestration"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-26",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/db/agent_orchestrator.html",
+        "md": "docs/reference/db/agent_orchestrator.md"
+      },
+      "status": "current",
+      "systems": [
+        "agent-orchestration",
+        "database"
+      ],
+      "title": "`agent_orchestrator` Schema Reference",
+      "type": "schema-reference"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/reference.db.router.jsonl",
+      "chunk_hashes": [
+        "be933ab6e0546d8eed016084b1e24b176cf2bb95313f057c0b0ea58f99eba953"
+      ],
+      "content_hash": "5fed7114e8ff7d2688112c7ace06be614247d2c1f711ddb9329f1c1bf8c9c272",
+      "disclosure_group": "reference",
+      "doc_id": "reference.db.router",
+      "doc_kind": "encyclopedia_index",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Reference \u2014 Database Schemas Read when: an agent or engineer needs a per schema reference (every table, column, index, and constraint in a single namespace). This directory holds one Markdown file per Postgres schema. Per table glossary stubs (one file per table) live under . Read this directory when you need the schema in one place; read the encyclopedia entries when you want to look up a single table. Files in this",
+      "last_reviewed_at": "2026-05-26",
+      "last_updated": "2026-05-26",
+      "machine_summary": "Agent router for docs/reference/db/. Indexes per-schema reference docs (one file per Postgres schema, e.g. agent_orchestrator). Per-table glossary lives under docs/encyclopedia/db/ instead.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "encyclopedia.router"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-26",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/db/CLAUDE.html",
+        "md": "docs/reference/db/CLAUDE.md"
+      },
+      "status": "current",
+      "systems": [
+        "docs-governance",
+        "database"
+      ],
+      "title": "Reference \u2014 Database Schemas",
+      "type": "index"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent"
       ],
       "chunk_count": 1,
@@ -10191,7 +10373,7 @@
       "chunk_hashes": [
         "477326bffb90df89c73733e29fd58445b2ba84e3862e1d0f9c0800d1a8ffef73"
       ],
-      "content_hash": "ce563077e04e48032e1a414327cd4e62079df0d5c5a6fa0d354dbef1d4722b16",
+      "content_hash": "ef4c95b00697c8cafd9cf7e578ddcc803e74bd6add65fde115c77e7e0c93b715",
       "disclosure_group": "reference",
       "doc_id": "reference.router",
       "doc_kind": "encyclopedia_index",
@@ -10199,7 +10381,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Reference \u2014 Flows, MCP, Agents, Tools, Skills, Memory, Webhooks Read when: an agent or engineer needs to navigate or file work under docs/reference/. Files in this directory Doc Read when\u2026 Status Index of agent backends and registry. draft Pydantic Settings + Infisical keys. draft Index of flow definitions (coding task, PR comment, Slack, \u2026). draft Index of hosted and consumed MCP servers. draft Memory stores (chat, ",
+      "excerpt": "Reference \u2014 Flows, MCP, Agents, Tools, Skills, Memory, Webhooks Read when: an agent or engineer needs to navigate or file work under docs/reference/. Files in this directory Doc Read when\u2026 Status Index of agent backends and registry. draft Pydantic Settings + Infisical keys. draft Per schema database references (one file per Postgres schema). current Index of flow definitions (coding task, PR comment, Slack, \u2026). draf",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Agent router for docs/reference/. Indexes flows, MCP, agents, tools, skills, memory, webhooks reference.",
@@ -12016,7 +12198,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 200
+    "stored_rows": 203
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

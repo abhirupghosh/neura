@@ -66,6 +66,7 @@ changelog:
 |---|---|---|
 | [agents/CLAUDE.md](agents/CLAUDE.md) | Index of agent backends and registry. | draft |
 | [config.md](config.md) | Pydantic Settings + Infisical keys. | draft |
+| [db/CLAUDE.md](db/CLAUDE.md) | Per-schema database references (one file per Postgres schema). | current |
 | [flows/CLAUDE.md](flows/CLAUDE.md) | Index of flow definitions (coding task, PR comment, Slack, …). | draft |
 | [mcp/CLAUDE.md](mcp/CLAUDE.md) | Index of hosted and consumed MCP servers. | draft |
 | [memory.md](memory.md) | Memory stores (chat, repo, user). | draft |

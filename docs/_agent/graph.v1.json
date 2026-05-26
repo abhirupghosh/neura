@@ -1273,6 +1273,36 @@
       "type": "related_to"
     },
     {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "external_or_missing",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "external_or_missing",
+      "to": "decisions.0018-long-running-mcp-tools",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "known",
+      "to": "encyclopedia.mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "external_or_missing",
+      "to": "projects.013-mcp-ticket-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "known",
+      "to": "reference.db.agent-orchestrator",
+      "type": "related_to"
+    },
+    {
       "from": "encyclopedia.agents",
       "target_state": "known",
       "to": "decisions.0002-agent-backend-choice",
@@ -2719,6 +2749,42 @@
       "type": "related_to"
     },
     {
+      "from": "reference.db.agent-orchestrator",
+      "target_state": "external_or_missing",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "governed_by"
+    },
+    {
+      "from": "reference.db.agent-orchestrator",
+      "target_state": "known",
+      "to": "encyclopedia.agent-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.db.agent-orchestrator",
+      "target_state": "external_or_missing",
+      "to": "projects.013-mcp-ticket-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.db.router",
+      "target_state": "known",
+      "to": "encyclopedia.db.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.db.router",
+      "target_state": "known",
+      "to": "encyclopedia.router",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.db.router",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
       "from": "reference.flows.cli-coding-task",
       "target_state": "known",
       "to": "encyclopedia.db.agent-sessions",
@@ -3954,6 +4020,15 @@
       "title": "Neura \u2014 Documentation Index"
     },
     {
+      "doc_id": "encyclopedia.agent-orchestration",
+      "section": "encyclopedia",
+      "source_paths": {
+        "html": "docs/encyclopedia/agent-orchestration.html",
+        "md": "docs/encyclopedia/agent-orchestration.md"
+      },
+      "title": "Agent Orchestration \u2014 Glossary"
+    },
+    {
       "doc_id": "encyclopedia.agents",
       "section": "encyclopedia",
       "source_paths": {
@@ -4735,6 +4810,24 @@
         "md": "docs/reference/config.md"
       },
       "title": "Configuration & Secrets"
+    },
+    {
+      "doc_id": "reference.db.agent-orchestrator",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/db/agent_orchestrator.html",
+        "md": "docs/reference/db/agent_orchestrator.md"
+      },
+      "title": "`agent_orchestrator` Schema Reference"
+    },
+    {
+      "doc_id": "reference.db.router",
+      "section": "reference",
+      "source_paths": {
+        "html": "docs/reference/db/CLAUDE.html",
+        "md": "docs/reference/db/CLAUDE.md"
+      },
+      "title": "Reference \u2014 Database Schemas"
     },
     {
       "doc_id": "reference.flows.cli-coding-task",

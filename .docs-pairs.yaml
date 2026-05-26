@@ -397,6 +397,12 @@ pairs:
   title: Encyclopedia Doc Template
   order: 0
   summary: Template for encyclopedia entries.
+- md_path: docs/encyclopedia/agent-orchestration.md
+  html_path: docs/encyclopedia/agent-orchestration.html
+  section: encyclopedia
+  title: "Agent Orchestration \u2014 Glossary"
+  order: 10
+  summary: "Glossary for the agent-orchestration surface \u2014 ticket claim, claim_token, heartbeat, reaper, ticket progress, ask_user_question, ticket-scoped learning, the agent_orchestrator schema."
 - md_path: docs/encyclopedia/agents.md
   html_path: docs/encyclopedia/agents.html
   section: encyclopedia
@@ -775,6 +781,18 @@ pairs:
   title: "Reference \u2014 Agents"
   order: 999
   summary: Agent router for docs/reference/agents/. Indexes per-backend reference docs.
+- md_path: docs/reference/db/CLAUDE.md
+  html_path: docs/reference/db/CLAUDE.html
+  section: reference
+  title: "Reference \u2014 Database Schemas"
+  order: 999
+  summary: Agent router for docs/reference/db/. Indexes per-schema reference docs (one file per Postgres schema).
+- md_path: docs/reference/db/agent_orchestrator.md
+  html_path: docs/reference/db/agent_orchestrator.html
+  section: reference
+  title: "`agent_orchestrator` Schema Reference"
+  order: 1
+  summary: "Per-table reference for the agent_orchestrator Postgres schema \u2014 ticket_claim, ticket_repos, ticket_progress, ticket_question, ticket_learning \u2014 including columns, indexes, constraints, and the unique partial index that enforces single-active-claim per ticket."
 - md_path: docs/reference/agents/claude-cli.md
   html_path: docs/reference/agents/claude-cli.html
   section: reference

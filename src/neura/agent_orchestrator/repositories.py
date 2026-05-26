@@ -1,0 +1,694 @@
+"""Async repositories over the ``agent_orchestrator`` Postgres schema.
+
+Five repos — one per table — covering the Phase 1 surface for project
+013 (MCP Ticket Orchestration). The hosted MCP server in PR 2 imports
+these directly; nothing else needs to know about the SQL shape.
+
+SQL safety
+----------
+Every query uses asyncpg positional parameters (``$1``, ``$2``, …).
+String concatenation / f-strings into the SQL body is **never** used
+for values — only for static column-list reuse via the module-private
+``_*_COLS`` constants below.
+
+Conventions
+-----------
+* UUIDs are strings on the wire — we cast at the SQL boundary using
+  ``$N::uuid`` so callers don't have to know about :class:`uuid.UUID`.
+* ``list_*`` methods return plain lists ordered by the most relevant
+  index direction (``created_at DESC`` by default).
+* Repos are stateless. Building one is cheap — instantiate per request
+  or hoist to a module-global, whichever the caller prefers.
+
+Atomic claim semantics (ADR-0017)
+---------------------------------
+:meth:`TicketClaimRepository.claim` runs a single
+``INSERT INTO ... ON CONFLICT DO NOTHING RETURNING claim_token``
+statement. The atomic guarantee comes from the migration's unique
+partial index ``uq_ticket_claim_active``. When the insert returns no
+rows the repo fetches the active claim's metadata and raises
+:class:`ClaimConflictError`.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import asyncpg
+
+from neura.agent_orchestrator.errors import (
+    ClaimConflictError,
+    ClaimReleasedError,
+    QuestionAlreadyAnsweredError,
+)
+from neura.agent_orchestrator.models import (
+    LearningKind,
+    LearningSeverity,
+    RankedBy,
+    ReleasedReason,
+    TicketClaim,
+    TicketLearning,
+    TicketProgress,
+    TicketQuestion,
+    TicketRepoLink,
+)
+
+SCHEMA = "agent_orchestrator"
+
+
+# ---------------------------------------------------------------------------
+# Static column lists (centralised so SELECT lists match RETURNING)
+# ---------------------------------------------------------------------------
+
+
+_TICKET_CLAIM_COLS = (
+    "id, tenant_id, linear_issue_id, claim_token, claimed_by_user_id, "
+    "claimed_at, last_heartbeat_at, released_at, released_reason, "
+    "claim_ttl_seconds, metadata"
+)
+_TICKET_REPOS_COLS = "id, linear_issue_id, repo_full_name, added_at, added_by_user_id"
+_TICKET_PROGRESS_COLS = (
+    "id, claim_token, linear_issue_id, agent_user_id, summary, details, evidence_refs, created_at"
+)
+_TICKET_QUESTION_COLS = (
+    "id, question_id, claim_token, linear_issue_id, asker_user_id, prompt, "
+    "options, slack_message_ts, answered_at, answer, answered_by_user_id, "
+    "released_at, released_reason, created_at"
+)
+_TICKET_LEARNING_COLS = (
+    "id, linear_issue_id, agent_user_id, kind, severity, title, body, tags, created_at"
+)
+
+
+# ---------------------------------------------------------------------------
+# Row → model conversion helpers
+# ---------------------------------------------------------------------------
+
+
+def _stringify_uuid(d: dict[str, Any], *keys: str) -> None:
+    """Coerce UUID columns to str in-place. asyncpg returns them as ``UUID``."""
+    for k in keys:
+        v = d.get(k)
+        if v is not None:
+            d[k] = str(v)
+
+
+def _row_to_claim(row: asyncpg.Record) -> TicketClaim:
+    d = dict(row)
+    _stringify_uuid(d, "id", "tenant_id", "claim_token", "claimed_by_user_id")
+    return TicketClaim.model_validate(d)
+
+
+def _row_to_repo_link(row: asyncpg.Record) -> TicketRepoLink:
+    d = dict(row)
+    _stringify_uuid(d, "id", "added_by_user_id")
+    return TicketRepoLink.model_validate(d)
+
+
+def _row_to_progress(row: asyncpg.Record) -> TicketProgress:
+    d = dict(row)
+    _stringify_uuid(d, "id", "claim_token", "agent_user_id")
+    return TicketProgress.model_validate(d)
+
+
+def _row_to_question(row: asyncpg.Record) -> TicketQuestion:
+    d = dict(row)
+    _stringify_uuid(
+        d,
+        "id",
+        "question_id",
+        "claim_token",
+        "asker_user_id",
+        "answered_by_user_id",
+    )
+    return TicketQuestion.model_validate(d)
+
+
+def _row_to_learning(row: asyncpg.Record) -> TicketLearning:
+    d = dict(row)
+    _stringify_uuid(d, "id", "agent_user_id")
+    d.pop("tsv", None)  # never surfaced — internal index column
+    return TicketLearning.model_validate(d)
+
+
+# ---------------------------------------------------------------------------
+# ticket_claim
+# ---------------------------------------------------------------------------
+
+
+class TicketClaimRepository:
+    """CRUD + atomic claim path for ``agent_orchestrator.ticket_claim``.
+
+    Atomic claim is delegated to the unique partial index — see
+    :meth:`claim`. Heartbeat / release / reaper queries are all single
+    indexed UPDATEs, no application coordination required.
+    """
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def claim(
+        self,
+        linear_issue_id: str,
+        claimed_by_user_id: str,
+        *,
+        ttl_seconds: int = 1800,
+        tenant_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> TicketClaim:
+        """Atomically claim ``linear_issue_id``.
+
+        Returns the new :class:`TicketClaim` on success. Raises
+        :class:`ClaimConflictError` carrying the active claim's metadata
+        when another agent already holds the ticket.
+
+        The insert uses ``ON CONFLICT DO NOTHING`` against the unique
+        partial index ``uq_ticket_claim_active``; the index only spans
+        rows with ``released_at IS NULL`` so a released claim never
+        blocks a new one.
+        """
+        insert_sql = f"""
+            INSERT INTO {SCHEMA}.ticket_claim (
+                tenant_id, linear_issue_id, claimed_by_user_id,
+                claim_ttl_seconds, metadata
+            )
+            VALUES ($1::uuid, $2, $3::uuid, $4, $5::jsonb)
+            ON CONFLICT (linear_issue_id) WHERE released_at IS NULL DO NOTHING
+            RETURNING {_TICKET_CLAIM_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                insert_sql,
+                tenant_id,
+                linear_issue_id,
+                claimed_by_user_id,
+                ttl_seconds,
+                metadata or {},
+            )
+            if row is not None:
+                return _row_to_claim(row)
+
+            # Conflict path — fetch the active row to surface useful
+            # metadata in the exception. There's a tiny window where the
+            # active claim could be released between our INSERT and this
+            # SELECT; in that case we treat it as a real conflict still
+            # (caller retries) rather than silently re-trying here.
+            existing = await conn.fetchrow(
+                f"SELECT {_TICKET_CLAIM_COLS} "
+                f"FROM {SCHEMA}.ticket_claim "
+                f"WHERE linear_issue_id = $1 AND released_at IS NULL "
+                f"LIMIT 1",
+                linear_issue_id,
+            )
+            if existing is None:
+                # Extremely unlikely race: the holder released between
+                # our INSERT and SELECT. Bubble up so the caller can
+                # retry rather than silently looping inside the repo.
+                raise ClaimConflictError(
+                    linear_issue_id=linear_issue_id,
+                    claim_token="",
+                    claimed_by_user_id="",
+                    claimed_at=datetime.min,
+                    last_heartbeat_at=datetime.min,
+                )
+            raise ClaimConflictError(
+                linear_issue_id=linear_issue_id,
+                claim_token=str(existing["claim_token"]),
+                claimed_by_user_id=str(existing["claimed_by_user_id"]),
+                claimed_at=existing["claimed_at"],
+                last_heartbeat_at=existing["last_heartbeat_at"],
+            )
+
+    async def heartbeat(self, claim_token: str) -> TicketClaim:
+        """Touch ``last_heartbeat_at = now()`` on the active claim.
+
+        Raises :class:`ClaimReleasedError` if the claim row is already
+        released — the caller should treat this as a hard signal to
+        stop work and re-claim.
+        """
+        sql = f"""
+            UPDATE {SCHEMA}.ticket_claim
+               SET last_heartbeat_at = now()
+             WHERE claim_token = $1::uuid AND released_at IS NULL
+         RETURNING {_TICKET_CLAIM_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, claim_token)
+        if row is None:
+            raise ClaimReleasedError(claim_token)
+        return _row_to_claim(row)
+
+    async def release(
+        self,
+        claim_token: str,
+        reason: ReleasedReason,
+    ) -> TicketClaim | None:
+        """Soft-release a claim. Returns the updated row or ``None``.
+
+        Idempotent: re-releasing a row that's already released is a
+        no-op and returns ``None`` (no row matches the
+        ``released_at IS NULL`` filter).
+        """
+        sql = f"""
+            UPDATE {SCHEMA}.ticket_claim
+               SET released_at = now(),
+                   released_reason = $2
+             WHERE claim_token = $1::uuid AND released_at IS NULL
+         RETURNING {_TICKET_CLAIM_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, claim_token, reason)
+        return _row_to_claim(row) if row is not None else None
+
+    async def get_active_for_issue(self, linear_issue_id: str) -> TicketClaim | None:
+        sql = f"""
+            SELECT {_TICKET_CLAIM_COLS}
+              FROM {SCHEMA}.ticket_claim
+             WHERE linear_issue_id = $1 AND released_at IS NULL
+             LIMIT 1
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, linear_issue_id)
+        return _row_to_claim(row) if row is not None else None
+
+    async def reap_stale(self, now: datetime | None = None) -> list[str]:
+        """Release every claim whose heartbeat is past its TTL.
+
+        Returns the list of ``claim_token`` strings that were reaped.
+        Released rows get ``released_reason = 'heartbeat_timeout'``.
+        Pass ``now`` for deterministic tests; defaults to DB-side
+        ``now()`` when unset.
+        """
+        if now is None:
+            sql = f"""
+                UPDATE {SCHEMA}.ticket_claim
+                   SET released_at = now(),
+                       released_reason = 'heartbeat_timeout'
+                 WHERE released_at IS NULL
+                   AND last_heartbeat_at <
+                       now() - (claim_ttl_seconds * interval '1 second')
+             RETURNING claim_token
+            """
+            params: tuple[Any, ...] = ()
+        else:
+            sql = f"""
+                UPDATE {SCHEMA}.ticket_claim
+                   SET released_at = $1,
+                       released_reason = 'heartbeat_timeout'
+                 WHERE released_at IS NULL
+                   AND last_heartbeat_at <
+                       $1::timestamptz - (claim_ttl_seconds * interval '1 second')
+             RETURNING claim_token
+            """
+            params = (now,)
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, *params)
+        return [str(r["claim_token"]) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# ticket_repos
+# ---------------------------------------------------------------------------
+
+
+class TicketRepoRepository:
+    """CRUD for the ``(linear_issue_id, repo_full_name)`` link table."""
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def add_repo(
+        self,
+        linear_issue_id: str,
+        repo_full_name: str,
+        *,
+        added_by_user_id: str | None = None,
+    ) -> TicketRepoLink:
+        """Add a repo link. Idempotent on ``(linear_issue_id, repo_full_name)``.
+
+        ``ON CONFLICT DO UPDATE`` with a no-op SET so the row's existing
+        ``added_at`` / ``added_by_user_id`` are preserved on re-link
+        but the RETURNING clause still produces a row.
+        """
+        sql = f"""
+            INSERT INTO {SCHEMA}.ticket_repos (
+                linear_issue_id, repo_full_name, added_by_user_id
+            )
+            VALUES ($1, $2, $3::uuid)
+            ON CONFLICT (linear_issue_id, repo_full_name)
+            DO UPDATE SET repo_full_name = EXCLUDED.repo_full_name
+            RETURNING {_TICKET_REPOS_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                sql,
+                linear_issue_id,
+                repo_full_name,
+                added_by_user_id,
+            )
+        assert row is not None  # noqa: S101 — RETURNING guarantees one row
+        return _row_to_repo_link(row)
+
+    async def list_repos(self, linear_issue_id: str) -> list[TicketRepoLink]:
+        sql = f"""
+            SELECT {_TICKET_REPOS_COLS}
+              FROM {SCHEMA}.ticket_repos
+             WHERE linear_issue_id = $1
+             ORDER BY added_at ASC
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_id)
+        return [_row_to_repo_link(r) for r in rows]
+
+    async def remove_repo(self, linear_issue_id: str, repo_full_name: str) -> bool:
+        """Return ``True`` iff a row was removed."""
+        sql = f"""
+            DELETE FROM {SCHEMA}.ticket_repos
+             WHERE linear_issue_id = $1 AND repo_full_name = $2
+        """
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(sql, linear_issue_id, repo_full_name)
+        return result.endswith(" 1")
+
+
+# ---------------------------------------------------------------------------
+# ticket_progress
+# ---------------------------------------------------------------------------
+
+
+class TicketProgressRepository:
+    """Append-only progress feed for one Linear ticket."""
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def append(
+        self,
+        *,
+        linear_issue_id: str,
+        agent_user_id: str,
+        summary: str,
+        claim_token: str | None = None,
+        details: str | None = None,
+        evidence_refs: list[dict[str, Any]] | None = None,
+    ) -> TicketProgress:
+        """Persist one progress update. ``claim_token`` may be ``None``."""
+        sql = f"""
+            INSERT INTO {SCHEMA}.ticket_progress (
+                claim_token, linear_issue_id, agent_user_id,
+                summary, details, evidence_refs
+            )
+            VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6::jsonb)
+            RETURNING {_TICKET_PROGRESS_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                sql,
+                claim_token,
+                linear_issue_id,
+                agent_user_id,
+                summary,
+                details,
+                evidence_refs or [],
+            )
+        assert row is not None  # noqa: S101
+        return _row_to_progress(row)
+
+    async def list_for_issue(
+        self,
+        linear_issue_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[TicketProgress]:
+        sql = f"""
+            SELECT {_TICKET_PROGRESS_COLS}
+              FROM {SCHEMA}.ticket_progress
+             WHERE linear_issue_id = $1
+             ORDER BY created_at DESC
+             LIMIT $2
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_id, limit)
+        return [_row_to_progress(r) for r in rows]
+
+    async def latest_for_issue(self, linear_issue_id: str) -> TicketProgress | None:
+        sql = f"""
+            SELECT {_TICKET_PROGRESS_COLS}
+              FROM {SCHEMA}.ticket_progress
+             WHERE linear_issue_id = $1
+             ORDER BY created_at DESC
+             LIMIT 1
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, linear_issue_id)
+        return _row_to_progress(row) if row is not None else None
+
+
+# ---------------------------------------------------------------------------
+# ticket_question
+# ---------------------------------------------------------------------------
+
+
+class TicketQuestionRepository:
+    """CRUD for ``ticket_question`` rows.
+
+    PR 4 calls :meth:`set_slack_message_ts` when the Block Kit modal is
+    posted, and :meth:`answer` when the Slack interactivity webhook
+    fires. Re-answering an answered row raises
+    :class:`QuestionAlreadyAnsweredError`.
+    """
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def create(
+        self,
+        *,
+        question_id: str,
+        linear_issue_id: str,
+        asker_user_id: str,
+        prompt: str,
+        claim_token: str | None = None,
+        options: dict[str, Any] | list[Any] | None = None,
+    ) -> TicketQuestion:
+        sql = f"""
+            INSERT INTO {SCHEMA}.ticket_question (
+                question_id, claim_token, linear_issue_id,
+                asker_user_id, prompt, options
+            )
+            VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6::jsonb)
+            RETURNING {_TICKET_QUESTION_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                sql,
+                question_id,
+                claim_token,
+                linear_issue_id,
+                asker_user_id,
+                prompt,
+                options,
+            )
+        assert row is not None  # noqa: S101
+        return _row_to_question(row)
+
+    async def set_slack_message_ts(
+        self, question_id: str, slack_message_ts: str
+    ) -> TicketQuestion | None:
+        sql = f"""
+            UPDATE {SCHEMA}.ticket_question
+               SET slack_message_ts = $2
+             WHERE question_id = $1::uuid
+         RETURNING {_TICKET_QUESTION_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, question_id, slack_message_ts)
+        return _row_to_question(row) if row is not None else None
+
+    async def answer(
+        self,
+        question_id: str,
+        *,
+        answer: str,
+        answered_by_user_id: str,
+    ) -> TicketQuestion:
+        """Record an answer. Raises if the row is already answered."""
+        sql = f"""
+            UPDATE {SCHEMA}.ticket_question
+               SET answer = $2,
+                   answered_by_user_id = $3::uuid,
+                   answered_at = now()
+             WHERE question_id = $1::uuid AND answered_at IS NULL
+         RETURNING {_TICKET_QUESTION_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, question_id, answer, answered_by_user_id)
+        if row is None:
+            raise QuestionAlreadyAnsweredError(question_id)
+        return _row_to_question(row)
+
+    async def release(
+        self,
+        question_id: str,
+        reason: str,
+    ) -> TicketQuestion | None:
+        """Mark a question as released (cancelled / abandoned). Idempotent."""
+        sql = f"""
+            UPDATE {SCHEMA}.ticket_question
+               SET released_at = now(),
+                   released_reason = $2
+             WHERE question_id = $1::uuid AND released_at IS NULL
+         RETURNING {_TICKET_QUESTION_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, question_id, reason)
+        return _row_to_question(row) if row is not None else None
+
+    async def get(self, question_id: str) -> TicketQuestion | None:
+        sql = f"""
+            SELECT {_TICKET_QUESTION_COLS}
+              FROM {SCHEMA}.ticket_question
+             WHERE question_id = $1::uuid
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, question_id)
+        return _row_to_question(row) if row is not None else None
+
+    async def list_open_for_issue(self, linear_issue_id: str) -> list[TicketQuestion]:
+        sql = f"""
+            SELECT {_TICKET_QUESTION_COLS}
+              FROM {SCHEMA}.ticket_question
+             WHERE linear_issue_id = $1
+               AND answered_at IS NULL
+               AND released_at IS NULL
+             ORDER BY created_at ASC
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_id)
+        return [_row_to_question(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# ticket_learning
+# ---------------------------------------------------------------------------
+
+
+class TicketLearningRepository:
+    """CRUD + search for ``ticket_learning``.
+
+    :meth:`search` mirrors ``agent_workbench.agent_learning.search``:
+    when a ``query`` term is set the result ranks by ``ts_rank_cd``;
+    otherwise it falls back to ``created_at DESC``.
+    """
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def record(
+        self,
+        *,
+        linear_issue_id: str,
+        agent_user_id: str,
+        kind: LearningKind,
+        body: str,
+        title: str | None = None,
+        severity: LearningSeverity = "info",
+        tags: list[str] | None = None,
+    ) -> TicketLearning:
+        sql = f"""
+            INSERT INTO {SCHEMA}.ticket_learning (
+                linear_issue_id, agent_user_id, kind, severity,
+                title, body, tags
+            )
+            VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::text[])
+            RETURNING {_TICKET_LEARNING_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                sql,
+                linear_issue_id,
+                agent_user_id,
+                kind,
+                severity,
+                title,
+                body,
+                list(tags or []),
+            )
+        assert row is not None  # noqa: S101
+        return _row_to_learning(row)
+
+    async def search(
+        self,
+        *,
+        query: str | None = None,
+        linear_issue_id: str | None = None,
+        tags_any: list[str] | None = None,
+        tags_all: list[str] | None = None,
+        kind: LearningKind | None = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> tuple[list[TicketLearning], RankedBy]:
+        """Full-text or recency search over ticket learnings.
+
+        Returns ``(rows, ranked_by)`` so callers can render the right
+        affordance ("by relevance" vs "most recent first"). Filters
+        compose freely; tag filters use ``&&`` (any) and ``@>`` (all).
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        use_fts = bool(query and query.strip())
+        rank_param_idx: int | None = None
+        if use_fts:
+            params.append(query)
+            rank_param_idx = len(params)
+            clauses.append(f"tsv @@ websearch_to_tsquery('english', ${rank_param_idx})")
+
+        if linear_issue_id is not None:
+            params.append(linear_issue_id)
+            clauses.append(f"linear_issue_id = ${len(params)}")
+        if kind is not None:
+            params.append(kind)
+            clauses.append(f"kind = ${len(params)}")
+        if tags_any:
+            params.append(list(tags_any))
+            clauses.append(f"tags && ${len(params)}::text[]")
+        if tags_all:
+            params.append(list(tags_all))
+            clauses.append(f"tags @> ${len(params)}::text[]")
+
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+
+        if use_fts:
+            order_sql = (
+                f"ORDER BY ts_rank_cd(tsv, "
+                f"websearch_to_tsquery('english', ${rank_param_idx})) DESC, "
+                "created_at DESC"
+            )
+            ranked_by: RankedBy = "ts_rank"
+        else:
+            order_sql = "ORDER BY created_at DESC"
+            ranked_by = "recency"
+
+        params.append(limit)
+        params.append(offset)
+        sql = f"""
+            SELECT {_TICKET_LEARNING_COLS}
+              FROM {SCHEMA}.ticket_learning
+             {where_sql}
+             {order_sql}
+             LIMIT ${len(params) - 1} OFFSET ${len(params)}
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, *params)
+        return [_row_to_learning(r) for r in rows], ranked_by
+
+
+__all__ = [
+    "TicketClaimRepository",
+    "TicketLearningRepository",
+    "TicketProgressRepository",
+    "TicketQuestionRepository",
+    "TicketRepoRepository",
+]

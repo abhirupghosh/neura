@@ -937,6 +937,21 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "14f5a7484b4d7ad8644ec802df3f833cdad7a77ca84e7c1d63ab88fbd3e27693",
+      "doc_id": "encyclopedia.agent-orchestration",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
       "content_hash": "3e9ba14e02aa132a46f3ecec104b15098eba777ee2275a57cffad017978d48db",
       "doc_id": "encyclopedia.agents",
       "embedding_coverage": {
@@ -1822,7 +1837,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "bfe6f9d31452840130736cc33234a1e624c9b66a8050eee8e8308132944df67c",
+      "content_hash": "038231f9b07b58a5718f42688bb2ac6272f32724cd296442b25503b556b3529e",
       "doc_id": "encyclopedia.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2277,6 +2292,36 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "7a206f6ba610caa1a58eb7c5bce937bf4b07bbf7a4af4559bfe8e65866a829c4",
+      "doc_id": "reference.db.agent-orchestrator",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
+      "content_hash": "5fed7114e8ff7d2688112c7ace06be614247d2c1f711ddb9329f1c1bf8c9c272",
+      "doc_id": "reference.db.router",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
       "content_hash": "8389a8d4c1da5185288408e761b43312a146178fc2fb38de95e42eb0e81bed68",
       "doc_id": "reference.flows.cli-coding-task",
       "embedding_coverage": {
@@ -2637,7 +2682,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "ce563077e04e48032e1a414327cd4e62079df0d5c5a6fa0d354dbef1d4722b16",
+      "content_hash": "ef4c95b00697c8cafd9cf7e578ddcc803e74bd6add65fde115c77e7e0c93b715",
       "doc_id": "reference.router",
       "embedding_coverage": {
         "expected_chunks": 1,

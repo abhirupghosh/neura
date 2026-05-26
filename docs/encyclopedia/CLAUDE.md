@@ -63,6 +63,7 @@ changelog:
 
 | Doc | Read when… | Status |
 |---|---|---|
+| [agent-orchestration.md](agent-orchestration.md) | Define ticket claim, claim_token, heartbeat, reaper, ticket progress, ask_user_question, ticket-scoped learning, the agent_orchestrator schema. | current |
 | [agents.md](agents.md) | Define an agent backend, registry, slot, identity, prompt assembler. | current |
 | [auth.md](auth.md) | Define user, session, API_AUTH_TOKEN, per-user bearer, Better Auth, RLS, tenant_id. | current |
 | [flows.md](flows.md) | Define a flow, trigger, event, fanout, idempotency key, run record. | current |
