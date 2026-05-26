@@ -11,6 +11,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from neura.agent_orchestrator.orchestrator_mcp import register_agent_orchestrator_mcp
 from neura.agent_workbench.evidence_mcp import register_pr_evidence_mcp
 from neura.agent_workbench.memory_mcp import register_agent_memory_mcp
 from neura.agent_workbench.pool import close_pool as close_agent_workbench_pool
@@ -116,6 +117,12 @@ def create_app() -> FastAPI:
     # /mcp/design-system with the same shared bearer-auth gate.
     register_pr_evidence_mcp(application)
     register_agent_memory_mcp(application)
+
+    # Agent-orchestrator MCP server — ticket claim, heartbeat, progress,
+    # learnings. Shares the agent_workbench Postgres pool (same DB,
+    # different schema). NEU-3 ships DB-only writes; NEU-4 adds
+    # Linear/Slack fan-out on top of the same tool surface.
+    register_agent_orchestrator_mcp(application)
 
     # Static mount for prototype-shotgun assets. Wrapped in try/except so
     # a missing directory at startup (clean CI checkout, fresh deploy

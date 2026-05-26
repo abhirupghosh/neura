@@ -118,6 +118,12 @@ The single atomic guarantee in this subsystem. Defined as `CREATE UNIQUE INDEX u
 
 Every `*_user_id` column is `UUID` keyed to `users.id` but **without a FK constraint** — the same pattern `agent_workbench` uses. Reason: agents may post progress for a user record that has not yet replicated into the local users table; a hard FK would block writes. Mismatches are surfaced by the orchestrator's logging, not by Postgres.
 
+## `/mcp/agent-orchestrator` MCP server
+
+The hosted FastMCP server that exposes the schema above to remote agents. Mounted on the main Neura FastAPI app at `/mcp/agent-orchestrator` over Streamable HTTP; bearer-auth gated by the shared `mcp_auth` middleware. NEU-3 (Phase 2) ships 9 tools — `claim_ticket`, `release_ticket`, `heartbeat`, `post_progress`, `record_ticket_learning`, `link_repo` (writes) and `get_ticket_context`, `search_ticket_learnings`, `list_repos` (reads). Writes require a per-user bearer; reads accept the shared `API_AUTH_TOKEN`. Linear comment + Slack DM fan-out on `post_progress` lands in NEU-4; `ask_user_question` (blocking via Streamable HTTP keep-alives) lands in NEU-5. The server's `instructions` field carries the lifecycle preamble plus the verbatim ADR-0018 §Decision 4 contract for `ask_user_question`.
+
+Client-setup guide: [`src/neura/agent_orchestrator/docs/MCP_CLIENT_SETUP.md`](../../src/neura/agent_orchestrator/docs/MCP_CLIENT_SETUP.md). Public setup URL (no bearer required): https://api.neura.abhirupghosh.com/mcp/agent-orchestrator/setup.
+
 ## Related
 
 - [Project 013 spec](../projects/013-mcp-ticket-orchestration/spec.md)

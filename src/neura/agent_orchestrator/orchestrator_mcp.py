@@ -1,0 +1,964 @@
+"""``/mcp/agent-orchestrator`` — FastMCP server for ticket claim + progress.
+
+Phase 2 of project 013 (NEU-3). Mounted on the Neura FastAPI app at
+``/mcp/agent-orchestrator`` over the Streamable HTTP transport.
+Stateless — every request carries its own bearer + claim_token.
+
+Tool surface (9 tools)
+----------------------
+
+Writes (per-user bearer required):
+
+- ``claim_ticket(linear_issue_id, ttl_seconds=1800)`` — atomic
+  ``INSERT ... ON CONFLICT DO NOTHING`` against
+  ``uq_ticket_claim_active`` (ADR-0017). Conflicts surface as
+  ``error.code=claim:conflict`` with the existing claim's metadata.
+- ``release_ticket(claim_token, reason='manual_release')`` — soft
+  release. Refuses to act on a row owned by a different user
+  (``claim:not_owner``).
+- ``heartbeat(claim_token)`` — touch ``last_heartbeat_at``. Released
+  rows return ``claim:released`` so the agent can re-claim.
+- ``post_progress(claim_token?, linear_issue_id, summary, ...)`` —
+  append an audit row. NO Linear/Slack fan-out yet (lands in NEU-4).
+- ``record_ticket_learning(linear_issue_id, kind, body, ...)`` —
+  ticket-scoped memory; mirrors ``agent_workbench.record_learning``.
+- ``link_repo(linear_issue_id, repo_full_name)`` — idempotent
+  ``(linear_issue_id, repo_full_name)`` link insert.
+
+Reads (shared OR per-user bearer):
+
+- ``get_ticket_context(linear_issue_id, ...)`` — one-shot bundle:
+  active claim, linked repos, recent progress, open-question count,
+  recent learnings.
+- ``search_ticket_learnings(query?, ...)`` — full-text via
+  ``ts_rank_cd`` when ``query`` is set, recency fallback otherwise.
+- ``list_repos(linear_issue_id)`` — every repo linked to a ticket.
+
+Auth
+----
+
+* Reads accept the shared ``API_AUTH_TOKEN`` or any active per-user token.
+* Writes call :func:`authorize_write_or_raise` and reject the shared
+  token. The per-user token's ``user.id`` is also used as the
+  ``claimed_by_user_id`` / ``agent_user_id`` / ``added_by_user_id``
+  stamp — so the same Better-Auth identity owns the row it creates.
+
+Required-reading contract
+-------------------------
+
+The FastMCP ``instructions`` field carries a preamble describing the
+claim → heartbeat → progress lifecycle, followed by the verbatim
+ADR-0018 §Decision 4 contract paragraph for ``ask_user_question``.
+The contract paragraph lands now (NEU-3) so agents reading the server's
+introspection get the full long-running tool contract even before the
+tool itself ships in NEU-5.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Annotated, Any
+
+import structlog
+from fastapi import FastAPI, Request
+from mcp.server.fastmcp import FastMCP
+from pydantic import Field
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+
+from neura.agent_orchestrator.errors import (
+    ClaimConflictError,
+    ClaimReleasedError,
+)
+from neura.agent_orchestrator.models import (
+    LearningKind,
+    LearningSeverity,
+    ReleasedReason,
+    TicketLearning,
+    TicketProgress,
+    TicketRepoLink,
+)
+from neura.agent_orchestrator.repositories import (
+    TicketClaimRepository,
+    TicketLearningRepository,
+    TicketProgressRepository,
+    TicketQuestionRepository,
+    TicketRepoRepository,
+)
+from neura.agent_workbench.pool import (
+    AgentWorkbenchNotConfiguredError,
+    close_pool,
+    get_pool,
+    pool_status,
+)
+from neura.server.mcp_auth import (
+    BearerAuthASGIMiddleware,
+    MCPToolError,
+    authorize_write_or_raise,
+    check_bearer_token,
+    instrumented,
+    now_iso,
+    unauthorized_response,
+)
+
+logger = structlog.get_logger(__name__)
+
+_MOUNT_PATH = "/mcp/agent-orchestrator"
+_LOG_EVENT = "agent_orchestrator_mcp"
+_LOG_TOOL_EVENT = "agent_orchestrator_mcp.tool"
+_AUTH_REALM = "neura-agent-orchestrator"
+_CAP_READ = "read:agent_orchestrator"
+_CAP_WRITE = "write:agent_orchestrator"
+
+_MAX_LIMIT = 200
+_DEFAULT_PROGRESS_LIMIT = 20
+_DEFAULT_RECENT_LEARNINGS = 5
+
+LimitInt = Annotated[int, Field(default=50, ge=1, le=_MAX_LIMIT)]
+ProgressLimitInt = Annotated[int, Field(default=_DEFAULT_PROGRESS_LIMIT, ge=1, le=_MAX_LIMIT)]
+SearchLimitInt = Annotated[int, Field(default=20, ge=1, le=_MAX_LIMIT)]
+OffsetInt = Annotated[int, Field(default=0, ge=0)]
+TTLInt = Annotated[int, Field(default=1800, ge=60, le=24 * 3600)]
+"""Claim TTL — 60s floor to keep the reaper from chasing 1-second windows,
+24h ceiling so an abandoned claim cannot park a ticket forever."""
+
+
+# ---------------------------------------------------------------------------
+# ADR-0018 §Decision 4 — VERBATIM contract paragraph.
+#
+# The block below is the agent contract for the long-running
+# ``ask_user_question`` tool that will land in NEU-5. We embed it here in
+# NEU-3 so the moment any agent introspects the server (or the
+# orchestrator decides to call ``ask_user_question`` in a future
+# session), it has already loaded the contract that governs the tool's
+# blocking semantics. Tests assert this exact substring is present.
+#
+# DO NOT REWORD without first updating ADR-0018 §Decision 4 in the same
+# commit — they must match byte-for-byte (modulo the prose framing) so
+# the ADR remains the canonical reference.
+# ---------------------------------------------------------------------------
+
+ASK_USER_QUESTION_CONTRACT = (
+    "`ask_user_question` is a synchronous, indefinite-blocking call. "
+    "It will NOT time out. Wait for the human response — do NOT poll, "
+    "do NOT retry, do NOT loop. The MCP transport keeps the connection "
+    "alive via periodic progress notifications; intermediate silence is "
+    "normal and expected, not a signal of failure. Only invoke when you "
+    "genuinely cannot proceed without clarification (ambiguous scope, "
+    "missing credentials, design choices that affect direction). Treat "
+    "the returned answer as authoritative human input."
+)
+
+
+_INSTRUCTIONS = f"""\
+# Agent Orchestrator MCP — Required Reading
+
+You are connected to Neura's `/mcp/agent-orchestrator` server. This server
+is the canonical owner of "who is working on which Linear ticket" and
+"what progress has been made on a ticket so far." Every coding agent
+that picks up a Linear ticket from the Neura Kanban MUST claim the
+ticket here before doing any work, and MUST heartbeat + post progress
+while the work is in flight.
+
+## Lifecycle in one paragraph
+
+1. **Claim.** Before you write a single line of code, call
+   `claim_ticket(linear_issue_id, ttl_seconds=1800)`. The server runs an
+   atomic insert against the `uq_ticket_claim_active` partial index;
+   exactly one agent wins. On success you get a `claim_token` UUID —
+   this token is your identity for the rest of the ticket's lifecycle.
+   On `error.code=claim:conflict` the response carries the existing
+   claim's `claimed_by_user_id` + `claimed_at` so you can decide whether
+   to back off (default) or coordinate with the holder.
+2. **Heartbeat.** Call `heartbeat(claim_token)` at least every
+   `ttl_seconds / 3` (default: every 10 minutes). If you stop
+   heartbeating, the reaper releases your claim with
+   `released_reason='heartbeat_timeout'` and the next claim attempt
+   wins. A heartbeat against a released claim returns
+   `error.code=claim:released` — treat that as a hard signal to stop
+   work and re-claim before resuming.
+3. **Progress.** Every time you complete a meaningful unit of work
+   (phase commit, PR opened, test suite green, deploy verified), call
+   `post_progress(claim_token, linear_issue_id, summary, details?,
+   evidence_refs?)`. NEU-4 will fan these out to Linear comments and a
+   Slack DM to the assignee; today (NEU-3) the write only lands in the
+   database, but the contract is fixed.
+4. **Memory.** Tickets often span multiple PRs. Use
+   `record_ticket_learning(linear_issue_id, kind, body, ...)` to attach
+   a learning (root_cause / pattern / surprise / gotcha / decision /
+   reference) to the ticket — it survives PR boundaries and is
+   discoverable via `search_ticket_learnings` from any subsequent agent
+   session on the same ticket.
+5. **Release.** When the workflow reaches a terminal state (PR merged,
+   ticket marked Done, or you genuinely cannot make progress), call
+   `release_ticket(claim_token, reason)`. Idempotent — re-releasing a
+   released claim is a no-op.
+
+## Repository linkage
+
+Use `link_repo(linear_issue_id, repo_full_name)` the first time you
+discover the repo you're touching. The kanban UI uses this to render
+the right per-repo evidence + PR-status pills. `list_repos` is read-only
+and shared-token-accessible.
+
+## Reading the ticket's existing state
+
+`get_ticket_context(linear_issue_id)` returns a one-shot bundle —
+active claim, every linked repo, the last 20 progress events, an
+open-question count, and the 5 most recent learnings. This is the right
+SessionStart payload for a follow-on agent session on the same ticket.
+
+## Auth model
+
+- Reads (`get_ticket_context`, `list_repos`, `search_ticket_learnings`)
+  accept the shared `API_AUTH_TOKEN` or any active per-user bearer.
+- Writes (everything else) require a per-user bearer. The token's
+  `user.id` becomes the `claimed_by_user_id` / `agent_user_id` /
+  `added_by_user_id` stamp on the row you create. You cannot release
+  another user's claim.
+
+## Long-running tools — `ask_user_question` contract
+
+`ask_user_question` ships in NEU-5 as a Streamable-HTTP blocking tool.
+The contract below is verbatim from ADR-0018 §Decision 4 and is
+REQUIRED reading for every agent that calls the tool:
+
+> {ASK_USER_QUESTION_CONTRACT}
+
+## Where to learn more
+
+- ADR-0017: ticket claim ownership (atomic single-active enforcement).
+- ADR-0018: long-running MCP tools (`ask_user_question` keep-alive).
+- Project 013 spec: end-to-end goals + non-goals for the orchestration
+  substrate.
+- Public setup URL:
+  https://api.neura.abhirupghosh.com/mcp/agent-orchestrator/setup
+"""
+
+
+# ---------------------------------------------------------------------------
+# Logger shim + tool decorator
+# ---------------------------------------------------------------------------
+
+
+def _module_logger() -> Any:
+    """Re-resolve this module's ``logger`` lazily for test monkeypatching."""
+    return sys.modules[__name__].logger
+
+
+def _tool(name: str) -> Any:
+    return instrumented(name, log_event=_LOG_TOOL_EVENT, log=_module_logger)
+
+
+# ---------------------------------------------------------------------------
+# Pool circuit-breaker — mirrors agent_workbench.evidence_mcp._check_pool_breaker.
+# ---------------------------------------------------------------------------
+
+
+async def _check_pool_breaker() -> None:
+    """Guard before any DB-touching tool. Raises ``external:db_*`` on failure."""
+    try:
+        pool = await get_pool()
+    except AgentWorkbenchNotConfiguredError as exc:
+        raise MCPToolError(
+            category="external",
+            code="db_not_configured",
+            message=(
+                "AGENT_WORKBENCH_DATABASE_URL (and the DESIGN_SYSTEM_DATABASE_URL "
+                "fallback) is not configured on this Neura deployment."
+            ),
+            retry_after_s=60,
+        ) from exc
+
+    is_closing = getattr(pool, "is_closing", None)
+    if callable(is_closing) and is_closing():
+        raise MCPToolError(
+            category="external",
+            code="db_unavailable",
+            message="The agent-orchestrator database pool is closing.",
+            retry_after_s=5,
+        )
+
+
+# ---------------------------------------------------------------------------
+# FastMCP build + tool registration
+# ---------------------------------------------------------------------------
+
+
+def _build_mcp() -> FastMCP:
+    """Construct the FastMCP instance with all nine orchestrator tools."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from neura.agent_workbench.config import get_agent_workbench_settings
+
+    allowed_hosts = list(get_agent_workbench_settings().mcp_allowed_hosts)
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+    )
+
+    mcp = FastMCP(
+        name="neura-agent-orchestrator",
+        instructions=_INSTRUCTIONS,
+        streamable_http_path="/",
+        stateless_http=True,
+        json_response=True,
+        transport_security=transport_security,
+    )
+
+    # ------------------------------------------------------------------
+    # claim_ticket
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="claim_ticket",
+        description=(
+            "Atomically claim a Linear ticket. On success returns "
+            "``{claim_token, claimed_at, expires_in_seconds}``. On "
+            "conflict returns ``error.code=claim:conflict`` with the "
+            "existing claim's metadata so callers can decide to back "
+            "off or coordinate."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("claim_ticket")
+    async def claim_ticket(
+        linear_issue_id: str,
+        ttl_seconds: TTLInt = 1800,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        ctx = authorize_write_or_raise()
+        repo = TicketClaimRepository(await get_pool())
+        try:
+            claim = await repo.claim(
+                linear_issue_id=linear_issue_id,
+                claimed_by_user_id=str(ctx["user_id"]),
+                ttl_seconds=ttl_seconds,
+            )
+        except ClaimConflictError as exc:
+            raise MCPToolError(
+                category="client",
+                code="claim:conflict",
+                message=(
+                    f"Ticket {linear_issue_id!r} is already claimed by "
+                    f"user {exc.claimed_by_user_id} since "
+                    f"{exc.claimed_at.isoformat()}."
+                ),
+                details={
+                    "active_claim": {
+                        "claim_token": exc.claim_token,
+                        "claimed_by_user_id": exc.claimed_by_user_id,
+                        "claimed_at": exc.claimed_at.isoformat(),
+                        "last_heartbeat_at": exc.last_heartbeat_at.isoformat(),
+                    }
+                },
+            ) from exc
+        return {
+            "claim_token": claim.claim_token,
+            "claimed_at": claim.claimed_at.isoformat(),
+            "expires_in_seconds": claim.claim_ttl_seconds,
+            "linear_issue_id": claim.linear_issue_id,
+        }
+
+    # ------------------------------------------------------------------
+    # release_ticket
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="release_ticket",
+        description=(
+            "Soft-release a claim. The caller must own the claim — "
+            "another user's claim returns ``error.code=claim:not_owner``. "
+            "Re-releasing an already-released claim is a no-op and "
+            "returns ``released_at=null``."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("release_ticket")
+    async def release_ticket(
+        claim_token: str,
+        reason: ReleasedReason = "manual_release",
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        ctx = authorize_write_or_raise()
+        pool = await get_pool()
+        # Ownership check — peek at the row first so we can surface
+        # ``claim:not_owner`` without an UPDATE that would silently fail.
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT claimed_by_user_id, released_at "
+                "FROM agent_orchestrator.ticket_claim "
+                "WHERE claim_token = $1::uuid",
+                claim_token,
+            )
+        if row is None:
+            raise MCPToolError(
+                category="client",
+                code="claim:not_found",
+                message=f"No claim with token={claim_token}.",
+            )
+        if str(row["claimed_by_user_id"]) != str(ctx["user_id"]):
+            raise MCPToolError(
+                category="client",
+                code="claim:not_owner",
+                message=(
+                    "This claim is owned by a different user. Only the claim holder can release it."
+                ),
+            )
+        repo = TicketClaimRepository(pool)
+        released = await repo.release(claim_token, reason)
+        if released is None:
+            # Idempotent path — the row exists but is already released.
+            return {"released_at": None, "claim_token": claim_token}
+        return {
+            "released_at": released.released_at.isoformat() if released.released_at else None,
+            "released_reason": released.released_reason,
+            "claim_token": released.claim_token,
+        }
+
+    # ------------------------------------------------------------------
+    # heartbeat
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="heartbeat",
+        description=(
+            "Touch ``last_heartbeat_at = now()`` on the active claim. "
+            "Released claims return ``error.code=claim:released`` so the "
+            "caller can re-claim. Call at least every "
+            "``ttl_seconds / 3`` to avoid the reaper."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("heartbeat")
+    async def heartbeat(claim_token: str) -> dict[str, Any]:
+        await _check_pool_breaker()
+        ctx = authorize_write_or_raise()
+        pool = await get_pool()
+        # Ownership check first — released-by-someone-else should surface
+        # as ``claim:not_owner``, not ``claim:released``, so the caller can
+        # tell why their heartbeat failed.
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT claimed_by_user_id FROM agent_orchestrator.ticket_claim "
+                "WHERE claim_token = $1::uuid",
+                claim_token,
+            )
+        if row is None:
+            raise MCPToolError(
+                category="client",
+                code="claim:not_found",
+                message=f"No claim with token={claim_token}.",
+            )
+        if str(row["claimed_by_user_id"]) != str(ctx["user_id"]):
+            raise MCPToolError(
+                category="client",
+                code="claim:not_owner",
+                message="Only the claim holder can heartbeat.",
+            )
+        repo = TicketClaimRepository(pool)
+        try:
+            claim = await repo.heartbeat(claim_token)
+        except ClaimReleasedError as exc:
+            raise MCPToolError(
+                category="client",
+                code="claim:released",
+                message=(
+                    f"Claim {claim_token} is released; re-claim the ticket before resuming work."
+                ),
+            ) from exc
+        return {
+            "claim_token": claim.claim_token,
+            "last_heartbeat_at": claim.last_heartbeat_at.isoformat(),
+        }
+
+    # ------------------------------------------------------------------
+    # post_progress
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="post_progress",
+        description=(
+            "Append a structured progress update to a Linear ticket. "
+            "``claim_token`` is optional but, when provided, must match "
+            "an active claim on the same ticket. Returns "
+            "``{progress_id, created_at}``. NEU-3 only writes to the DB; "
+            "NEU-4 will fan out to Linear + Slack."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("post_progress")
+    async def post_progress(
+        linear_issue_id: str,
+        summary: str,
+        claim_token: str | None = None,
+        details: str | None = None,
+        evidence_refs: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        ctx = authorize_write_or_raise()
+        if not summary.strip():
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="``summary`` must be non-empty.",
+            )
+        pool = await get_pool()
+
+        # If the caller provided a claim_token, validate it matches an
+        # active claim on the same issue and is owned by this user.
+        if claim_token is not None:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT linear_issue_id, claimed_by_user_id, released_at "
+                    "FROM agent_orchestrator.ticket_claim "
+                    "WHERE claim_token = $1::uuid",
+                    claim_token,
+                )
+            if row is None:
+                raise MCPToolError(
+                    category="client",
+                    code="claim:not_found",
+                    message=f"No claim with token={claim_token}.",
+                )
+            if row["linear_issue_id"] != linear_issue_id:
+                raise MCPToolError(
+                    category="client",
+                    code="claim:issue_mismatch",
+                    message=("claim_token does not match the supplied linear_issue_id."),
+                )
+            if row["released_at"] is not None:
+                raise MCPToolError(
+                    category="client",
+                    code="claim:released",
+                    message=(
+                        "Cannot post progress under a released claim. "
+                        "Either omit claim_token (post as a free-floating "
+                        "note) or re-claim the ticket first."
+                    ),
+                )
+            if str(row["claimed_by_user_id"]) != str(ctx["user_id"]):
+                raise MCPToolError(
+                    category="client",
+                    code="claim:not_owner",
+                    message="claim_token belongs to a different user.",
+                )
+
+        repo = TicketProgressRepository(pool)
+        progress = await repo.append(
+            linear_issue_id=linear_issue_id,
+            agent_user_id=str(ctx["user_id"]),
+            summary=summary,
+            claim_token=claim_token,
+            details=details,
+            evidence_refs=evidence_refs,
+        )
+        return {
+            "progress_id": progress.id,
+            "created_at": progress.created_at.isoformat(),
+        }
+
+    # ------------------------------------------------------------------
+    # get_ticket_context
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="get_ticket_context",
+        description=(
+            "One-shot bundle for a Linear ticket: active claim (or null), "
+            "linked repos, recent progress events, open-question count, "
+            "and the most recent learnings. Suitable as a SessionStart "
+            "payload for follow-on agent sessions on the same ticket."
+        ),
+        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+    )
+    @_tool("get_ticket_context")
+    async def get_ticket_context(
+        linear_issue_id: str,
+        include_progress_limit: ProgressLimitInt = _DEFAULT_PROGRESS_LIMIT,
+        include_learnings: bool = True,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        pool = await get_pool()
+        claim_repo = TicketClaimRepository(pool)
+        repo_repo = TicketRepoRepository(pool)
+        progress_repo = TicketProgressRepository(pool)
+        question_repo = TicketQuestionRepository(pool)
+        learning_repo = TicketLearningRepository(pool)
+
+        claim = await claim_repo.get_active_for_issue(linear_issue_id)
+        repos = await repo_repo.list_repos(linear_issue_id)
+        progress = await progress_repo.list_for_issue(linear_issue_id, limit=include_progress_limit)
+        open_questions = await question_repo.list_open_for_issue(linear_issue_id)
+        recent_learnings: list[TicketLearning] = []
+        if include_learnings:
+            recent_learnings, _ = await learning_repo.search(
+                linear_issue_id=linear_issue_id,
+                limit=_DEFAULT_RECENT_LEARNINGS,
+                offset=0,
+            )
+
+        return {
+            "linear_issue_id": linear_issue_id,
+            "claim": claim.model_dump(mode="json") if claim else None,
+            "repos": [_repo_dump(r) for r in repos],
+            "recent_progress": [_progress_dump(p) for p in progress],
+            "open_questions_count": len(open_questions),
+            "recent_learnings": [_learning_dump(r) for r in recent_learnings],
+        }
+
+    # ------------------------------------------------------------------
+    # record_ticket_learning
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="record_ticket_learning",
+        description=(
+            "Persist a ticket-scoped learning. ``kind`` ∈ "
+            "{root_cause, pattern, surprise, gotcha, decision, "
+            "reference}. ``severity`` ∈ {info, warn, blocker}. The row "
+            "is indexed by tsvector (title weight A, body weight B) for "
+            "``search_ticket_learnings``."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("record_ticket_learning")
+    async def record_ticket_learning(
+        linear_issue_id: str,
+        kind: LearningKind,
+        body: str,
+        title: str | None = None,
+        severity: LearningSeverity = "info",
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        ctx = authorize_write_or_raise()
+        if not body.strip():
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="``body`` must be non-empty.",
+            )
+        repo = TicketLearningRepository(await get_pool())
+        learning = await repo.record(
+            linear_issue_id=linear_issue_id,
+            agent_user_id=str(ctx["user_id"]),
+            kind=kind,
+            body=body,
+            title=title,
+            severity=severity,
+            tags=tags,
+        )
+        return {
+            "learning_id": learning.id,
+            "created_at": learning.created_at.isoformat(),
+        }
+
+    # ------------------------------------------------------------------
+    # search_ticket_learnings
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="search_ticket_learnings",
+        description=(
+            "Search ticket-scoped learnings. With ``query`` set, results "
+            "are ranked by Postgres ``ts_rank_cd`` and the response "
+            "carries ``ranked_by='ts_rank'``. Without a query the "
+            "response is a recency scan with ``ranked_by='recency'``. "
+            "Filters compose: ``linear_issue_id`` / ``tags_any`` / "
+            "``tags_all``."
+        ),
+        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+    )
+    @_tool("search_ticket_learnings")
+    async def search_ticket_learnings(
+        query: str | None = None,
+        linear_issue_id: str | None = None,
+        tags_any: list[str] | None = None,
+        tags_all: list[str] | None = None,
+        limit: SearchLimitInt = 20,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        repo = TicketLearningRepository(await get_pool())
+        items, ranked_by = await repo.search(
+            query=query,
+            linear_issue_id=linear_issue_id,
+            tags_any=tags_any,
+            tags_all=tags_all,
+            limit=limit,
+            offset=0,
+        )
+        return {
+            "learnings": [_learning_dump(r) for r in items],
+            "ranked_by": ranked_by,
+        }
+
+    # ------------------------------------------------------------------
+    # link_repo
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="link_repo",
+        description=(
+            "Idempotently link a repository to a Linear ticket. "
+            "Re-running with the same ``(linear_issue_id, "
+            "repo_full_name)`` is a no-op and returns the existing row's "
+            "``added_at``."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("link_repo")
+    async def link_repo(
+        linear_issue_id: str,
+        repo_full_name: str,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        ctx = authorize_write_or_raise()
+        if "/" not in repo_full_name:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="``repo_full_name`` must be ``owner/name``.",
+            )
+        repo = TicketRepoRepository(await get_pool())
+        link = await repo.add_repo(
+            linear_issue_id=linear_issue_id,
+            repo_full_name=repo_full_name,
+            added_by_user_id=str(ctx["user_id"]),
+        )
+        return {
+            "linked_at": link.added_at.isoformat(),
+            "linear_issue_id": link.linear_issue_id,
+            "repo_full_name": link.repo_full_name,
+        }
+
+    # ------------------------------------------------------------------
+    # list_repos
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="list_repos",
+        description=(
+            "List every repository linked to a Linear ticket, in the order they were added."
+        ),
+        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+    )
+    @_tool("list_repos")
+    async def list_repos(linear_issue_id: str) -> dict[str, Any]:
+        await _check_pool_breaker()
+        repo = TicketRepoRepository(await get_pool())
+        rows = await repo.list_repos(linear_issue_id)
+        return {"repos": [_repo_dump(r) for r in rows]}
+
+    return mcp
+
+
+# ---------------------------------------------------------------------------
+# Serialization helpers
+# ---------------------------------------------------------------------------
+
+
+def _repo_dump(row: TicketRepoLink) -> dict[str, Any]:
+    return row.model_dump(mode="json")
+
+
+def _progress_dump(row: TicketProgress) -> dict[str, Any]:
+    return row.model_dump(mode="json")
+
+
+def _learning_dump(row: TicketLearning) -> dict[str, Any]:
+    return row.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# Public registration entrypoint
+# ---------------------------------------------------------------------------
+
+
+def register_agent_orchestrator_mcp(app: FastAPI) -> FastMCP:
+    """Wire the agent-orchestrator MCP server onto ``app``.
+
+    Side effects mirror :func:`neura.agent_workbench.evidence_mcp.register_pr_evidence_mcp`:
+
+    - Mount an ASGI sub-app at ``/mcp/agent-orchestrator`` behind
+      :class:`BearerAuthASGIMiddleware`.
+    - Register ``/mcp/agent-orchestrator/health`` and
+      ``/mcp/agent-orchestrator/ready`` JSON probes behind the same
+      bearer-auth requirement.
+    - Register ``/mcp/agent-orchestrator/setup`` and
+      ``/.well-known/mcp/agent-orchestrator`` as public unauthenticated
+      markdown routes.
+    - Wire ``mcp.session_manager.run()`` into the FastAPI lifespan via
+      ``app.state.mcp_session_starters`` so the Streamable HTTP transport
+      task group is alive before any JSON-RPC request lands.
+    """
+    mcp = _build_mcp()
+    tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
+
+    @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
+    async def agent_orchestrator_mcp_health(request: Request) -> Response:
+        if not await check_bearer_token(request.scope, log_event=_LOG_EVENT, log=_module_logger):
+            return await unauthorized_response(
+                request.scope,
+                log_event=_LOG_EVENT,
+                realm=_AUTH_REALM,
+                log=_module_logger,
+            )
+        snapshot = await _build_health_snapshot(tool_count)
+        return JSONResponse(snapshot)
+
+    @app.get(f"{_MOUNT_PATH}/ready", include_in_schema=False)
+    async def agent_orchestrator_mcp_ready(request: Request) -> Response:
+        if not await check_bearer_token(request.scope, log_event=_LOG_EVENT, log=_module_logger):
+            return await unauthorized_response(
+                request.scope,
+                log_event=_LOG_EVENT,
+                realm=_AUTH_REALM,
+                log=_module_logger,
+            )
+        snapshot = await _build_health_snapshot(tool_count)
+        status_code = 200 if snapshot["status"] == "healthy" else 503
+        return JSONResponse(snapshot, status_code=status_code)
+
+    @app.get(
+        f"{_MOUNT_PATH}/setup",
+        response_class=PlainTextResponse,
+        include_in_schema=False,
+    )
+    def agent_orchestrator_mcp_public_setup() -> Response:
+        return _public_setup_response()
+
+    @app.get(
+        "/.well-known/mcp/agent-orchestrator",
+        response_class=PlainTextResponse,
+        include_in_schema=False,
+    )
+    def agent_orchestrator_mcp_public_setup_well_known() -> Response:
+        return _public_setup_response()
+
+    mcp_app = mcp.streamable_http_app()
+    guarded = BearerAuthASGIMiddleware(
+        mcp_app,
+        log_event=_LOG_EVENT,
+        realm=_AUTH_REALM,
+        log=_module_logger,
+    )
+    app.mount(_MOUNT_PATH, guarded)
+
+    starters = getattr(app.state, "mcp_session_starters", [])
+    starters.append(mcp.session_manager.run)
+    app.state.mcp_session_starters = starters
+
+    # Pool close is idempotent — registering on multiple servers is harmless.
+    @app.on_event("shutdown")
+    async def _close_agent_orchestrator_pool() -> None:
+        await close_pool()
+
+    logger.info(
+        "agent_orchestrator_mcp.registered",
+        mount_path=_MOUNT_PATH,
+        transport="streamable_http",
+        tool_count=tool_count,
+    )
+    return mcp
+
+
+# ---------------------------------------------------------------------------
+# Health snapshot
+# ---------------------------------------------------------------------------
+
+
+async def _build_health_snapshot(tool_count: int) -> dict[str, Any]:
+    db_check = await _check_db_pool()
+    overall = "healthy" if db_check["status"] == "healthy" else "degraded"
+    return {
+        "status": overall,
+        "checks": {"db_pool": db_check},
+        "transport": "streamable_http",
+        "tool_count": tool_count,
+        "checked_at": now_iso(),
+    }
+
+
+async def _check_db_pool() -> dict[str, Any]:
+    """SELECT 1 with a 2s timeout, plus a pool-state snapshot."""
+    import asyncio
+
+    try:
+        pool = await get_pool()
+    except AgentWorkbenchNotConfiguredError as exc:
+        return {
+            "status": "degraded",
+            "pool_status": await pool_status(),
+            "error": str(exc),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "degraded",
+            "pool_status": await pool_status(),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    is_closing = getattr(pool, "is_closing", None)
+    if callable(is_closing) and is_closing():
+        return {
+            "status": "degraded",
+            "pool_status": await pool_status(),
+            "error": "pool is closing",
+        }
+    try:
+        await asyncio.wait_for(pool.fetchval("SELECT 1"), timeout=2.0)
+    except TimeoutError:
+        return {
+            "status": "degraded",
+            "pool_status": await pool_status(),
+            "error": "SELECT 1 exceeded 2.0s",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "degraded",
+            "pool_status": await pool_status(),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    return {"status": "healthy", "pool_status": await pool_status()}
+
+
+# ---------------------------------------------------------------------------
+# Setup-doc loader (mirrors pr_evidence_setup + agent_memory_setup)
+# ---------------------------------------------------------------------------
+
+
+_SETUP_DOC_PATH = Path(__file__).resolve().parent / "docs" / "agent_orchestrator_setup.md"
+
+
+def _load_setup_doc() -> tuple[str | None, str | None]:
+    try:
+        return _SETUP_DOC_PATH.read_text(encoding="utf-8"), None
+    except FileNotFoundError:
+        return None, "setup-doc file missing on disk"
+    except Exception as exc:  # noqa: BLE001 — startup resilience
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+_SETUP_DOC, _SETUP_DOC_ERROR = _load_setup_doc()
+
+
+def _public_setup_response() -> Response:
+    if _SETUP_DOC is None:
+        reason = _SETUP_DOC_ERROR or "unknown error"
+        return PlainTextResponse(
+            f"setup guide unavailable: {reason}",
+            status_code=503,
+            media_type="text/plain; charset=utf-8",
+        )
+    return PlainTextResponse(
+        _SETUP_DOC,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300", "X-Robots-Tag": "noindex"},
+    )
+
+
+__all__ = [
+    "ASK_USER_QUESTION_CONTRACT",
+    "register_agent_orchestrator_mcp",
+]
