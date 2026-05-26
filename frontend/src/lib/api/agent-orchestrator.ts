@@ -131,7 +131,16 @@ export interface TimelineResponse {
 // ---------------------------------------------------------------------------
 
 async function fetchJson<T>(path: string): Promise<T> {
-  const res = await fetch(`/api/proxy${path}`, {
+  // Match the apiFetch convention in ``frontend/src/lib/api.ts``:
+  // SWR keys read ``/api/<resource>`` so they look right in DevTools and
+  // line up with the FastAPI URL, but the Next proxy at ``/api/proxy/*``
+  // already prepends ``/api`` on the backend side. Strip the leading
+  // ``/api`` so ``/api/tickets/...`` becomes ``/api/proxy/tickets/...``
+  // and the backend gets a single ``/api`` prefix, not ``/api/api``.
+  const proxyPath = path.startsWith("/api/")
+    ? `/api/proxy/${path.slice(5)}`
+    : `/api/proxy${path}`;
+  const res = await fetch(proxyPath, {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) {
