@@ -2,10 +2,14 @@ name: CI
 
 on:
   push:
+    branches: [main, develop]
   pull_request:
     branches: [main, develop]
   schedule:
     - cron: "17 10 * * *"
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 env:
   GITHUB_WEBHOOK_SECRET: ci-test-secret
