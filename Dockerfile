@@ -35,4 +35,4 @@ ENV PYTHONUNBUFFERED=1
 # volume mount, then execs CMD as neura via gosu.
 EXPOSE ${PORT:-8080}
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["sh", "-c", "timeout 15 python -m alembic -c src/neura/db/migrations/alembic.ini upgrade head 2>&1 || true; exec python -m uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "timeout 180 python -m alembic -c src/neura/db/migrations/alembic.ini upgrade head 2>&1 || (echo '[startup] alembic upgrade failed — refusing to start uvicorn so the bad deploy is visible'; exit 1); exec python -m uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]
