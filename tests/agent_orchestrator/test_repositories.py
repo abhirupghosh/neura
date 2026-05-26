@@ -244,6 +244,119 @@ class TestTicketProgressRepository:
         assert latest is not None
         assert latest.id == second.id
 
+    async def test_append_persists_mirror_kwargs(self, pg_pool: asyncpg.Pool) -> None:
+        """NEU-4: callers that already know the mirror state can stamp it inline."""
+        progress_repo = TicketProgressRepository(pg_pool)
+        row = await progress_repo.append(
+            linear_issue_id="NEURA-310",
+            agent_user_id=_new_uuid(),
+            summary="single-shot fan-out",
+            slack_thread_ts="1700000000.555",
+            slack_channel="D_test",
+            linear_comment_id="lc_abc",
+            mirrored_to_linear=True,
+            mirrored_to_slack=True,
+        )
+        assert row.slack_thread_ts == "1700000000.555"
+        assert row.slack_channel == "D_test"
+        assert row.linear_comment_id == "lc_abc"
+        assert row.mirrored_to_linear is True
+        assert row.mirrored_to_slack is True
+
+    async def test_update_mirror_state_partial_update(self, pg_pool: asyncpg.Pool) -> None:
+        """``update_mirror_state`` with NULL kwargs leaves the column untouched."""
+        progress_repo = TicketProgressRepository(pg_pool)
+        row = await progress_repo.append(
+            linear_issue_id="NEURA-311",
+            agent_user_id=_new_uuid(),
+            summary="start",
+            mirrored_to_linear=True,
+            linear_comment_id="lc_pre",
+        )
+        # Touch only the Slack side — Linear flags + comment id stay.
+        updated = await progress_repo.update_mirror_state(
+            row.id,
+            slack_thread_ts="1700000000.777",
+            slack_channel="D_partial",
+            mirrored_to_slack=True,
+        )
+        assert updated is not None
+        assert updated.slack_thread_ts == "1700000000.777"
+        assert updated.slack_channel == "D_partial"
+        assert updated.mirrored_to_slack is True
+        # Linear side preserved (COALESCE($n, current_column)).
+        assert updated.linear_comment_id == "lc_pre"
+        assert updated.mirrored_to_linear is True
+
+    async def test_update_mirror_state_unknown_id_returns_none(self, pg_pool: asyncpg.Pool) -> None:
+        progress_repo = TicketProgressRepository(pg_pool)
+        result = await progress_repo.update_mirror_state(
+            _new_uuid(), slack_thread_ts="x", mirrored_to_slack=True
+        )
+        assert result is None
+
+    async def test_find_recent_slack_thread_within_window(self, pg_pool: asyncpg.Pool) -> None:
+        progress_repo = TicketProgressRepository(pg_pool)
+        # Create a parent claim row so the FK on claim_token resolves.
+        from neura.agent_orchestrator.repositories import TicketClaimRepository
+
+        claim_repo = TicketClaimRepository(pg_pool)
+        claim = await claim_repo.claim(
+            linear_issue_id="NEURA-312",
+            claimed_by_user_id=_new_uuid(),
+        )
+        await progress_repo.append(
+            linear_issue_id="NEURA-312",
+            agent_user_id=_new_uuid(),
+            summary="parent",
+            claim_token=claim.claim_token,
+            slack_thread_ts="1700000000.999",
+            slack_channel="D_x",
+            mirrored_to_slack=True,
+        )
+        # Same (issue, claim_token) inside window -> found.
+        found = await progress_repo.find_recent_slack_thread(
+            linear_issue_id="NEURA-312",
+            claim_token=claim.claim_token,
+            within_seconds=60,
+        )
+        assert found is not None
+        assert found.slack_thread_ts == "1700000000.999"
+
+        # Different claim_token -> not found.
+        miss = await progress_repo.find_recent_slack_thread(
+            linear_issue_id="NEURA-312",
+            claim_token=_new_uuid(),
+            within_seconds=60,
+        )
+        assert miss is None
+
+        # Zero-second window -> not found (row is older than 0s).
+        await asyncio.sleep(0.01)
+        miss_window = await progress_repo.find_recent_slack_thread(
+            linear_issue_id="NEURA-312",
+            claim_token=claim.claim_token,
+            within_seconds=0,
+        )
+        assert miss_window is None
+
+        # Free-floating (claim_token=None) lookup is independent.
+        await progress_repo.append(
+            linear_issue_id="NEURA-313",
+            agent_user_id=_new_uuid(),
+            summary="ff",
+            claim_token=None,
+            slack_thread_ts="1700000000.000",
+            mirrored_to_slack=True,
+        )
+        ff = await progress_repo.find_recent_slack_thread(
+            linear_issue_id="NEURA-313",
+            claim_token=None,
+            within_seconds=60,
+        )
+        assert ff is not None
+        assert ff.slack_thread_ts == "1700000000.000"
+
 
 # ===========================================================================
 # TicketQuestionRepository

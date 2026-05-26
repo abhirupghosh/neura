@@ -110,7 +110,10 @@ class TicketProgress(BaseModel):
     """Append-only structured progress update on a Linear ticket.
 
     ``claim_token`` is nullable so progress can be posted even after the
-    claim is released (e.g. a final "released" note).
+    claim is released (e.g. a final "released" note). The ``slack_*`` /
+    ``linear_comment_id`` / ``mirrored_to_*`` fields land in
+    migration 038 (project 013 / NEU-4) so the fan-out coroutine can
+    record where the row was mirrored.
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -123,6 +126,11 @@ class TicketProgress(BaseModel):
     details: str | None = None
     evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
+    slack_thread_ts: str | None = None
+    slack_channel: str | None = None
+    linear_comment_id: str | None = None
+    mirrored_to_linear: bool = False
+    mirrored_to_slack: bool = False
 
 
 # ---------------------------------------------------------------------------

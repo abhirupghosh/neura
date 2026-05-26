@@ -88,6 +88,30 @@ class LinearWebhookProcessor:
             )
             logger.info("linear.webhook_issue_cached", issue_id=issue_id, action=action)
 
+            # ADR-0017 §Decision 5 — terminal workflow states auto-release
+            # any active orchestrator claim on this issue. The hook is a
+            # no-op when the new state is non-terminal or when there's no
+            # active claim. Fire-and-forget: webhook delivery must not
+            # depend on the orchestrator pool being reachable.
+            new_state_type = state.get("type", "")
+            if new_state_type:
+                from neura.agent_orchestrator.workflow_hook import (
+                    on_workflow_state_transition,
+                )
+
+                try:
+                    await on_workflow_state_transition(
+                        linear_issue_id=issue_id,
+                        new_state_type=new_state_type,
+                    )
+                except Exception as exc:  # noqa: BLE001 — never crash the webhook
+                    logger.warning(
+                        "linear.workflow_hook_failed",
+                        issue_id=issue_id,
+                        new_state_type=new_state_type,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+
         elif action == "remove":
             await self._issue_repo.delete(issue_id)
             logger.info("linear.webhook_issue_removed", issue_id=issue_id)

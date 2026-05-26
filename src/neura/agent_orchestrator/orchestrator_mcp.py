@@ -56,7 +56,9 @@ tool itself ships in NEU-5.
 
 from __future__ import annotations
 
+import asyncio
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -66,6 +68,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
+from neura.agent_orchestrator import linear_writer, slack_notifier
 from neura.agent_orchestrator.errors import (
     ClaimConflictError,
     ClaimReleasedError,
@@ -281,6 +284,294 @@ async def _check_pool_breaker() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Fan-out dependencies (NEU-4)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class FanoutDeps:
+    """Container for the deps the post_progress/claim/release fan-out needs.
+
+    Resolved lazily at registration time via :func:`register_agent_orchestrator_mcp`
+    so unit tests can construct an MCP without a full app context.
+    Every field is optional — a ``None`` slot collapses the fan-out for
+    that side into ``mirror_status='skipped'``.
+    """
+
+    user_linear_tokens_repo: Any = None
+    linear_oauth_config_repo: Any = None
+    slack_client: Any = None
+    linear_issue_repo: Any = None
+
+
+_FANOUT_DEPS: FanoutDeps = FanoutDeps()
+"""Module-level deps slot. ``register_agent_orchestrator_mcp`` populates
+it from ``app.state.ctx``; tests may patch it directly via
+``monkeypatch.setattr(orchestrator_mcp, '_FANOUT_DEPS', ...)``."""
+
+
+def _get_fanout_deps() -> FanoutDeps:
+    """Indirection so tests can stub the deps without reaching into globals."""
+    return _FANOUT_DEPS
+
+
+async def _resolve_assignee_email(linear_issue_id: str) -> str | None:
+    """Resolve the Linear assignee's Neura-user email for Slack DM.
+
+    The ``linear_issues`` cache exposes ``assignee_id`` (a Linear user UUID)
+    but not an email. We join through ``user_linear_tokens`` (which maps
+    ``linear_user_id`` → Neura ``user_id``) to the ``users`` table to
+    recover the email. Returns ``None`` (and lets the caller collapse to
+    ``mirror_status='skipped'``) when any link in the chain is missing.
+    """
+    deps = _get_fanout_deps()
+    issue_repo = deps.linear_issue_repo
+    if issue_repo is None:
+        return None
+    try:
+        issue = await issue_repo.get(linear_issue_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "orchestrator_mcp.assignee_lookup_failed",
+            linear_issue_id=linear_issue_id,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return None
+    if not issue:
+        return None
+    assignee_linear_id = issue.get("assignee_id")
+    if not assignee_linear_id:
+        return None
+    try:
+        pool = await get_pool()
+    except Exception:  # noqa: BLE001
+        return None
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT u.email FROM users u "
+            "JOIN user_linear_tokens t ON t.user_id::text = u.id::text "
+            "WHERE t.linear_user_id = $1 AND u.is_active = TRUE LIMIT 1",
+            str(assignee_linear_id),
+        )
+    if row is None:
+        return None
+    email = row["email"]
+    return str(email) if email else None
+
+
+async def _fanout_progress(
+    *,
+    progress_id: str,
+    linear_issue_id: str,
+    user_id: str,
+    claim_token: str | None,
+    summary: str,
+    details: str | None,
+    evidence_refs: list[dict[str, Any]] | None,
+) -> None:
+    """Background fan-out for ``post_progress``.
+
+    Runs the Linear comment and Slack DM in parallel via
+    :func:`asyncio.gather` (``return_exceptions=True``) so a Linear
+    outage does not break the Slack mirror and vice-versa. After both
+    arms settle the helper writes the mirror state back to the
+    ``ticket_progress`` row via
+    :meth:`TicketProgressRepository.update_mirror_state`.
+    """
+    deps = _get_fanout_deps()
+    try:
+        pool = await get_pool()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "orchestrator_mcp.fanout_pool_unavailable",
+            progress_id=progress_id,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return
+    progress_repo = TicketProgressRepository(pool)
+
+    linear_body = linear_writer.format_progress_comment_body(
+        summary=summary,
+        details=details,
+        evidence_refs=evidence_refs,
+        claim_token=claim_token,
+    )
+    assignee_email = await _resolve_assignee_email(linear_issue_id)
+
+    linear_coro = linear_writer.post_claim_comment(
+        linear_issue_id=linear_issue_id,
+        user_id=user_id,
+        body_md=linear_body,
+        token_repo=deps.user_linear_tokens_repo,
+        config_repo=deps.linear_oauth_config_repo,
+    )
+    slack_coro = slack_notifier.post_progress_dm(
+        linear_issue_id=linear_issue_id,
+        assignee_email=assignee_email or "",
+        summary=summary,
+        details=details,
+        claim_token=claim_token,
+        slack_client=deps.slack_client,
+        progress_repo=progress_repo,
+    )
+
+    linear_res, slack_res = await asyncio.gather(linear_coro, slack_coro, return_exceptions=True)
+
+    # Unpack — any unexpected exception from a fan-out arm is logged
+    # and treated as a failed mirror so the row doesn't lie about its
+    # state. Inner failures already collapsed to ``status='failed'``
+    # via the non-raising contract.
+    linear_comment_id: str | None = None
+    mirrored_to_linear = False
+    if isinstance(linear_res, linear_writer.CommentResult):
+        mirrored_to_linear = linear_res.status == "ok"
+        linear_comment_id = linear_res.comment_id
+    elif isinstance(linear_res, BaseException):
+        logger.warning(
+            "orchestrator_mcp.fanout_linear_raised",
+            progress_id=progress_id,
+            error=f"{type(linear_res).__name__}: {linear_res}",
+        )
+
+    slack_thread_ts: str | None = None
+    slack_channel: str | None = None
+    mirrored_to_slack = False
+    if isinstance(slack_res, slack_notifier.SlackDmResult):
+        mirrored_to_slack = slack_res.status == "ok"
+        slack_thread_ts = slack_res.thread_ts
+        slack_channel = slack_res.channel
+    elif isinstance(slack_res, BaseException):
+        logger.warning(
+            "orchestrator_mcp.fanout_slack_raised",
+            progress_id=progress_id,
+            error=f"{type(slack_res).__name__}: {slack_res}",
+        )
+
+    try:
+        await progress_repo.update_mirror_state(
+            progress_id,
+            slack_thread_ts=slack_thread_ts,
+            slack_channel=slack_channel,
+            linear_comment_id=linear_comment_id,
+            mirrored_to_linear=mirrored_to_linear,
+            mirrored_to_slack=mirrored_to_slack,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "orchestrator_mcp.fanout_writeback_failed",
+            progress_id=progress_id,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+
+async def _fanout_claim(
+    *,
+    linear_issue_id: str,
+    user_id: str,
+    claim_token: str,
+    ttl_seconds: int,
+    agent_label: str | None = None,
+) -> None:
+    """Background fan-out for ``claim_ticket``.
+
+    Posts a "claim opened" Linear comment and Slack DM in parallel.
+    No DB writeback — claim mirror state lives in the
+    ``ticket_progress`` table only; the claim row itself doesn't carry
+    mirror columns (claims are short-lived and re-comment-able).
+    """
+    deps = _get_fanout_deps()
+    linear_body = linear_writer.format_claim_comment_body(
+        claim_token=claim_token,
+        claimed_by_user=user_id,
+        ttl_seconds=ttl_seconds,
+        agent_label=agent_label,
+    )
+    assignee_email = await _resolve_assignee_email(linear_issue_id)
+    await asyncio.gather(
+        linear_writer.post_claim_comment(
+            linear_issue_id=linear_issue_id,
+            user_id=user_id,
+            body_md=linear_body,
+            token_repo=deps.user_linear_tokens_repo,
+            config_repo=deps.linear_oauth_config_repo,
+        ),
+        slack_notifier.post_claim_dm(
+            linear_issue_id=linear_issue_id,
+            assignee_email=assignee_email or "",
+            ttl_seconds=ttl_seconds,
+            agent_label=agent_label,
+            slack_client=deps.slack_client,
+        ),
+        return_exceptions=True,
+    )
+
+
+async def _fanout_release(
+    *,
+    linear_issue_id: str,
+    user_id: str,
+    claim_token: str,
+    reason: str,
+) -> None:
+    """Background fan-out for ``release_ticket``."""
+    deps = _get_fanout_deps()
+    linear_body = linear_writer.format_release_comment_body(claim_token=claim_token, reason=reason)
+    assignee_email = await _resolve_assignee_email(linear_issue_id)
+    await asyncio.gather(
+        linear_writer.post_claim_comment(
+            linear_issue_id=linear_issue_id,
+            user_id=user_id,
+            body_md=linear_body,
+            token_repo=deps.user_linear_tokens_repo,
+            config_repo=deps.linear_oauth_config_repo,
+        ),
+        slack_notifier.post_release_dm(
+            linear_issue_id=linear_issue_id,
+            assignee_email=assignee_email or "",
+            reason=reason,
+            slack_client=deps.slack_client,
+        ),
+        return_exceptions=True,
+    )
+
+
+_FANOUT_TASKS: set[asyncio.Task[Any]] = set()
+"""Strong references to in-flight fan-out tasks.
+
+Python 3.12 only keeps weak references to tasks; without this set, fan-out
+coroutines spawned by ``_schedule_fanout`` could be garbage-collected
+mid-flight. Mirrors the pattern used in ``neura.flows.review_response`` and
+``neura.flows.coding_task``.
+"""
+
+
+def _schedule_fanout(coro: Any, *, log_key: str, **log_kwargs: Any) -> None:
+    """Fire-and-forget ``asyncio.create_task`` with exception logging.
+
+    The task is added to a module-level set so the event loop keeps a
+    strong reference until completion (per Python 3.12's task-GC
+    contract). A done callback discards the task from the set and logs
+    any exception so we never silently lose a fan-out failure.
+    """
+    task = asyncio.create_task(coro)
+    _FANOUT_TASKS.add(task)
+
+    def _on_done(t: asyncio.Task[Any]) -> None:
+        _FANOUT_TASKS.discard(t)
+        if t.cancelled():
+            return
+        exc = t.exception()
+        if exc is not None:
+            logger.warning(
+                f"orchestrator_mcp.{log_key}_task_failed",
+                error=f"{type(exc).__name__}: {exc}",
+                **log_kwargs,
+            )
+
+    task.add_done_callback(_on_done)
+
+
+# ---------------------------------------------------------------------------
 # FastMCP build + tool registration
 # ---------------------------------------------------------------------------
 
@@ -353,6 +644,19 @@ def _build_mcp() -> FastMCP:
                     }
                 },
             ) from exc
+        # NEU-4: schedule Linear + Slack fan-out fire-and-forget. The
+        # background task captures its own exceptions; we never let a
+        # mirror failure block the tool response.
+        _schedule_fanout(
+            _fanout_claim(
+                linear_issue_id=claim.linear_issue_id,
+                user_id=str(ctx["user_id"]),
+                claim_token=claim.claim_token,
+                ttl_seconds=claim.claim_ttl_seconds,
+            ),
+            log_key="fanout_claim",
+            linear_issue_id=claim.linear_issue_id,
+        )
         return {
             "claim_token": claim.claim_token,
             "claimed_at": claim.claimed_at.isoformat(),
@@ -410,6 +714,18 @@ def _build_mcp() -> FastMCP:
         if released is None:
             # Idempotent path — the row exists but is already released.
             return {"released_at": None, "claim_token": claim_token}
+        # NEU-4: fan-out release event to Linear + Slack. Fire-and-forget;
+        # mirror failures must not block the tool response.
+        _schedule_fanout(
+            _fanout_release(
+                linear_issue_id=released.linear_issue_id,
+                user_id=str(ctx["user_id"]),
+                claim_token=released.claim_token,
+                reason=str(released.released_reason or reason),
+            ),
+            log_key="fanout_release",
+            linear_issue_id=released.linear_issue_id,
+        )
         return {
             "released_at": released.released_at.isoformat() if released.released_at else None,
             "released_reason": released.released_reason,
@@ -552,6 +868,24 @@ def _build_mcp() -> FastMCP:
             claim_token=claim_token,
             details=details,
             evidence_refs=evidence_refs,
+        )
+        # NEU-4: fan-out the new progress row to Linear + Slack. The
+        # coroutine writes back ``mirrored_to_linear`` /
+        # ``mirrored_to_slack`` / ``linear_comment_id`` / ``slack_thread_ts``
+        # once both arms settle.
+        _schedule_fanout(
+            _fanout_progress(
+                progress_id=progress.id,
+                linear_issue_id=linear_issue_id,
+                user_id=str(ctx["user_id"]),
+                claim_token=claim_token,
+                summary=summary,
+                details=details,
+                evidence_refs=evidence_refs,
+            ),
+            log_key="fanout_progress",
+            progress_id=progress.id,
+            linear_issue_id=linear_issue_id,
         )
         return {
             "progress_id": progress.id,
@@ -794,6 +1128,18 @@ def register_agent_orchestrator_mcp(app: FastAPI) -> FastMCP:
     """
     mcp = _build_mcp()
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
+
+    # NEU-4: populate the fan-out deps from ``app.state.ctx`` when
+    # available. Each attribute is optional — missing fields collapse
+    # the corresponding mirror to ``mirror_status='skipped'``.
+    ctx = getattr(app.state, "ctx", None)
+    global _FANOUT_DEPS
+    _FANOUT_DEPS = FanoutDeps(
+        user_linear_tokens_repo=getattr(ctx, "user_linear_tokens_repo", None),
+        linear_oauth_config_repo=getattr(ctx, "linear_oauth_config_repo", None),
+        slack_client=getattr(ctx, "slack_client", None),
+        linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
+    )
 
     @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
     async def agent_orchestrator_mcp_health(request: Request) -> Response:

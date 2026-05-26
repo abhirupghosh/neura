@@ -69,7 +69,9 @@ _TICKET_CLAIM_COLS = (
 )
 _TICKET_REPOS_COLS = "id, linear_issue_id, repo_full_name, added_at, added_by_user_id"
 _TICKET_PROGRESS_COLS = (
-    "id, claim_token, linear_issue_id, agent_user_id, summary, details, evidence_refs, created_at"
+    "id, claim_token, linear_issue_id, agent_user_id, summary, details, "
+    "evidence_refs, created_at, slack_thread_ts, slack_channel, "
+    "linear_comment_id, mirrored_to_linear, mirrored_to_slack"
 )
 _TICKET_QUESTION_COLS = (
     "id, question_id, claim_token, linear_issue_id, asker_user_id, prompt, "
@@ -392,14 +394,32 @@ class TicketProgressRepository:
         claim_token: str | None = None,
         details: str | None = None,
         evidence_refs: list[dict[str, Any]] | None = None,
+        slack_thread_ts: str | None = None,
+        slack_channel: str | None = None,
+        linear_comment_id: str | None = None,
+        mirrored_to_linear: bool = False,
+        mirrored_to_slack: bool = False,
     ) -> TicketProgress:
-        """Persist one progress update. ``claim_token`` may be ``None``."""
+        """Persist one progress update. ``claim_token`` may be ``None``.
+
+        Migration 038 added optional ``slack_*`` / ``linear_comment_id`` /
+        ``mirrored_to_*`` mirror-state kwargs so callers that already know
+        where the row was mirrored (e.g. inline single-shot fan-out) can
+        persist it on the first insert. The default fan-out path leaves
+        these blank and updates them later via
+        :meth:`update_mirror_state`.
+        """
         sql = f"""
             INSERT INTO {SCHEMA}.ticket_progress (
                 claim_token, linear_issue_id, agent_user_id,
-                summary, details, evidence_refs
+                summary, details, evidence_refs,
+                slack_thread_ts, slack_channel, linear_comment_id,
+                mirrored_to_linear, mirrored_to_slack
             )
-            VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6::jsonb)
+            VALUES (
+                $1::uuid, $2, $3::uuid, $4, $5, $6::jsonb,
+                $7, $8, $9, $10, $11
+            )
             RETURNING {_TICKET_PROGRESS_COLS}
         """
         async with self._pool.acquire() as conn:
@@ -411,9 +431,97 @@ class TicketProgressRepository:
                 summary,
                 details,
                 evidence_refs or [],
+                slack_thread_ts,
+                slack_channel,
+                linear_comment_id,
+                mirrored_to_linear,
+                mirrored_to_slack,
             )
         assert row is not None  # noqa: S101
         return _row_to_progress(row)
+
+    async def update_mirror_state(
+        self,
+        progress_id: str,
+        *,
+        slack_thread_ts: str | None = None,
+        slack_channel: str | None = None,
+        linear_comment_id: str | None = None,
+        mirrored_to_linear: bool | None = None,
+        mirrored_to_slack: bool | None = None,
+    ) -> TicketProgress | None:
+        """Patch mirror-state columns on an existing progress row.
+
+        Any ``None`` argument is treated as "leave unchanged" — the SQL
+        uses ``COALESCE($n, current_column)`` so callers can flip a
+        single column without clobbering the others. Returns the
+        updated row, or ``None`` if no row matched the ``progress_id``.
+        """
+        sql = f"""
+            UPDATE {SCHEMA}.ticket_progress
+               SET slack_thread_ts    = COALESCE($2, slack_thread_ts),
+                   slack_channel      = COALESCE($3, slack_channel),
+                   linear_comment_id  = COALESCE($4, linear_comment_id),
+                   mirrored_to_linear = COALESCE($5, mirrored_to_linear),
+                   mirrored_to_slack  = COALESCE($6, mirrored_to_slack)
+             WHERE id = $1::uuid
+         RETURNING {_TICKET_PROGRESS_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                sql,
+                progress_id,
+                slack_thread_ts,
+                slack_channel,
+                linear_comment_id,
+                mirrored_to_linear,
+                mirrored_to_slack,
+            )
+        return _row_to_progress(row) if row is not None else None
+
+    async def find_recent_slack_thread(
+        self,
+        *,
+        linear_issue_id: str,
+        claim_token: str | None,
+        within_seconds: int = 60,
+    ) -> TicketProgress | None:
+        """Return the most recent progress row carrying a Slack thread ts.
+
+        Used by the Slack notifier to decide whether to thread a new DM
+        under an existing parent (coalescing) or start a fresh DM.
+        Matches by ``(linear_issue_id, claim_token)`` — when
+        ``claim_token`` is ``None`` we still look up rows whose
+        ``claim_token IS NULL`` so free-floating progress lines coalesce
+        with each other too.
+        """
+        if claim_token is None:
+            sql = f"""
+                SELECT {_TICKET_PROGRESS_COLS}
+                  FROM {SCHEMA}.ticket_progress
+                 WHERE linear_issue_id = $1
+                   AND claim_token IS NULL
+                   AND slack_thread_ts IS NOT NULL
+                   AND created_at > now() - ($2 * interval '1 second')
+                 ORDER BY created_at DESC
+                 LIMIT 1
+            """
+            params: tuple[Any, ...] = (linear_issue_id, within_seconds)
+        else:
+            sql = f"""
+                SELECT {_TICKET_PROGRESS_COLS}
+                  FROM {SCHEMA}.ticket_progress
+                 WHERE linear_issue_id = $1
+                   AND claim_token = $2::uuid
+                   AND slack_thread_ts IS NOT NULL
+                   AND created_at > now() - ($3 * interval '1 second')
+                 ORDER BY created_at DESC
+                 LIMIT 1
+            """
+            params = (linear_issue_id, claim_token, within_seconds)
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, *params)
+        return _row_to_progress(row) if row is not None else None
 
     async def list_for_issue(
         self,

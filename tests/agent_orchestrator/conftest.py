@@ -103,15 +103,21 @@ CREATE INDEX IF NOT EXISTS idx_ticket_repos_issue
     ON agent_orchestrator.ticket_repos (linear_issue_id);
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_progress (
-    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    claim_token       UUID REFERENCES agent_orchestrator.ticket_claim(claim_token)
-                        ON DELETE SET NULL,
-    linear_issue_id   TEXT NOT NULL,
-    agent_user_id     UUID NOT NULL,
-    summary           TEXT NOT NULL,
-    details           TEXT,
-    evidence_refs     JSONB NOT NULL DEFAULT '[]'::jsonb,
-    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    claim_token         UUID REFERENCES agent_orchestrator.ticket_claim(claim_token)
+                          ON DELETE SET NULL,
+    linear_issue_id     TEXT NOT NULL,
+    agent_user_id       UUID NOT NULL,
+    summary             TEXT NOT NULL,
+    details             TEXT,
+    evidence_refs       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Migration 038: mirror state for Linear comment + Slack DM fan-out
+    slack_thread_ts     TEXT,
+    slack_channel       TEXT,
+    linear_comment_id   TEXT,
+    mirrored_to_linear  BOOLEAN NOT NULL DEFAULT false,
+    mirrored_to_slack   BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS idx_ticket_progress_issue_recent
     ON agent_orchestrator.ticket_progress (linear_issue_id, created_at DESC);

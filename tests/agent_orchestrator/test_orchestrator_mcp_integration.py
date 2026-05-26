@@ -352,3 +352,118 @@ class TestAuthorizationBoundaries:
                 assert result["error"]["code"] == "write_requires_user_token", (
                     f"{tool_name} returned {result['error']}"
                 )
+
+
+# ---------------------------------------------------------------------------
+# NEU-4 — Linear + Slack fan-out wiring (post_progress)
+# ---------------------------------------------------------------------------
+
+
+class TestPostProgressFanout:
+    """``post_progress`` schedules a fire-and-forget fan-out task.
+
+    The fan-out writes ``mirrored_to_linear`` / ``mirrored_to_slack`` /
+    ``linear_comment_id`` / ``slack_thread_ts`` back onto the freshly
+    inserted ``ticket_progress`` row. We stub both mirror sides via
+    monkeypatch so the test runs in-process without any HTTP.
+    """
+
+    async def test_post_progress_fans_out_to_linear_and_slack(
+        self,
+        patched_pool_live: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import asyncio as _asyncio
+
+        from neura.agent_orchestrator import linear_writer as _lw
+        from neura.agent_orchestrator import slack_notifier as _sn
+
+        # Stub the Linear mirror with a passing result.
+        async def _ok_linear(**_kwargs: Any) -> Any:
+            return _lw.CommentResult(status="ok", comment_id="lc_NEU4")
+
+        # Stub the Slack mirror with a passing result + a thread ts.
+        async def _ok_slack(**_kwargs: Any) -> Any:
+            return _sn.SlackDmResult(
+                status="ok",
+                channel="D_test",
+                thread_ts="1700000000.001",
+            )
+
+        monkeypatch.setattr(orchestrator_mcp.linear_writer, "post_claim_comment", _ok_linear)
+        monkeypatch.setattr(orchestrator_mcp.slack_notifier, "post_progress_dm", _ok_slack)
+
+        mcp = orchestrator_mcp._build_mcp()
+        issue = "NEU-TEST-fanout-progress"
+
+        with _user_scope():
+            await _get_tool_fn(mcp, "link_repo")(
+                linear_issue_id=issue,
+                repo_full_name="abhirupghosh/neura",
+            )
+            claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id=issue, ttl_seconds=1800)
+            claim_token = claim["claim_token"]
+
+            progress = await _get_tool_fn(mcp, "post_progress")(
+                linear_issue_id=issue,
+                claim_token=claim_token,
+                summary="phase 3 wired",
+                details="fan-out lands here",
+            )
+            assert "error" not in progress
+            progress_id = progress["progress_id"]
+
+        # Drain the fan-out task. _schedule_fanout fires-and-forgets via
+        # ``asyncio.create_task``; we poll the row up to ~3s waiting for
+        # the writeback to land.
+        async def _poll_until_mirrored() -> dict[str, Any] | None:
+            for _ in range(60):  # ~3s at 0.05s/poll
+                async with patched_pool_live.acquire() as conn:
+                    row = await conn.fetchrow(
+                        "SELECT mirrored_to_linear, mirrored_to_slack, "
+                        "linear_comment_id, slack_thread_ts, slack_channel "
+                        "FROM agent_orchestrator.ticket_progress "
+                        "WHERE id = $1::uuid",
+                        progress_id,
+                    )
+                if row and (row["mirrored_to_linear"] or row["mirrored_to_slack"]):
+                    return dict(row)
+                await _asyncio.sleep(0.05)
+            return None
+
+        final = await _poll_until_mirrored()
+        assert final is not None, "fan-out writeback never landed"
+        assert final["mirrored_to_linear"] is True
+        assert final["mirrored_to_slack"] is True
+        assert final["linear_comment_id"] == "lc_NEU4"
+        assert final["slack_thread_ts"] == "1700000000.001"
+        assert final["slack_channel"] == "D_test"
+
+    async def test_post_progress_returns_immediately_even_if_fanout_fails(
+        self,
+        patched_pool_live: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A mirror failure must not propagate into the tool response."""
+        from neura.agent_orchestrator import linear_writer as _lw
+        from neura.agent_orchestrator import slack_notifier as _sn
+
+        async def _fail_linear(**_kwargs: Any) -> Any:
+            return _lw.CommentResult(status="failed", reason="api_error")
+
+        async def _fail_slack(**_kwargs: Any) -> Any:
+            return _sn.SlackDmResult(status="failed", reason="post_failed")
+
+        monkeypatch.setattr(orchestrator_mcp.linear_writer, "post_claim_comment", _fail_linear)
+        monkeypatch.setattr(orchestrator_mcp.slack_notifier, "post_progress_dm", _fail_slack)
+
+        mcp = orchestrator_mcp._build_mcp()
+        issue = "NEU-TEST-fanout-fail"
+
+        with _user_scope():
+            progress = await _get_tool_fn(mcp, "post_progress")(
+                linear_issue_id=issue,
+                summary="x",
+            )
+            assert "error" not in progress, "Mirror failure must not surface as a tool error."
+            assert "progress_id" in progress
