@@ -1361,6 +1361,79 @@
       "audiences": [
         "engineer",
         "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/architecture.agent-orchestration.jsonl",
+      "chunk_hashes": [
+        "a06624681b034347edb25927c935a9fca937a579621cb5814f436b034720ae1d"
+      ],
+      "content_hash": "a965ee183ae0ccd7b9b663793009d2b8b8f9d8ff3a582d9bcb673eaf417898ea",
+      "disclosure_group": "reference",
+      "doc_id": "architecture.agent-orchestration",
+      "doc_kind": "architecture_detail",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Agent Orchestration \u2014 Architecture Companion HTML: Project turns Linear tickets into the coordination substrate for scattered Claude Code + Codex agents. This document is the system map: every component, where it lives in the codebase, and how the pieces talk to each other. The governing decisions are (claim state lives in Neura DB, not Linear) and (long running MCP tools via Streamable HTTP keep alive). For domain t",
+      "last_reviewed_at": "2026-05-26",
+      "last_updated": "2026-05-26",
+      "machine_summary": "Project 013 ships the agent_orchestrator Postgres schema (5 tables) + POST /mcp/agent-orchestrator FastMCP server (11 tools) + Linear comment / Slack DM fan-out on post_progress + Slack interactivity webhook for ask_user_question + reaper task releasing stale claims + reminder cron + read API at /api/projects/{id}/board and /api/tickets/{id}/board + Next.js kanban with five-column Agent Activity toggle.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "architecture.overview",
+          "architecture.mcp-transport"
+        ],
+        "governed_by": [
+          "decisions.0017-ticket-claim-ownership",
+          "decisions.0018-long-running-mcp-tools",
+          "decisions.0003-mcp-transport-streamable-http",
+          "decisions.0004-better-auth-and-per-user-tokens"
+        ],
+        "implements": [
+          "projects.013-mcp-ticket-orchestration"
+        ],
+        "related_to": [
+          "encyclopedia.agent-orchestration",
+          "architecture.tasks-linear-sync-stacked-prs"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-26",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/agent-orchestration.html",
+        "md": "docs/architecture/agent-orchestration.md"
+      },
+      "status": "current",
+      "systems": [
+        "agent-orchestration",
+        "mcp",
+        "linear",
+        "slack",
+        "kanban",
+        "database"
+      ],
+      "title": "Agent Orchestration \u2014 Architecture",
+      "type": "system"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
         "product"
       ],
       "chunk_count": 1,
@@ -2023,7 +2096,7 @@
       "chunk_hashes": [
         "b0966440ddb789985525610aa45fdc3229e932442ef35c0c39e3430aec8752b9"
       ],
-      "content_hash": "32dfab16524baf4c44bb814c92260ee8614382564640bd3d82ab60f992471e0d",
+      "content_hash": "df4500ab8ca25ca076fc6f9d2ca377d895709988e5ad6fc15976b968797da361",
       "disclosure_group": "reference",
       "doc_id": "architecture.router",
       "doc_kind": "encyclopedia_index",
@@ -2031,7 +2104,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Architecture \u2014 System Design Read when: an agent or engineer needs to navigate or file work under docs/architecture/. Files in this directory Doc Read when\u2026 Status Need the top level system map \u2014 FastAPI, agents, flows, MCP, DB, observability. current Trace an HTTP request from edge to response. current Understand the Claude SDK / CLI / Codex / OpenRouter dispatch. current Trace event driven flow dispatch and executi",
+      "excerpt": "Architecture \u2014 System Design Read when: an agent or engineer needs to navigate or file work under docs/architecture/. Files in this directory Doc Read when\u2026 Status Need the top level system map \u2014 FastAPI, agents, flows, MCP, DB, observability. current Trace an HTTP request from edge to response. current Understand the Claude SDK / CLI / Codex / OpenRouter dispatch. current Understand the agent orchestrator MCP + kanb",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Agent router for docs/architecture/. Indexes system-design docs.",
@@ -3666,7 +3739,7 @@
       "chunk_hashes": [
         "b57f73aceb8b81416534b26f9acf876cd151aeea956b25a2ea805bcf77eb03cb"
       ],
-      "content_hash": "741a89a7132a5042eccc1cbc0ddd33fa54c7dde1604072243f6a08b5bf1fb0d0",
+      "content_hash": "afecd2af8e25540234a5ad86d121933af540008ee41d4392fe3584e0efeb92f5",
       "disclosure_group": "reference",
       "doc_id": "encyclopedia.agent-orchestration",
       "doc_kind": "encyclopedia_concept",
@@ -12198,7 +12271,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 203
+    "stored_rows": 204
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

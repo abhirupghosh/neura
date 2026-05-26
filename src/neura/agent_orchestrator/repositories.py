@@ -274,6 +274,26 @@ class TicketClaimRepository:
             row = await conn.fetchrow(sql, linear_issue_id)
         return _row_to_claim(row) if row is not None else None
 
+    async def list_active_for_issues(self, linear_issue_ids: list[str]) -> dict[str, TicketClaim]:
+        """Batch-fetch the active claim (if any) for each Linear issue id.
+
+        Returns a mapping ``linear_issue_id -> TicketClaim`` so the kanban
+        overlay builder can hydrate many issues in one round-trip. Issue
+        ids with no active claim are simply absent from the dict —
+        callers should treat absence as ``status="open"``.
+        """
+        if not linear_issue_ids:
+            return {}
+        sql = f"""
+            SELECT {_TICKET_CLAIM_COLS}
+              FROM {SCHEMA}.ticket_claim
+             WHERE linear_issue_id = ANY($1::text[])
+               AND released_at IS NULL
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_ids)
+        return {row["linear_issue_id"]: _row_to_claim(row) for row in rows}
+
     async def reap_stale(self, now: datetime | None = None) -> list[str]:
         """Release every claim whose heartbeat is past its TTL.
 
@@ -362,6 +382,28 @@ class TicketRepoRepository:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(sql, linear_issue_id)
         return [_row_to_repo_link(r) for r in rows]
+
+    async def list_for_issues(self, linear_issue_ids: list[str]) -> dict[str, list[str]]:
+        """Return ``{linear_issue_id: [repo_full_name, ...]}`` for a batch.
+
+        Issue ids absent from the mapping have no linked repos. Order
+        within each list matches insertion order (``added_at ASC``) so
+        the UI can render them deterministically.
+        """
+        if not linear_issue_ids:
+            return {}
+        sql = f"""
+            SELECT {_TICKET_REPOS_COLS}
+              FROM {SCHEMA}.ticket_repos
+             WHERE linear_issue_id = ANY($1::text[])
+             ORDER BY added_at ASC
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_ids)
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            out.setdefault(r["linear_issue_id"], []).append(r["repo_full_name"])
+        return out
 
     async def remove_repo(self, linear_issue_id: str, repo_full_name: str) -> bool:
         """Return ``True`` iff a row was removed."""
@@ -540,6 +582,25 @@ class TicketProgressRepository:
             rows = await conn.fetch(sql, linear_issue_id, limit)
         return [_row_to_progress(r) for r in rows]
 
+    async def latest_for_issues(self, linear_issue_ids: list[str]) -> dict[str, TicketProgress]:
+        """Batch-fetch the latest progress row per Linear issue id.
+
+        Uses ``DISTINCT ON`` so we only round-trip once. Issue ids with
+        no progress rows are absent from the result; callers should
+        treat absence as "no progress yet".
+        """
+        if not linear_issue_ids:
+            return {}
+        sql = f"""
+            SELECT DISTINCT ON (linear_issue_id) {_TICKET_PROGRESS_COLS}
+              FROM {SCHEMA}.ticket_progress
+             WHERE linear_issue_id = ANY($1::text[])
+             ORDER BY linear_issue_id, created_at DESC
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_ids)
+        return {row["linear_issue_id"]: _row_to_progress(row) for row in rows}
+
     async def latest_for_issue(self, linear_issue_id: str) -> TicketProgress | None:
         sql = f"""
             SELECT {_TICKET_PROGRESS_COLS}
@@ -663,6 +724,27 @@ class TicketQuestionRepository:
             row = await conn.fetchrow(sql, question_id)
         return _row_to_question(row) if row is not None else None
 
+    async def count_open_for_issues(self, linear_issue_ids: list[str]) -> dict[str, int]:
+        """Return ``{linear_issue_id: open_question_count}`` for a batch.
+
+        Open == ``answered_at IS NULL AND released_at IS NULL``. Issue
+        ids with no open questions are absent from the mapping; callers
+        should treat absence as zero.
+        """
+        if not linear_issue_ids:
+            return {}
+        sql = f"""
+            SELECT linear_issue_id, COUNT(*) AS open_count
+              FROM {SCHEMA}.ticket_question
+             WHERE linear_issue_id = ANY($1::text[])
+               AND answered_at IS NULL
+               AND released_at IS NULL
+             GROUP BY linear_issue_id
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_ids)
+        return {row["linear_issue_id"]: int(row["open_count"]) for row in rows}
+
     async def list_open_for_issue(self, linear_issue_id: str) -> list[TicketQuestion]:
         sql = f"""
             SELECT {_TICKET_QUESTION_COLS}
@@ -725,6 +807,49 @@ class TicketLearningRepository:
             )
         assert row is not None  # noqa: S101
         return _row_to_learning(row)
+
+    async def count_recent_for_issues(
+        self,
+        linear_issue_ids: list[str],
+        *,
+        within_days: int = 7,
+    ) -> dict[str, int]:
+        """Return ``{linear_issue_id: count}`` of learnings recorded in
+        the last ``within_days`` days. Used by the kanban overlay to
+        surface a "fresh memory" badge per card without round-tripping
+        per issue.
+        """
+        if not linear_issue_ids:
+            return {}
+        sql = f"""
+            SELECT linear_issue_id, COUNT(*) AS recent_count
+              FROM {SCHEMA}.ticket_learning
+             WHERE linear_issue_id = ANY($1::text[])
+               AND created_at > now() - ($2 * interval '1 day')
+             GROUP BY linear_issue_id
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_ids, within_days)
+        return {row["linear_issue_id"]: int(row["recent_count"]) for row in rows}
+
+    async def list_recent_for_issue(
+        self, linear_issue_id: str, *, limit: int = 10
+    ) -> list[TicketLearning]:
+        """Recent learnings for one issue, ordered ``created_at DESC``.
+
+        The kanban detail drawer surfaces this list; ranking by recency
+        rather than ``ts_rank`` keeps the timeline view chronological.
+        """
+        sql = f"""
+            SELECT {_TICKET_LEARNING_COLS}
+              FROM {SCHEMA}.ticket_learning
+             WHERE linear_issue_id = $1
+             ORDER BY created_at DESC
+             LIMIT $2
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_id, limit)
+        return [_row_to_learning(r) for r in rows]
 
     async def search(
         self,

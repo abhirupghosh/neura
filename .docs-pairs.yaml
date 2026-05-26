@@ -295,6 +295,12 @@ pairs:
   title: "Agent Backends \u2014 Architecture"
   order: 3
   summary: "Architecture of the agent-backend abstraction \u2014 Claude SDK, Claude CLI, Codex, OpenRouter proxy."
+- md_path: docs/architecture/agent-orchestration.md
+  html_path: docs/architecture/agent-orchestration.html
+  section: architecture
+  title: "Agent Orchestration \u2014 Architecture"
+  order: 16
+  summary: "End-to-end architecture of agent orchestration \u2014 schema, MCP, Linear/Slack fan-out, kanban."
 - md_path: docs/architecture/connector-readiness.md
   html_path: docs/architecture/connector-readiness.html
   section: architecture

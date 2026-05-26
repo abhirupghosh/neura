@@ -16,6 +16,7 @@
     },
     {
       "doc_ids": [
+        "architecture.agent-orchestration",
         "encyclopedia.agent-orchestration",
         "reference.db.agent-orchestrator"
       ],
@@ -261,6 +262,7 @@
     },
     {
       "doc_ids": [
+        "architecture.agent-orchestration",
         "architecture.postgres-cutover",
         "architecture.tenant-context-propagation",
         "decisions.0013-postgres-cutover-from-mysql",
@@ -557,6 +559,13 @@
     },
     {
       "doc_ids": [
+        "architecture.agent-orchestration"
+      ],
+      "id": "8d7cd0512c58fcbd",
+      "question": "What should I read before changing kanban?"
+    },
+    {
+      "doc_ids": [
         "projects.005-observability",
         "projects.009-langfuse-integration",
         "runbooks.langfuse-debugging"
@@ -570,6 +579,13 @@
       ],
       "id": "e4ca81bed2889c41",
       "question": "What should I read before changing learnings?"
+    },
+    {
+      "doc_ids": [
+        "architecture.agent-orchestration"
+      ],
+      "id": "fcd95cb6b08874ad",
+      "question": "What should I read before changing linear?"
     },
     {
       "doc_ids": [
@@ -595,6 +611,7 @@
     },
     {
       "doc_ids": [
+        "architecture.agent-orchestration",
         "architecture.mcp-transport",
         "architecture.overview",
         "decisions.0001-agent-workbench-mcp",
@@ -910,6 +927,7 @@
     },
     {
       "doc_ids": [
+        "architecture.agent-orchestration",
         "decisions.0007-langfuse-observability-and-chat-feedback",
         "decisions.0015-slack-socket-mode-opt-in",
         "projects.007-streaming"
@@ -1142,6 +1160,13 @@
       ],
       "id": "4d4c1c966eade73a",
       "question": "Explain Agent Backends \u2014 Architecture."
+    },
+    {
+      "doc_ids": [
+        "architecture.agent-orchestration"
+      ],
+      "id": "27fd699cdba4db1a",
+      "question": "Explain Agent Orchestration \u2014 Architecture."
     },
     {
       "doc_ids": [

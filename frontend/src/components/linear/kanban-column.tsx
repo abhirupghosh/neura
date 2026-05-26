@@ -1,6 +1,7 @@
 "use client";
 
 import type { LinearIssue, LinearWorkflowState } from "@/lib/types";
+import type { IssueOverlay } from "@/lib/api/agent-orchestrator";
 import { KanbanCard } from "./kanban-card";
 
 interface KanbanColumnProps {
@@ -14,6 +15,12 @@ interface KanbanColumnProps {
    * false (default) it keeps its desktop fixed width of `w-72`.
    */
   fullWidth?: boolean;
+  /**
+   * Optional ``id -> overlay`` map injected by the agent-activity view.
+   * When present the per-card overlay badges render below the title;
+   * absent or missing-for-this-issue means the legacy compact card.
+   */
+  overlays?: Record<string, IssueOverlay>;
 }
 
 export function KanbanColumn({
@@ -22,6 +29,7 @@ export function KanbanColumn({
   onIssueClick,
   onDrop,
   fullWidth = false,
+  overlays,
 }: KanbanColumnProps) {
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -76,6 +84,7 @@ export function KanbanColumn({
             <KanbanCard
               issue={issue}
               onClick={() => onIssueClick?.(issue)}
+              overlay={overlays?.[issue.id]}
             />
           </div>
         ))}

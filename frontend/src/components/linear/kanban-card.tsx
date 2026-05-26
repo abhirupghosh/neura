@@ -1,14 +1,110 @@
 "use client";
 
+import { Bot, FolderGit2, HelpCircle, MessageSquareText } from "lucide-react";
 import type { LinearIssue } from "@/lib/types";
+import type { IssueOverlay } from "@/lib/api/agent-orchestrator";
 import { IssuePriorityIcon } from "./issue-priority-icon";
 
 interface KanbanCardProps {
   issue: LinearIssue;
   onClick?: () => void;
+  /**
+   * Optional agent-orchestrator overlay. When present the card renders
+   * compact badges (claim avatar, latest progress, open questions,
+   * linked repos) below the title. Absent overlay renders the legacy
+   * card shape — keeps the Linear-only board untouched.
+   */
+  overlay?: IssueOverlay;
 }
 
-export function KanbanCard({ issue, onClick }: KanbanCardProps) {
+function relativeTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
+function truncate(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return text.slice(0, max - 1).trimEnd() + "…";
+}
+
+function ClaimBadge({ overlay }: { overlay: IssueOverlay }) {
+  if (overlay.claim.status !== "claimed") return null;
+  const label =
+    overlay.claim.claimed_by_user_name ||
+    overlay.claim.claimed_by_user_id?.slice(0, 8) ||
+    "agent";
+  const when = relativeTime(overlay.claim.claimed_at);
+  return (
+    <div
+      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      data-testid="kanban-card-claim-badge"
+    >
+      <Bot className="h-3.5 w-3.5 text-sky-500" />
+      <span className="truncate">
+        claimed by {label}
+        {when ? `, ${when}` : ""}
+      </span>
+    </div>
+  );
+}
+
+function ProgressBadge({ overlay }: { overlay: IssueOverlay }) {
+  const p = overlay.latest_progress;
+  if (!p) return null;
+  return (
+    <div
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
+      data-testid="kanban-card-progress-badge"
+    >
+      <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-purple-500" />
+      <span className="line-clamp-2">
+        {truncate(p.summary, 60)}{" "}
+        <span className="text-muted-foreground/70">
+          · {relativeTime(p.created_at)}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function QuestionBadge({ overlay }: { overlay: IssueOverlay }) {
+  if (overlay.open_questions_count <= 0) return null;
+  return (
+    <div
+      className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+      data-testid="kanban-card-question-badge"
+      aria-label={`${overlay.open_questions_count} open question${overlay.open_questions_count === 1 ? "" : "s"}`}
+    >
+      <HelpCircle className="h-3 w-3" />
+      <span>{overlay.open_questions_count}</span>
+    </div>
+  );
+}
+
+function RepoBadge({ overlay }: { overlay: IssueOverlay }) {
+  if (overlay.linked_repos.length === 0) return null;
+  return (
+    <div
+      className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+      data-testid="kanban-card-repo-badge"
+      title={overlay.linked_repos.join(", ")}
+    >
+      <FolderGit2 className="h-3 w-3" />
+      <span>{overlay.linked_repos.length}</span>
+    </div>
+  );
+}
+
+export function KanbanCard({ issue, onClick, overlay }: KanbanCardProps) {
   const labels = (() => {
     if (!issue.labels_json) return [];
     try {
@@ -17,6 +113,13 @@ export function KanbanCard({ issue, onClick }: KanbanCardProps) {
       return [];
     }
   })();
+
+  const hasOverlay =
+    overlay !== undefined &&
+    (overlay.claim.status === "claimed" ||
+      overlay.latest_progress !== null ||
+      overlay.open_questions_count > 0 ||
+      overlay.linked_repos.length > 0);
 
   return (
     <div
@@ -42,6 +145,23 @@ export function KanbanCard({ issue, onClick }: KanbanCardProps) {
           </p>
         </div>
       </div>
+
+      {hasOverlay && overlay && (
+        <div
+          className="mt-2 space-y-1 border-t border-border/50 pt-2"
+          data-testid="kanban-card-overlay"
+        >
+          <ClaimBadge overlay={overlay} />
+          <ProgressBadge overlay={overlay} />
+          {(overlay.open_questions_count > 0 ||
+            overlay.linked_repos.length > 0) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <QuestionBadge overlay={overlay} />
+              <RepoBadge overlay={overlay} />
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="mt-2 flex items-center gap-2 flex-wrap">
         {labels.map(

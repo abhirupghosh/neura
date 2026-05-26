@@ -148,11 +148,11 @@ list_repos({ linear_issue_id: "NEU-3" })
 # → { repos: [{ repo_full_name: "...", added_at: "..." }, ...] }
 ```
 
-## 4. ask_user_question contract (NEU-5 preview)
+## 4. ask_user_question contract
 
-`ask_user_question` ships in NEU-5 — but the contract is locked **now**
-in the server's `instructions` field. Read it before NEU-5 lands so
-your agent prompt is already wired correctly:
+`ask_user_question` is **live** as of NEU-5. The server's `instructions`
+field carries the contract block verbatim — re-read it inside your
+agent's system prompt:
 
 > `ask_user_question` is a synchronous, indefinite-blocking call. It
 > will NOT time out. Wait for the human response — do NOT poll, do NOT
@@ -162,6 +162,42 @@ your agent prompt is already wired correctly:
 > cannot proceed without clarification (ambiguous scope, missing
 > credentials, design choices that affect direction). Treat the
 > returned answer as authoritative human input.
+
+### Add the server to Claude Code
+
+```bash
+claude mcp add --transport http agent-orchestrator \
+  https://api.neura.abhirupghosh.com/mcp/agent-orchestrator \
+  --header "Authorization: Bearer ${NEURA_USER_TOKEN}"
+```
+
+(Per-user tokens are minted from the web UI at `/settings/api-token`. The
+shared `API_AUTH_TOKEN` is read-only — writes including
+`ask_user_question` require a per-user bearer.)
+
+### Example call
+
+```jsonc
+// from inside a Claude Code session
+{
+  "name": "ask_user_question",
+  "arguments": {
+    "linear_issue_id": "NEU-42",
+    "claim_token": "11111111-2222-3333-4444-555555555555",
+    "prompt": "The Linear ticket says 'add the rate-limit endpoint' but doesn't specify which router. Should this land on `api_admin_orchestration` (admin-only) or `api_projects` (per-project)?",
+    "options": ["api_admin_orchestration", "api_projects", "new router"],
+    "slack_user_email": "abhirup.ghosh@abhirupghosh.com"
+  }
+}
+```
+
+The tool returns a single `{ "answer": "...", "answered_by_user_id": "...", "answered_at": "..." }` payload once the assignee submits the Slack Block Kit modal. The kanban detail drawer at `/tickets/NEU-42/board` shows the question in the "Awaiting Human" column the whole time.
+
+### What to do if the answer never comes
+
+- The reminder cron pings the assignee in Slack every 2h.
+- The agent may call `release_claim(..., reason="manual_release")` to abandon and free the ticket.
+- An operator can call admin `cancel_question(question_id)` to release a stuck row; the waiter then raises `QuestionReleasedError` and your agent should exit cleanly.
 
 ## 5. Error reference
 

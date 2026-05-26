@@ -1,10 +1,18 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
-import { RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { Bot, LayoutGrid, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getLinearBoard, moveLinearIssue, syncLinearProject } from "@/lib/api";
 import type { LinearBoardColumn, LinearBoardResponse, LinearIssue } from "@/lib/types";
+import {
+  binAgentColumns,
+  readColumnMode,
+  useProjectAgentBoard,
+  writeColumnMode,
+  type ColumnMode,
+  type IssueOverlay,
+} from "@/lib/api/agent-orchestrator";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import { KanbanColumn } from "./kanban-column";
 import { IssueDetailPanel } from "./issue-detail-panel";
@@ -14,6 +22,21 @@ interface KanbanBoardProps {
   projectId: string;
 }
 
+/**
+ * Synthetic ``LinearWorkflowState`` for the five Agent-activity columns.
+ * The column shell renders by id + name + color, so we mint a fake
+ * state per Agent-activity bucket and feed it through the existing
+ * KanbanColumn component without invasive prop changes.
+ */
+function agentStateFor(
+  id: string,
+  name: string,
+  color: string,
+  position: number
+) {
+  return { id, name, type: "agent_activity", position, color };
+}
+
 export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const [board, setBoard] = useState<LinearBoardResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -21,8 +44,30 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const [error, setError] = useState<string | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<LinearIssue | null>(null);
   const [activeColumnIndex, setActiveColumnIndex] = useState(0);
+  // Lazy-init from localStorage. The initializer fires once per mount;
+  // SSR falls back to ``linear_states`` so the markup stays
+  // deterministic across server + client renders.
+  const [columnMode, setColumnMode] = useState<ColumnMode>(() =>
+    typeof window === "undefined" ? "linear_states" : readColumnMode()
+  );
   const isMobile = useIsMobile();
   const scrollerRef = useRef<HTMLDivElement>(null);
+
+  const handleColumnModeChange = useCallback((next: ColumnMode) => {
+    setColumnMode(next);
+    writeColumnMode(next);
+  }, []);
+
+  // SWR-powered orchestrator overlay. Polls every 15s. The overlay map
+  // is keyed by Linear issue id so KanbanColumn can look up each card.
+  const { data: agentBoard } = useProjectAgentBoard(projectId);
+  const overlays = useMemo<Record<string, IssueOverlay>>(() => {
+    const m: Record<string, IssueOverlay> = {};
+    for (const row of agentBoard?.issues ?? []) {
+      m[row.issue.id] = row.overlay;
+    }
+    return m;
+  }, [agentBoard]);
 
   const fetchBoard = useCallback(async () => {
     try {
@@ -138,11 +183,81 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     );
   }
 
+  // Build the column list the board will render — either the Linear
+  // workflow states (legacy behaviour) or the five Agent-activity
+  // buckets. Both shapes converge on ``LinearBoardColumn`` so the
+  // existing KanbanColumn / MobileKanbanCarousel components don't need
+  // to know which mode they're in.
+  const columnsToRender: LinearBoardColumn[] =
+    columnMode === "agent_activity" && agentBoard
+      ? binAgentColumns(agentBoard.issues).map((c, i) => ({
+          state: agentStateFor(c.id, c.name, c.color, i),
+          issues: c.issues.map(
+            (r): LinearIssue => ({
+              id: r.issue.id,
+              identifier: r.issue.identifier,
+              title: r.issue.title,
+              description: r.issue.description,
+              state_id: r.issue.state_id,
+              state_name: r.issue.state_name,
+              state_type: r.issue.state_type,
+              assignee_id: r.issue.assignee_id,
+              assignee_name: r.issue.assignee_name,
+              priority: r.issue.priority,
+              project_id: r.issue.project_id,
+              team_id: r.issue.team_id,
+              labels_json: r.issue.labels_json,
+              url: r.issue.url,
+              sort_order: r.issue.sort_order,
+              created_at: r.issue.created_at,
+              updated_at: r.issue.updated_at,
+            })
+          ),
+        }))
+      : board.columns;
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">Board</h2>
         <div className="flex items-center gap-2">
+          <div
+            className="inline-flex rounded-md border bg-muted/40 p-0.5"
+            role="group"
+            aria-label="Board column mode"
+            data-testid="kanban-column-mode-toggle"
+          >
+            <button
+              type="button"
+              onClick={() => handleColumnModeChange("linear_states")}
+              data-active={columnMode === "linear_states"}
+              aria-pressed={columnMode === "linear_states"}
+              className={`flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors ${
+                columnMode === "linear_states"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              title="Group by Linear workflow states"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Linear
+            </button>
+            <button
+              type="button"
+              onClick={() => handleColumnModeChange("agent_activity")}
+              data-active={columnMode === "agent_activity"}
+              aria-pressed={columnMode === "agent_activity"}
+              className={`flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors ${
+                columnMode === "agent_activity"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              title="Group by agent activity (Open / Claimed / In Progress / Awaiting Human / Done)"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              Agents
+            </button>
+          </div>
           <CreateIssueDialog projectId={projectId} onCreated={() => fetchBoard()} />
           <Button
             variant="outline"
@@ -158,22 +273,24 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
 
       {isMobile ? (
         <MobileKanbanCarousel
-          columns={board.columns}
+          columns={columnsToRender}
           activeIndex={activeColumnIndex}
           onActiveIndexChange={setActiveColumnIndex}
           onIssueClick={setSelectedIssue}
           onDrop={handleDrop}
           scrollerRef={scrollerRef}
+          overlays={overlays}
         />
       ) : (
         <div className="flex gap-4 overflow-x-auto pb-4">
-          {board.columns.map((col: LinearBoardColumn) => (
+          {columnsToRender.map((col: LinearBoardColumn) => (
             <KanbanColumn
               key={col.state.id}
               state={col.state}
               issues={col.issues}
               onIssueClick={setSelectedIssue}
               onDrop={handleDrop}
+              overlays={overlays}
             />
           ))}
         </div>
@@ -198,6 +315,7 @@ interface MobileKanbanCarouselProps {
   onIssueClick: (issue: LinearIssue) => void;
   onDrop: (issueId: string, stateId: string) => void;
   scrollerRef: React.RefObject<HTMLDivElement | null>;
+  overlays?: Record<string, IssueOverlay>;
 }
 
 function MobileKanbanCarousel({
@@ -207,6 +325,7 @@ function MobileKanbanCarousel({
   onIssueClick,
   onDrop,
   scrollerRef,
+  overlays,
 }: MobileKanbanCarouselProps) {
   // Track scroll position on the snap container and translate it into a
   // discrete column index for the indicator pills. Using `scroll-snap-type:
@@ -300,6 +419,7 @@ function MobileKanbanCarousel({
               onIssueClick={onIssueClick}
               onDrop={onDrop}
               fullWidth
+              overlays={overlays}
             />
           </div>
         ))}
