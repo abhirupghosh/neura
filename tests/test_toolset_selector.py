@@ -33,6 +33,7 @@ class FakeMCPManager:
         if server_name == "linear":
             return [
                 {"name": "linear_search", "description": "Search", "inputSchema": {}},
+                {"name": "list_issues", "description": "List issues", "inputSchema": {}},
                 {"name": "foreign_tool", "description": "Skip", "inputSchema": {}},
             ]
         if server_name == "notion":
@@ -209,3 +210,29 @@ async def test_personal_chat_gets_connected_read_only_source_tools() -> None:
 
     assert [tool.name for tool in tools] == ["design_system_search_components"]
     assert manager.calls == [("design-system", "search_components", {"query": "button"})]
+
+
+@pytest.mark.asyncio
+async def test_personal_chat_gets_org_wide_linear_and_notion_tools() -> None:
+    manager = FakeMCPManager()
+    manager.servers = ["linear", "notion"]
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo([]),
+        mcp_manager=manager,
+    )
+
+    tools = await selector.select_for_project(None, "u1")
+    names = [tool.name for tool in tools]
+    await tools[names.index("linear_list_issues")].invoke({"query": "bug"})
+    await tools[names.index("notion_query")].invoke({"query": "meeting"})
+
+    assert names == [
+        "linear_search",
+        "linear_list_issues",
+        "notion_query",
+        "notion_get_page",
+    ]
+    assert manager.calls == [
+        ("linear", "list_issues", {"query": "bug"}),
+        ("notion", "search", {"query": "meeting"}),
+    ]

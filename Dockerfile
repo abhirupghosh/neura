@@ -1,6 +1,17 @@
+FROM node:20-slim AS node
 FROM python:3.12-slim AS base
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 WORKDIR /app
+
+# gosu lets the entrypoint drop privileges from root -> neura after fixing
+# Railway-volume ownership. See scripts/docker-entrypoint.sh.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # Install dependencies first (cached layer)
 COPY pyproject.toml uv.lock* ./
@@ -11,12 +22,6 @@ COPY src/ src/
 COPY agents/ agents/
 COPY mcp_servers/ mcp_servers/
 RUN uv sync --no-dev --no-editable
-
-# gosu lets the entrypoint drop privileges from root -> neura after fixing
-# Railway-volume ownership. See scripts/docker-entrypoint.sh.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
-    && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user — Claude CLI refuses --dangerously-skip-permissions as root
 RUN groupadd --gid 1000 neura && useradd --uid 1000 --gid neura --create-home neura \
@@ -35,4 +40,4 @@ ENV PYTHONUNBUFFERED=1
 # volume mount, then execs CMD as neura via gosu.
 EXPOSE ${PORT:-8080}
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["sh", "-c", "timeout 180 python -m alembic -c src/neura/db/migrations/alembic.ini upgrade head 2>&1 || (echo '[startup] alembic upgrade failed — refusing to start uvicorn so the bad deploy is visible'; exit 1); exec python -m uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "if [ \"${NEURA_SKIP_DB_LIFESPAN:-0}\" = \"1\" ] || [ \"${NEURA_SKIP_ALEMBIC:-0}\" = \"1\" ]; then echo '[startup] alembic skipped for this deployment'; else timeout 180 python -m alembic -c src/neura/db/migrations/alembic.ini upgrade head 2>&1 || (echo '[startup] alembic upgrade failed - refusing to start uvicorn so the bad deploy is visible'; exit 1); fi; exec python -m uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]

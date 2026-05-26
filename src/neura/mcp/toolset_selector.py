@@ -161,7 +161,9 @@ class MCPToolsetSelector:
             allowed = READ_SOURCE_TOOLS_BY_SERVER.get(server_name)
             if not allowed:
                 continue
-            if server_name == "notion":
+            if server_name == "linear":
+                selected.extend(await self._select_global_linear_tools())
+            elif server_name == "notion":
                 selected.extend(await self._select_global_notion_tools())
             else:
                 selected.extend(await self._select_passthrough_tools(server_name, allowed))
@@ -200,6 +202,29 @@ class MCPToolsetSelector:
         return [
             ToolDescriptor(
                 name=tool.get("name", ""),
+                description=tool.get("description", ""),
+                parameters=tool.get("inputSchema", {}),
+                invoke=_invoke(tool.get("name", "")),
+                server_name="linear",
+            )
+            for tool in tools
+        ]
+
+    async def _select_global_linear_tools(self) -> list[ToolDescriptor]:
+        tools = await self._tools_for_server("linear", LINEAR_TOOLS)
+
+        def _tool_name(raw_name: str) -> str:
+            return raw_name if raw_name.startswith("linear_") else f"linear_{raw_name}"
+
+        def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
+            async def _inner(args: dict[str, Any]) -> Any:
+                return await self._mcp_manager.call_tool("linear", tool_name, args)
+
+            return _inner
+
+        return [
+            ToolDescriptor(
+                name=_tool_name(tool.get("name", "")),
                 description=tool.get("description", ""),
                 parameters=tool.get("inputSchema", {}),
                 invoke=_invoke(tool.get("name", "")),

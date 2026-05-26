@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+import respx
 
 from neura.errors import MCPError
 from neura.mcp.client_manager import MCPClientManager
@@ -181,3 +184,89 @@ class TestMCPClientManager:
         """get_config returns None for unknown server."""
         mgr = MCPClientManager()
         assert mgr.get_config("nonexistent") is None
+
+
+class TestHttpTransport:
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_send_request_preserves_pathful_base_url(self) -> None:
+        route = respx.post("https://mcp.test/mcp").mock(
+            return_value=httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": []})
+        )
+        root_route = respx.post("https://mcp.test/").mock(
+            return_value=httpx.Response(404, text="Not Found")
+        )
+        transport = HttpTransport("https://mcp.test/mcp")
+        await transport.start()
+        try:
+            result = await transport.send_request("tools/list")
+        finally:
+            await transport.stop()
+
+        assert result == []
+        assert route.called
+        assert not root_route.called
+        assert "application/json, text/event-stream" in route.calls[0].request.headers["accept"]
+        assert route.calls[0].request.headers["mcp-protocol-version"] == "2024-11-05"
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_health_check_preserves_pathful_base_url(self) -> None:
+        route = respx.get("https://mcp.test/mcp/health").mock(return_value=httpx.Response(404))
+        root_route = respx.get("https://mcp.test/health").mock(return_value=httpx.Response(500))
+        transport = HttpTransport("https://mcp.test/mcp")
+        await transport.start()
+        try:
+            alive = await transport.is_alive()
+        finally:
+            await transport.stop()
+
+        assert alive is True
+        assert route.called
+        assert not root_route.called
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_send_request_decodes_event_stream_response(self) -> None:
+        respx.post("https://mcp.test/mcp").mock(
+            return_value=httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text='event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}\n\n',
+            )
+        )
+        transport = HttpTransport("https://mcp.test/mcp")
+        await transport.start()
+        try:
+            result = await transport.send_request("tools/list")
+        finally:
+            await transport.stop()
+
+        assert result == {"tools": []}
+
+
+class TestStdioTransport:
+    @pytest.mark.asyncio
+    async def test_send_request_allows_large_json_lines(self, tmp_path) -> None:
+        server = tmp_path / "large_mcp_server.py"
+        server.write_text(
+            """
+import json
+import sys
+
+sys.stdin.readline()
+payload = "x" * 70000
+response = {"jsonrpc": "2.0", "id": 1, "result": {"payload": payload}}
+sys.stdout.write(json.dumps(response) + "\\n")
+sys.stdout.flush()
+""".lstrip()
+        )
+
+        transport = StdioTransport(sys.executable, [str(server)])
+        await transport.start()
+        try:
+            result = await transport.send_request("tools/list")
+        finally:
+            await transport.stop()
+
+        assert result == {"payload": "x" * 70000}

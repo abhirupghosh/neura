@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from abc import ABC, abstractmethod
@@ -14,6 +15,8 @@ import structlog
 from neura.errors import MCPError
 
 logger = structlog.get_logger(__name__)
+_MCP_PROTOCOL_VERSION = "2024-11-05"
+_STDIO_STREAM_LIMIT_BYTES = 8 * 1024 * 1024
 
 
 class MCPTransport(ABC):
@@ -55,17 +58,29 @@ class StdioTransport(MCPTransport):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=merged_env,
+            limit=_STDIO_STREAM_LIMIT_BYTES,
         )
         logger.info("mcp.stdio.started", command=self._command)
 
     async def stop(self) -> None:
-        if self._process and self._process.returncode is None:
-            self._process.terminate()
+        process = self._process
+        self._process = None
+        if not process:
+            return
+
+        if process.stdin and not process.stdin.is_closing():
+            process.stdin.close()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                await process.stdin.wait_closed()
+
+        if process.returncode is None:
+            process.terminate()
             try:
-                await asyncio.wait_for(self._process.wait(), timeout=5.0)
+                await asyncio.wait_for(process.wait(), timeout=5.0)
             except TimeoutError:
-                self._process.kill()
-            logger.info("mcp.stdio.stopped", command=self._command)
+                process.kill()
+                await process.wait()
+        logger.info("mcp.stdio.stopped", command=self._command)
 
     async def send_request(self, method: str, params: dict[str, Any] | None = None) -> Any:
         if not self._process or not self._process.stdin or not self._process.stdout:
@@ -103,13 +118,17 @@ class HttpTransport(MCPTransport):
 
     def __init__(self, url: str, headers: dict[str, str] | None = None) -> None:
         self._url = url.rstrip("/")
-        self._headers = headers or {}
+        self._headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": _MCP_PROTOCOL_VERSION,
+            **(headers or {}),
+        }
         self._client: httpx.AsyncClient | None = None
         self._request_id = 0
 
     async def start(self) -> None:
         self._client = httpx.AsyncClient(
-            base_url=self._url,
             headers=self._headers,
             timeout=30.0,
         )
@@ -133,9 +152,9 @@ class HttpTransport(MCPTransport):
             "params": params or {},
         }
         try:
-            response = await self._client.post("/", json=request)
+            response = await self._client.post(self._url, json=request)
             response.raise_for_status()
-            data = response.json()
+            data = self._decode_response(response)
             if "error" in data:
                 raise MCPError(
                     f"MCP error: {data['error']}",
@@ -145,11 +164,28 @@ class HttpTransport(MCPTransport):
         except httpx.HTTPError as e:
             raise MCPError(f"HTTP transport error: {e}") from e
 
+    @staticmethod
+    def _decode_response(response: httpx.Response) -> dict[str, Any]:
+        content_type = response.headers.get("content-type", "")
+        if "text/event-stream" not in content_type:
+            data = response.json()
+            return data if isinstance(data, dict) else {"result": data}
+
+        for line in response.text.splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line.removeprefix("data:").strip()
+            if not payload:
+                continue
+            data = json.loads(payload)
+            return data if isinstance(data, dict) else {"result": data}
+        raise MCPError("No JSON data event in MCP event-stream response")
+
     async def is_alive(self) -> bool:
         if not self._client:
             return False
         try:
-            response = await self._client.get("/health")
+            response = await self._client.get(f"{self._url}/health")
             return response.status_code < 500
         except Exception:
             return False
