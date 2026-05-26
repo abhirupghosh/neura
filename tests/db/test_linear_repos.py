@@ -144,8 +144,57 @@ class TestLinearIssueRepo:
 
     async def test_delete(self, mock_db: AsyncMock) -> None:
         repo = LinearIssueRepository(mock_db)
+        # get() probes id then identifier — both empty here.
+        mock_db.execute.side_effect = [[], [], []]
         await repo.delete("i1")
-        mock_db.execute.assert_called_once()
+        # 3 calls: get-by-id, get-by-identifier, delete.
+        assert mock_db.execute.call_count == 3
+
+    async def test_get_falls_back_to_identifier(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        # id-lookup empty → identifier lookup returns the row.
+        mock_db.execute.side_effect = [
+            [],
+            [{"id": "linear-uuid-abc", "identifier": "NEU-1", "title": "Epic"}],
+        ]
+        result = await repo.get("NEU-1")
+        assert result is not None
+        assert result["id"] == "linear-uuid-abc"
+        # Second call must have been against the identifier column.
+        second_call_sql = mock_db.execute.call_args_list[1].args[0]
+        assert "identifier" in second_call_sql
+
+    async def test_update_resolves_identifier_to_real_id(self, mock_db: AsyncMock) -> None:
+        """When caller passes identifier, UPDATE must target the PK.
+
+        Devin caught this on PR #190: without identifier → id resolution
+        the UPDATE clause matches zero rows but the method returns
+        ``{**existing, **fields}`` and looks successful.
+        """
+        repo = LinearIssueRepository(mock_db)
+        existing = {"id": "linear-uuid-abc", "identifier": "NEU-1", "title": "Epic"}
+        mock_db.execute.side_effect = [
+            [],  # get(id="NEU-1") — empty
+            [existing],  # get(identifier="NEU-1") — hit
+            [],  # the UPDATE
+        ]
+        result = await repo.update("NEU-1", title="Patched")
+        assert result is not None
+        # UPDATE must have used the real Linear UUID, not the identifier.
+        update_call = mock_db.execute.call_args_list[2]
+        assert update_call.args[1][-1] == "linear-uuid-abc"
+
+    async def test_update_state_resolves_identifier_to_real_id(self, mock_db: AsyncMock) -> None:
+        repo = LinearIssueRepository(mock_db)
+        mock_db.execute.side_effect = [
+            [],
+            [{"id": "linear-uuid-abc", "identifier": "NEU-1", "state_id": "s1"}],
+            [],
+        ]
+        result = await repo.update_state("NEU-1", "s2")
+        assert result is not None
+        update_call = mock_db.execute.call_args_list[2]
+        assert update_call.args[1] == ("s2", "linear-uuid-abc")
 
 
 class TestLinearWorkflowStateRepo:

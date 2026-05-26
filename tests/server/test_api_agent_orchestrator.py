@@ -544,11 +544,25 @@ def test_ticket_board_returns_parent_and_sub_issues() -> None:
     assert payload["parent"]["overlay"]["claim"]["status"] == "open"
 
 
-def test_ticket_board_404_when_parent_missing() -> None:
+def test_ticket_board_returns_synthetic_parent_when_cache_missing() -> None:
+    """Cache miss → 200 with synthetic parent so overlay still renders.
+
+    Orchestrator data lives in ``agent_orchestrator.*`` keyed on
+    ``linear_issue_id`` and is independent of the ``linear_issues``
+    webhook cache. Returning 404 here would hide claim/progress/learnings
+    the agent already wrote.
+    """
     app = _make_app(inject_user=_make_user(), issues=[])
     with TestClient(app) as client:
         r = client.get("/api/tickets/NEU-X/board")
-    assert r.status_code == 404
+    assert r.status_code == 200
+    payload = r.json()
+    assert payload["parent"]["issue"]["id"] == "NEU-X"
+    assert payload["parent"]["issue"]["identifier"] == "NEU-X"
+    assert payload["parent"]["issue"]["title"] == ""
+    assert payload["sub_issues"] == []
+    # Cold overlay still rendered.
+    assert payload["parent"]["overlay"]["claim"]["status"] == "open"
 
 
 def test_timeline_returns_progress_questions_and_learnings() -> None:

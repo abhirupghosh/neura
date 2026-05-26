@@ -12,9 +12,23 @@ class LinearIssueRepository(BaseRepository):
     TABLE = "linear_issues"
 
     async def get(self, issue_id: str) -> dict | None:
-        """Fetch a single cached issue by Linear ID."""
+        """Fetch a single cached issue by Linear ``id`` or ``identifier``.
+
+        The cache's primary key is Linear's internal UUID-ish ``id``
+        (e.g. ``a1b2…``) but callers — agents, the orchestrator MCP,
+        the frontend's ``/tickets/[ticketId]/board`` route — pass the
+        human-readable ``identifier`` (e.g. ``NEU-1``). Try the id
+        first, fall back to identifier so both forms resolve to the
+        same row.
+        """
         rows = await self._execute(
             f"SELECT * FROM {self.TABLE} WHERE id = %s",
+            (issue_id,),
+        )
+        if rows:
+            return rows[0]
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} WHERE identifier = %s",
             (issue_id,),
         )
         return rows[0] if rows else None
@@ -86,7 +100,11 @@ class LinearIssueRepository(BaseRepository):
             set_parts.append(f"{col}=%s")
             values.append(val)
 
-        values.append(issue_id)
+        # Resolve identifier → real ``id`` (PK) before writing — ``get``
+        # accepts either form, but the UPDATE clause must target the PK
+        # or the write silently matches zero rows.
+        real_id = existing.get("id", issue_id)
+        values.append(real_id)
         await self._execute(
             f"UPDATE {self.TABLE} SET {', '.join(set_parts)} WHERE id = %s",
             tuple(values),
@@ -98,17 +116,26 @@ class LinearIssueRepository(BaseRepository):
         existing = await self.get(issue_id)
         if not existing:
             return None
+        real_id = existing.get("id", issue_id)
         await self._execute(
             f"UPDATE {self.TABLE} SET state_id = %s WHERE id = %s",
-            (state_id, issue_id),
+            (state_id, real_id),
         )
         return {**existing, "state_id": state_id}
 
     async def delete(self, issue_id: str) -> None:
-        """Delete a cached issue."""
+        """Delete a cached issue.
+
+        Resolves identifier → id via :meth:`get` so the caller can pass
+        either form; falls back to the raw arg when the row doesn't
+        exist (the DELETE then matches zero rows, which is the correct
+        no-op).
+        """
+        existing = await self.get(issue_id)
+        real_id = existing["id"] if existing else issue_id
         await self._execute(
             f"DELETE FROM {self.TABLE} WHERE id = %s",
-            (issue_id,),
+            (real_id,),
         )
 
     async def delete_by_project(self, project_id: str) -> None:

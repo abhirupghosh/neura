@@ -170,8 +170,13 @@ class ProjectBoardResponse(BaseModel):
 class TicketBoardResponse(BaseModel):
     """Response shape for ``GET /api/tickets/{linear_issue_id}/board``.
 
-    ``parent`` is the focal issue; ``sub_issues`` are children. Returns
-    404 if the parent issue is not present in the Linear cache yet.
+    ``parent`` is the focal issue; ``sub_issues`` are children. When
+    the ``linear_issues`` webhook cache is empty for the requested
+    identifier, the endpoint returns a synthetic parent (id +
+    identifier, empty title/state) and an empty ``sub_issues`` list so
+    the orchestrator overlay (claim, progress, learnings) still
+    renders — those rows live in ``agent_orchestrator.*`` independently
+    of the cache.
     """
 
     parent: BoardIssueWithOverlay
@@ -458,7 +463,18 @@ async def get_ticket_board(
     issue_repo = _get_linear_issue_repo(request)
     parent_row = await issue_repo.get(linear_issue_id)
     if not parent_row:
-        raise HTTPException(404, "Ticket not found")
+        # Cache miss is not a 404: the orchestrator stores rows keyed
+        # on ``linear_issue_id`` (the human identifier) independently
+        # of the Linear webhook cache. Synthesise a minimal parent so
+        # the page renders the overlay (claim, progress, learnings)
+        # the agent already wrote, even before the issue lands in the
+        # cache. The frontend already tolerates empty title/state.
+        parent_row = {
+            "id": linear_issue_id,
+            "identifier": linear_issue_id,
+            "title": "",
+            "state_type": "",
+        }
 
     sub_rows: list[dict] = []
     # The cache table may or may not carry parent_id depending on schema
