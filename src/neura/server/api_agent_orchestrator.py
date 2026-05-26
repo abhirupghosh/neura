@@ -249,17 +249,26 @@ def _get_user_repo(request: Request) -> Any | None:
 async def _get_orchestrator_pool(request: Request) -> asyncpg.Pool:
     """Return the agent-orchestrator asyncpg pool.
 
-    Resolution order mirrors the rest of the project: an
-    ``orchestrator_pool`` attribute on ``ctx`` (set by tests), then the
-    shared agent-workbench pool (lazy via ``get_pool()``). When neither
-    is wired we 503 — the board can't render without DB access.
+    Resolution order: ``ctx.orchestrator_pool`` for tests, then the
+    dedicated ``agent_orchestrator.pool`` (resolves DSN from
+    ``AGENT_ORCHESTRATOR_DATABASE_URL`` → ``DATABASE_URL``). When
+    neither is wired we 503 — the board can't render without DB access.
+
+    Note: this used to fall back to ``agent_workbench.pool``, but that
+    pool resolves to ``DESIGN_SYSTEM_DATABASE_URL`` (the design_system
+    database). The ``agent_orchestrator`` schema lives in the main app
+    database (where Alembic ran), not the design_system one. PR #189
+    landed the dedicated pool for the MCP path; this function was
+    missed in that diff and surfaced the same
+    ``relation "agent_orchestrator.ticket_claim" does not exist`` on
+    every kanban request.
     """
     ctx = getattr(request.app.state, "ctx", None)
     pool = getattr(ctx, "orchestrator_pool", None) if ctx else None
     if pool is not None:
         return pool
     try:
-        from neura.agent_workbench.pool import get_pool
+        from neura.agent_orchestrator.pool import get_pool
 
         return await get_pool()
     except Exception as exc:  # noqa: BLE001 — surface clean 503
