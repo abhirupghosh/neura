@@ -62,7 +62,7 @@ changelog:
 
 ## Files in this directory
 
-All 16 ADRs follow MADR format with numbered §Decision sub-sections, source-path reference links, and typed `related_docs` cross-refs.
+All 18 ADRs follow MADR format with numbered §Decision sub-sections, source-path reference links, and typed `related_docs` cross-refs.
 
 | ADR | Title | Read when… | Status |
 |---|---|---|---|
@@ -82,6 +82,8 @@ All 16 ADRs follow MADR format with numbered §Decision sub-sections, source-pat
 | [0014](0014-infisical-secrets-management.md) | Infisical Secrets Management | Infisical is the canonical secret store; `prod` is canonical, `dev`/`staging` import | accepted |
 | [0015](0015-slack-socket-mode-opt-in.md) | Slack Socket Mode (opt-in via `SLACK_APP_TOKEN`) | HTTP-webhook by default; Socket Mode opens additionally when the app token is set | accepted |
 | [0016](0016-github-app-auth-model.md) | GitHub App Auth Model (vs PAT) | JWT-mint-then-exchange for per-installation tokens; PAT auth deprecated | accepted |
+| [0017](0017-ticket-claim-ownership.md) | Ticket Claim Ownership Lives in Neura DB | Postgres single-active partial index owns claim state; Linear comment mirror; heartbeat + reaper | accepted |
+| [0018](0018-long-running-mcp-tools.md) | Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives | Periodic MCP progress notifications keep `ask_user_question` open across Cloudflare/Railway idle timeouts | accepted |
 
 ## Filing rules
 

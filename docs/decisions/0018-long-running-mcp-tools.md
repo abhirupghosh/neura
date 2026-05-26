@@ -4,7 +4,7 @@ title: 0018. Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives
 section: decisions
 type: adr
 doc_kind: adr_madr
-status: proposed
+status: accepted
 sync_mode: manual
 owners:
   - team: platform
@@ -50,6 +50,13 @@ changelog:
     change_type: created
     summary: Proposed during /plan for project 013 (MCP Ticket Orchestration).
     content_changed: true
+    reviewers: []
+    related_pr: null
+  - date: '2026-05-26'
+    author: agent
+    change_type: updated
+    summary: Status promoted to accepted after NEU-5 implementation.
+    content_changed: false
     reviewers: []
     related_pr: null
 ---

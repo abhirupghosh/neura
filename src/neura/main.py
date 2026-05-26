@@ -320,11 +320,80 @@ def create_app() -> FastAPI:
 
         mount_slack(application, bolt)
 
+        # NEU-5: mount the Slack interactivity webhook
+        # (``/webhooks/slack/interactivity``) using the same signing
+        # secret. Required to receive ``ask_user_question`` button +
+        # modal callbacks from Slack.
+        from neura.server.slack_interactivity import register_slack_interactivity
+
+        register_slack_interactivity(application, signing_secret)
+
         if app_token:
             await start_socket_mode(bolt, app_token)
             logger.info("slack.enabled", mode="socket+http")
         else:
             logger.info("slack.enabled", mode="http")
+
+    @application.on_event("startup")
+    async def _start_orchestrator_background_tasks() -> None:
+        """NEU-5: start the stale-claim reaper and unanswered-question
+        reminder cron. Both gated by per-deployment env flags so a
+        multi-instance deploy does not run N reapers / N reminder
+        senders in parallel.
+        """
+        import os
+
+        from neura.agent_orchestrator.reaper import (
+            DEFAULT_REAPER_INTERVAL_SECONDS,
+            run_reaper,
+        )
+        from neura.agent_orchestrator.reminder_cron import (
+            DEFAULT_REMINDER_INTERVAL_SECONDS,
+            run_reminder_cron,
+        )
+        from neura.agent_workbench.pool import get_pool as get_orchestrator_pool
+
+        application.state.orchestrator_tasks = []
+
+        if os.environ.get("ORCHESTRATOR_REAPER_ENABLED", "").lower() in ("1", "true", "yes", "on"):
+            try:
+                pool = await get_orchestrator_pool()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "orchestrator.reaper_start_skipped",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            else:
+                task = asyncio.create_task(
+                    run_reaper(pool, interval_seconds=DEFAULT_REAPER_INTERVAL_SECONDS)
+                )
+                application.state.orchestrator_tasks.append(task)
+                logger.info("orchestrator.reaper_started")
+
+        if os.environ.get("ORCHESTRATOR_REMINDER_ENABLED", "").lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            try:
+                pool = await get_orchestrator_pool()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "orchestrator.reminder_start_skipped",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            else:
+                task = asyncio.create_task(
+                    run_reminder_cron(
+                        pool,
+                        slack_client=getattr(ctx, "slack_client", None),
+                        linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
+                        interval_seconds=DEFAULT_REMINDER_INTERVAL_SECONDS,
+                    )
+                )
+                application.state.orchestrator_tasks.append(task)
+                logger.info("orchestrator.reminder_cron_started")
 
     @application.on_event("shutdown")
     async def _stop_phase1_pollers() -> None:
@@ -332,6 +401,19 @@ def create_app() -> FastAPI:
 
         tasks = getattr(application.state, "phase1_polling_tasks", [])
         await stop_phase1_polling_tasks(tasks)
+
+    @application.on_event("shutdown")
+    async def _stop_orchestrator_background_tasks() -> None:
+        """Cancel the NEU-5 reaper and reminder cron."""
+        import contextlib
+
+        tasks = getattr(application.state, "orchestrator_tasks", [])
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     @application.on_event("shutdown")
     async def _disconnect_db_pool() -> None:

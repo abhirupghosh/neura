@@ -115,10 +115,11 @@ class TestHTTPAuthGate:
         body = resp.json()
         assert body["status"] == "healthy"
         assert body["transport"] == "streamable_http"
-        # 9 tools — claim_ticket, release_ticket, heartbeat, post_progress,
-        # get_ticket_context, record_ticket_learning, search_ticket_learnings,
-        # link_repo, list_repos.
-        assert body["tool_count"] == 9
+        # 11 tools — NEU-3's 9 (claim_ticket, release_ticket, heartbeat,
+        # post_progress, get_ticket_context, record_ticket_learning,
+        # search_ticket_learnings, link_repo, list_repos) plus NEU-5's
+        # two long-running additions (ask_user_question, wait_for_answer).
+        assert body["tool_count"] == 11
 
     def test_health_401_with_wrong_token(self, client: TestClient) -> None:
         resp = client.get(

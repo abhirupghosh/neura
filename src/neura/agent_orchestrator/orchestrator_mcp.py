@@ -57,21 +57,27 @@ tool itself ships in NEU-5.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 import structlog
 from fastapi import FastAPI, Request
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from neura.agent_orchestrator import linear_writer, slack_notifier
+from neura.agent_orchestrator import linear_writer, question_waiter, slack_notifier
 from neura.agent_orchestrator.errors import (
     ClaimConflictError,
     ClaimReleasedError,
+)
+from neura.agent_orchestrator.keepalive import (
+    DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    await_with_keepalive,
 )
 from neura.agent_orchestrator.models import (
     LearningKind,
@@ -227,6 +233,28 @@ The contract below is verbatim from ADR-0018 §Decision 4 and is
 REQUIRED reading for every agent that calls the tool:
 
 > {ASK_USER_QUESTION_CONTRACT}
+
+## Tools
+
+- `ask_user_question(linear_issue_id, prompt, claim_token?, options?,
+  slack_user_email?)` — synchronous, indefinite-blocking. Posts a
+  Slack Block Kit prompt (buttons when `options` is short, modal
+  otherwise) to the Linear assignee (or `slack_user_email` override)
+  and waits for the human's answer. Returns
+  `{{answer, answered_at, answered_by}}`. The connection is kept
+  alive by an MCP progress notification every
+  `MCP_KEEPALIVE_INTERVAL_SECONDS` (default 30). On client
+  disconnect the `ticket_question` row is marked
+  `released_reason='client_disconnect'` and the call raises.
+- `wait_for_answer(question_id, max_wait_seconds=1800)` — bounded
+  wait variant used by the `MCP_LONG_POLL_DISABLED=true` fallback
+  mode. Re-binds to an already-asked question (returns the cached
+  answer on idempotent re-calls) or polls until the timeout, after
+  which it returns `{{"status": "timeout"}}`.
+
+When `MCP_LONG_POLL_DISABLED=true`, `ask_user_question` returns
+immediately with `{{"question_id", "wait_with": "wait_for_answer"}}`
+and the agent calls `wait_for_answer` to pick up the answer.
 
 ## Where to learn more
 
@@ -1084,7 +1112,351 @@ def _build_mcp() -> FastMCP:
         rows = await repo.list_repos(linear_issue_id)
         return {"repos": [_repo_dump(r) for r in rows]}
 
+    # ------------------------------------------------------------------
+    # ask_user_question (NEU-5)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="ask_user_question",
+        description=(
+            "Synchronous, indefinite-blocking call that posts a Slack "
+            "prompt to the Linear assignee and waits for the human's "
+            "answer. Connection is kept alive by an MCP progress "
+            "notification every MCP_KEEPALIVE_INTERVAL_SECONDS "
+            "(default 30s). Returns ``{answer, answered_at, "
+            "answered_by}``. When MCP_LONG_POLL_DISABLED=true, returns "
+            "immediately with ``{question_id, wait_with: "
+            "'wait_for_answer'}`` so the caller polls via "
+            "``wait_for_answer``."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("ask_user_question")
+    async def ask_user_question(  # type: ignore[no-untyped-def]
+        linear_issue_id: str,
+        prompt: str,
+        ctx: Context | None = None,
+        claim_token: str | None = None,
+        options: list[str] | None = None,
+        slack_user_email: str | None = None,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        auth_ctx = authorize_write_or_raise()
+        if not prompt.strip():
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="``prompt`` must be non-empty.",
+            )
+
+        pool = await get_pool()
+        repo = TicketQuestionRepository(pool)
+        question_id = str(uuid.uuid4())
+        await repo.create(
+            question_id=question_id,
+            claim_token=claim_token,
+            linear_issue_id=linear_issue_id,
+            asker_user_id=str(auth_ctx["user_id"]),
+            prompt=prompt,
+            options=list(options) if options else None,
+        )
+
+        # Resolve the recipient email.
+        recipient_email = slack_user_email or await _resolve_assignee_email(linear_issue_id)
+
+        # Post the Slack prompt (best-effort — failure does not break
+        # the blocking contract; the human can still answer via the
+        # kanban once we ship NEU-6).
+        deps = _get_fanout_deps()
+        slack_message_ts: str | None = None
+        if deps.slack_client is not None and recipient_email:
+            try:
+                slack_message_ts = await _post_question_to_slack(
+                    slack_client=deps.slack_client,
+                    assignee_email=recipient_email,
+                    linear_issue_id=linear_issue_id,
+                    question_id=question_id,
+                    prompt=prompt,
+                    options=options,
+                )
+            except Exception as exc:  # noqa: BLE001 — fan-out resilient
+                logger.warning(
+                    "orchestrator_mcp.ask_user_question_slack_failed",
+                    question_id=question_id,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+        if slack_message_ts:
+            await repo.set_slack_message_ts(question_id, slack_message_ts)
+
+        # Short-poll fallback — env-gated per ADR-0018 §Decision 3.
+        if _long_poll_disabled():
+            return {
+                "question_id": question_id,
+                "wait_with": "wait_for_answer",
+            }
+
+        # Indefinite-blocking long-poll mode. Wrap the wait in
+        # ``await_with_keepalive`` so Cloudflare/Railway see chunked
+        # progress notifications every interval and never close the
+        # connection idle.
+        return await _block_until_answered(
+            question_id=question_id,
+            ctx=ctx,
+            repo=repo,
+            timeout_seconds=None,
+        )
+
+    # ------------------------------------------------------------------
+    # wait_for_answer (NEU-5)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="wait_for_answer",
+        description=(
+            "Bounded-wait companion to ``ask_user_question``. Re-binds "
+            "to an existing ``question_id`` and either returns the "
+            "cached answer immediately (idempotent), waits up to "
+            "``max_wait_seconds`` for a fresh answer (with keep-alive "
+            "progress notifications), or returns ``{status: 'timeout'}`` "
+            "when the wait expires."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("wait_for_answer")
+    async def wait_for_answer(  # type: ignore[no-untyped-def]
+        question_id: str,
+        ctx: Context | None = None,
+        max_wait_seconds: int = 1800,
+    ) -> dict[str, Any]:
+        await _check_pool_breaker()
+        authorize_write_or_raise()
+        if max_wait_seconds <= 0:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="``max_wait_seconds`` must be > 0.",
+            )
+
+        pool = await get_pool()
+        repo = TicketQuestionRepository(pool)
+        existing = await repo.get(question_id)
+        if existing is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=f"No question with question_id={question_id}.",
+            )
+        # Idempotent — cached answer wins.
+        if existing.answered_at is not None and existing.answer is not None:
+            return {
+                "answer": existing.answer,
+                "answered_at": existing.answered_at.isoformat(),
+                "answered_by": str(existing.answered_by_user_id or ""),
+            }
+
+        return await _block_until_answered(
+            question_id=question_id,
+            ctx=ctx,
+            repo=repo,
+            timeout_seconds=max_wait_seconds,
+        )
+
     return mcp
+
+
+# ---------------------------------------------------------------------------
+# ask_user_question helpers (NEU-5)
+# ---------------------------------------------------------------------------
+
+
+def _long_poll_disabled() -> bool:
+    """Return True iff ``MCP_LONG_POLL_DISABLED`` is set to a truthy string."""
+    val = os.environ.get("MCP_LONG_POLL_DISABLED", "").strip().lower()
+    return val in ("1", "true", "yes", "on")
+
+
+def _keepalive_interval_seconds() -> float:
+    """Resolve the keep-alive cadence from env (or fall back to the default)."""
+    raw = os.environ.get("MCP_KEEPALIVE_INTERVAL_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_KEEPALIVE_INTERVAL_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_KEEPALIVE_INTERVAL_SECONDS
+    return value if value > 0 else DEFAULT_KEEPALIVE_INTERVAL_SECONDS
+
+
+def _question_blocks(
+    *, question_id: str, prompt: str, options: list[str] | None
+) -> list[dict[str, Any]]:
+    """Build a Slack Block Kit message body for a question.
+
+    Short option lists become button actions; longer lists or
+    unstructured questions become a "Reply" button that opens a modal
+    (the modal itself is opened by the Slack interactivity webhook,
+    so the button's ``value`` carries the bare question_id without
+    an answer).
+    """
+    body = f":question: *Agent needs your input* — question for ticket\n\n>{prompt[:2000]}"
+    blocks: list[dict[str, Any]] = [{"type": "section", "text": {"type": "mrkdwn", "text": body}}]
+    if options and len(options) <= 5:
+        action_blocks = [
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": opt[:75], "emoji": True},
+                "value": f"{question_id}:{opt[:75]}",
+                "action_id": f"answer_option_{i}",
+            }
+            for i, opt in enumerate(options)
+        ]
+        blocks.append(
+            {
+                "type": "actions",
+                "block_id": f"question:{question_id}",
+                "elements": action_blocks,
+            }
+        )
+    else:
+        # Encourage the user to reply in-thread; the interactivity
+        # webhook treats a thread reply via Reply button as a modal.
+        blocks.append(
+            {
+                "type": "actions",
+                "block_id": f"question:{question_id}",
+                "elements": [
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Reply", "emoji": True},
+                        "value": question_id,
+                        "action_id": "open_answer_modal",
+                    }
+                ],
+            }
+        )
+    return blocks
+
+
+async def _post_question_to_slack(
+    *,
+    slack_client: Any,
+    assignee_email: str,
+    linear_issue_id: str,
+    question_id: str,
+    prompt: str,
+    options: list[str] | None,
+) -> str | None:
+    """Post the question to the assignee's Slack DM. Returns the message ts."""
+    user_id = await slack_client.lookup_user_by_email(assignee_email)
+    if not user_id:
+        return None
+    channel = await slack_client.open_dm(user_id)
+    if not channel:
+        return None
+    blocks = _question_blocks(question_id=question_id, prompt=prompt, options=options)
+    resp = await slack_client.post_blocks(
+        channel=channel,
+        text=f"Question on {linear_issue_id}: {prompt[:200]}",
+        blocks=blocks,
+        thread_ts=None,
+    )
+    if isinstance(resp, dict):
+        ts = resp.get("ts")
+        return str(ts) if ts else None
+    return None
+
+
+async def _block_until_answered(
+    *,
+    question_id: str,
+    ctx: Context | None,
+    repo: TicketQuestionRepository,
+    timeout_seconds: int | None,
+) -> dict[str, Any]:
+    """Wait for the question's answer with keep-alive progress notifications.
+
+    ``timeout_seconds=None`` blocks indefinitely (long-poll mode).
+    A positive integer caps the wait and returns
+    ``{"status": "timeout"}`` on expiry (``wait_for_answer`` semantics).
+
+    On client disconnect, the row is released with
+    ``released_reason='client_disconnect'`` and ``CancelledError``
+    is re-raised so the MCP layer surfaces the cancellation.
+    """
+    event = question_waiter.register_waiter(question_id)
+    interval = _keepalive_interval_seconds()
+
+    async def _send_progress(tick: int) -> None:
+        if ctx is None:
+            return
+        try:
+            await ctx.report_progress(progress=float(tick))
+        except Exception as exc:  # noqa: BLE001 — never let progress kill us
+            logger.warning(
+                "orchestrator_mcp.progress_failed",
+                question_id=question_id,
+                tick=tick,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+
+    async def _is_disconnected() -> bool:
+        # FastMCP does not expose a stable disconnect predicate; the
+        # session itself raises CancelledError when the transport
+        # closes. We probe the request meta as a best-effort signal —
+        # most clients keep a stable progressToken across the call, so
+        # its disappearance is a reliable disconnect indicator.
+        if ctx is None:
+            return False
+        try:
+            request_ctx = ctx.request_context
+        except Exception:  # noqa: BLE001
+            return False
+        # ``request_context`` may raise if the session is gone.
+        return request_ctx is None
+
+    async def _wait_for_event() -> dict[str, Any]:
+        if timeout_seconds is None:
+            await event.wait()
+        else:
+            try:
+                await asyncio.wait_for(event.wait(), timeout=timeout_seconds)
+            except TimeoutError:
+                return {"status": "timeout"}
+        payload = question_waiter.get_pending_answer(question_id)
+        if payload is None:
+            # Event fired without payload — fall back to DB.
+            row = await repo.get(question_id)
+            if row is not None and row.answered_at is not None:
+                payload = {
+                    "answer": row.answer or "",
+                    "answered_at": row.answered_at.isoformat(),
+                    "answered_by": str(row.answered_by_user_id or ""),
+                }
+            else:
+                payload = {"status": "timeout"}
+        question_waiter.discard(question_id)
+        return dict(payload)
+
+    try:
+        return await await_with_keepalive(
+            _wait_for_event(),
+            send_progress=_send_progress,
+            interval_seconds=interval,
+            is_disconnected=_is_disconnected,
+        )
+    except asyncio.CancelledError:
+        # Client disconnect — release the question row with the right
+        # reason so the audit trail records why the wait ended.
+        try:
+            await repo.release(question_id, "client_disconnect")
+        except Exception as exc:  # noqa: BLE001 — never mask the cancel
+            logger.warning(
+                "orchestrator_mcp.disconnect_release_failed",
+                question_id=question_id,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        question_waiter.discard(question_id)
+        raise
 
 
 # ---------------------------------------------------------------------------

@@ -501,7 +501,7 @@ class TestLinkRepo:
 
 
 class TestRegistration:
-    async def test_registers_nine_tools(
+    async def test_registers_all_tools(
         self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
     ) -> None:
         from fastapi import FastAPI
@@ -509,6 +509,8 @@ class TestRegistration:
         app = FastAPI()
         mcp = orchestrator_mcp.register_agent_orchestrator_mcp(app)
         names = {t.name for t in mcp._tool_manager.list_tools()}
+        # NEU-3 shipped 9 tools; NEU-5 added ask_user_question +
+        # wait_for_answer for a total of 11.
         assert names == {
             "claim_ticket",
             "release_ticket",
@@ -519,6 +521,8 @@ class TestRegistration:
             "search_ticket_learnings",
             "link_repo",
             "list_repos",
+            "ask_user_question",
+            "wait_for_answer",
         }
 
     async def test_setup_doc_loader(self) -> None:

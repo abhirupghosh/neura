@@ -3485,7 +3485,7 @@
       "chunk_hashes": [
         "5dd6221ef8f0508aab540e4c98c63ae995ca49ab33f5207b1789c57ae51d1a45"
       ],
-      "content_hash": "5e245d1a33f7b03bdb3cfcbb49e4c2f1915548818fe064fdf428ebcca75cca2d",
+      "content_hash": "03adf742c09c33309df3efe5fd414e9868f8383e1564a411a15c244d756ab814",
       "disclosure_group": "reference",
       "doc_id": "decisions.router",
       "doc_kind": "encyclopedia_index",
@@ -3493,7 +3493,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Decisions \u2014 ADRs (MADR format) Read when: an agent or engineer needs to navigate or file work under docs/decisions/. Files in this directory All 16 ADRs follow MADR format with numbered \u00a7Decision sub sections, source path reference links, and typed related docs cross refs. ADR Title Read when\u2026 Status Agent Workbench MCP Two separate FastMCP endpoints expose PR evidence + agent memory backed by Postgres + R2 accepted ",
+      "excerpt": "Decisions \u2014 ADRs (MADR format) Read when: an agent or engineer needs to navigate or file work under docs/decisions/. Files in this directory All 18 ADRs follow MADR format with numbered \u00a7Decision sub sections, source path reference links, and typed related docs cross refs. ADR Title Read when\u2026 Status Agent Workbench MCP Two separate FastMCP endpoints expose PR evidence + agent memory backed by Postgres + R2 accepted ",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Agent router for docs/decisions/. Indexes ADRs in MADR format.",
@@ -3666,7 +3666,7 @@
       "chunk_hashes": [
         "b57f73aceb8b81416534b26f9acf876cd151aeea956b25a2ea805bcf77eb03cb"
       ],
-      "content_hash": "508f182e83c93c8238546b9ce481bdc878d50f16003760a8561090d2f21aa57f",
+      "content_hash": "741a89a7132a5042eccc1cbc0ddd33fa54c7dde1604072243f6a08b5bf1fb0d0",
       "disclosure_group": "reference",
       "doc_id": "encyclopedia.agent-orchestration",
       "doc_kind": "encyclopedia_concept",

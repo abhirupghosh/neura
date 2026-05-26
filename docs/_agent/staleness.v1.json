@@ -874,7 +874,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "5e245d1a33f7b03bdb3cfcbb49e4c2f1915548818fe064fdf428ebcca75cca2d",
+      "content_hash": "03adf742c09c33309df3efe5fd414e9868f8383e1564a411a15c244d756ab814",
       "doc_id": "decisions.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -937,7 +937,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "508f182e83c93c8238546b9ce481bdc878d50f16003760a8561090d2f21aa57f",
+      "content_hash": "741a89a7132a5042eccc1cbc0ddd33fa54c7dde1604072243f6a08b5bf1fb0d0",
       "doc_id": "encyclopedia.agent-orchestration",
       "embedding_coverage": {
         "expected_chunks": 1,
