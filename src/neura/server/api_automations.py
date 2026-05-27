@@ -1,0 +1,683 @@
+"""FastAPI routes for the Automations primitive (project 014).
+
+Routes:
+
+* ``POST /automations/tick`` — Railway cron entry point. HMAC-auth via
+  ``AUTOMATIONS_TICK_SECRET``. Selects due automations, enqueues runs.
+* ``POST /api/automations`` — Create one automation (admin only for
+  ``scope='org'``).
+* ``GET  /api/automations`` — List with scope + paused filters.
+* ``GET  /api/automations/{id}`` — Detail.
+* ``PATCH /api/automations/{id}`` — Pause / unpause / edit inputs +
+  schedule + model.
+* ``POST /api/automations/{id}/run`` — "Run now" — synthesizes a run
+  row with ``scheduled_for=now`` and enqueues it.
+* ``GET  /api/automations/{id}/runs`` — Run history.
+* ``GET  /api/automations/runs/{run_id}`` — Single run (carries
+  ``chat_id`` for frontend deep-link).
+
+Permissions per spec §Resolution of open questions item 7:
+
+* Org-scope create → ``user.role == 'admin'``.
+* Org-scope pause/edit → admin OR owner.
+* User-scope → owner-only.
+
+The tick endpoint is mounted at ``/automations/tick`` (no ``/api`` prefix,
+no bearer auth — HMAC instead) so Railway cron can hit it directly. The
+remaining surface lives at ``/api/automations`` with the standard
+bearer-auth + per-key rate limit dependencies.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from datetime import UTC, datetime
+from typing import Any
+
+import structlog
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, ValidationError
+
+from neura.automations import (
+    KIND_REGISTRY,
+    compute_next_run_at,
+    default_model_config,
+    default_tool_grants,
+    initial_next_run_at,
+    resolve,
+)
+from neura.config import get_settings
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+
+log = structlog.get_logger(__name__)
+
+# Public (HMAC-auth) router for the tick endpoint.
+automations_tick_router = APIRouter(tags=["automations-tick"])
+
+# Bearer-auth router for the rest of the surface.
+automations_router = APIRouter(
+    prefix="/api/automations",
+    tags=["automations"],
+    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
+
+
+# ---------------------------------------------------------------------------
+# Request / response models
+# ---------------------------------------------------------------------------
+
+
+class ModelConfigPayload(BaseModel):
+    """Pydantic mirror of ``ModelConfig`` for API request bodies.
+
+    Kept as a separate class so the API model can evolve independently
+    of the runtime one (e.g. future ``allowed_models`` validation).
+    """
+
+    provider: str = "deepseek"
+    model_id: str = "deepseek/deepseek-v4-pro"
+    reasoning_effort: str | None = "medium"
+    max_output_tokens: int = 4096
+    fallback_model: str | None = None
+
+
+class ToolGrantsPayload(BaseModel):
+    mcp_servers: list[str] = Field(default_factory=list)
+    per_server_budget: dict[str, float] = Field(default_factory=dict)
+    dollar_cap: float = 1.0
+
+
+class AutomationCreate(BaseModel):
+    kind: str
+    kind_version: int = 1
+    scope: str = "org"  # "org" or "user"
+    name: str
+    description: str | None = None
+    schedule_cron: str | None = None
+    schedule_tz: str | None = None
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    model_config_payload: ModelConfigPayload | None = Field(
+        default=None,
+        alias="model_config",
+    )
+    tool_grants: ToolGrantsPayload | None = None
+    fan_out: dict[str, Any] | None = None
+    paused: bool = False
+
+
+class AutomationPatch(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    schedule_cron: str | None = None
+    schedule_tz: str | None = None
+    paused: bool | None = None
+    inputs: dict[str, Any] | None = None
+    model_config_payload: ModelConfigPayload | None = Field(
+        default=None,
+        alias="model_config",
+    )
+    tool_grants: ToolGrantsPayload | None = None
+
+
+class AutomationResponse(BaseModel):
+    id: str
+    kind: str
+    kind_version: int
+    scope: str
+    owner_user_id: str
+    name: str
+    description: str | None = None
+    schedule_cron: str
+    schedule_tz: str
+    next_run_at: datetime
+    paused: bool
+    inputs: dict[str, Any]
+    model_config_payload: dict[str, Any] = Field(alias="model_config")
+    tool_grants: dict[str, Any]
+    fan_out: dict[str, Any] | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class AutomationRunResponse(BaseModel):
+    id: str
+    automation_id: str
+    scheduled_for: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    status: str
+    chat_id: int | None = None
+    langfuse_trace_id: str | None = None
+    cost_usd: float
+    tokens_in: int
+    tokens_out: int
+    error: dict[str, Any] | None = None
+
+
+class TickResponse(BaseModel):
+    enqueued: int
+    skipped_conflict: int
+
+
+class RunNowResponse(BaseModel):
+    run_id: str
+    enqueued: bool
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _ctx(request: Request) -> Any:
+    return getattr(request.app.state, "ctx", None)
+
+
+def _ensure_enabled() -> None:
+    if not get_settings().AUTOMATIONS_ENABLED:
+        raise HTTPException(503, "Automations are disabled")
+
+
+def _automation_repo(request: Request) -> Any:
+    repo = getattr(_ctx(request), "automation_repo", None)
+    if repo is None:
+        raise HTTPException(503, "Automations repo not available")
+    return repo
+
+
+def _run_repo(request: Request) -> Any:
+    repo = getattr(_ctx(request), "automation_run_repo", None)
+    if repo is None:
+        raise HTTPException(503, "Automation run repo not available")
+    return repo
+
+
+def _queue_manager(request: Request) -> Any:
+    qm = getattr(_ctx(request), "queue_manager", None)
+    if qm is None:
+        raise HTTPException(503, "Queue manager not available")
+    return qm
+
+
+def _request_user(request: Request) -> Any:
+    user = getattr(request.state, "user", None)
+    if user is None:
+        raise HTTPException(401, "Not authenticated")
+    return user
+
+
+def _user_attr(user: Any, key: str) -> Any:
+    return getattr(user, key, None) if not isinstance(user, dict) else user.get(key)
+
+
+def _is_admin(user: Any) -> bool:
+    return _user_attr(user, "role") == "admin"
+
+
+def _row_to_response(row: dict[str, Any]) -> AutomationResponse:
+    return AutomationResponse.model_validate(
+        {
+            "id": row["id"],
+            "kind": row["kind"],
+            "kind_version": row["kind_version"],
+            "scope": row["scope"],
+            "owner_user_id": row["owner_user_id"],
+            "name": row["name"],
+            "description": row.get("description"),
+            "schedule_cron": row["schedule_cron"],
+            "schedule_tz": row["schedule_tz"],
+            "next_run_at": row["next_run_at"],
+            "paused": row["paused"],
+            "inputs": row.get("inputs") or {},
+            "model_config": row.get("model_config") or {},
+            "tool_grants": row.get("tool_grants") or {},
+            "fan_out": row.get("fan_out"),
+            "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at"),
+        },
+        by_alias=True,
+    )
+
+
+def _run_to_response(row: dict[str, Any]) -> AutomationRunResponse:
+    return AutomationRunResponse(
+        id=str(row["id"]),
+        automation_id=str(row["automation_id"]),
+        scheduled_for=row["scheduled_for"],
+        started_at=row.get("started_at"),
+        finished_at=row.get("finished_at"),
+        status=row["status"],
+        chat_id=row.get("chat_id"),
+        langfuse_trace_id=row.get("langfuse_trace_id"),
+        cost_usd=float(row.get("cost_usd") or 0),
+        tokens_in=int(row.get("tokens_in") or 0),
+        tokens_out=int(row.get("tokens_out") or 0),
+        error=row.get("error"),
+    )
+
+
+def _validate_kind_inputs(kind: str, version: int, inputs: dict[str, Any]) -> None:
+    try:
+        kind_cls = resolve(kind, version)
+    except KeyError as exc:
+        raise HTTPException(400, f"Unknown kind: {(kind, version)!r}") from exc
+    try:
+        kind_cls.inputs_schema.model_validate(inputs)
+    except ValidationError as exc:
+        raise HTTPException(422, detail=exc.errors()) from exc
+
+
+# ---------------------------------------------------------------------------
+# Tick endpoint — HMAC-auth, mounted at /automations/tick
+# ---------------------------------------------------------------------------
+
+
+_TICK_SIG_HEADER = "x-automations-tick-signature"
+
+
+async def _verify_tick_signature(request: Request) -> None:
+    secret = get_settings().AUTOMATIONS_TICK_SECRET
+    if not secret:
+        raise HTTPException(503, "Tick endpoint is not configured")
+    signature_header = request.headers.get(_TICK_SIG_HEADER)
+    if not signature_header:
+        raise HTTPException(401, "Missing tick signature")
+    body = await request.body()
+    expected_hex = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    expected = f"sha256={expected_hex}"
+    if not hmac.compare_digest(expected, signature_header):
+        raise HTTPException(401, "Invalid tick signature")
+
+
+@automations_tick_router.post(
+    "/automations/tick",
+    response_model=TickResponse,
+)
+async def tick(request: Request) -> TickResponse:
+    """Advance every due automation and enqueue ``automation_runs`` rows.
+
+    Returns a small JSON summary so a Railway-cron log line is useful
+    by itself. Failures inside the loop are caught per-row so a single
+    bad automation can't poison the whole tick.
+    """
+    _ensure_enabled()
+    await _verify_tick_signature(request)
+
+    repo = _automation_repo(request)
+    run_repo = _run_repo(request)
+    queue_manager = _queue_manager(request)
+
+    now = datetime.now(UTC)
+    enqueued = 0
+    skipped_conflict = 0
+
+    def _advance(row: dict[str, Any]) -> Any:
+        """Compute new next_run_at for one row; raise ValueError on bad cron."""
+        return compute_next_run_at(
+            row["schedule_cron"],
+            row["schedule_tz"],
+            base=now,
+        )
+
+    # Atomic claim: SELECT FOR UPDATE SKIP LOCKED + UPDATE next_run_at in
+    # one transaction so concurrent tick endpoints can't double-enqueue
+    # the same row. Per-row cron-parse failures inside _advance are
+    # swallowed by the repo so one bad schedule can't poison the batch.
+    claimed_rows = await repo.claim_due_and_advance(now, _advance)
+
+    for row in claimed_rows:
+        run_row = await run_repo.create(
+            automation_id=str(row["id"]),
+            scheduled_for=now,
+            inputs_resolved=row.get("inputs") or {},
+        )
+        if run_row is None:
+            # Lost the race to another tick — should not happen now that
+            # the lock is held, but the UNIQUE constraint is a safety net.
+            skipped_conflict += 1
+            continue
+        try:
+            await queue_manager.enqueue_automation_run(str(run_row["id"]))
+            enqueued += 1
+        except Exception:  # noqa: BLE001 - boundary
+            log.warning(
+                "automation.tick.enqueue_failed",
+                run_id=str(run_row["id"]),
+                exc_info=True,
+            )
+
+    return TickResponse(enqueued=enqueued, skipped_conflict=skipped_conflict)
+
+
+# ---------------------------------------------------------------------------
+# CRUD — bearer-auth
+# ---------------------------------------------------------------------------
+
+
+@automations_router.post("", response_model=AutomationResponse, status_code=201)
+async def create_automation(
+    request: Request,
+    body: AutomationCreate,
+) -> AutomationResponse:
+    """Create a new automation row.
+
+    Server validates ``body.inputs`` against the kind's ``inputs_schema``
+    (defense in depth — the frontend builds its form from the same
+    schema). Org-scope creates require admin per spec.
+    """
+    _ensure_enabled()
+    user = _request_user(request)
+    if body.scope == "org" and not _is_admin(user):
+        raise HTTPException(403, "Org-scope automations require admin")
+    if body.scope not in ("org", "user"):
+        raise HTTPException(422, "scope must be 'org' or 'user'")
+
+    _validate_kind_inputs(body.kind, body.kind_version, body.inputs)
+    kind_cls = resolve(body.kind, body.kind_version)
+    schedule_cron = body.schedule_cron or kind_cls.default_schedule_cron
+    schedule_tz = body.schedule_tz or kind_cls.default_schedule_tz
+    try:
+        next_at = initial_next_run_at(schedule_cron, schedule_tz)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    model_config_value = (
+        body.model_config_payload.model_dump() if body.model_config_payload else None
+    ) or kind_cls.default_model_config.model_dump()
+    tool_grants_value = (
+        body.tool_grants.model_dump() if body.tool_grants else None
+    ) or kind_cls.default_tool_grants.model_dump()
+
+    owner_user_id = str(_user_attr(user, "id") or "")
+
+    repo = _automation_repo(request)
+    row = await repo.create(
+        kind=body.kind,
+        kind_version=body.kind_version,
+        scope=body.scope,
+        owner_user_id=owner_user_id,
+        name=body.name,
+        schedule_cron=schedule_cron,
+        schedule_tz=schedule_tz,
+        next_run_at=next_at,
+        model_config=model_config_value,
+        tool_grants=tool_grants_value,
+        inputs=body.inputs,
+        description=body.description,
+        fan_out=body.fan_out,
+        paused=body.paused,
+    )
+    return _row_to_response(row)
+
+
+@automations_router.get("", response_model=list[AutomationResponse])
+async def list_automations(
+    request: Request,
+    scope: str | None = Query(default=None),
+    paused: bool | None = Query(default=None),
+) -> list[AutomationResponse]:
+    """List automations visible to the calling user.
+
+    ``scope='org'`` rows are visible to every authenticated user.
+    ``scope='user'`` rows are visible only to the owner. Non-admins
+    therefore see (a) all org rows + (b) their own user rows; admins
+    see everything.
+    """
+    _ensure_enabled()
+    user = _request_user(request)
+    repo = _automation_repo(request)
+    user_id = str(_user_attr(user, "id") or "")
+    rows = await repo.list(
+        scope=scope,
+        owner_user_id=(None if _is_admin(user) else user_id) if scope == "user" else None,
+        paused=paused,
+    )
+    if not _is_admin(user):
+        rows = [r for r in rows if r["scope"] == "org" or str(r["owner_user_id"]) == user_id]
+    return [_row_to_response(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Static introspection routes — MUST be declared before /{automation_id}
+# so FastAPI's path matcher doesn't consume them as opaque ids.
+# ---------------------------------------------------------------------------
+
+
+# Re-export the global defaults for parity with the frontend prefill
+# (not currently consumed but harmless to expose for diagnostics).
+_GLOBAL_DEFAULT_MODEL = default_model_config()
+_GLOBAL_DEFAULT_TOOL_GRANTS = default_tool_grants()
+
+
+@automations_router.get(
+    "/_kinds",
+    summary="List registered kinds — debug only.",
+)
+async def list_kinds_endpoint() -> dict[str, Any]:
+    """Surface the in-process registry for operator diagnostics.
+
+    Not part of the spec'd surface — useful to confirm a newly shipped
+    kind registered correctly without poking pgcli.
+    """
+    _ensure_enabled()
+    return {
+        "kinds": [
+            {"name": name, "version": version} for (name, version) in sorted(KIND_REGISTRY.keys())
+        ],
+    }
+
+
+@automations_router.get("/_defaults", summary="Return global defaults.")
+async def global_defaults() -> dict[str, Any]:
+    _ensure_enabled()
+    return {
+        "default_model_config": _GLOBAL_DEFAULT_MODEL.model_dump(),
+        "default_tool_grants": _GLOBAL_DEFAULT_TOOL_GRANTS.model_dump(),
+    }
+
+
+@automations_router.get(
+    "/_defaults/{kind}/{version}",
+    summary="Return defaults for a kind so the create form can prefill.",
+)
+async def kind_defaults(kind: str, version: int) -> dict[str, Any]:
+    """Return the kind's default model config + tool grants + cron.
+
+    The frontend uses this on the create page to prefill the form
+    without having to know the canonical defaults.
+    """
+    _ensure_enabled()
+    try:
+        kind_cls = resolve(kind, version)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {
+        "kind": kind,
+        "version": version,
+        "default_model_config": kind_cls.default_model_config.model_dump(),
+        "default_tool_grants": kind_cls.default_tool_grants.model_dump(),
+        "default_schedule_cron": kind_cls.default_schedule_cron,
+        "default_schedule_tz": kind_cls.default_schedule_tz,
+        "inputs_schema": kind_cls.inputs_schema.model_json_schema(),
+    }
+
+
+@automations_router.get("/{automation_id}", response_model=AutomationResponse)
+async def get_automation(request: Request, automation_id: str) -> AutomationResponse:
+    _ensure_enabled()
+    user = _request_user(request)
+    repo = _automation_repo(request)
+    row = await repo.get(automation_id)
+    if not row:
+        raise HTTPException(404, "Not found")
+    _require_visibility(user, row)
+    return _row_to_response(row)
+
+
+@automations_router.patch("/{automation_id}", response_model=AutomationResponse)
+async def patch_automation(
+    request: Request,
+    automation_id: str,
+    body: AutomationPatch,
+) -> AutomationResponse:
+    _ensure_enabled()
+    user = _request_user(request)
+    repo = _automation_repo(request)
+    row = await repo.get(automation_id)
+    if not row:
+        raise HTTPException(404, "Not found")
+    _require_edit(user, row)
+
+    updates: dict[str, Any] = {}
+    if body.name is not None:
+        updates["name"] = body.name
+    if body.description is not None:
+        updates["description"] = body.description
+    if body.paused is not None:
+        updates["paused"] = body.paused
+    if body.schedule_cron is not None:
+        updates["schedule_cron"] = body.schedule_cron
+    if body.schedule_tz is not None:
+        updates["schedule_tz"] = body.schedule_tz
+    if body.model_config_payload is not None:
+        updates["model_config"] = body.model_config_payload.model_dump()
+    if body.tool_grants is not None:
+        updates["tool_grants"] = body.tool_grants.model_dump()
+    if body.inputs is not None:
+        _validate_kind_inputs(row["kind"], int(row["kind_version"]), body.inputs)
+        updates["inputs"] = body.inputs
+
+    # Recompute next_run_at when schedule changes.
+    if "schedule_cron" in updates or "schedule_tz" in updates:
+        try:
+            updates["next_run_at"] = initial_next_run_at(
+                updates.get("schedule_cron") or row["schedule_cron"],
+                updates.get("schedule_tz") or row["schedule_tz"],
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    updated = await repo.update(automation_id, **updates)
+    if updated is None:
+        raise HTTPException(404, "Not found")
+    return _row_to_response(updated)
+
+
+@automations_router.post(
+    "/{automation_id}/run",
+    response_model=RunNowResponse,
+    status_code=202,
+)
+async def run_now(request: Request, automation_id: str) -> RunNowResponse:
+    """Synthesize an ``automation_runs`` row with ``scheduled_for=now`` and enqueue it.
+
+    Permission posture matches edit (admin OR owner). The endpoint
+    returns 202 because the run executes asynchronously; the caller
+    polls ``GET /automations/runs/{run_id}`` for status.
+    """
+    _ensure_enabled()
+    user = _request_user(request)
+    repo = _automation_repo(request)
+    run_repo = _run_repo(request)
+    queue_manager = _queue_manager(request)
+
+    row = await repo.get(automation_id)
+    if not row:
+        raise HTTPException(404, "Not found")
+    _require_edit(user, row)
+
+    now = datetime.now(UTC)
+    run_row = await run_repo.create(
+        automation_id=automation_id,
+        scheduled_for=now,
+        inputs_resolved=row.get("inputs") or {},
+    )
+    if run_row is None:
+        # The natural key collision is unlikely on a manual click
+        # (clock has minute-precision ties only) but possible — surface
+        # a 409 so the UI can offer to retry next minute.
+        raise HTTPException(
+            409,
+            "A run with that timestamp already exists — try again shortly.",
+        )
+    run_id = str(run_row["id"])
+    enqueued = False
+    try:
+        await queue_manager.enqueue_automation_run(run_id)
+        enqueued = True
+    except Exception:  # noqa: BLE001 - boundary
+        log.warning("automation.run_now.enqueue_failed", run_id=run_id, exc_info=True)
+    return RunNowResponse(run_id=run_id, enqueued=enqueued)
+
+
+@automations_router.get(
+    "/{automation_id}/runs",
+    response_model=list[AutomationRunResponse],
+)
+async def list_runs(
+    request: Request,
+    automation_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[AutomationRunResponse]:
+    _ensure_enabled()
+    user = _request_user(request)
+    repo = _automation_repo(request)
+    run_repo = _run_repo(request)
+
+    automation = await repo.get(automation_id)
+    if not automation:
+        raise HTTPException(404, "Not found")
+    _require_visibility(user, automation)
+    rows = await run_repo.list_for_automation(automation_id, limit=limit)
+    return [_run_to_response(r) for r in rows]
+
+
+@automations_router.get(
+    "/runs/{run_id}",
+    response_model=AutomationRunResponse,
+)
+async def get_run(request: Request, run_id: str) -> AutomationRunResponse:
+    _ensure_enabled()
+    user = _request_user(request)
+    repo = _automation_repo(request)
+    run_repo = _run_repo(request)
+
+    run = await run_repo.get(run_id)
+    if not run:
+        raise HTTPException(404, "Not found")
+    automation = await repo.get(str(run["automation_id"]))
+    if automation is not None:
+        _require_visibility(user, automation)
+    return _run_to_response(run)
+
+
+# ---------------------------------------------------------------------------
+# Permission helpers
+# ---------------------------------------------------------------------------
+
+
+def _require_visibility(user: Any, row: dict[str, Any]) -> None:
+    """Raise 403 if ``user`` cannot read ``row``."""
+    if _is_admin(user):
+        return
+    if row["scope"] == "org":
+        return
+    if str(row["owner_user_id"]) == str(_user_attr(user, "id") or ""):
+        return
+    raise HTTPException(403, "Not authorized for this automation")
+
+
+def _require_edit(user: Any, row: dict[str, Any]) -> None:
+    """Raise 403 if ``user`` cannot mutate ``row``.
+
+    Spec §Resolution of open questions item 7: org-scope edit needs
+    admin OR owner; user-scope edit is owner-only.
+    """
+    is_admin = _is_admin(user)
+    is_owner = str(row["owner_user_id"]) == str(_user_attr(user, "id") or "")
+    if row["scope"] == "org" and (is_admin or is_owner):
+        return
+    if row["scope"] == "user" and is_owner:
+        return
+    raise HTTPException(403, "Not authorized to edit this automation")

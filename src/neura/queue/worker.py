@@ -69,6 +69,46 @@ async def process_webhook_event(ctx: dict[str, Any], *, _event: dict[str, Any]) 
     return {"status": "processed", "event_type": event.event_type, "pr": event.pr_number}
 
 
+async def process_automation_run(ctx: dict[str, Any], *, run_id: str) -> dict[str, Any]:
+    """Execute one ``automation_runs`` row via :class:`AutomationRunner`.
+
+    Pre-conditions: ``ctx`` carries a ``db_pool``. When the pool isn't
+    wired (legacy non-DB worker invocations) the job is a structured
+    no-op so an accidental enqueue doesn't crash the worker.
+    """
+    settings = get_settings()
+    if not settings.AUTOMATIONS_ENABLED:  # pragma: no cover - feature flag
+        return {"status": "disabled", "run_id": run_id}
+
+    db_pool = ctx.get("db_pool")
+    if db_pool is None:
+        logger.warning("automations.worker.db_pool_missing run_id=%s", run_id)
+        return {"status": "unavailable", "reason": "db_pool_missing"}
+
+    # Lazy imports — keep the worker module import cheap when the
+    # automations subsystem isn't in play.
+    from neura.automations.runner import AutomationRunner
+    from neura.db.repositories.automation_repo import AutomationRepository
+    from neura.db.repositories.automation_run_repo import AutomationRunRepository
+    from neura.db.repositories.conversation_repo import ConversationRepository
+
+    runner = AutomationRunner(
+        automation_repo=AutomationRepository(db_pool),
+        run_repo=AutomationRunRepository(db_pool),
+        conversation_repo=ConversationRepository(db_pool),
+        redis=ctx.get("redis"),
+    )
+    outcome = await runner.execute(run_id)
+    return {
+        "status": outcome.status,
+        "run_id": run_id,
+        "cost_usd": float(outcome.cost_usd),
+        "tokens_in": outcome.tokens_in,
+        "tokens_out": outcome.tokens_out,
+        "error": outcome.error,
+    }
+
+
 async def process_ingest_events(
     ctx: dict[str, Any],
     *,
@@ -165,7 +205,12 @@ class WorkerSettings:
     Start with: ``arq neura.queue.worker.WorkerSettings``
     """
 
-    functions = [process_webhook_event, process_ingest_events, execute_browser_test]
+    functions = [
+        process_webhook_event,
+        process_ingest_events,
+        execute_browser_test,
+        process_automation_run,
+    ]
     queue_name = _get_queue_name()
     redis_settings = _LazyRedisSettings()
     max_jobs = 10

@@ -3551,6 +3551,128 @@
     {
       "audiences": [
         "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0019-automation-run-is-a-chat.jsonl",
+      "chunk_hashes": [
+        "2d703c44101e027b955e69bd21baf10f0a8d56ef30da741298cd22051b505191"
+      ],
+      "content_hash": "4068ae37f2e975d696d0daadd15d6f0391730560a10f6a5bd5004db0152ccdb8",
+      "disclosure_group": "decisions",
+      "doc_id": "decisions.0019-automation-run-is-a-chat",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0019. Automation Run = Chat Companion HTML: Status: proposed Decision date: 2026 05 27 Deciders: @abhirup Linear: (project 014 epic) Shipped surface: src/neura/automations/runner.py, automation runs.chat id, chats.automation run id Context introduces the Automations primitive \u2014 scheduled, agent driven workflows that produce a rich brief. The user facing artifact is not a static document: the user must be able to repl",
+      "last_reviewed_at": "2026-05-27",
+      "last_updated": "2026-05-27",
+      "machine_summary": "ADR for project 014 (automations). Decision automation_runs.chat_id REFERENCES chats(id); chats.automation_run_id + chats.automation_id back-refs added (additive nullable). Worker creates Chat on pickup, writes tool_use/tool_result/assistant messages via existing ChatHandle to the linked thread. Final brief is one assistant message content_type='structured_brief' validated against Brief discriminated-union per (kind, kind_version). Langfuse trace=chat_id, tags={automation_id, automation_kind, kind_version, automation_run_id, scope, owner_user_id, fan_out_person_id, phase}. Follow-up chat reuses src/neura/agents/chat_agent.py with no new agent path; trace extends with phase='follow_up'. Rejected alternatives - separate automation_run_events table (forfeits continuation), Langfuse-only (hard dep, no DB SoR for replay), markdown-only briefs (no typed rendering).",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0007-langfuse-observability-and-chat-feedback"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.014-automations",
+          "decisions.0020-hybrid-automation-recipe-storage"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-25",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0019-automation-run-is-a-chat.html",
+        "md": "docs/decisions/0019-automation-run-is-a-chat.md"
+      },
+      "status": "proposed",
+      "systems": [
+        "automations",
+        "agents",
+        "chats",
+        "observability"
+      ],
+      "title": "0019. Automation Run = Chat",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0020-hybrid-automation-recipe-storage.jsonl",
+      "chunk_hashes": [
+        "0f999fa452dade6a99afbc63e51c5e80716c5a3f49053148f2e4a61e0434c54d"
+      ],
+      "content_hash": "c04cff9945c6cf469eee2cdb1f38ab86017569de591aa9f1509a482e9d71ae88",
+      "disclosure_group": "decisions",
+      "doc_id": "decisions.0020-hybrid-automation-recipe-storage",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0020. Hybrid Automation Recipe Storage Companion HTML: Status: proposed Decision date: 2026 05 27 Deciders: @abhirup Linear: (project 014 epic) Shipped surface: src/neura/automations/base.py, src/neura/automations/registry.py, src/neura/automations/kinds/, automations table Context needs to answer a question for every Automation: where does the recipe live, and who can change it? \"Recipe\" here means the union of (a) ",
+      "last_reviewed_at": "2026-05-27",
+      "last_updated": "2026-05-27",
+      "machine_summary": "ADR for project 014 (automations). Decision AutomationKind ABC in src/neura/automations/base.py declares name (str), version (int), inputs_schema (type[BaseModel]), block_types (list[type[BriefBlock]]), default_model_config, default_tool_grants, default_schedule_cron, default_schedule_tz, async run(ctx) -> Brief. Kinds register themselves in src/neura/automations/registry.py at import. Per-row table automations(kind, kind_version, inputs jsonb, model_config jsonb, tool_grants jsonb, schedule_cron, schedule_tz, fan_out jsonb, paused, owner_user_id, scope). Worker resolves (kind, kind_version) to class, validates inputs via inputs_schema, executes run(ctx). Breaking recipe changes bump version; historical rows pin kind_version. UI form for create/edit generated from inputs_schema JSON schema. Rejected (alternatives): data-only prompts in DB (untyped, untestable, prompt drift), code-only one-class-per-automation (every change is a deploy, no operator-facing config).",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.014-automations",
+          "decisions.0019-automation-run-is-a-chat"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-25",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0020-hybrid-automation-recipe-storage.html",
+        "md": "docs/decisions/0020-hybrid-automation-recipe-storage.md"
+      },
+      "status": "proposed",
+      "systems": [
+        "automations",
+        "agents"
+      ],
+      "title": "0020. Hybrid Automation Recipe Storage",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent"
       ],
       "chunk_count": 1,
@@ -8379,6 +8501,76 @@
     {
       "audiences": [
         "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.014-automations.jsonl",
+      "chunk_hashes": [
+        "6ac317b1435b637a243bb880c32fe48348d6cb20e76087e249f6aeba7b35b8eb"
+      ],
+      "content_hash": "60eba0c62065c8063cd4b00e8feaa5ae0074b05b7a894e64ba22d13756ed51e1",
+      "disclosure_group": "overview",
+      "doc_id": "projects.014-automations",
+      "doc_kind": "project_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "014 \u2014 Automations Primitive Companion HTML: Governing ADRs: , Linear epic: \u2014 child phase tickets , , , Problem The team needs repeatable, scheduled, agent driven workflows that produce useful daily artifacts and surface them in Neura. Today every such workflow is hand rolled \u2014 there is no shared primitive for \"run an agent on a cron, with a configurable model, against a configurable set of tools, and render the outpu",
+      "last_reviewed_at": "2026-05-27",
+      "last_updated": "2026-05-27",
+      "machine_summary": "Automations data model: automations(id, kind, scope, owner_user_id, schedule_cron, schedule_tz, next_run_at, inputs jsonb, model_config jsonb, tool_grants jsonb, fan_out jsonb, kind_version int, paused bool); automation_runs(id, automation_id, parent_run_id, scheduled_for, started_at, finished_at, status, chat_id FK, langfuse_trace_id, inputs_resolved jsonb, fan_out_context jsonb, cost_usd, error jsonb, UNIQUE(automation_id, scheduled_for, fan_out_key)). Execution: Railway cron -> POST /automations/tick (HMAC) -> select automations WHERE next_run_at <= now() AND NOT paused -> advance next_run_at via croniter in schedule_tz -> XADD to Redis stream 'automations:queue'. Worker: new Railway service running neura.automations.worker:main, XREADGROUP loop, instantiates AutomationKind subclass, executes ctx.run() which streams messages to the linked Chat, validates final assistant message as Brief (Pydantic discriminated union per kind), persists structured_brief content_type. Brief blocks declared per kind via AutomationKind.block_types ClassVar; frontend BriefBlockRegistry keyed by (kind, version, type) renders with unknown-block fallback. Langfuse trace per chat with tags automation_id, automation_kind, kind_version, automation_run_id, scope, owner_user_id, fan_out_person_id, phase. Canary kind: GitHubShipBrief in src/neura/automations/kinds/github_ship_brief.py, inputs ShipBriefInputs(repos: list[str], lookback_hours: int=24), default tool grants {mcp_servers: ['github'], dollar_cap: 1.0}, GitHub App installation auth via existing src/neura/github/ client.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0019-automation-run-is-a-chat",
+          "decisions.0020-hybrid-automation-recipe-storage"
+        ],
+        "governed_by": [
+          "decisions.0007-langfuse-observability-and-chat-feedback",
+          "decisions.0016-github-app-auth-model",
+          "decisions.0009-fastmcp-mounted-inside-fastapi"
+        ],
+        "implements": [],
+        "related_to": [
+          "projects.005-observability",
+          "projects.009-langfuse-integration",
+          "projects.011-prd-orchestration"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-26",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/014-automations/spec.html",
+        "md": "docs/projects/014-automations/spec.md"
+      },
+      "status": "draft",
+      "systems": [
+        "automations",
+        "agents",
+        "orchestrator",
+        "frontend",
+        "observability"
+      ],
+      "title": "014 \u2014 Automations Primitive",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent"
       ],
       "chunk_count": 1,
@@ -8386,7 +8578,7 @@
       "chunk_hashes": [
         "1204a227a7f7de5c3932f7acbac02ba945d15f066d329d4a84c7ecab99d3db7c"
       ],
-      "content_hash": "1228abbe77235ffc06a736374518bc76d58a2f15ce1334f6aee0bb5dfb97f581",
+      "content_hash": "6cfb4538c05754e943f41882c5578d0a0f2d57bd30c6aed1d92425f959ed9508",
       "disclosure_group": "reference",
       "doc_id": "projects.router",
       "doc_kind": "encyclopedia_index",
@@ -12271,7 +12463,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 204
+    "stored_rows": 207
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

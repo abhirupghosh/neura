@@ -22,6 +22,7 @@ from neura.design_system.pool import close_pool as close_design_system_pool
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_artifacts import artifact_router
+from neura.server.api_automations import automations_router, automations_tick_router
 from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
 from neura.server.api_codex_oauth import codex_oauth_router
@@ -105,6 +106,12 @@ def create_app() -> FastAPI:
     application.include_router(devin_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
+    # Automations primitive (project 014) — routers always registered
+    # so the surface is reachable when the feature flag flips at
+    # runtime, but each route guards itself with ``_ensure_enabled()``
+    # so a 503 surfaces when AUTOMATIONS_ENABLED is False.
+    application.include_router(automations_tick_router)
+    application.include_router(automations_router)
     application.include_router(project_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)

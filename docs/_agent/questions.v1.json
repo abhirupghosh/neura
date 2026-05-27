@@ -50,6 +50,8 @@
         "decisions.0002-agent-backend-choice",
         "decisions.0007-langfuse-observability-and-chat-feedback",
         "decisions.0011-prd-to-pr-orchestrator-subprocess",
+        "decisions.0019-automation-run-is-a-chat",
+        "decisions.0020-hybrid-automation-recipe-storage",
         "encyclopedia.agents",
         "encyclopedia.db.agent-actions",
         "encyclopedia.db.agent-sessions",
@@ -59,6 +61,7 @@
         "projects.006-orchestrator",
         "projects.007-streaming",
         "projects.011-prd-orchestration",
+        "projects.014-automations",
         "reference.agents.claude-cli",
         "reference.agents.claude-sdk",
         "reference.agents.codex",
@@ -169,6 +172,15 @@
     },
     {
       "doc_ids": [
+        "decisions.0019-automation-run-is-a-chat",
+        "decisions.0020-hybrid-automation-recipe-storage",
+        "projects.014-automations"
+      ],
+      "id": "4156db8371632cef",
+      "question": "What should I read before changing automations?"
+    },
+    {
+      "doc_ids": [
         "api.browser-tests",
         "encyclopedia.db.browser-test-credentials",
         "encyclopedia.db.browser-test-runs",
@@ -189,6 +201,13 @@
       ],
       "id": "72dee891bc7ea500",
       "question": "What should I read before changing chat?"
+    },
+    {
+      "doc_ids": [
+        "decisions.0019-automation-run-is-a-chat"
+      ],
+      "id": "b22e4bc1dbc91353",
+      "question": "What should I read before changing chats?"
     },
     {
       "doc_ids": [
@@ -483,6 +502,7 @@
         "decisions.0004-better-auth-and-per-user-tokens",
         "projects.003-design-system",
         "projects.004-mobile-first",
+        "projects.014-automations",
         "runbooks.agent-e2e-testing",
         "runbooks.mobile-e2e-execution"
       ],
@@ -699,6 +719,7 @@
         "architecture.observability",
         "architecture.overview",
         "decisions.0007-langfuse-observability-and-chat-feedback",
+        "decisions.0019-automation-run-is-a-chat",
         "encyclopedia.db.agent-actions",
         "encyclopedia.db.conversation-message-feedback",
         "encyclopedia.db.llm-usage-events",
@@ -706,6 +727,7 @@
         "encyclopedia.observability",
         "projects.005-observability",
         "projects.009-langfuse-integration",
+        "projects.014-automations",
         "reference.mcp.consumed-sentry",
         "runbooks.langfuse-debugging"
       ],
@@ -738,7 +760,8 @@
         "decisions.0011-prd-to-pr-orchestrator-subprocess",
         "encyclopedia.db.tasks",
         "projects.006-orchestrator",
-        "projects.011-prd-orchestration"
+        "projects.011-prd-orchestration",
+        "projects.014-automations"
       ],
       "id": "4d1af362b4657c8e",
       "question": "What should I read before changing orchestrator?"
@@ -1408,6 +1431,20 @@
     },
     {
       "doc_ids": [
+        "decisions.0019-automation-run-is-a-chat"
+      ],
+      "id": "b0c1ca600d16de66",
+      "question": "Explain 0019. Automation Run = Chat."
+    },
+    {
+      "doc_ids": [
+        "decisions.0020-hybrid-automation-recipe-storage"
+      ],
+      "id": "865b54362aca3d8c",
+      "question": "Explain 0020. Hybrid Automation Recipe Storage."
+    },
+    {
+      "doc_ids": [
         "decisions.router"
       ],
       "id": "cc54c14499db8451",
@@ -1979,6 +2016,13 @@
       ],
       "id": "8364f6c8831875f5",
       "question": "Explain 012. Documentation Overhaul (Di\u00e1taxis + agent-readable)."
+    },
+    {
+      "doc_ids": [
+        "projects.014-automations"
+      ],
+      "id": "6270b16f82861486",
+      "question": "Explain 014 \u2014 Automations Primitive."
     },
     {
       "doc_ids": [

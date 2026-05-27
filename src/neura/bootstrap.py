@@ -130,6 +130,10 @@ class AppContext:
     github_app_installations_repo: Any | None = None
     user_github_installations_repo: Any | None = None
 
+    # Automations primitive (project 014)
+    automation_repo: Any | None = None
+    automation_run_repo: Any | None = None
+
     # File storage (S3 / MinIO)
     s3_storage: Any | None = None
 
@@ -323,6 +327,8 @@ def create_app_context(settings: Settings) -> AppContext:
     github_app_config_repo = None
     github_app_installations_repo = None
     user_github_installations_repo = None
+    automation_repo = None
+    automation_run_repo = None
     s3_storage = None
 
     # Boot the Postgres DB pool when connection settings are configured.
@@ -426,6 +432,15 @@ def create_app_context(settings: Settings) -> AppContext:
             github_app_config_repo = GitHubAppConfigRepo(db_pool)
             github_app_installations_repo = GitHubAppInstallationsRepo(db_pool)
             user_github_installations_repo = UserGithubInstallationsRepo(db_pool)
+
+            # Automations primitive (project 014) — repos wired
+            # unconditionally so the route layer can present a 503 when
+            # automations are disabled instead of crashing on missing ctx.
+            from neura.db.repositories.automation_repo import AutomationRepository
+            from neura.db.repositories.automation_run_repo import AutomationRunRepository
+
+            automation_repo = AutomationRepository(db_pool)
+            automation_run_repo = AutomationRunRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -524,6 +539,8 @@ def create_app_context(settings: Settings) -> AppContext:
         github_app_config_repo=github_app_config_repo,
         github_app_installations_repo=github_app_installations_repo,
         user_github_installations_repo=user_github_installations_repo,
+        automation_repo=automation_repo,
+        automation_run_repo=automation_run_repo,
         s3_storage=s3_storage,
     )
 

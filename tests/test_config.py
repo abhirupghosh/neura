@@ -104,6 +104,7 @@ class TestSettings:
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
         monkeypatch.setenv("NOTION_TOKEN", "ntn_test")
         monkeypatch.setenv("NOTION_API_KEY", "legacy")
+        monkeypatch.delenv("LINEAR_WEBHOOK_SECRET", raising=False)
         settings = Settings(_env_file=None)
         assert settings.NOTION_TOKEN == "ntn_test"
         assert "NOTION_API_KEY" not in Settings.model_fields

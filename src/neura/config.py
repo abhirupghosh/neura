@@ -204,6 +204,16 @@ class Settings(BaseSettings):
     # Microsoft Graph
     MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE: str = ""
 
+    # Automations primitive (project 014)
+    # AUTOMATIONS_ENABLED gates the entire surface: route registration in
+    # main.py, tick endpoint dispatch, worker job execution. Default off so
+    # the bits ship dormant; flip to True in Infisical prod to activate.
+    # AUTOMATIONS_TICK_SECRET is the HMAC shared secret between Railway
+    # cron and the /automations/tick endpoint. Empty disables the endpoint
+    # (returns 503) — every tick must carry a valid signature.
+    AUTOMATIONS_ENABLED: bool = False
+    AUTOMATIONS_TICK_SECRET: str = ""
+
     # Phase 1 ingest polling
     PHASE1_POLLING_ENABLED: bool = True
     RAILWAY_API_TOKEN: str = ""

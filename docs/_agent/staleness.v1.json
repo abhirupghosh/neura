@@ -889,6 +889,36 @@
       "review_due_at": "2026-08-23"
     },
     {
+      "content_hash": "4068ae37f2e975d696d0daadd15d6f0391730560a10f6a5bd5004db0152ccdb8",
+      "doc_id": "decisions.0019-automation-run-is-a-chat",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-27",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-08-25"
+    },
+    {
+      "content_hash": "c04cff9945c6cf469eee2cdb1f38ab86017569de591aa9f1509a482e9d71ae88",
+      "doc_id": "decisions.0020-hybrid-automation-recipe-storage",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-27",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-08-25"
+    },
+    {
       "content_hash": "03adf742c09c33309df3efe5fd414e9868f8383e1564a411a15c244d756ab814",
       "doc_id": "decisions.router",
       "embedding_coverage": {
@@ -2172,7 +2202,22 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1228abbe77235ffc06a736374518bc76d58a2f15ce1334f6aee0bb5dfb97f581",
+      "content_hash": "60eba0c62065c8063cd4b00e8feaa5ae0074b05b7a894e64ba22d13756ed51e1",
+      "doc_id": "projects.014-automations",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-27",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-06-26"
+    },
+    {
+      "content_hash": "6cfb4538c05754e943f41882c5578d0a0f2d57bd30c6aed1d92425f959ed9508",
       "doc_id": "projects.router",
       "embedding_coverage": {
         "expected_chunks": 1,

@@ -1315,6 +1315,36 @@
       "type": "related_to"
     },
     {
+      "from": "decisions.0019-automation-run-is-a-chat",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0019-automation-run-is-a-chat",
+      "target_state": "known",
+      "to": "decisions.0020-hybrid-automation-recipe-storage",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0019-automation-run-is-a-chat",
+      "target_state": "known",
+      "to": "projects.014-automations",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0020-hybrid-automation-recipe-storage",
+      "target_state": "known",
+      "to": "decisions.0019-automation-run-is-a-chat",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0020-hybrid-automation-recipe-storage",
+      "target_state": "known",
+      "to": "projects.014-automations",
+      "type": "related_to"
+    },
+    {
       "from": "decisions.router",
       "target_state": "known",
       "to": "architecture.router",
@@ -2587,6 +2617,108 @@
       "type": "related_to"
     },
     {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0019-automation-run-is-a-chat",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0020-hybrid-automation-recipe-storage",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "architecture.observability",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0007-langfuse-observability-and-chat-feedback",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0012-three-layer-docs-schema-rule",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0016-github-app-auth-model",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0019-automation-run-is-a-chat",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "decisions.0020-hybrid-automation-recipe-storage",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "docs.claude",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "projects.005-observability",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "projects.009-langfuse-integration",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "projects.011-prd-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.014-automations",
+      "target_state": "known",
+      "to": "projects.router",
+      "type": "related_to"
+    },
+    {
       "from": "projects.router",
       "target_state": "known",
       "to": "decisions.0006-paired-md-html-docs",
@@ -2596,6 +2728,18 @@
       "from": "projects.router",
       "target_state": "known",
       "to": "architecture.router",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.router",
+      "target_state": "known",
+      "to": "decisions.0019-automation-run-is-a-chat",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.router",
+      "target_state": "known",
+      "to": "decisions.0020-hybrid-automation-recipe-storage",
       "type": "related_to"
     },
     {
@@ -4068,6 +4212,24 @@
       "title": "0016. GitHub App Auth Model (vs PAT)"
     },
     {
+      "doc_id": "decisions.0019-automation-run-is-a-chat",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0019-automation-run-is-a-chat.html",
+        "md": "docs/decisions/0019-automation-run-is-a-chat.md"
+      },
+      "title": "0019. Automation Run = Chat"
+    },
+    {
+      "doc_id": "decisions.0020-hybrid-automation-recipe-storage",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0020-hybrid-automation-recipe-storage.html",
+        "md": "docs/decisions/0020-hybrid-automation-recipe-storage.md"
+      },
+      "title": "0020. Hybrid Automation Recipe Storage"
+    },
+    {
       "doc_id": "decisions.router",
       "section": "decisions",
       "source_paths": {
@@ -4804,6 +4966,15 @@
         "md": "docs/projects/012-documentation-overhaul/spec.md"
       },
       "title": "012. Documentation Overhaul (Di\u00e1taxis + agent-readable)"
+    },
+    {
+      "doc_id": "projects.014-automations",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/014-automations/spec.html",
+        "md": "docs/projects/014-automations/spec.md"
+      },
+      "title": "014 \u2014 Automations Primitive"
     },
     {
       "doc_id": "projects.router",

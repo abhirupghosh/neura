@@ -87,6 +87,38 @@ class QueueManager:
         return job.job_id if job else _job_id
 
     # ------------------------------------------------------------------
+    # Automations (project 014)
+    # ------------------------------------------------------------------
+
+    async def enqueue_automation_run(self, run_id: str) -> str:
+        """Enqueue ``process_automation_run`` for one ``automation_runs`` row.
+
+        Idempotent by run_id at the *enqueue* layer via a dedicated
+        Redis dedup key (``automation_run_id:<run_id>``). The arq job
+        itself is also safe to run twice — the run row's status
+        transitions are monotonic and ``ON CONFLICT DO NOTHING`` on
+        creation guarantees a single canonical row per
+        ``(automation_id, scheduled_for, fan_out_key)`` — but the dedup
+        key keeps duplicate enqueues out of the queue entirely so the
+        worker doesn't waste a slot rejecting the second copy.
+        """
+        pool = await self._get_pool()
+        dedup_key = _prefix(f"automation_run_dedup:{run_id}")
+        already_seen = await pool.get(dedup_key)
+        if already_seen is not None:
+            logger.debug("automation_run already enqueued: %s", run_id)
+            return run_id
+        await pool.set(dedup_key, b"1", px=DEDUP_TTL_SECONDS * 1000)
+        job_id = f"automation_run:{run_id}"
+        job = await pool.enqueue_job(
+            "process_automation_run",
+            run_id=run_id,
+            _job_id=job_id,
+        )
+        logger.info("Enqueued automation_run %s", run_id)
+        return job.job_id if job else job_id
+
+    # ------------------------------------------------------------------
     # Deduplication
     # ------------------------------------------------------------------
 

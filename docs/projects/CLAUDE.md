@@ -103,6 +103,7 @@ draft → exploring → in-progress → shipped → archived
 | 010 | [Design-System Nested Sections (Schema v2)](010-design-system-nested-sections/spec.md) | shipped | `parent_section_id` + `position` + `slot_name` + `config_override` on `sections`. `set_children` duplicate-slug correctness fix. Commit 42d173c, PR #164. |
 | 011 | [PRD-to-PR Orchestrator](011-prd-orchestration/spec.md) | in-progress | Autonomous PRD-to-PR pipeline. `scripts/run-prd.sh` + `prd_runner.py` + `/run-prd` slash command. Generalizes 006's swarm into a reusable PRD-driven pipeline. |
 | 012 | [Documentation Overhaul](012-documentation-overhaul/spec.md) | in-progress | The documentation overhaul that produced this scaffold. Diátaxis layout, paired MD/HTML, agent index, ADR backfill, project-spec authoring across PRs 1-7. |
+| 014 | [Automations Primitive](014-automations/spec.md) | draft | Scheduled agent-driven workflow harness. Hybrid AutomationKind (code) + instance (DB) per [ADR-0020](../decisions/0020-hybrid-automation-recipe-storage.md); each AutomationRun is a Chat row per [ADR-0019](../decisions/0019-automation-run-is-a-chat.md); Railway-cron tick → Redis worker; extensible per-kind brief blocks; DeepSeek default model. Canary is the daily GitHub ship brief. |
 
 | Template | — | template | [000-template/spec.md](000-template/spec.md) — copy when starting a new project. |
 

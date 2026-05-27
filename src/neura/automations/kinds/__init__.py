@@ -1,0 +1,11 @@
+"""Explicit imports so each kind's ``@register`` fires at boot.
+
+Per ADR-0020 §2 the registry is populated by import-side effect.
+Listing every kind module here means a missed import is a missed
+registration — much easier to catch in code review than a silent
+side-effect ordering bug from a ``pkgutil.iter_modules`` walk.
+"""
+
+from __future__ import annotations
+
+from neura.automations.kinds import github_ship_brief as _github_ship_brief  # noqa: F401

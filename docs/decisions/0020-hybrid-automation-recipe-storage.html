@@ -1,0 +1,68 @@
+<!---
+doc_id: decisions.0020-hybrid-automation-recipe-storage
+title: "0020. Hybrid Automation Recipe Storage"
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: proposed
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-27'
+last_updated: '2026-05-27'
+last_reviewed_at: '2026-05-27'
+review_due_at: '2026-08-25'
+review_cadence: 90d
+human_summary: Automation recipes are stored in two layers. The kind — the executable shape of the workflow (gather GitHub PRs, summarize Notion pages, fan out per meeting attendee) — lives in code as a versioned AutomationKind subclass under src/neura/automations/kinds/. The instance — the user-facing configuration of a recipe (which repos, which schedule, which model, which tool budget) — lives as a row in the automations table that binds a kind to inputs, schedule, model_config, tool_grants, and fan_out. Operators tweak schedule, model, and inputs from the frontend without a deploy; engineers add new recipe shapes with a typed PR. Alternatives — data-only prompts in DB or code-only one-class-per-automation — were rejected respectively because untyped prompts drift and are hard to test, and because every schedule change becoming a deploy is hostile to operations.
+machine_summary: "ADR for project 014 (automations). Decision AutomationKind ABC in src/neura/automations/base.py declares name (str), version (int), inputs_schema (type[BaseModel]), block_types (list[type[BriefBlock]]), default_model_config, default_tool_grants, default_schedule_cron, default_schedule_tz, async run(ctx) -> Brief. Kinds register themselves in src/neura/automations/registry.py at import. Per-row table automations(kind, kind_version, inputs jsonb, model_config jsonb, tool_grants jsonb, schedule_cron, schedule_tz, fan_out jsonb, paused, owner_user_id, scope). Worker resolves (kind, kind_version) to class, validates inputs via inputs_schema, executes run(ctx). Breaking recipe changes bump version; historical rows pin kind_version. UI form for create/edit generated from inputs_schema JSON schema. Rejected (alternatives): data-only prompts in DB (untyped, untestable, prompt drift), code-only one-class-per-automation (every change is a deploy, no operator-facing config)."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- automations
+- agents
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.014-automations
+  - decisions.0019-automation-run-is-a-chat
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0020-hybrid-automation-recipe-storage.md
+  html: docs/decisions/0020-hybrid-automation-recipe-storage.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-05-27'
+  author: plan-skill
+  change_type: created
+  summary: ADR authored as part of /plan for project 014 (automations primitive).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 200
+summary: Architecture decision — automation recipes are hybrid (kinds in code, instances in DB). Operators tweak schedule/model/inputs from the UI; engineers add new kinds via typed PR.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0020. Hybrid Automation Recipe Storage</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>0020. Hybrid Automation Recipe Storage</h1>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0020-hybrid-automation-recipe-storage.md">0020-hybrid-automation-recipe-storage.md</a>.</em></p>
+</body>
+</html>
