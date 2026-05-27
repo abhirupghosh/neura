@@ -83,7 +83,7 @@ export function KanbanColumn({
           />
         )}
         <span className="text-sm font-medium">{state.name}</span>
-        <span className="ml-auto text-xs text-muted-foreground">
+        <span className="feel-tabular ml-auto text-xs text-muted-foreground">
           {issues.length}
         </span>
       </div>

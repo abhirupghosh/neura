@@ -112,7 +112,7 @@ function InsightTile({
         : "border-border bg-card";
   return (
     <div
-      className={`flex items-center gap-3 rounded-md border px-3 py-2 ${ring}`}
+      className={`feel-lift flex items-center gap-3 rounded-lg border px-3 py-2 ${ring}`}
       data-testid={testid}
     >
       <div className="flex h-7 w-7 items-center justify-center rounded-md bg-muted/50 text-muted-foreground">
@@ -122,7 +122,7 @@ function InsightTile({
         <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
           {label}
         </p>
-        <p className="text-base font-semibold leading-tight">{value}</p>
+        <p className="feel-tabular text-base font-semibold leading-tight">{value}</p>
       </div>
     </div>
   );

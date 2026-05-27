@@ -72,7 +72,13 @@ function ClaimBadge({ overlay }: { overlay: IssueOverlay }) {
       <Bot className="h-3.5 w-3.5 text-sky-500" />
       <span className="truncate">
         claimed by {label}
-        {when ? `, ${when}` : ""}
+        {when ? (
+          <>
+            , <span className="feel-tabular">{when}</span>
+          </>
+        ) : (
+          ""
+        )}
       </span>
     </div>
   );
@@ -87,9 +93,9 @@ function ProgressBadge({ overlay }: { overlay: IssueOverlay }) {
       data-testid="kanban-card-progress-badge"
     >
       <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-purple-500" />
-      <span className="line-clamp-2">
+      <span className="line-clamp-2 text-pretty">
         {truncate(p.summary, 60)}{" "}
-        <span className="text-muted-foreground/70">
+        <span className="feel-tabular text-muted-foreground/70">
           · {relativeTime(p.created_at)}
         </span>
       </span>
@@ -106,7 +112,7 @@ function QuestionBadge({ overlay }: { overlay: IssueOverlay }) {
       aria-label={`${overlay.open_questions_count} open question${overlay.open_questions_count === 1 ? "" : "s"}`}
     >
       <HelpCircle className="h-3 w-3" />
-      <span>{overlay.open_questions_count}</span>
+      <span className="feel-tabular">{overlay.open_questions_count}</span>
     </div>
   );
 }
@@ -120,7 +126,7 @@ function RepoBadge({ overlay }: { overlay: IssueOverlay }) {
       title={overlay.linked_repos.join(", ")}
     >
       <FolderGit2 className="h-3 w-3" />
-      <span>{overlay.linked_repos.length}</span>
+      <span className="feel-tabular">{overlay.linked_repos.length}</span>
     </div>
   );
 }
@@ -134,9 +140,10 @@ function SubIssueChip({ count }: { count: number }) {
     >
       <Layers className="h-3 w-3" />
       <span>
-        {count} sub-issue{count === 1 ? "" : "s"}
+        <span className="feel-tabular">{count}</span> sub-issue
+        {count === 1 ? "" : "s"}
       </span>
-      <ChevronRight className="h-3 w-3" />
+      <ChevronRight className="feel-chevron-glide h-3 w-3" />
     </div>
   );
 }
@@ -168,7 +175,7 @@ export function KanbanCard({
 
   return (
     <div
-      className={`min-h-[44px] cursor-pointer rounded-md border bg-card p-3 shadow-sm transition-all hover:shadow-md active:bg-accent/40 ${
+      className={`group feel-lift feel-fade-in-up min-h-[44px] cursor-pointer rounded-md border bg-card p-3 shadow-sm hover:shadow-md active:bg-accent/40 ${
         isSelected
           ? "border-primary ring-2 ring-primary/40"
           : hasChildren
@@ -193,8 +200,8 @@ export function KanbanCard({
       <div className="flex items-start gap-2">
         <IssuePriorityIcon priority={issue.priority} />
         <div className="flex-1 min-w-0">
-          <p className="text-xs text-muted-foreground">{issue.identifier}</p>
-          <p className="text-sm font-medium leading-snug mt-0.5">
+          <p className="feel-tabular text-xs text-muted-foreground">{issue.identifier}</p>
+          <p className="text-sm font-medium leading-snug mt-0.5 text-pretty">
             {issue.title}
           </p>
           {hasChildren && (

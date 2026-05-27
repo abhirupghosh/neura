@@ -196,11 +196,11 @@ export function TeamKanbanBoard({
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">
+          <p className="feel-tabular text-xs text-muted-foreground">
             {data.team.key || "Linear team"}
           </p>
           <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold leading-tight">
+            <h2 className="text-lg font-semibold leading-tight text-balance">
               {data.team.name || data.team.id}
             </h2>
             <DropdownMenu>
@@ -225,7 +225,7 @@ export function TeamKanbanBoard({
                     aria-current={t.id === teamId ? "true" : undefined}
                   >
                     <span className="truncate">{t.name}</span>
-                    <span className="ml-auto text-xs text-muted-foreground">
+                    <span className="feel-tabular ml-auto text-xs text-muted-foreground">
                       {t.issue_count}
                     </span>
                   </DropdownMenuItem>
@@ -234,13 +234,16 @@ export function TeamKanbanBoard({
             </DropdownMenu>
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {data.issues.length} root issue
-            {data.issues.length === 1 ? "" : "s"}
+            <span className="feel-tabular">{data.issues.length}</span> root
+            issue{data.issues.length === 1 ? "" : "s"}
             {insights.latestActivity && (
               <>
                 {" · "}
                 <span data-testid="team-board-latest-activity">
-                  last activity {relativeTime(insights.latestActivity)}
+                  last activity{" "}
+                  <span className="feel-tabular">
+                    {relativeTime(insights.latestActivity)}
+                  </span>
                 </span>
               </>
             )}

@@ -147,20 +147,23 @@ export function TicketKanbanBoard({
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">
+          <p className="feel-tabular text-xs text-muted-foreground">
             {data.parent.issue.identifier}
           </p>
-          <h2 className="text-lg font-semibold leading-tight">
+          <h2 className="text-lg font-semibold leading-tight text-balance">
             {data.parent.issue.title || data.parent.issue.identifier}
           </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {data.sub_issues.length} sub-issue
-            {data.sub_issues.length === 1 ? "" : "s"}
+            <span className="feel-tabular">{data.sub_issues.length}</span>{" "}
+            sub-issue{data.sub_issues.length === 1 ? "" : "s"}
             {insights.latestActivity && (
               <>
                 {" · "}
                 <span data-testid="ticket-board-latest-activity">
-                  last activity {relativeTime(insights.latestActivity)}
+                  last activity{" "}
+                  <span className="feel-tabular">
+                    {relativeTime(insights.latestActivity)}
+                  </span>
                 </span>
               </>
             )}

@@ -224,8 +224,23 @@
   * {
     @apply border-border outline-ring/50;
   }
+  /* Crisper text rendering on macOS (and parity on Linux Chromium).
+   * Pairs with the typography polish in board surfaces — text-balance on
+   * headers, text-pretty on body — to make the kanban feel intentional
+   * rather than just rendered. */
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
   body {
     @apply bg-background text-foreground;
+    text-rendering: optimizeLegibility;
+  }
+  /* Use balanced wrapping on every heading so multi-line titles break
+   * cleanly without orphan words. text-wrap: balance is Chromium 114+;
+   * non-supporting browsers fall through to normal wrapping. */
+  h1, h2, h3 {
+    text-wrap: balance;
   }
 }
 
@@ -247,5 +262,71 @@
   .px-safe-x {
     padding-left: env(safe-area-inset-left, 0);
     padding-right: env(safe-area-inset-right, 0);
+  }
+
+  /* "Make interfaces feel better" polish utilities.
+   * tabular-nums is shipped by Tailwind already; the rest are project-local. */
+
+  /* Reset width on dynamic values (counts, timestamps) so they don't
+   * jitter as digits change. */
+  .feel-tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  /* Soft entrance for newly-mounted cards. Triggered by mount only —
+   * subsequent SWR refreshes don't restart the animation because the
+   * keyframe is finite and fill-mode keeps the resting state. */
+  @keyframes feel-fade-in-up {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .feel-fade-in-up {
+    animation: feel-fade-in-up 180ms ease-out both;
+  }
+
+  /* Lift on hover — 1px translate + slightly brighter shadow. Cheap on
+   * the GPU because it only touches transform + box-shadow. */
+  .feel-lift {
+    transition:
+      transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 150ms ease-out;
+  }
+  .feel-lift:hover {
+    transform: translateY(-1px);
+  }
+  .feel-lift:active {
+    transform: translateY(0) scale(0.99);
+    transition-duration: 80ms;
+  }
+
+  /* Pair with `group` on the parent: when the group hovers, the chevron
+   * slides ~2px to the right to signal navigability. */
+  .group:hover .feel-chevron-glide {
+    transform: translateX(2px);
+  }
+  .feel-chevron-glide {
+    transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  /* Sidebar active-item bar — a 2px primary-colored rail on the left
+   * edge. Combined with bg-accent on the row, it gives the kind of
+   * persistent "you are here" affordance that bare bg changes lack. */
+  .feel-nav-active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 6px;
+    bottom: 6px;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--primary);
   }
 }
