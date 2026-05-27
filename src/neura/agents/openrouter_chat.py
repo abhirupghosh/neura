@@ -68,6 +68,7 @@ class DoneEvent(BaseModel):
     model: str
     title_updated: str | None = None
     usage: LLMUsage | None = None
+    finish_reason: Literal["stop", "tool_calls", "length", "content_filter", "unknown"] = "stop"
 
 
 class ErrorEvent(BaseModel):
@@ -208,6 +209,9 @@ async def stream_completion(
     tool_calls: dict[int, _ToolCallBuffer] = {}
     last_usage: LLMUsage | None = None
     response_model = model
+    final_finish_reason: Literal["stop", "tool_calls", "length", "content_filter", "unknown"] = (
+        "stop"
+    )
     effective_max_tool_calls = (
         max_tool_calls if max_tool_calls is not None else get_settings().chat_max_tool_calls
     )
@@ -271,6 +275,7 @@ async def stream_completion(
 
             finish_reason = getattr(choices[0], "finish_reason", None)
             if finish_reason in {"tool_calls", "tool_use"}:
+                final_finish_reason = "tool_calls"
                 for call in tool_calls.values():
                     if call.emitted:
                         continue
@@ -281,6 +286,7 @@ async def stream_completion(
                     )
                     call.emitted = True
             elif finish_reason == "stop":
+                final_finish_reason = "stop"
                 continue
             elif finish_reason == "length":
                 yield ErrorEvent(
@@ -305,6 +311,7 @@ async def stream_completion(
             model=response_model,
             title_updated=None,
             usage=last_usage,
+            finish_reason=final_finish_reason,
         )
     except openai.APIError as exc:
         yield _map_api_error(exc)

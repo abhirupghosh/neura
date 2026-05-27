@@ -238,6 +238,82 @@ async def test_run_chat_turn_invokes_project_scoped_tool(
 
 
 @pytest.mark.asyncio
+async def test_run_chat_turn_loops_after_tool_call_finish_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: Langfuse trace 24ee85c showed a stall where the LLM returned
+    # finish_reason=tool_calls, the tool ran, and the turn ended with empty
+    # content. The agent must loop and feed the tool result back to the LLM.
+    repo = FakeConversationRepo()
+    repo.project_id = "p1"
+    manager = FakeMCPManager()
+
+    call_log: list[dict[str, Any]] = []
+
+    async def fake_stream_completion(**kwargs: Any):
+        call_log.append(kwargs)
+        turn = len(call_log)
+        if turn == 1:
+            yield MessageCreatedEvent(message_id="temp-1")
+            yield ToolStartEvent(
+                call_id="call-1",
+                tool_name="linear_search",
+                arguments={"query": "latest", "team_key": "SAI"},
+            )
+            yield ToolResultEvent(call_id="call-1", result=None, error=None)
+            yield DoneEvent(
+                message_id="temp-1",
+                model="openai/gpt-5.5",
+                finish_reason="tool_calls",
+            )
+        else:
+            yield MessageCreatedEvent(message_id="temp-2")
+            yield MessageDeltaEvent(message_id="temp-2", delta="The latest issue is NEURA-1.")
+            yield DoneEvent(
+                message_id="temp-2",
+                model="openai/gpt-5.5",
+                finish_reason="stop",
+            )
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Latest Issue", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(
+            conversation_repo=repo,
+            project_integration_repo=FakeIntegrationRepo(),
+            mcp_manager=manager,
+        ).run_chat_turn(
+            conversation_id=42,
+            user_message="what is the latest issue on Linear",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert len(call_log) == 2, "agent must invoke stream_completion twice"
+    second_turn_messages = call_log[1]["messages"]
+    assistant_msg = next(m for m in second_turn_messages if m["role"] == "assistant")
+    assert assistant_msg["tool_calls"][0]["function"]["name"] == "linear_search"
+    tool_msg = next(m for m in second_turn_messages if m["role"] == "tool")
+    assert tool_msg["tool_call_id"] == "call-1"
+
+    assert repo.updated["content"] == "The latest issue is NEURA-1."
+    assert repo.updated["status"] == "complete"
+    assert [event.type for event in events] == [
+        "message.created",
+        "tool.start",
+        "tool.result",
+        "message.delta",
+        "done",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_run_chat_turn_attaches_graph_grounding_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
