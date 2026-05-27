@@ -69,6 +69,8 @@ class LinearWebhookProcessor:
                 ]
             )
 
+            parent_obj = data.get("parent") if isinstance(data.get("parent"), dict) else {}
+            parent_id = parent_obj.get("id") or data.get("parentId") or ""
             await self._issue_repo.upsert(
                 issue_id=issue_id,
                 identifier=data.get("identifier", ""),
@@ -85,6 +87,7 @@ class LinearWebhookProcessor:
                 labels_json=labels_json,
                 url=data.get("url", ""),
                 sort_order=data.get("sortOrder", 0),
+                parent_id=parent_id,
             )
             logger.info("linear.webhook_issue_cached", issue_id=issue_id, action=action)
 
