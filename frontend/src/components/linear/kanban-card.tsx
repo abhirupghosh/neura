@@ -15,6 +15,12 @@ interface KanbanCardProps {
    * card shape — keeps the Linear-only board untouched.
    */
   overlay?: IssueOverlay;
+  /**
+   * When true, the card renders a primary-ring highlight so the user
+   * can see which ticket the timeline drawer is showing. Driven by the
+   * ``selectedIssueId`` lifted to the page level.
+   */
+  isSelected?: boolean;
 }
 
 function relativeTime(iso: string | null | undefined): string {
@@ -104,7 +110,7 @@ function RepoBadge({ overlay }: { overlay: IssueOverlay }) {
   );
 }
 
-export function KanbanCard({ issue, onClick, overlay }: KanbanCardProps) {
+export function KanbanCard({ issue, onClick, overlay, isSelected = false }: KanbanCardProps) {
   const labels = (() => {
     if (!issue.labels_json) return [];
     try {
@@ -123,11 +129,15 @@ export function KanbanCard({ issue, onClick, overlay }: KanbanCardProps) {
 
   return (
     <div
-      className="min-h-[44px] cursor-pointer rounded-md border bg-card p-3 shadow-sm transition-shadow hover:shadow-md active:bg-accent/40"
+      className={`min-h-[44px] cursor-pointer rounded-md border bg-card p-3 shadow-sm transition-all hover:shadow-md active:bg-accent/40 ${
+        isSelected ? "border-primary ring-2 ring-primary/40" : ""
+      }`}
       role="button"
       tabIndex={0}
+      aria-selected={isSelected}
       data-testid="kanban-card"
       data-issue-id={issue.id}
+      data-selected={isSelected ? "true" : "false"}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();

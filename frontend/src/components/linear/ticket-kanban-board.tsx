@@ -1,7 +1,15 @@
 "use client";
 
 import { useMemo, useState, useCallback } from "react";
-import { Bot, LayoutGrid } from "lucide-react";
+import {
+  Bot,
+  FolderGit2,
+  HelpCircle,
+  LayoutGrid,
+  ListChecks,
+  MessageSquareText,
+  ScrollText,
+} from "lucide-react";
 import type { LinearIssue, LinearWorkflowState } from "@/lib/types";
 import {
   binAgentColumns,
@@ -16,6 +24,69 @@ import { KanbanColumn } from "./kanban-column";
 
 interface TicketKanbanBoardProps {
   ticketId: string;
+  /** Currently selected issue (drives the timeline drawer). Null = closed. */
+  selectedIssueId?: string | null;
+  /** Callback fired when a card is clicked or the timeline button is pressed. */
+  onSelectIssue?: (issueId: string | null) => void;
+}
+
+interface BoardInsights {
+  totalIssues: number;
+  activeClaims: number;
+  inProgress: number;
+  openQuestions: number;
+  recentLearnings: number;
+  linkedRepos: number;
+  latestActivity: string | null;
+}
+
+function computeInsights(rows: BoardIssueWithOverlay[]): BoardInsights {
+  let activeClaims = 0;
+  let inProgress = 0;
+  let openQuestions = 0;
+  let recentLearnings = 0;
+  const repoSet = new Set<string>();
+  let latestActivity: string | null = null;
+  for (const r of rows) {
+    const o = r.overlay;
+    if (o.claim.status === "claimed") activeClaims += 1;
+    if (o.claim.status === "claimed" && o.latest_progress) inProgress += 1;
+    openQuestions += o.open_questions_count ?? 0;
+    recentLearnings += o.recent_learnings_count ?? 0;
+    for (const repo of o.linked_repos ?? []) repoSet.add(repo);
+    const candidates = [
+      o.latest_progress?.created_at,
+      o.claim.last_heartbeat_at,
+      o.claim.claimed_at,
+    ].filter((x): x is string => Boolean(x));
+    for (const c of candidates) {
+      if (!latestActivity || new Date(c).getTime() > new Date(latestActivity).getTime()) {
+        latestActivity = c;
+      }
+    }
+  }
+  return {
+    totalIssues: rows.length,
+    activeClaims,
+    inProgress,
+    openQuestions,
+    recentLearnings,
+    linkedRepos: repoSet.size,
+    latestActivity,
+  };
+}
+
+function relativeTime(iso: string | null): string {
+  if (!iso) return "—";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "—";
+  const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
 }
 
 /**
@@ -28,7 +99,11 @@ interface TicketKanbanBoardProps {
  * this view — sub-issue creation lives in Linear's own UI for now. The
  * page is read-only.
  */
-export function TicketKanbanBoard({ ticketId }: TicketKanbanBoardProps) {
+export function TicketKanbanBoard({
+  ticketId,
+  selectedIssueId,
+  onSelectIssue,
+}: TicketKanbanBoardProps) {
   const { data, error, isLoading } = useTicketAgentBoard(ticketId);
   // Lazy-init from localStorage so the first render already shows the
   // user's persisted choice. Guard against SSR by checking the global
@@ -37,12 +112,18 @@ export function TicketKanbanBoard({ ticketId }: TicketKanbanBoardProps) {
   const [columnMode, setColumnMode] = useState<ColumnMode>(() =>
     typeof window === "undefined" ? "linear_states" : readColumnMode()
   );
-  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
 
   const handleColumnModeChange = useCallback((next: ColumnMode) => {
     setColumnMode(next);
     writeColumnMode(next);
   }, []);
+
+  const handleCardClick = useCallback(
+    (issue: LinearIssue) => {
+      onSelectIssue?.(issue.id);
+    },
+    [onSelectIssue]
+  );
 
   // Flatten parent + sub-issues into one row list — the parent always
   // appears first so the agent-activity bin sees it before any child.
@@ -122,25 +203,48 @@ export function TicketKanbanBoard({ ticketId }: TicketKanbanBoardProps) {
     );
   }
 
+  const insights = computeInsights(rows);
+
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
           <p className="text-xs text-muted-foreground">
             {data.parent.issue.identifier}
           </p>
-          <h2 className="text-lg font-semibold">{data.parent.issue.title}</h2>
+          <h2 className="text-lg font-semibold leading-tight">
+            {data.parent.issue.title || data.parent.issue.identifier}
+          </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {data.sub_issues.length} sub-issue
             {data.sub_issues.length === 1 ? "" : "s"}
+            {insights.latestActivity && (
+              <>
+                {" · "}
+                <span data-testid="ticket-board-latest-activity">
+                  last activity {relativeTime(insights.latestActivity)}
+                </span>
+              </>
+            )}
           </p>
         </div>
-        <div
-          className="inline-flex rounded-md border bg-muted/40 p-0.5"
-          role="group"
-          aria-label="Board column mode"
-          data-testid="ticket-board-column-mode-toggle"
-        >
+        <div className="flex flex-shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onSelectIssue?.(ticketId)}
+            data-testid="ticket-board-view-timeline"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            aria-label="View timeline for this ticket"
+          >
+            <ScrollText className="h-3.5 w-3.5" />
+            View timeline
+          </button>
+          <div
+            className="inline-flex rounded-md border bg-muted/40 p-0.5"
+            role="group"
+            aria-label="Board column mode"
+            data-testid="ticket-board-column-mode-toggle"
+          >
           <button
             type="button"
             onClick={() => handleColumnModeChange("linear_states")}
@@ -169,8 +273,11 @@ export function TicketKanbanBoard({ ticketId }: TicketKanbanBoardProps) {
             <Bot className="h-3.5 w-3.5" />
             Agents
           </button>
+          </div>
         </div>
       </div>
+
+      <BoardInsightsBanner insights={insights} />
 
       <div className="flex gap-4 overflow-x-auto pb-4">
         {columns.map((col) => (
@@ -178,22 +285,93 @@ export function TicketKanbanBoard({ ticketId }: TicketKanbanBoardProps) {
             key={col.state.id}
             state={col.state}
             issues={col.issues}
-            onIssueClick={(issue) => setSelectedIssueId(issue.id)}
+            onIssueClick={handleCardClick}
             overlays={overlays}
+            selectedIssueId={selectedIssueId ?? null}
           />
         ))}
       </div>
+    </div>
+  );
+}
 
-      {selectedIssueId && (
-        <button
-          type="button"
-          onClick={() => setSelectedIssueId(null)}
-          className="text-xs text-muted-foreground underline"
-        >
-          {/* Placeholder until the timeline drawer lands in this view */}
-          Close detail
-        </button>
-      )}
+interface InsightTileProps {
+  label: string;
+  value: number | string;
+  icon: React.ReactNode;
+  emphasis?: "default" | "warn" | "info";
+  testid?: string;
+}
+
+function InsightTile({ label, value, icon, emphasis = "default", testid }: InsightTileProps) {
+  const ring =
+    emphasis === "warn"
+      ? "border-amber-500/30 bg-amber-500/5"
+      : emphasis === "info"
+        ? "border-sky-500/30 bg-sky-500/5"
+        : "border-border bg-card";
+  return (
+    <div
+      className={`flex items-center gap-3 rounded-md border px-3 py-2 ${ring}`}
+      data-testid={testid}
+    >
+      <div className="flex h-7 w-7 items-center justify-center rounded-md bg-muted/50 text-muted-foreground">
+        {icon}
+      </div>
+      <div className="min-w-0">
+        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+          {label}
+        </p>
+        <p className="text-base font-semibold leading-tight">{value}</p>
+      </div>
+    </div>
+  );
+}
+
+function BoardInsightsBanner({ insights }: { insights: BoardInsights }) {
+  return (
+    <div
+      className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
+      data-testid="ticket-board-insights"
+    >
+      <InsightTile
+        label="Tickets"
+        value={insights.totalIssues}
+        icon={<ListChecks className="h-3.5 w-3.5" />}
+        testid="insight-tickets"
+      />
+      <InsightTile
+        label="Active claims"
+        value={insights.activeClaims}
+        icon={<Bot className="h-3.5 w-3.5" />}
+        emphasis={insights.activeClaims > 0 ? "info" : "default"}
+        testid="insight-active-claims"
+      />
+      <InsightTile
+        label="In progress"
+        value={insights.inProgress}
+        icon={<MessageSquareText className="h-3.5 w-3.5" />}
+        testid="insight-in-progress"
+      />
+      <InsightTile
+        label="Open questions"
+        value={insights.openQuestions}
+        icon={<HelpCircle className="h-3.5 w-3.5" />}
+        emphasis={insights.openQuestions > 0 ? "warn" : "default"}
+        testid="insight-open-questions"
+      />
+      <InsightTile
+        label="Recent learnings"
+        value={insights.recentLearnings}
+        icon={<ScrollText className="h-3.5 w-3.5" />}
+        testid="insight-recent-learnings"
+      />
+      <InsightTile
+        label="Linked repos"
+        value={insights.linkedRepos}
+        icon={<FolderGit2 className="h-3.5 w-3.5" />}
+        testid="insight-linked-repos"
+      />
     </div>
   );
 }

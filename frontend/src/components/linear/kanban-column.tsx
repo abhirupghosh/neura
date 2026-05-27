@@ -21,6 +21,12 @@ interface KanbanColumnProps {
    * absent or missing-for-this-issue means the legacy compact card.
    */
   overlays?: Record<string, IssueOverlay>;
+  /**
+   * When set, the matching card renders an ``aria-selected`` /
+   * data-attribute marker so the parent can visually highlight the
+   * currently-open ticket in the timeline drawer.
+   */
+  selectedIssueId?: string | null;
 }
 
 export function KanbanColumn({
@@ -30,6 +36,7 @@ export function KanbanColumn({
   onDrop,
   fullWidth = false,
   overlays,
+  selectedIssueId,
 }: KanbanColumnProps) {
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -85,6 +92,7 @@ export function KanbanColumn({
               issue={issue}
               onClick={() => onIssueClick?.(issue)}
               overlay={overlays?.[issue.id]}
+              isSelected={selectedIssueId === issue.id}
             />
           </div>
         ))}
