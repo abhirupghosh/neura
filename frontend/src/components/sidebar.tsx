@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useParams } from "next/navigation";
 import {
+  Bot,
   Brain,
   BookOpen,
   CalendarDays,
@@ -45,6 +46,7 @@ const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
   { href: "/board", label: "Boards", icon: Kanban },
   { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
+  { href: "/automations", label: "Automations", icon: Bot },
   { href: "/library", label: "Library", icon: BookOpen },
   { href: "/design-system", label: "Design System", icon: Palette },
   { href: "/settings", label: "Global Settings", icon: Settings },

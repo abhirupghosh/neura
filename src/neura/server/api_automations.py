@@ -141,6 +141,19 @@ class AutomationResponse(BaseModel):
 
 
 class AutomationRunResponse(BaseModel):
+    """Run row returned by the run-lookup + history endpoints.
+
+    ``model`` is a convenience surface so the frontend run-pill can
+    render "Model used" without a second lookup. The runner does not
+    persist a per-run model column today (the run inherits the parent
+    automation's ``model_config``) so we backfill from the run row's
+    ``model_config`` blob when present and otherwise fall through to
+    the parent ``automations.model_config.model_id`` at response-build
+    time. The field is intentionally optional — older runs predate the
+    backfill, and ``model_config`` may not be set for synthetic test
+    rows.
+    """
+
     id: str
     automation_id: str
     scheduled_for: datetime
@@ -153,6 +166,7 @@ class AutomationRunResponse(BaseModel):
     tokens_in: int
     tokens_out: int
     error: dict[str, Any] | None = None
+    model: str | None = None
 
 
 class TickResponse(BaseModel):
@@ -240,7 +254,44 @@ def _row_to_response(row: dict[str, Any]) -> AutomationResponse:
     )
 
 
-def _run_to_response(row: dict[str, Any]) -> AutomationRunResponse:
+def _extract_model(
+    run_row: dict[str, Any],
+    automation_row: dict[str, Any] | None = None,
+) -> str | None:
+    """Surface the ``model_id`` the run actually used.
+
+    Lookup order:
+
+    1. Anything the runner persisted on the run row itself
+       (``run.model_config.model_id`` or the legacy ``run.model`` key).
+       The schema does not yet have a dedicated column, but the runner
+       may attach a ``model_config`` blob alongside ``cost_usd`` /
+       ``tokens_in`` once NEURA-614 ships — read it defensively.
+    2. The parent automation's ``model_config.model_id``.
+
+    Returns ``None`` if neither source carries a model id.
+    """
+    run_model_cfg = run_row.get("model_config") or {}
+    if isinstance(run_model_cfg, dict):
+        model_id = run_model_cfg.get("model_id")
+        if model_id:
+            return str(model_id)
+    legacy = run_row.get("model")
+    if legacy:
+        return str(legacy)
+    if automation_row is not None:
+        auto_cfg = automation_row.get("model_config") or {}
+        if isinstance(auto_cfg, dict):
+            model_id = auto_cfg.get("model_id")
+            if model_id:
+                return str(model_id)
+    return None
+
+
+def _run_to_response(
+    row: dict[str, Any],
+    automation_row: dict[str, Any] | None = None,
+) -> AutomationRunResponse:
     return AutomationRunResponse(
         id=str(row["id"]),
         automation_id=str(row["automation_id"]),
@@ -254,6 +305,7 @@ def _run_to_response(row: dict[str, Any]) -> AutomationRunResponse:
         tokens_in=int(row.get("tokens_in") or 0),
         tokens_out=int(row.get("tokens_out") or 0),
         error=row.get("error"),
+        model=_extract_model(row, automation_row),
     )
 
 
@@ -630,7 +682,7 @@ async def list_runs(
         raise HTTPException(404, "Not found")
     _require_visibility(user, automation)
     rows = await run_repo.list_for_automation(automation_id, limit=limit)
-    return [_run_to_response(r) for r in rows]
+    return [_run_to_response(r, automation) for r in rows]
 
 
 @automations_router.get(
@@ -649,7 +701,7 @@ async def get_run(request: Request, run_id: str) -> AutomationRunResponse:
     automation = await repo.get(str(run["automation_id"]))
     if automation is not None:
         _require_visibility(user, automation)
-    return _run_to_response(run)
+    return _run_to_response(run, automation)
 
 
 # ---------------------------------------------------------------------------

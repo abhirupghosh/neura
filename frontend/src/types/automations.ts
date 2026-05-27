@@ -42,6 +42,135 @@ export interface AutomationRun {
   tokens_in: number;
   tokens_out: number;
   error: Record<string, unknown> | null;
+  /** Model id surfaced by the backend (Phase 3 / NEURA-614). */
+  model: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// API: GET /automations (list) — query params
+// ---------------------------------------------------------------------------
+
+/** Query params passed to ``GET /api/automations``. */
+export interface AutomationListFilters {
+  scope?: "org" | "user";
+  paused?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// API: POST /automations + PATCH /automations/{id}
+// ---------------------------------------------------------------------------
+
+export interface AutomationModelConfig {
+  provider?: string;
+  model_id?: string;
+  reasoning_effort?: string | null;
+  max_output_tokens?: number;
+  fallback_model?: string | null;
+}
+
+export interface AutomationToolGrants {
+  mcp_servers?: string[];
+  per_server_budget?: Record<string, number>;
+  dollar_cap?: number;
+}
+
+export interface AutomationCreatePayload {
+  kind: string;
+  kind_version?: number;
+  scope: "org" | "user";
+  name: string;
+  description?: string | null;
+  schedule_cron?: string;
+  schedule_tz?: string;
+  inputs: Record<string, unknown>;
+  model_config?: AutomationModelConfig;
+  tool_grants?: AutomationToolGrants;
+  fan_out?: Record<string, unknown> | null;
+  paused?: boolean;
+}
+
+export interface AutomationPatchPayload {
+  name?: string;
+  description?: string | null;
+  schedule_cron?: string;
+  schedule_tz?: string;
+  paused?: boolean;
+  inputs?: Record<string, unknown>;
+  model_config?: AutomationModelConfig;
+  tool_grants?: AutomationToolGrants;
+}
+
+// ---------------------------------------------------------------------------
+// API: GET /automations/_kinds + /automations/_defaults/{kind}/{version}
+// ---------------------------------------------------------------------------
+
+export interface AutomationKindSummary {
+  name: string;
+  version: number;
+}
+
+export interface AutomationKindsResponse {
+  kinds: AutomationKindSummary[];
+}
+
+/**
+ * Minimal JSON-schema shape we render from. The backend emits
+ * Pydantic's standard JSON-schema dialect; we only consume the
+ * properties + required + ``$defs`` we need for the create form. Any
+ * unknown keyword is passed through verbatim so we don't lock the
+ * generator into a tiny subset.
+ */
+export interface JSONSchemaProperty {
+  type?: string | string[];
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: unknown[];
+  format?: string;
+  items?: JSONSchemaProperty;
+  properties?: Record<string, JSONSchemaProperty>;
+  required?: string[];
+  minimum?: number;
+  maximum?: number;
+  exclusiveMinimum?: number;
+  exclusiveMaximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
+  $ref?: string;
+  anyOf?: JSONSchemaProperty[];
+  oneOf?: JSONSchemaProperty[];
+  [extra: string]: unknown;
+}
+
+export interface JSONSchema {
+  type?: string;
+  title?: string;
+  description?: string;
+  properties?: Record<string, JSONSchemaProperty>;
+  required?: string[];
+  $defs?: Record<string, JSONSchemaProperty>;
+  [extra: string]: unknown;
+}
+
+export interface KindDefaultsResponse {
+  kind: string;
+  version: number;
+  default_model_config: AutomationModelConfig;
+  default_tool_grants: AutomationToolGrants;
+  default_schedule_cron: string;
+  default_schedule_tz: string;
+  inputs_schema: JSONSchema;
+}
+
+// ---------------------------------------------------------------------------
+// API: POST /automations/{id}/run
+// ---------------------------------------------------------------------------
+
+export interface RunNowResponse {
+  run_id: string;
+  enqueued: boolean;
 }
 
 /**

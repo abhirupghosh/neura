@@ -378,6 +378,105 @@ class TestGetRun:
         resp = client.get("/api/automations/runs/missing")
         assert resp.status_code == 404
 
+    def test_response_includes_model_from_run_config(self) -> None:
+        """When the run row carries its own ``model_config``, that wins.
+
+        Phase 3 (NEURA-614) backfills ``AutomationRunResponse.model`` so
+        the frontend run-pill can show which model the run actually
+        invoked. The run-row blob (set by the runner once it knows the
+        resolved config) is the source of truth.
+        """
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(return_value=_automation_row(owner_user_id="user-1"))
+        run_repo = AsyncMock()
+        run_repo.get = AsyncMock(
+            return_value={
+                "id": "run-1",
+                "automation_id": "auto-1",
+                "scheduled_for": datetime(2026, 5, 27, 9, 0, tzinfo=UTC).isoformat(),
+                "status": "succeeded",
+                "chat_id": 123,
+                "cost_usd": 0.012,
+                "tokens_in": 100,
+                "tokens_out": 200,
+                "model_config": {"model_id": "deepseek/deepseek-v4-pro"},
+            }
+        )
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=run_repo,
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations/runs/run-1")
+        assert resp.status_code == 200
+        assert resp.json()["model"] == "deepseek/deepseek-v4-pro"
+
+    def test_response_model_falls_back_to_automation_config(self) -> None:
+        """When the run row has no ``model_config`` (historical rows,
+        runs created before the runner started persisting it), fall
+        through to the parent automation's ``model_config.model_id``.
+        """
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(
+            return_value=_automation_row(
+                owner_user_id="user-1",
+                model_config={"model_id": "deepseek/deepseek-v4-pro"},
+            )
+        )
+        run_repo = AsyncMock()
+        run_repo.get = AsyncMock(
+            return_value={
+                "id": "run-2",
+                "automation_id": "auto-1",
+                "scheduled_for": datetime(2026, 5, 27, 9, 0, tzinfo=UTC).isoformat(),
+                "status": "succeeded",
+                "chat_id": 124,
+                "cost_usd": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+            }
+        )
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=run_repo,
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations/runs/run-2")
+        assert resp.status_code == 200
+        assert resp.json()["model"] == "deepseek/deepseek-v4-pro"
+
+    def test_response_model_is_null_when_unknown(self) -> None:
+        """If neither the run nor its automation carry a model id, the
+        ``model`` field stays ``None`` rather than fabricating a value."""
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(
+            return_value=_automation_row(owner_user_id="user-1", model_config={})
+        )
+        run_repo = AsyncMock()
+        run_repo.get = AsyncMock(
+            return_value={
+                "id": "run-3",
+                "automation_id": "auto-1",
+                "scheduled_for": datetime(2026, 5, 27, 9, 0, tzinfo=UTC).isoformat(),
+                "status": "succeeded",
+                "chat_id": 125,
+                "cost_usd": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+            }
+        )
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=run_repo,
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations/runs/run-3")
+        assert resp.status_code == 200
+        assert resp.json()["model"] is None
+
 
 class TestListRuns:
     def test_returns_runs_for_visible_automation(self) -> None:
