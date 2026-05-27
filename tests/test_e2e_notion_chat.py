@@ -1,10 +1,12 @@
-"""End-to-end chat orchestration regression for project-scoped Notion tools."""
+"""End-to-end chat orchestration regression for native Notion tools."""
 
 from __future__ import annotations
 
 from typing import Any
 
+import httpx
 import pytest
+import respx
 
 from neura.agents import chat_agent
 from neura.agents.chat_agent import ChatAgent
@@ -14,6 +16,7 @@ from neura.agents.openrouter_chat import (
     MessageDeltaEvent,
     ToolStartEvent,
 )
+from neura.config import Settings, get_settings
 
 
 class FakeConversationRepo:
@@ -53,7 +56,7 @@ class FakeIntegrationRepo:
                 "config": {
                     "workspace_id": "ws-123",
                     "workspace_name": "Neura",
-                    "notion_token": "secret",
+                    "notion_token": "project-secret",
                 },
             }
         ]
@@ -62,42 +65,34 @@ class FakeIntegrationRepo:
 class FakeMCPManager:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.servers: list[str] = []
+
+    def list_servers(self) -> list[str]:
+        return list(self.servers)
 
     async def health_check(self, server_name: str) -> bool:
         return True
 
-    async def discover_tools(self, server_name: str) -> list[dict[str, Any]]:
-        assert server_name == "notion"
-        return [
-            {
-                "name": "search",
-                "description": "Search workspace pages",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {"query": {"type": "string"}},
-                    "required": ["query"],
-                },
-            },
-            {
-                "name": "get_page",
-                "description": "Read page",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {"page_id": {"type": "string"}},
-                    "required": ["page_id"],
-                },
-            },
-        ]
 
-    async def call_tool(self, server_name: str, tool_name: str, arguments: dict[str, Any]) -> Any:
-        self.calls.append((server_name, tool_name, arguments))
-        return {"results": [{"page_id": "page-1", "title": "Customer context"}]}
+@pytest.fixture(autouse=True)
+def _clear_settings_cache() -> Any:
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
-async def test_project_chat_invokes_notion_query_with_project_workspace(
+async def test_project_chat_invokes_notion_query_via_native_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The LLM emits a tool_call for notion_query. The chat agent must invoke
+    # the native NotionClient (hitting api.notion.com) and surface a trimmed
+    # result to the conversation message log. This is the cross-layer
+    # regression for the Langfuse stall where Notion appeared absent.
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, NOTION_TOKEN="org-wide-token"),
+    )
     repo = FakeConversationRepo()
     manager = FakeMCPManager()
 
@@ -106,10 +101,10 @@ async def test_project_chat_invokes_notion_query_with_project_workspace(
         yield ToolStartEvent(
             call_id="call-1",
             tool_name="notion_query",
-            arguments={"query": "customer context", "workspace_id": "bad"},
+            arguments={"query": "customer context"},
         )
         yield MessageDeltaEvent(message_id="temp", delta="done")
-        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+        yield DoneEvent(message_id="temp", model="openai/gpt-5.5", finish_reason="stop")
 
     async def fake_summary(_: str) -> tuple[str, None]:
         return "Notion Title", None
@@ -117,27 +112,46 @@ async def test_project_chat_invokes_notion_query_with_project_workspace(
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
     monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
 
-    events = [
-        event
-        async for event in ChatAgent(
-            conversation_repo=repo,
-            project_integration_repo=FakeIntegrationRepo(),
-            mcp_manager=manager,
-        ).run_chat_turn(
-            conversation_id=42,
-            user_message="Use Notion context",
-            user_id="u1",
-            model="openai/gpt-5.5",
+    with respx.mock(base_url="https://api.notion.com/v1") as router:
+        route = router.post("/search").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "object": "page",
+                            "id": "page-1",
+                            "url": "https://www.notion.so/page-1",
+                            "last_edited_time": "2026-05-01T00:00:00Z",
+                            "properties": {
+                                "Name": {
+                                    "type": "title",
+                                    "title": [{"plain_text": "Customer context"}],
+                                }
+                            },
+                        }
+                    ]
+                },
+            )
         )
-    ]
+        events = [
+            event
+            async for event in ChatAgent(
+                conversation_repo=repo,
+                project_integration_repo=FakeIntegrationRepo(),
+                mcp_manager=manager,
+            ).run_chat_turn(
+                conversation_id=42,
+                user_message="Use Notion context",
+                user_id="u1",
+                model="openai/gpt-5.5",
+            )
+        ]
 
-    assert manager.calls == [
-        (
-            "notion",
-            "search",
-            {"query": "customer context", "workspace_id": "ws-123", "notion_token": "secret"},
-        )
-    ]
+    assert route.called
+    # Per-project token wins over the org-wide one.
+    assert route.calls.last.request.headers["authorization"] == "Bearer project-secret"
+    assert manager.calls == [], "Notion never round-trips through the MCP manager"
     assert [event.type for event in events] == [
         "message.created",
         "tool.start",
@@ -145,6 +159,6 @@ async def test_project_chat_invokes_notion_query_with_project_workspace(
         "message.delta",
         "done",
     ]
-    assert repo.updated["tool_calls"][1]["result"] == {
-        "results": [{"page_id": "page-1", "title": "Customer context"}]
-    }
+    persisted_result = repo.updated["tool_calls"][1]["result"]
+    assert persisted_result["results"][0]["title"] == "Customer context"
+    assert persisted_result["results"][0]["url"] == "https://www.notion.so/page-1"

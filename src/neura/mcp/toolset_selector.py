@@ -9,6 +9,9 @@ from typing import Any
 
 import structlog
 
+from neura.config import get_settings
+from neura.notion import NotionClient, build_notion_tools
+
 log = structlog.get_logger(__name__)
 
 LINEAR_TOOLS = {
@@ -36,10 +39,15 @@ GITHUB_TOOLS = {
 }
 GREPTILE_TOOLS = {"search_custom_context", "list_pull_requests"}
 SENTRY_TOOLS = {"search_issues", "get_issue_details"}
-NOTION_TOOL_ALIASES = {
-    "search": "notion_query",
-    "get_page": "notion_get_page",
-    "get_block_children": "notion_get_block_children",
+# Notion tools are served by the native client in neura/notion, not by the
+# upstream stdio MCP. The set of LLM-facing names is whatever
+# build_notion_tools() emits; kept here for documentation only.
+NOTION_LLM_TOOL_NAMES = {
+    "notion_query",
+    "notion_get_page",
+    "notion_get_block_children",
+    "notion_get_database",
+    "notion_query_database",
 }
 DESIGN_SYSTEM_TOOLS = {
     "search_components",
@@ -65,7 +73,6 @@ PR_EVIDENCE_TOOLS = {"get_pr_context", "list_evidence", "get_evidence"}
 READ_SOURCE_TOOLS_BY_SERVER = {
     "linear": LINEAR_TOOLS,
     "github": GITHUB_TOOLS,
-    "notion": set(NOTION_TOOL_ALIASES),
     "greptile": GREPTILE_TOOLS,
     "sentry": SENTRY_TOOLS,
     "design-system": DESIGN_SYSTEM_TOOLS,
@@ -154,17 +161,18 @@ class MCPToolsetSelector:
         return selected
 
     async def _select_connected_source_tools(self) -> list[ToolDescriptor]:
-        if self._mcp_manager is None or not hasattr(self._mcp_manager, "list_servers"):
-            return []
         selected: list[ToolDescriptor] = []
+        # Notion is served natively (no MCP subprocess) — surfaced whenever the
+        # org-wide NOTION_TOKEN is configured, independent of MCP state.
+        selected.extend(await self._select_global_notion_tools())
+        if self._mcp_manager is None or not hasattr(self._mcp_manager, "list_servers"):
+            return selected
         for server_name in self._mcp_manager.list_servers():
             allowed = READ_SOURCE_TOOLS_BY_SERVER.get(server_name)
             if not allowed:
                 continue
             if server_name == "linear":
                 selected.extend(await self._select_global_linear_tools())
-            elif server_name == "notion":
-                selected.extend(await self._select_global_notion_tools())
             else:
                 selected.extend(await self._select_passthrough_tools(server_name, allowed))
         return selected
@@ -233,64 +241,40 @@ class MCPToolsetSelector:
             for tool in tools
         ]
 
-    async def _select_notion_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
-        workspace_id = config.get("workspace_id") or ""
-        notion_token = config.get("notion_token") or ""
-        if not workspace_id or not notion_token:
+    def _resolve_notion_token(self, config: dict[str, Any] | None = None) -> str:
+        # Per-project Notion tokens win over the org-wide NOTION_TOKEN env so
+        # workspace-scoped integrations stay isolated.
+        if config:
+            project_token = config.get("notion_token")
+            if isinstance(project_token, str) and project_token:
+                return project_token
+        return get_settings().NOTION_TOKEN or ""
+
+    def _build_notion_tool_descriptors(self, token: str) -> list[ToolDescriptor]:
+        if not token:
             return []
-
-        tools = await self._tools_for_server("notion", set(NOTION_TOOL_ALIASES))
-
-        def _parameters(tool: dict[str, Any]) -> dict[str, Any]:
-            parameters = dict(tool.get("inputSchema", {}) or {})
-            properties = dict(parameters.get("properties", {}) or {})
-            properties.pop("workspace_id", None)
-            properties.pop("notion_token", None)
-            parameters["properties"] = properties
-            required = parameters.get("required")
-            if isinstance(required, list):
-                parameters["required"] = [
-                    item for item in required if item not in {"workspace_id", "notion_token"}
-                ]
-            return parameters
-
-        def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
-            async def _inner(args: dict[str, Any]) -> Any:
-                scoped = {**args, "workspace_id": workspace_id, "notion_token": notion_token}
-                return await self._mcp_manager.call_tool("notion", tool_name, scoped)
-
-            return _inner
-
+        try:
+            client = NotionClient(token)
+        except ValueError:
+            return []
         return [
             ToolDescriptor(
-                name=NOTION_TOOL_ALIASES[tool.get("name", "")],
-                description=tool.get("description", ""),
-                parameters=_parameters(tool),
-                invoke=_invoke(tool.get("name", "")),
+                name=tool["name"],
+                description=tool["description"],
+                parameters=tool["parameters"],
+                invoke=tool["invoke"],
                 server_name="notion",
             )
-            for tool in tools
+            for tool in build_notion_tools(client)
         ]
+
+    async def _select_notion_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
+        token = self._resolve_notion_token(config)
+        return self._build_notion_tool_descriptors(token)
 
     async def _select_global_notion_tools(self) -> list[ToolDescriptor]:
-        tools = await self._tools_for_server("notion", set(NOTION_TOOL_ALIASES))
-
-        def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
-            async def _inner(args: dict[str, Any]) -> Any:
-                return await self._mcp_manager.call_tool("notion", tool_name, args)
-
-            return _inner
-
-        return [
-            ToolDescriptor(
-                name=NOTION_TOOL_ALIASES[tool.get("name", "")],
-                description=tool.get("description", ""),
-                parameters=tool.get("inputSchema", {}),
-                invoke=_invoke(tool.get("name", "")),
-                server_name="notion",
-            )
-            for tool in tools
-        ]
+        token = self._resolve_notion_token()
+        return self._build_notion_tool_descriptors(token)
 
     async def _select_github_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
         repo_full_name = config.get("repo_full_name") or config.get("repo") or ""

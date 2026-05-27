@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import httpx
 import pytest
+import respx
 
+from neura.config import Settings, get_settings
 from neura.mcp.toolset_selector import MCPToolsetSelector
 
 
@@ -35,34 +38,6 @@ class FakeMCPManager:
                 {"name": "linear_search", "description": "Search", "inputSchema": {}},
                 {"name": "list_issues", "description": "List issues", "inputSchema": {}},
                 {"name": "foreign_tool", "description": "Skip", "inputSchema": {}},
-            ]
-        if server_name == "notion":
-            return [
-                {
-                    "name": "search",
-                    "description": "Search pages",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "query": {"type": "string"},
-                            "workspace_id": {"type": "string"},
-                        },
-                        "required": ["query", "workspace_id"],
-                    },
-                },
-                {
-                    "name": "get_page",
-                    "description": "Read page",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "page_id": {"type": "string"},
-                            "workspace_id": {"type": "string"},
-                        },
-                        "required": ["page_id", "workspace_id"],
-                    },
-                },
-                {"name": "create_page", "description": "Skip write", "inputSchema": {}},
             ]
         if server_name == "design-system":
             return [
@@ -142,8 +117,15 @@ async def test_github_args_are_forced_to_project_repo() -> None:
 
 
 @pytest.mark.asyncio
-async def test_notion_tools_are_aliased_and_forced_to_workspace() -> None:
-    manager = FakeMCPManager()
+async def test_project_notion_integration_uses_native_tools_and_project_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Project-scoped Notion tokens override the org-wide one. Verifies the
+    # native NotionClient picks up the per-integration token.
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, NOTION_TOKEN="org-wide-token"),
+    )
     selector = MCPToolsetSelector(
         project_integration_repo=FakeIntegrationRepo(
             [
@@ -153,33 +135,79 @@ async def test_notion_tools_are_aliased_and_forced_to_workspace() -> None:
                     "config": {
                         "workspace_id": "ws-123",
                         "workspace_name": "Neura",
-                        "notion_token": "secret",
+                        "notion_token": "project-secret",
                     },
                 }
             ]
         ),
-        mcp_manager=manager,
+        mcp_manager=FakeMCPManager(),
     )
 
     tools = await selector.select_for_project("p1", "u1")
     names = [tool.name for tool in tools]
-    await tools[0].invoke({"query": "roadmap", "workspace_id": "bad"})
 
-    assert names == ["notion_query", "notion_get_page"]
-    assert "workspace_id" not in tools[0].parameters["properties"]
-    assert "notion_token" not in tools[0].parameters["properties"]
+    assert names == [
+        "notion_query",
+        "notion_get_page",
+        "notion_get_block_children",
+        "notion_get_database",
+        "notion_query_database",
+    ]
+    # All Notion descriptors are tagged with the native server name, not MCP.
+    assert all(t.server_name == "notion" for t in tools)
+    # Schemas no longer carry workspace_id/notion_token plumbing.
+    properties = tools[0].parameters["properties"]
+    assert "workspace_id" not in properties
+    assert "notion_token" not in properties
     assert tools[0].parameters["required"] == ["query"]
-    assert manager.calls == [
-        (
-            "notion",
-            "search",
-            {"query": "roadmap", "workspace_id": "ws-123", "notion_token": "secret"},
+
+    # Invoking the search tool hits the real Notion REST endpoint via httpx.
+    with respx.mock(base_url="https://api.notion.com/v1") as router:
+        route = router.post("/search").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "object": "page",
+                            "id": "page-1",
+                            "url": "https://www.notion.so/page-1",
+                            "last_edited_time": "2026-05-01T00:00:00Z",
+                            "properties": {
+                                "Name": {
+                                    "type": "title",
+                                    "title": [{"plain_text": "Q2 OKRs"}],
+                                }
+                            },
+                        }
+                    ]
+                },
+            )
         )
+        result = await tools[0].invoke({"query": "roadmap"})
+
+    assert route.called
+    # Per-project token overrode the org-wide one in the Authorization header.
+    assert route.calls.last.request.headers["authorization"] == "Bearer project-secret"
+    assert result["results"] == [
+        {
+            "id": "page-1",
+            "object": "page",
+            "url": "https://www.notion.so/page-1",
+            "title": "Q2 OKRs",
+            "last_edited_time": "2026-05-01T00:00:00Z",
+            "created_time": None,
+            "parent": None,
+        }
     ]
 
 
 @pytest.mark.asyncio
-async def test_notion_tools_require_token() -> None:
+async def test_notion_tools_require_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, NOTION_TOKEN=""),
+    )
     selector = MCPToolsetSelector(
         project_integration_repo=FakeIntegrationRepo(
             [
@@ -213,9 +241,17 @@ async def test_personal_chat_gets_connected_read_only_source_tools() -> None:
 
 
 @pytest.mark.asyncio
-async def test_personal_chat_gets_org_wide_linear_and_notion_tools() -> None:
+async def test_personal_chat_gets_org_wide_linear_mcp_and_native_notion_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Personal chat gets org-wide Linear via MCP and Notion via the native
+    # client (no MCP subprocess required for Notion).
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, NOTION_TOKEN="org-wide-token"),
+    )
     manager = FakeMCPManager()
-    manager.servers = ["linear", "notion"]
+    manager.servers = ["linear"]
     selector = MCPToolsetSelector(
         project_integration_repo=FakeIntegrationRepo([]),
         mcp_manager=manager,
@@ -224,15 +260,24 @@ async def test_personal_chat_gets_org_wide_linear_and_notion_tools() -> None:
     tools = await selector.select_for_project(None, "u1")
     names = [tool.name for tool in tools]
     await tools[names.index("linear_list_issues")].invoke({"query": "bug"})
-    await tools[names.index("notion_query")].invoke({"query": "meeting"})
 
-    assert names == [
-        "linear_search",
-        "linear_list_issues",
-        "notion_query",
-        "notion_get_page",
-    ]
-    assert manager.calls == [
-        ("linear", "list_issues", {"query": "bug"}),
-        ("notion", "search", {"query": "meeting"}),
-    ]
+    with respx.mock(base_url="https://api.notion.com/v1") as router:
+        router.post("/search").mock(return_value=httpx.Response(200, json={"results": []}))
+        await tools[names.index("notion_query")].invoke({"query": "meeting"})
+
+    assert "linear_search" in names
+    assert "linear_list_issues" in names
+    assert "notion_query" in names
+    assert "notion_get_page" in names
+    assert "notion_query_database" in names
+    # Linear still goes through the MCP manager…
+    assert ("linear", "list_issues", {"query": "bug"}) in manager.calls
+    # …Notion does not — the native client bypasses it entirely.
+    assert not any(call[0] == "notion" for call in manager.calls)
+
+
+@pytest.fixture(autouse=True)
+def _clear_settings_cache() -> Any:
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
