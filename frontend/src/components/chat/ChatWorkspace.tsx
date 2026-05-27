@@ -350,6 +350,7 @@ export function ChatWorkspace({
                 feedbackByMessageId={feedbackByMessageId}
                 onFeedback={handleFeedback}
                 onFollowupSelect={handleFollowupSelect}
+                automationRunId={activeConversation?.automation_run_id ?? null}
               />
             ) : (
               <div className="flex flex-1 items-center justify-center px-4 pb-safe">

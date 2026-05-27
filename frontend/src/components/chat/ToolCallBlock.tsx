@@ -4,8 +4,17 @@ import { useState } from "react";
 import { ChevronRight, Wrench } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export function ToolCallBlock({ call }: { call: Record<string, unknown> }) {
-  const [open, setOpen] = useState(false);
+export function ToolCallBlock({
+  call,
+  defaultOpen = false,
+}: {
+  call: Record<string, unknown>;
+  // Automation chats expand tool calls by default — per ADR-0019 §2,
+  // tool calls are first-class evidence the user can audit. Regular
+  // chats keep the collapsed default to avoid wall-of-tools.
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
   const name = String(call.tool_name || call.name || "tool");
   return (
     <div className="rounded-md border bg-muted text-xs">

@@ -316,6 +316,11 @@ export interface Conversation {
   title: string;
   created_at?: string | null;
   updated_at?: string | null;
+  // Automations primitive (project 014, Phase 2). When non-null the
+  // chat is backed by an ``AutomationRun`` and the frontend renders
+  // the run-metadata pill + expands tool calls by default.
+  automation_run_id?: string | null;
+  automation_id?: string | null;
 }
 
 export interface ConversationSourcePill {
@@ -380,6 +385,12 @@ export interface ConversationMessage {
   langfuse_trace_id?: string | null;
   langfuse_observation_id?: string | null;
   created_at?: string | null;
+  // Automations primitive (project 014, Phase 2). Set when the message
+  // belongs to an automation chat — carries the dispatch triple for
+  // the BriefBlockRegistry without a round-trip. Optional so existing
+  // (non-automation) chats parse unchanged.
+  automation_kind?: string | null;
+  automation_kind_version?: number | null;
 }
 
 export type ConversationMessageFeedbackValue = "thumbs_up" | "thumbs_down";

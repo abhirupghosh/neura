@@ -1,0 +1,160 @@
+/**
+ * Frontend types for the Automations primitive (project 014, Phase 2).
+ *
+ * Mirrors the Pydantic models in:
+ *   - ``src/neura/server/api_automations.py`` (``AutomationRunResponse``)
+ *   - ``src/neura/automations/kinds/github_ship_brief.py`` (block schemas)
+ *
+ * Per ADR-0019 §3, the final brief is persisted as a single assistant
+ * ``conversation_messages`` row with the typed Brief JSON inside the
+ * existing ``tool_calls`` JSONB column, behind a sentinel envelope
+ * ``{"_kind": "structured_brief", "brief": {...}}``. ``finish_reason =
+ * 'structured_brief'`` flags this variant for renderer routing.
+ *
+ * Corrective system messages (from the strike-1 validation retry) are
+ * persisted as ``role='user'`` with ``finish_reason='automation_system'``
+ * — render those as a small system banner, not a user bubble.
+ *
+ * The fallback path (strike 2) emits a single
+ * ``system.cost_cap_or_fallback`` block whose ``raw_blocks`` carries the
+ * agent's last-attempt JSON for forensic inspection.
+ */
+
+// ---------------------------------------------------------------------------
+// API: GET /automations/runs/{run_id}
+// ---------------------------------------------------------------------------
+
+/**
+ * Run row returned by the backend run-lookup endpoint. The frontend
+ * uses ``chat_id`` to deep-link into the chat thread and
+ * ``langfuse_trace_id`` for the "View Langfuse trace" pill.
+ */
+export interface AutomationRun {
+  id: string;
+  automation_id: string;
+  scheduled_for: string;
+  started_at: string | null;
+  finished_at: string | null;
+  status: string;
+  chat_id: number | null;
+  langfuse_trace_id: string | null;
+  cost_usd: number;
+  tokens_in: number;
+  tokens_out: number;
+  error: Record<string, unknown> | null;
+}
+
+/**
+ * Automation row (parent of runs). Phase 2 uses ``kind`` +
+ * ``kind_version`` to dispatch through the block registry for older
+ * runs whose envelope omits the kind discriminator.
+ */
+export interface Automation {
+  id: string;
+  kind: string;
+  kind_version: number;
+  scope: string;
+  owner_user_id: string;
+  name: string;
+  description: string | null;
+  schedule_cron: string;
+  schedule_tz: string;
+  next_run_at: string;
+  paused: boolean;
+  inputs: Record<string, unknown>;
+  model_config: Record<string, unknown>;
+  tool_grants: Record<string, unknown>;
+  fan_out: Record<string, unknown> | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Structured-brief envelope (lives inside ConversationMessage.tool_calls)
+// ---------------------------------------------------------------------------
+
+export const STRUCTURED_BRIEF_KIND = "structured_brief" as const;
+
+/**
+ * Minimal block contract — every block carries a string ``type``
+ * discriminator. Per-kind block interfaces extend this and narrow
+ * ``type`` to a literal.
+ */
+export interface BriefBlockBase {
+  type: string;
+  [extra: string]: unknown;
+}
+
+export interface StructuredBriefBody {
+  blocks: BriefBlockBase[];
+}
+
+/**
+ * The envelope persisted in ``conversation_messages.tool_calls`` for
+ * messages with ``finish_reason='structured_brief'``. ``kind`` and
+ * ``kind_version`` are optional — older messages may rely on the
+ * surrounding run row to supply them, in which case the renderer
+ * fetches the run and falls back through ``useAutomationRun``.
+ */
+export interface StructuredBriefEnvelope {
+  _kind: typeof STRUCTURED_BRIEF_KIND;
+  brief: StructuredBriefBody;
+  kind?: string;
+  kind_version?: number;
+}
+
+// ---------------------------------------------------------------------------
+// GitHubShipBrief — block schemas (kind="github_ship_brief", version=1)
+// ---------------------------------------------------------------------------
+
+export interface ShipSummaryBlock extends BriefBlockBase {
+  type: "github_ship_brief.ship_summary";
+  headline: string;
+  window_hours: number;
+  pr_count: number;
+  repo_count: number;
+  contributor_count: number;
+}
+
+export interface PRCardBlock extends BriefBlockBase {
+  type: "github_ship_brief.pr_card";
+  repo: string;
+  pr_number: number;
+  title: string;
+  author: string;
+  merged_at: string;
+  additions: number;
+  deletions: number;
+  summary_one_line: string;
+  notable: boolean;
+}
+
+export interface AuthorTallyRow {
+  author: string;
+  pr_count: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface AuthorTallyBlock extends BriefBlockBase {
+  type: "github_ship_brief.author_tally";
+  rows: AuthorTallyRow[];
+}
+
+// ---------------------------------------------------------------------------
+// System fallback block (kind-agnostic; the runner emits this when the
+// brief fails strike-2 validation per spec §Open-questions item 8)
+// ---------------------------------------------------------------------------
+
+export interface SystemCostCapOrFallbackBlock extends BriefBlockBase {
+  type: "system.cost_cap_or_fallback";
+  reason: string;
+  raw_blocks?: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Finish reasons consumed by the chat renderer
+// ---------------------------------------------------------------------------
+
+export const FINISH_REASON_STRUCTURED_BRIEF = "structured_brief" as const;
+export const FINISH_REASON_AUTOMATION_SYSTEM = "automation_system" as const;
