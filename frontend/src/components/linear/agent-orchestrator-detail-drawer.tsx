@@ -1,13 +1,30 @@
 "use client";
 
-import { CheckCircle2, AlertTriangle, MessageCircle } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  Inbox,
+  ListChecks,
+  MessageCircle,
+  ScrollText,
+  Search,
+  X,
+} from "lucide-react";
 import {
   Sheet,
   SheetContent,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { useTicketTimeline } from "@/lib/api/agent-orchestrator";
+import {
+  useTicketTimeline,
+  type TimelineLearningEntry,
+  type TimelineProgressEntry,
+  type TimelineQuestionEntry,
+  type TimelineResponse,
+} from "@/lib/api/agent-orchestrator";
 
 interface Props {
   /** Pass ``null`` to keep the drawer closed (also pauses SWR polling). */
@@ -15,183 +32,535 @@ interface Props {
   onClose: () => void;
 }
 
+type TabId = "all" | "progress" | "questions" | "learnings";
+
+const KIND_COLORS: Record<string, string> = {
+  gotcha: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  pattern: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  root_cause: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  decision: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  reference: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  surprise: "bg-orange-500/10 text-orange-700 dark:text-orange-300",
+};
+
+const SEVERITY_COLORS: Record<string, string> = {
+  info: "bg-muted text-muted-foreground",
+  warn: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  blocker: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+};
+
+const LEARNING_BODY_PREVIEW_CHARS = 160;
+
 /**
- * Right-side detail drawer for one Linear ticket. Renders the
- * agent-orchestrator timeline:
+ * Right-side detail drawer for one Linear ticket. Renders a filterable
+ * timeline:
  *
- * - Progress entries with mirror-state icons
- *   (``mirrored_to_linear`` / ``mirrored_to_slack`` flags).
- * - Open clarification questions with a Slack link.
- * - Recent learnings recorded during this ticket's claim history.
+ * - Tab strip across the top (All · Progress · Questions · Learnings)
+ *   that scopes the visible sections + drives the counts.
+ * - Free-text search filtering across summary/details/prompt/body/title.
+ * - Tag chips toolbar for learnings — clicking a chip narrows the
+ *   learning list to entries with that tag.
+ * - Learning bodies collapse past ~160 chars behind a "Show more"
+ *   toggle to keep the drawer scannable.
  *
- * Data comes from ``/api/proxy/tickets/{id}/timeline`` (SWR, 15s
+ * Data still comes from ``/api/proxy/tickets/{id}/timeline`` (SWR, 15s
  * poll). Closing the drawer flips ``linearIssueId`` to ``null`` which
- * tells SWR to drop the subscription.
+ * tells SWR to drop the subscription. Filter state lives in component
+ * state — closing + reopening the drawer resets the view to All.
  */
 export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props) {
   const { data, isLoading } = useTicketTimeline(linearIssueId);
   const open = linearIssueId !== null;
 
+  const [tab, setTab] = useState<TabId>("all");
+  const [query, setQuery] = useState("");
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+
+  const filtered = useMemo(
+    () => applyFilters(data, { query, activeTag }),
+    [data, query, activeTag]
+  );
+
+  const allTags = useMemo(() => collectTags(data?.learnings ?? []), [data]);
+
+  const counts = filtered
+    ? {
+        progress: filtered.progress.length,
+        questions: filtered.open_questions.length,
+        learnings: filtered.learnings.length,
+      }
+    : { progress: 0, questions: 0, learnings: 0 };
+
+  const showProgress = tab === "all" || tab === "progress";
+  const showQuestions = tab === "all" || tab === "questions";
+  const showLearnings = tab === "all" || tab === "learnings";
+
   return (
     <Sheet
       open={open}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) {
+          // Reset filter state when the drawer closes so the next open
+          // doesn't surprise the user with a stale filter.
+          setTab("all");
+          setQuery("");
+          setActiveTag(null);
+          onClose();
+        }
       }}
     >
       <SheetContent
         side="right"
-        className="w-full max-w-md sm:max-w-lg overflow-y-auto"
+        className="flex w-full max-w-md flex-col gap-0 p-0 sm:max-w-lg"
       >
-        <SheetHeader>
+        <SheetHeader className="border-b px-6 py-4">
           <SheetTitle>
-            <span className="text-xs text-muted-foreground">Ticket timeline</span>
+            <span className="text-xs font-normal text-muted-foreground">
+              Ticket timeline
+            </span>
             <br />
-            <span className="text-base">{linearIssueId ?? ""}</span>
+            <span className="feel-tabular text-base font-semibold">
+              {linearIssueId ?? ""}
+            </span>
           </SheetTitle>
         </SheetHeader>
 
-        {isLoading && (
-          <div className="flex items-center justify-center py-12">
-            <div className="h-6 w-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        {/* Tab strip + search */}
+        {!isLoading && data && (
+          <div
+            className="space-y-3 border-b px-6 py-3"
+            data-testid="timeline-filter-bar"
+          >
+            <div
+              role="tablist"
+              aria-label="Timeline sections"
+              className="inline-flex rounded-md border bg-muted/40 p-0.5"
+            >
+              <TabButton
+                id="all"
+                label="All"
+                count={counts.progress + counts.questions + counts.learnings}
+                active={tab === "all"}
+                onClick={() => setTab("all")}
+              />
+              <TabButton
+                id="progress"
+                label="Progress"
+                count={counts.progress}
+                active={tab === "progress"}
+                onClick={() => setTab("progress")}
+              />
+              <TabButton
+                id="questions"
+                label="Questions"
+                count={counts.questions}
+                emphasis={counts.questions > 0 ? "warn" : undefined}
+                active={tab === "questions"}
+                onClick={() => setTab("questions")}
+              />
+              <TabButton
+                id="learnings"
+                label="Learnings"
+                count={counts.learnings}
+                active={tab === "learnings"}
+                onClick={() => setTab("learnings")}
+              />
+            </div>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter timeline…"
+                aria-label="Search timeline"
+                data-testid="timeline-search"
+                className="h-8 w-full rounded-md border bg-background pl-8 pr-7 text-xs outline-none transition-colors focus:border-primary"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Tag chips show on the Learnings tab + when All has any learnings */}
+            {(tab === "learnings" || (tab === "all" && allTags.length > 0)) &&
+              allTags.length > 0 && (
+                <div
+                  className="flex flex-wrap gap-1"
+                  data-testid="timeline-tag-filter"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveTag(null)}
+                    aria-pressed={activeTag === null}
+                    data-active={activeTag === null}
+                    className={`feel-lift inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      activeTag === null
+                        ? "bg-primary/15 text-primary"
+                        : "bg-muted text-muted-foreground hover:bg-muted/70"
+                    }`}
+                  >
+                    all tags
+                  </button>
+                  {allTags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() =>
+                        setActiveTag((cur) => (cur === tag ? null : tag))
+                      }
+                      aria-pressed={activeTag === tag}
+                      data-active={activeTag === tag}
+                      data-testid="timeline-tag-chip"
+                      className={`feel-lift inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        activeTag === tag
+                          ? "bg-primary/15 text-primary"
+                          : "bg-muted text-muted-foreground hover:bg-muted/70"
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              )}
           </div>
         )}
 
-        {data && (
-          <div className="mt-4 space-y-6">
-            <section>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Progress ({data.progress.length})
-              </h3>
-              <ol className="space-y-2">
-                {data.progress.length === 0 && (
-                  <li className="text-sm text-muted-foreground">
-                    No progress entries yet.
-                  </li>
-                )}
-                {data.progress.map((p) => (
-                  <li
-                    key={p.id}
-                    className="rounded-md border bg-card p-3 text-sm"
-                    data-testid="timeline-progress-entry"
-                  >
-                    <div className="flex items-start gap-2">
-                      <div className="flex shrink-0 flex-col items-center gap-0.5 pt-0.5">
-                        {p.mirrored_to_linear ? (
-                          <CheckCircle2
-                            className="h-3.5 w-3.5 text-green-600"
-                            aria-label="Mirrored to Linear"
-                          />
-                        ) : (
-                          <AlertTriangle
-                            className="h-3.5 w-3.5 text-amber-500"
-                            aria-label="Linear mirror skipped"
-                          />
-                        )}
-                        {p.mirrored_to_slack ? (
-                          <CheckCircle2
-                            className="h-3.5 w-3.5 text-green-600"
-                            aria-label="Mirrored to Slack"
-                          />
-                        ) : (
-                          <AlertTriangle
-                            className="h-3.5 w-3.5 text-amber-500"
-                            aria-label="Slack mirror skipped"
-                          />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium">{p.summary}</p>
-                        {p.details && (
-                          <p className="mt-0.5 text-xs text-muted-foreground whitespace-pre-wrap">
-                            {p.details}
-                          </p>
-                        )}
-                        <p className="mt-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-                          {new Date(p.created_at).toLocaleString()}
-                        </p>
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
+        <div className="flex-1 overflow-y-auto px-6 py-4">
+          {isLoading && <TimelineSkeleton />}
 
-            <section>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Open Questions ({data.open_questions.length})
-              </h3>
-              <ol className="space-y-2">
-                {data.open_questions.length === 0 && (
-                  <li className="text-sm text-muted-foreground">
-                    No open questions.
-                  </li>
-                )}
-                {data.open_questions.map((q) => (
-                  <li
-                    key={q.question_id}
-                    className="rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-sm"
-                    data-testid="timeline-open-question"
-                  >
-                    <div className="flex items-start gap-2">
-                      <MessageCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium">{q.prompt}</p>
-                        <p className="mt-1 flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-                          <span>{new Date(q.created_at).toLocaleString()}</span>
-                          {q.slack_message_ts && (
-                            <span className="text-primary underline">
-                              Answer in Slack
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
+          {!isLoading && filtered && (
+            <div className="space-y-5">
+              {showProgress && (
+                <Section
+                  icon={<ListChecks className="h-3.5 w-3.5" />}
+                  label="Progress"
+                  count={filtered.progress.length}
+                  emptyHint="No progress entries match."
+                >
+                  <ol className="space-y-2">
+                    {filtered.progress.map((p) => (
+                      <ProgressRow key={p.id} entry={p} />
+                    ))}
+                  </ol>
+                </Section>
+              )}
 
-            <section>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Recent learnings ({data.learnings.length})
-              </h3>
-              <ol className="space-y-2">
-                {data.learnings.length === 0 && (
-                  <li className="text-sm text-muted-foreground">
-                    No learnings recorded yet.
-                  </li>
-                )}
-                {data.learnings.map((lr) => (
-                  <li
-                    key={lr.id}
-                    className="rounded-md border bg-card p-3 text-sm"
-                    data-testid="timeline-learning-entry"
-                  >
-                    <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      {lr.kind} · {lr.severity}
-                    </p>
-                    {lr.title && <p className="mt-0.5 font-medium">{lr.title}</p>}
-                    <p className="mt-0.5 text-sm whitespace-pre-wrap">{lr.body}</p>
-                    {lr.tags.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {lr.tags.map((t) => (
-                          <span
-                            key={t}
-                            className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px]"
-                          >
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            </section>
-          </div>
-        )}
+              {showQuestions && (
+                <Section
+                  icon={<MessageCircle className="h-3.5 w-3.5" />}
+                  label="Open Questions"
+                  count={filtered.open_questions.length}
+                  emptyHint="No open questions."
+                >
+                  <ol className="space-y-2">
+                    {filtered.open_questions.map((q) => (
+                      <QuestionRow key={q.question_id} entry={q} />
+                    ))}
+                  </ol>
+                </Section>
+              )}
+
+              {showLearnings && (
+                <Section
+                  icon={<ScrollText className="h-3.5 w-3.5" />}
+                  label="Recent learnings"
+                  count={filtered.learnings.length}
+                  emptyHint="No learnings match."
+                >
+                  <ol className="space-y-2">
+                    {filtered.learnings.map((lr) => (
+                      <LearningRow
+                        key={lr.id}
+                        entry={lr}
+                        activeTag={activeTag}
+                        onTagClick={(t) =>
+                          setActiveTag((cur) => (cur === t ? null : t))
+                        }
+                      />
+                    ))}
+                  </ol>
+                </Section>
+              )}
+            </div>
+          )}
+        </div>
       </SheetContent>
     </Sheet>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Subcomponents
+// ---------------------------------------------------------------------------
+
+function TabButton(props: {
+  id: TabId;
+  label: string;
+  count: number;
+  active: boolean;
+  emphasis?: "warn";
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={props.active}
+      onClick={props.onClick}
+      data-testid={`timeline-tab-${props.id}`}
+      data-active={props.active}
+      className={`inline-flex h-7 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors duration-150 ease-out ${
+        props.active
+          ? "bg-background text-foreground shadow-sm"
+          : "text-muted-foreground hover:text-foreground"
+      }`}
+    >
+      <span>{props.label}</span>
+      <span
+        className={`feel-tabular rounded px-1 text-[10px] ${
+          props.emphasis === "warn"
+            ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+            : "bg-muted-foreground/15"
+        }`}
+      >
+        {props.count}
+      </span>
+    </button>
+  );
+}
+
+function Section({
+  icon,
+  label,
+  count,
+  emptyHint,
+  children,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  count: number;
+  emptyHint: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section>
+      <h3 className="mb-2 inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        <span className="flex h-5 w-5 items-center justify-center rounded bg-muted/60 text-muted-foreground">
+          {icon}
+        </span>
+        <span>{label}</span>
+        <span className="feel-tabular rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal normal-case tracking-normal text-muted-foreground">
+          {count}
+        </span>
+      </h3>
+      {count === 0 ? (
+        <div className="flex items-center gap-2 rounded-md border border-dashed bg-muted/20 px-3 py-3 text-xs text-muted-foreground">
+          <Inbox className="h-3.5 w-3.5" />
+          <span>{emptyHint}</span>
+        </div>
+      ) : (
+        children
+      )}
+    </section>
+  );
+}
+
+function ProgressRow({ entry }: { entry: TimelineProgressEntry }) {
+  return (
+    <li
+      className="rounded-md border bg-card p-3 text-sm"
+      data-testid="timeline-progress-entry"
+    >
+      <div className="flex items-start gap-2">
+        <div className="flex shrink-0 flex-col items-center gap-0.5 pt-0.5">
+          <MirrorIcon ok={entry.mirrored_to_linear} label="Linear" />
+          <MirrorIcon ok={entry.mirrored_to_slack} label="Slack" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="font-medium text-pretty">{entry.summary}</p>
+          {entry.details && (
+            <p className="mt-0.5 whitespace-pre-wrap text-xs text-muted-foreground text-pretty">
+              {entry.details}
+            </p>
+          )}
+          <p className="feel-tabular mt-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+            {new Date(entry.created_at).toLocaleString()}
+          </p>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function MirrorIcon({ ok, label }: { ok: boolean; label: string }) {
+  return ok ? (
+    <CheckCircle2
+      className="h-3.5 w-3.5 text-green-600"
+      aria-label={`Mirrored to ${label}`}
+    />
+  ) : (
+    <AlertTriangle
+      className="h-3.5 w-3.5 text-amber-500"
+      aria-label={`${label} mirror skipped`}
+    />
+  );
+}
+
+function QuestionRow({ entry }: { entry: TimelineQuestionEntry }) {
+  return (
+    <li
+      className="rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-sm"
+      data-testid="timeline-open-question"
+    >
+      <div className="flex items-start gap-2">
+        <MessageCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+        <div className="flex-1 min-w-0">
+          <p className="font-medium text-pretty">{entry.prompt}</p>
+          <p className="feel-tabular mt-1 flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+            <span>{new Date(entry.created_at).toLocaleString()}</span>
+            {entry.slack_message_ts && (
+              <span className="text-primary underline">Answer in Slack</span>
+            )}
+          </p>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function LearningRow({
+  entry,
+  activeTag,
+  onTagClick,
+}: {
+  entry: TimelineLearningEntry;
+  activeTag: string | null;
+  onTagClick: (tag: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const showToggle = entry.body.length > LEARNING_BODY_PREVIEW_CHARS;
+  const body =
+    expanded || !showToggle
+      ? entry.body
+      : entry.body.slice(0, LEARNING_BODY_PREVIEW_CHARS).trimEnd() + "…";
+  const kindClass =
+    KIND_COLORS[entry.kind] || "bg-muted text-muted-foreground";
+  const sevClass =
+    SEVERITY_COLORS[entry.severity] || SEVERITY_COLORS.info;
+
+  return (
+    <li
+      className="rounded-md border bg-card p-3 text-sm"
+      data-testid="timeline-learning-entry"
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span
+          className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider ${kindClass}`}
+        >
+          {entry.kind}
+        </span>
+        {entry.severity !== "info" && (
+          <span
+            className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider ${sevClass}`}
+          >
+            {entry.severity}
+          </span>
+        )}
+      </div>
+      {entry.title && <p className="mt-1 font-medium text-pretty">{entry.title}</p>}
+      <p className="mt-0.5 whitespace-pre-wrap text-sm text-pretty">{body}</p>
+      {showToggle && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          data-testid="learning-expand-toggle"
+          className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+        >
+          <ChevronDown
+            className={`h-3 w-3 transition-transform ${expanded ? "rotate-180" : ""}`}
+          />
+          {expanded ? "Show less" : "Show more"}
+        </button>
+      )}
+      {entry.tags.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1">
+          {entry.tags.map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => onTagClick(t)}
+              data-testid="learning-tag-chip"
+              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                activeTag === t
+                  ? "bg-primary/15 text-primary"
+                  : "bg-muted text-muted-foreground hover:bg-muted/70"
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function TimelineSkeleton() {
+  return (
+    <div className="space-y-5" data-testid="timeline-skeleton">
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="space-y-2">
+          <div className="h-3 w-24 animate-pulse rounded bg-muted" />
+          <div className="space-y-2">
+            <div className="h-14 animate-pulse rounded-md border bg-card" />
+            <div className="h-14 animate-pulse rounded-md border bg-card" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Filter helpers
+// ---------------------------------------------------------------------------
+
+interface Filters {
+  query: string;
+  activeTag: string | null;
+}
+
+function applyFilters(
+  data: TimelineResponse | undefined,
+  { query, activeTag }: Filters
+): TimelineResponse | null {
+  if (!data) return null;
+  const q = query.trim().toLowerCase();
+  const matches = (s: string | undefined | null) =>
+    !q || (s ?? "").toLowerCase().includes(q);
+
+  return {
+    linear_issue_id: data.linear_issue_id,
+    progress: data.progress.filter((p) => matches(p.summary) || matches(p.details)),
+    open_questions: data.open_questions.filter((qq) => matches(qq.prompt)),
+    learnings: data.learnings.filter((lr) => {
+      if (activeTag && !lr.tags.includes(activeTag)) return false;
+      return matches(lr.title) || matches(lr.body) || matches(lr.kind);
+    }),
+  };
+}
+
+function collectTags(learnings: TimelineLearningEntry[]): string[] {
+  const set = new Set<string>();
+  for (const lr of learnings) for (const t of lr.tags) set.add(t);
+  return Array.from(set).sort();
 }
