@@ -57,11 +57,14 @@ class TestStdioTransport:
         mock_process.returncode = None
         mock_process.terminate = MagicMock()
         mock_process.kill = MagicMock()
-
-        async def slow_wait() -> None:
-            await asyncio.sleep(100)
-
-        mock_process.wait = MagicMock(return_value=slow_wait())
+        # New transport.stop() drains stdin before killing; mock that path so
+        # the test doesn't hang on the wait_closed coroutine.
+        mock_process.stdin.is_closing = MagicMock(return_value=False)
+        mock_process.stdin.close = MagicMock()
+        mock_process.stdin.wait_closed = AsyncMock()
+        # After kill, stop() awaits process.wait() once more. Use AsyncMock so
+        # both the wait_for and post-kill awaits resolve promptly.
+        mock_process.wait = AsyncMock(return_value=0)
         t._process = mock_process
 
         with patch("asyncio.wait_for", side_effect=TimeoutError):
@@ -183,10 +186,24 @@ class TestStdioTransport:
 
 class TestHttpTransport:
     def test_init(self) -> None:
-        """Transport stores URL and headers."""
+        """Transport stores URL and merges user headers with MCP defaults."""
         t = HttpTransport(url="https://mcp.test/", headers={"X-Key": "abc"})
         assert t._url == "https://mcp.test"
-        assert t._headers == {"X-Key": "abc"}
+        # The transport now injects MCP protocol defaults; user-supplied headers
+        # are merged on top and win on conflicts.
+        assert t._headers["Accept"] == "application/json, text/event-stream"
+        assert t._headers["Content-Type"] == "application/json"
+        assert "MCP-Protocol-Version" in t._headers
+        assert t._headers["X-Key"] == "abc"
+
+    def test_init_user_headers_override_defaults(self) -> None:
+        """User-supplied headers win over the injected MCP defaults."""
+        t = HttpTransport(
+            url="https://mcp.test",
+            headers={"Accept": "text/plain", "Authorization": "Bearer xyz"},
+        )
+        assert t._headers["Accept"] == "text/plain"
+        assert t._headers["Authorization"] == "Bearer xyz"
 
     @pytest.mark.asyncio
     async def test_start_creates_client(self) -> None:
