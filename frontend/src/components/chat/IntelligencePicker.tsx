@@ -25,7 +25,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 
-type ModelFamily = "anthropic" | "openai";
+type ModelFamily = "anthropic" | "openai" | "deepseek";
 
 type ModelEntry = {
   id: string;
@@ -64,6 +64,13 @@ const MODELS: ModelEntry[] = [
     description: "Light and quick. Good for short replies and chat.",
     family: "openai",
   },
+  {
+    id: "deepseek/deepseek-v4-pro",
+    label: "DeepSeek V4 Pro",
+    fullLabel: "DeepSeek V4 Pro",
+    description: "DeepSeek's frontier model. Default for Slack.",
+    family: "deepseek",
+  },
 ];
 
 type EffortEntry = {
@@ -99,6 +106,7 @@ export type ReasoningEffort = "low" | "medium" | "high";
 const FAMILY_DOT: Record<ModelFamily, string> = {
   anthropic: "bg-orange-500",
   openai: "bg-emerald-500",
+  deepseek: "bg-sky-500",
 };
 
 function findModel(id: string): ModelEntry {

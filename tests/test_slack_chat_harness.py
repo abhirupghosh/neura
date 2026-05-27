@@ -6,6 +6,7 @@ import pytest
 
 from neura.agents import chat_agent
 from neura.agents.openrouter_chat import DoneEvent, MessageCreatedEvent, MessageDeltaEvent
+from neura.server.api_chats import SLACK_DEFAULT_CHAT_MODEL
 from neura.slack.chat_harness import SlackChatHarness, clean_slack_prompt, slack_legacy_session_id
 
 
@@ -140,3 +141,53 @@ async def test_slack_chat_harness_persists_and_replies(
         "slack_message_ts": "reply-1",
         "slack_thread_ts": "123.456",
     }
+
+
+def test_slack_default_model_is_deepseek() -> None:
+    assert SLACK_DEFAULT_CHAT_MODEL == "deepseek/deepseek-v4-pro"
+
+
+class FakeUserRepoNoPrefs:
+    async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
+        return {}
+
+    async def get_by_id(self, user_id: str) -> dict[str, Any] | None:
+        return {"id": user_id, "email": "agent@abhirupghosh.com"}
+
+
+@pytest.mark.asyncio
+async def test_slack_chat_harness_uses_slack_default_model_when_no_prefs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack = FakeSlackClient()
+    conversations = FakeConversationRepo()
+    captured: dict[str, Any] = {}
+
+    async def fake_stream_completion(**kwargs: Any):
+        captured.update(kwargs)
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="ok")
+        yield DoneEvent(message_id="temp", model=kwargs["model"])
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Slack Title", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    result = await SlackChatHarness(
+        slack_client=slack,
+        conversation_repo=conversations,
+        user_slack_tokens_repo=FakeSlackTokensRepo(),
+        user_repo=FakeUserRepoNoPrefs(),
+    ).run(
+        {
+            "channel": "C1",
+            "user": "U1",
+            "text": "ping",
+            "ts": "123.456",
+        }
+    )
+
+    assert result.success is True
+    assert captured["model"] == SLACK_DEFAULT_CHAT_MODEL

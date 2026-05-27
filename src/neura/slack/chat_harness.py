@@ -15,7 +15,10 @@ from neura.agents.openrouter_chat import (
     MessageDeltaEvent,
 )
 from neura.flows.base import FlowResult
-from neura.server.api_chats import DEFAULT_CHAT_MODEL, DEFAULT_REASONING_EFFORT
+from neura.server.api_chats import (
+    DEFAULT_REASONING_EFFORT,
+    SLACK_DEFAULT_CHAT_MODEL,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -212,7 +215,7 @@ class SlackChatHarness:
 
     async def _model_reasoning_for_user(self, user_id: str) -> tuple[str, str]:
         if self._user_repo is None:
-            return DEFAULT_CHAT_MODEL, DEFAULT_REASONING_EFFORT
+            return SLACK_DEFAULT_CHAT_MODEL, DEFAULT_REASONING_EFFORT
         try:
             prefs = await self._user_repo.get_model_reasoning_prefs(user_id)
         except Exception:
@@ -221,11 +224,11 @@ class SlackChatHarness:
                 user_id=user_id,
                 exc_info=True,
             )
-            return DEFAULT_CHAT_MODEL, DEFAULT_REASONING_EFFORT
+            return SLACK_DEFAULT_CHAT_MODEL, DEFAULT_REASONING_EFFORT
         reasoning_by_model = prefs.get("reasoning_by_model", {})
         if not isinstance(reasoning_by_model, dict):
             reasoning_by_model = {}
-        model = str(prefs.get("default_model") or DEFAULT_CHAT_MODEL)
+        model = str(prefs.get("default_model") or SLACK_DEFAULT_CHAT_MODEL)
         return model, str(reasoning_by_model.get(model) or DEFAULT_REASONING_EFFORT)
 
     async def _update_or_post(
