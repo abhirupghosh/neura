@@ -1,6 +1,13 @@
 "use client";
 
-import { Bot, FolderGit2, HelpCircle, MessageSquareText } from "lucide-react";
+import {
+  Bot,
+  ChevronRight,
+  FolderGit2,
+  HelpCircle,
+  Layers,
+  MessageSquareText,
+} from "lucide-react";
 import type { LinearIssue } from "@/lib/types";
 import type { IssueOverlay } from "@/lib/api/agent-orchestrator";
 import { IssuePriorityIcon } from "./issue-priority-icon";
@@ -21,6 +28,14 @@ interface KanbanCardProps {
    * ``selectedIssueId`` lifted to the page level.
    */
   isSelected?: boolean;
+  /**
+   * Number of direct Linear sub-issues for this card. When > 0 the
+   * card renders a "N sub-issues →" chip and a subtle outer ring so
+   * the user can tell it's drillable. Used by the team-board surface
+   * where root issues drill into ``/tickets/{identifier}/board``;
+   * card-level clicks elsewhere still open the timeline drawer.
+   */
+  childCount?: number;
 }
 
 function relativeTime(iso: string | null | undefined): string {
@@ -110,7 +125,29 @@ function RepoBadge({ overlay }: { overlay: IssueOverlay }) {
   );
 }
 
-export function KanbanCard({ issue, onClick, overlay, isSelected = false }: KanbanCardProps) {
+function SubIssueChip({ count }: { count: number }) {
+  return (
+    <div
+      className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
+      data-testid="kanban-card-sub-issues-chip"
+      aria-label={`Has ${count} sub-issue${count === 1 ? "" : "s"}; opens nested board`}
+    >
+      <Layers className="h-3 w-3" />
+      <span>
+        {count} sub-issue{count === 1 ? "" : "s"}
+      </span>
+      <ChevronRight className="h-3 w-3" />
+    </div>
+  );
+}
+
+export function KanbanCard({
+  issue,
+  onClick,
+  overlay,
+  isSelected = false,
+  childCount = 0,
+}: KanbanCardProps) {
   const labels = (() => {
     if (!issue.labels_json) return [];
     try {
@@ -127,16 +164,23 @@ export function KanbanCard({ issue, onClick, overlay, isSelected = false }: Kanb
       overlay.open_questions_count > 0 ||
       overlay.linked_repos.length > 0);
 
+  const hasChildren = childCount > 0;
+
   return (
     <div
       className={`min-h-[44px] cursor-pointer rounded-md border bg-card p-3 shadow-sm transition-all hover:shadow-md active:bg-accent/40 ${
-        isSelected ? "border-primary ring-2 ring-primary/40" : ""
+        isSelected
+          ? "border-primary ring-2 ring-primary/40"
+          : hasChildren
+            ? "border-primary/40 ring-1 ring-primary/20"
+            : ""
       }`}
       role="button"
       tabIndex={0}
       aria-selected={isSelected}
       data-testid="kanban-card"
       data-issue-id={issue.id}
+      data-child-count={childCount}
       data-selected={isSelected ? "true" : "false"}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -153,6 +197,11 @@ export function KanbanCard({ issue, onClick, overlay, isSelected = false }: Kanb
           <p className="text-sm font-medium leading-snug mt-0.5">
             {issue.title}
           </p>
+          {hasChildren && (
+            <div className="mt-1.5">
+              <SubIssueChip count={childCount} />
+            </div>
+          )}
         </div>
       </div>
 

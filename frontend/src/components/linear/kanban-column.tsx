@@ -27,6 +27,13 @@ interface KanbanColumnProps {
    * currently-open ticket in the timeline drawer.
    */
   selectedIssueId?: string | null;
+  /**
+   * Optional ``id -> child_count`` map. When > 0 the card renders the
+   * "N sub-issues →" affordance and the team-board click router drills
+   * into ``/tickets/{identifier}/board`` instead of opening the
+   * timeline drawer.
+   */
+  childCounts?: Record<string, number>;
 }
 
 export function KanbanColumn({
@@ -37,6 +44,7 @@ export function KanbanColumn({
   fullWidth = false,
   overlays,
   selectedIssueId,
+  childCounts,
 }: KanbanColumnProps) {
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -93,6 +101,7 @@ export function KanbanColumn({
               onClick={() => onIssueClick?.(issue)}
               overlay={overlays?.[issue.id]}
               isSelected={selectedIssueId === issue.id}
+              childCount={childCounts?.[issue.id] ?? 0}
             />
           </div>
         ))}

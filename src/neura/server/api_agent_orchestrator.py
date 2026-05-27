@@ -183,6 +183,49 @@ class TicketBoardResponse(BaseModel):
     sub_issues: list[BoardIssueWithOverlay] = Field(default_factory=list)
 
 
+class TeamSummary(BaseModel):
+    """Minimal Linear team summary used by the team picker + team-board header."""
+
+    id: str
+    name: str
+    key: str = ""
+    issue_count: int = 0
+
+
+class TeamListResponse(BaseModel):
+    """Response shape for ``GET /api/teams/board`` — list of teams with cached issues."""
+
+    teams: list[TeamSummary] = Field(default_factory=list)
+
+
+class TeamBoardIssueRow(BaseModel):
+    """One row of the team-board response.
+
+    Mirrors :class:`BoardIssueWithOverlay` but carries an extra
+    ``child_count`` so the frontend can render a "5 sub-issues →"
+    affordance and switch the click-handler to drill into the
+    per-ticket board instead of opening the timeline drawer in place.
+    """
+
+    issue: LinearIssueLite
+    overlay: IssueOverlay = Field(default_factory=IssueOverlay)
+    child_count: int = 0
+
+
+class TeamBoardResponse(BaseModel):
+    """Response shape for ``GET /api/teams/{team_id}/board``.
+
+    ``team`` echoes the team header (name / key / cached-issue count) so
+    the frontend can render the team-switcher dropdown header without a
+    second round-trip. ``issues`` is the flat list of **root** issues
+    (``parent_id IS NULL``) for the team — sub-issues are deliberately
+    omitted; the user drills into them via the per-ticket board.
+    """
+
+    team: TeamSummary
+    issues: list[TeamBoardIssueRow] = Field(default_factory=list)
+
+
 class TimelineProgressEntry(BaseModel):
     id: str
     summary: str
@@ -238,6 +281,14 @@ def _get_linear_issue_repo(request: Request) -> Any:
     repo = getattr(ctx, "linear_issue_repo", None) if ctx else None
     if not repo:
         raise HTTPException(503, "Linear issue repository not available")
+    return repo
+
+
+def _get_linear_team_repo(request: Request) -> Any:
+    ctx = getattr(request.app.state, "ctx", None)
+    repo = getattr(ctx, "linear_team_repo", None) if ctx else None
+    if not repo:
+        raise HTTPException(503, "Linear team repository not available")
     return repo
 
 
@@ -523,6 +574,136 @@ async def get_ticket_board(
                 overlay=overlay.get(s.id, IssueOverlay(linear_issue_id=s.id)),
             )
             for s in sub_issues
+        ],
+    )
+
+
+@agent_orchestrator_router.get(
+    "/teams/board",
+    response_model=TeamListResponse,
+)
+async def list_teams_for_board(request: Request) -> TeamListResponse:
+    """List every Linear team that has at least one cached issue.
+
+    Powers the team-switcher dropdown on the central ``/board`` surface.
+    The endpoint joins ``linear_teams`` against ``linear_issues`` so
+    teams without any cached issues are filtered out — surfacing an
+    empty team in the picker would dead-end the user.
+
+    Falls back to the simple ``list_all`` + per-team count path when the
+    repo does not expose the optimised aggregate query (older test
+    doubles + non-Postgres dialects).
+    """
+    team_repo = _get_linear_team_repo(request)
+    issue_repo = _get_linear_issue_repo(request)
+
+    # Single GROUP BY query is the fast path. Fall back to a Python
+    # join when the underlying repo doesn't speak that dialect — keeps
+    # ``_FakeLinearTeamRepo`` tests trivially happy without leaking SQL
+    # into the test surface.
+    rows: list[dict] = []
+    aggregate = getattr(team_repo, "list_with_issue_counts", None)
+    if callable(aggregate):
+        try:
+            rows = await aggregate()
+        except Exception:  # noqa: BLE001 — fall through to manual join
+            logger.warning(
+                "team_board.aggregate_unavailable",
+                exc_info=True,
+            )
+            rows = []
+    if not rows:
+        teams = await team_repo.list_all()
+        rows = []
+        for t in teams:
+            team_issues = await issue_repo.list_by_team(t.get("id", ""))
+            rows.append({**t, "issue_count": len(team_issues)})
+
+    teams_out = [
+        TeamSummary(
+            id=r.get("id", ""),
+            name=r.get("name", "") or "",
+            key=r.get("key", "") or "",
+            issue_count=int(r.get("issue_count", 0) or 0),
+        )
+        for r in rows
+        if int(r.get("issue_count", 0) or 0) > 0
+    ]
+    teams_out.sort(key=lambda t: t.name.lower())
+    return TeamListResponse(teams=teams_out)
+
+
+@agent_orchestrator_router.get(
+    "/teams/{team_id}/board",
+    response_model=TeamBoardResponse,
+)
+async def get_team_board(
+    team_id: str,
+    request: Request,
+) -> TeamBoardResponse:
+    """Return root issues for a Linear team with the orchestrator overlay.
+
+    Only issues where ``parent_id`` is NULL / empty surface here —
+    sub-issues belong on the per-ticket board (``/tickets/{id}/board``)
+    which the user drills into via the ``child_count`` chip on the
+    parent card. Each row carries ``child_count`` so the frontend can
+    branch the card click between "open drawer" and "drill in".
+
+    404 when the team is not in the ``linear_teams`` cache — the cache
+    is populated by the Linear webhook adapter and is the authoritative
+    source of truth for which teams the user may pick.
+    """
+    team_repo = _get_linear_team_repo(request)
+    issue_repo = _get_linear_issue_repo(request)
+
+    # Resolve the team — 404 on cache miss so the picker can't dead-end
+    # on a stale teamId in the URL bar.
+    team_row: dict | None = None
+    teams = await team_repo.list_all()
+    for t in teams:
+        if t.get("id") == team_id:
+            team_row = t
+            break
+    if team_row is None:
+        raise HTTPException(404, "Team not found")
+
+    all_team_issues = await issue_repo.list_by_team(team_id)
+
+    # Root issues: parent_id is NULL or empty string. The webhook cache
+    # stores both forms depending on Linear API version, so the filter
+    # has to tolerate both.
+    root_rows = [r for r in all_team_issues if not r.get("parent_id")]
+
+    # child_count per root: count direct children with parent_id == root.id.
+    child_counts: dict[str, int] = {}
+    for r in all_team_issues:
+        parent_id = r.get("parent_id")
+        if parent_id:
+            child_counts[parent_id] = child_counts.get(parent_id, 0) + 1
+
+    issues = [_issue_row_to_lite(r) for r in root_rows]
+
+    pool = await _get_orchestrator_pool(request)
+    overlay = await _build_overlay_map(
+        pool,
+        [i.id for i in issues],
+        user_repo=_get_user_repo(request),
+    )
+
+    return TeamBoardResponse(
+        team=TeamSummary(
+            id=team_row.get("id", "") or "",
+            name=team_row.get("name", "") or "",
+            key=team_row.get("key", "") or "",
+            issue_count=len(all_team_issues),
+        ),
+        issues=[
+            TeamBoardIssueRow(
+                issue=i,
+                overlay=overlay.get(i.id, IssueOverlay(linear_issue_id=i.id)),
+                child_count=child_counts.get(i.id, 0),
+            )
+            for i in issues
         ],
     )
 

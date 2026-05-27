@@ -89,6 +89,29 @@ export interface TicketBoardResponse {
   sub_issues: BoardIssueWithOverlay[];
 }
 
+export interface TeamSummary {
+  id: string;
+  name: string;
+  key: string;
+  issue_count: number;
+}
+
+export interface TeamListResponse {
+  teams: TeamSummary[];
+}
+
+export interface TeamBoardIssueRow {
+  issue: LinearIssueLite;
+  overlay: IssueOverlay;
+  /** Number of direct Linear sub-issues — drives the drill-in chip. */
+  child_count: number;
+}
+
+export interface TeamBoardResponse {
+  team: TeamSummary;
+  issues: TeamBoardIssueRow[];
+}
+
 export interface TimelineProgressEntry {
   id: string;
   summary: string;
@@ -277,6 +300,38 @@ export function useTicketAgentBoard(linearIssueId: string | null) {
 }
 
 /**
+ * Fetch the Linear-team list for the central board picker. The list
+ * is sourced from the ``linear_teams`` cache filtered to teams with at
+ * least one cached issue — empty teams would dead-end the dropdown.
+ *
+ * Polled every 15s like the board itself so a newly-onboarded team
+ * appears in the picker without a manual refresh.
+ */
+export function useTeams() {
+  return useSWR<TeamListResponse>("/api/teams/board", fetchJson, {
+    refreshInterval: FIFTEEN_SECONDS_MS,
+    revalidateOnFocus: true,
+  });
+}
+
+/**
+ * Fetch the per-team board (root issues + overlay + child_count). The
+ * frontend uses ``child_count`` to branch between "open drawer" and
+ * "drill into ``/tickets/{identifier}/board``". 15s poll matches the
+ * other board hooks.
+ */
+export function useTeamBoard(teamId: string | null) {
+  return useSWR<TeamBoardResponse>(
+    teamId ? `/api/teams/${teamId}/board` : null,
+    fetchJson,
+    {
+      refreshInterval: FIFTEEN_SECONDS_MS,
+      revalidateOnFocus: true,
+    }
+  );
+}
+
+/**
  * Fetch the per-ticket timeline (drawer payload). Polled only while
  * the drawer is open — the caller should pass ``null`` to pause.
  */
@@ -308,6 +363,22 @@ export function readColumnMode(): ColumnMode {
 export function writeColumnMode(mode: ColumnMode): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(COLUMN_MODE_KEY, mode);
+}
+
+// ---------------------------------------------------------------------------
+// Last-selected team for the central board entry
+// ---------------------------------------------------------------------------
+
+const LAST_TEAM_KEY = "neura.board.last_team_id";
+
+export function readLastTeamId(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(LAST_TEAM_KEY);
+}
+
+export function writeLastTeamId(teamId: string): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(LAST_TEAM_KEY, teamId);
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import {
   BookOpen,
   CalendarDays,
   CircleDot,
+  Kanban,
   LayoutDashboard,
   ListTodo,
   LogOut,
@@ -42,6 +43,7 @@ const PROJECT_NAV_ITEMS = [
 
 const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
+  { href: "/board", label: "Boards", icon: Kanban },
   { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
   { href: "/library", label: "Library", icon: BookOpen },
   { href: "/design-system", label: "Design System", icon: Palette },

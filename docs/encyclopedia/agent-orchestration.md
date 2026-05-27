@@ -128,6 +128,17 @@ Client-setup guide: [`src/neura/agent_orchestrator/docs/MCP_CLIENT_SETUP.md`](..
 
 NEU-6 (Phase 5) adds the read-side HTTP API and the Next.js kanban that surfaces every orchestrator overlay to humans. Three endpoints — `GET /api/projects/{id}/board`, `GET /api/tickets/{linear_issue_id}/board`, `GET /api/tickets/{linear_issue_id}/timeline` — sit behind the shared rate-limit + api-auth dependencies and compute the overlay in a single round-trip per orchestrator repo via the new `list_*_for_issues` batch helpers. The frontend (`frontend/src/components/linear/kanban-board.tsx`, `ticket-kanban-board.tsx`, `agent-orchestrator-detail-drawer.tsx`) renders both the legacy Linear-states columns and a new **five-column Agent Activity view** (Open / Claimed / In Progress / Awaiting Human / Done). The classifier (`classifyAgentColumn` in `frontend/src/lib/api/agent-orchestrator.ts`) is pure and unit-tested. The toggle preference persists in `localStorage` under `neura.kanban.column_mode`. The right-side detail drawer streams the per-ticket timeline (latest 50 progress entries with mirror-state icons, every open question with a Slack link, recent learnings). SWR polls every 15s.
 
+### Surfaces
+
+| Path | What it shows | Card click |
+|---|---|---|
+| `/projects/{projectId}/board` | Linear issues for a Neura project (project-scoped). | Opens the timeline drawer. |
+| `/tickets/{linearIssueId}/board` | Parent ticket + every sub-issue (epic-scoped). | Opens the timeline drawer. |
+| `/board` | Central entry; auto-redirects to `/teams/{teamId}/board` for the last-selected or first cached team. | n/a (redirect-only) |
+| `/teams/{teamId}/board` | Root issues for a Linear team (`parent_id IS NULL`). Parents render a "N sub-issues →" chip + primary-ring. | Chip card drills into `/tickets/{identifier}/board`; leaf card opens the drawer. |
+
+The team-board surface adds two endpoints under the same auth gate: `GET /api/teams/board` (teams with at least one cached issue) and `GET /api/teams/{team_id}/board` (root issues + overlay + `child_count`). Sub-issues are deliberately hidden at the team level — the parent's chip + drill-down maintains the "one screen per scope" mental model rather than collapsing every level into a flat list. The six-tile `BoardInsightsBanner` is shared across the ticket-board and team-board so the user reads the same vocabulary (tickets / active claims / in progress / open questions / recent learnings / linked repos) regardless of scope.
+
 ## Related
 
 - [Project 013 spec](../projects/013-mcp-ticket-orchestration/spec.md)

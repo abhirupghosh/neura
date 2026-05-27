@@ -227,6 +227,23 @@ class _FakeLinearIssueRepo:
         return []
 
 
+class _FakeLinearTeamRepo:
+    """Minimal repo stand-in for the team-board endpoints.
+
+    Implements ``list_all`` only — the production
+    ``LinearTeamRepository`` exposes ``upsert`` / SQL helpers we don't
+    need to assert here. The board endpoint falls back to the manual
+    join when ``list_with_issue_counts`` is absent, which exercises the
+    safer code-path under test.
+    """
+
+    def __init__(self, teams: list[dict] | None = None) -> None:
+        self._teams = teams or []
+
+    async def list_all(self) -> list[dict]:
+        return list(self._teams)
+
+
 class _FakeMemberRepo:
     def __init__(self, role: str = "owner") -> None:
         self._role = role
@@ -247,6 +264,7 @@ class _FakeUserRepo:
 class _Ctx:
     project_repo: Any = None
     linear_issue_repo: Any = None
+    linear_team_repo: Any = None
     project_member_repo: Any = None
     user_repo: Any = None
     orchestrator_pool: Any = None
@@ -262,6 +280,7 @@ def _make_app(
     inject_user: User | None = None,
     projects: dict[str, dict] | None = None,
     issues: list[dict] | None = None,
+    teams: list[dict] | None = None,
     tables: _Tables | None = None,
     role: str = "owner",
     skip_auth_override: bool = False,
@@ -276,6 +295,7 @@ def _make_app(
     ctx = _Ctx(
         project_repo=_FakeProjectRepo(projects or {}),
         linear_issue_repo=_FakeLinearIssueRepo(issues or []),
+        linear_team_repo=_FakeLinearTeamRepo(teams or []),
         project_member_repo=_FakeMemberRepo(role),
         user_repo=_FakeUserRepo(
             {
@@ -658,6 +678,209 @@ def test_timeline_returns_empty_lists_for_cold_ticket() -> None:
     assert payload["progress"] == []
     assert payload["open_questions"] == []
     assert payload["learnings"] == []
+
+
+# ---------------------------------------------------------------------------
+# Team-board tests (central per-team kanban)
+# ---------------------------------------------------------------------------
+
+
+class TestTeamBoard:
+    """Coverage for ``GET /api/teams/board`` and ``/api/teams/{id}/board``.
+
+    The team-board surface is the central ``/board`` entry point: lets
+    the user pick any Linear team and see its **root issues** (no sub-
+    issues), each with the orchestrator overlay plus a ``child_count``
+    so the card can drill into ``/tickets/{identifier}/board``.
+    """
+
+    def test_list_teams_returns_teams_with_counts(self) -> None:
+        """Every team with at least one cached issue surfaces; counts match."""
+        teams = [
+            {"id": "team-1", "name": "Engineering", "key": "ENG"},
+            {"id": "team-2", "name": "Design", "key": "DES"},
+            {"id": "team-empty", "name": "Empty", "key": "EMT"},
+        ]
+        issues = [
+            {"id": "ENG-1", "team_id": "team-1", "title": "a"},
+            {"id": "ENG-2", "team_id": "team-1", "title": "b"},
+            {"id": "DES-1", "team_id": "team-2", "title": "c"},
+        ]
+        app = _make_app(inject_user=_make_user(), teams=teams, issues=issues)
+        with TestClient(app) as client:
+            r = client.get("/api/teams/board")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        # Empty team is filtered out — no point surfacing a dead-end pick.
+        names = [t["name"] for t in payload["teams"]]
+        assert names == ["Design", "Engineering"]  # sorted by name (case-insensitive)
+        by_name = {t["name"]: t for t in payload["teams"]}
+        assert by_name["Engineering"]["issue_count"] == 2
+        assert by_name["Design"]["issue_count"] == 1
+        assert by_name["Engineering"]["key"] == "ENG"
+
+    def test_team_board_filters_to_root_issues_only(self) -> None:
+        """Parent surfaces with child_count == 1; the child is hidden."""
+        issues = [
+            {
+                "id": "NEU-1",
+                "identifier": "NEU-1",
+                "title": "Epic",
+                "state_id": "s-progress",
+                "state_name": "In Progress",
+                "state_type": "started",
+                "team_id": "team-1",
+                "sort_order": 1,
+            },
+            {
+                "id": "NEU-2",
+                "identifier": "NEU-2",
+                "title": "Sub-issue",
+                "state_id": "s-todo",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "team_id": "team-1",
+                "parent_id": "NEU-1",
+                "sort_order": 2,
+            },
+            {
+                "id": "NEU-3",
+                "identifier": "NEU-3",
+                "title": "Standalone",
+                "state_id": "s-todo",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "team_id": "team-1",
+                # parent_id intentionally absent — counts as root
+                "sort_order": 3,
+            },
+        ]
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(inject_user=_make_user(), teams=teams, issues=issues)
+        with TestClient(app) as client:
+            r = client.get("/api/teams/team-1/board")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        ids = [row["issue"]["id"] for row in payload["issues"]]
+        assert ids == ["NEU-1", "NEU-3"]
+        by_id = {row["issue"]["id"]: row for row in payload["issues"]}
+        assert by_id["NEU-1"]["child_count"] == 1
+        assert by_id["NEU-3"]["child_count"] == 0
+        # Team header echoes the full cached-issue count (incl. children).
+        assert payload["team"]["id"] == "team-1"
+        assert payload["team"]["issue_count"] == 3
+        assert payload["team"]["name"] == "Engineering"
+
+    def test_team_board_treats_empty_string_parent_as_root(self) -> None:
+        """Linear webhook cache stores ``parent_id=''`` for some rows; both forms are root."""
+        issues = [
+            {
+                "id": "NEU-10",
+                "identifier": "NEU-10",
+                "title": "Empty-string parent",
+                "state_id": "s",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "team_id": "team-1",
+                "parent_id": "",
+                "sort_order": 1,
+            },
+        ]
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(inject_user=_make_user(), teams=teams, issues=issues)
+        with TestClient(app) as client:
+            r = client.get("/api/teams/team-1/board")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        assert [row["issue"]["id"] for row in payload["issues"]] == ["NEU-10"]
+        assert payload["issues"][0]["child_count"] == 0
+
+    def test_team_board_attaches_overlay(self) -> None:
+        """Orchestrator rows for a root issue flow through the overlay map."""
+        now = datetime(2026, 5, 27, 12, 0, 0, tzinfo=UTC)
+        user_uuid = "11111111-1111-1111-1111-111111111111"
+        tables = _Tables(
+            claims=[
+                {
+                    "id": "c1",
+                    "tenant_id": None,
+                    "linear_issue_id": "NEU-20",
+                    "claim_token": "ct-1",
+                    "claimed_by_user_id": user_uuid,
+                    "claimed_at": now,
+                    "last_heartbeat_at": now,
+                    "released_at": None,
+                    "released_reason": None,
+                    "claim_ttl_seconds": 1800,
+                    "metadata": {},
+                }
+            ],
+            progress=[
+                {
+                    "id": "p1",
+                    "claim_token": "ct-1",
+                    "linear_issue_id": "NEU-20",
+                    "agent_user_id": user_uuid,
+                    "summary": "Shaped the team-board endpoint",
+                    "details": None,
+                    "evidence_refs": [],
+                    "created_at": now,
+                    "slack_thread_ts": None,
+                    "slack_channel": None,
+                    "linear_comment_id": None,
+                    "mirrored_to_linear": False,
+                    "mirrored_to_slack": False,
+                }
+            ],
+        )
+        issues = [
+            {
+                "id": "NEU-20",
+                "identifier": "NEU-20",
+                "title": "Hot root",
+                "state_id": "s-progress",
+                "state_name": "In Progress",
+                "state_type": "started",
+                "team_id": "team-1",
+                "sort_order": 1,
+            },
+        ]
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(
+            inject_user=_make_user(user_uuid),
+            teams=teams,
+            issues=issues,
+            tables=tables,
+        )
+        with TestClient(app) as client:
+            r = client.get("/api/teams/team-1/board")
+        assert r.status_code == 200, r.text
+        row = r.json()["issues"][0]
+        assert row["overlay"]["claim"]["status"] == "claimed"
+        assert row["overlay"]["claim"]["claim_token"] == "ct-1"
+        assert row["overlay"]["latest_progress"]["summary"] == "Shaped the team-board endpoint"
+
+    def test_team_board_404_unknown_team(self) -> None:
+        """Stale ``teamId`` in the URL bar 404s rather than silently empty-rendering."""
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(inject_user=_make_user(), teams=teams)
+        with TestClient(app) as client:
+            r = client.get("/api/teams/team-does-not-exist/board")
+        assert r.status_code == 404
+
+    def test_team_board_auth_gate(self) -> None:
+        """Without a session or shared bearer the endpoint 401/403s."""
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(
+            inject_user=None,
+            teams=teams,
+            skip_auth_override=True,
+        )
+        with TestClient(app) as client:
+            list_r = client.get("/api/teams/board")
+            board_r = client.get("/api/teams/team-1/board")
+        assert list_r.status_code in (401, 403)
+        assert board_r.status_code in (401, 403)
 
 
 def test_project_board_uses_team_fallback_when_linear_project_missing() -> None:
