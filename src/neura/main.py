@@ -399,6 +399,12 @@ def create_app() -> FastAPI:
                 logger.info("orchestrator.reminder_cron_started")
 
     @application.on_event("shutdown")
+    async def _stop_slack_socket_mode() -> None:
+        from neura.server.slack import stop_socket_mode
+
+        await stop_socket_mode()
+
+    @application.on_event("shutdown")
     async def _stop_phase1_pollers() -> None:
         from neura.ingest.phase1_polling import stop_phase1_polling_tasks
 
