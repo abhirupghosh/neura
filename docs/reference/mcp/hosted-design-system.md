@@ -82,7 +82,7 @@ HTTP API at [`/api/design-system`](../../api/design-system.md).
 | Transport | Streamable HTTP (FastMCP) |
 | Source | [`src/neura/design_system/mcp_server.py`][src] |
 | Auth | bearer (`API_AUTH_TOKEN` for reads; per-user token for writes) |
-| Audience | external Claude Code + Codex agents (pepper, design-system-schema), internal flows |
+| Audience | external Claude Code + Codex agents (`design-system-schema`, `neura-frontend`), internal flows |
 
 ## Tool surface (62 total)
 

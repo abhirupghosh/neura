@@ -2682,7 +2682,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "aebb03defb5f67cfaddc1e92e40bc97daafa6fc22158ee8ff21d63472a3d70ae",
+      "content_hash": "3948833b2ab75a8f7e12fe970b8bbd81fac252cd92231b50ef4b6c0baa75bcbe",
       "doc_id": "reference.mcp.hosted-design-system",
       "embedding_coverage": {
         "expected_chunks": 1,
