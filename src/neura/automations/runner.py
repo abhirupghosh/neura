@@ -491,9 +491,7 @@ class AutomationRunner:
             automation_run_id=run_id,
             scope=scope,
             owner_user_id=str(automation["owner_user_id"]),
-            fan_out_person_id=(
-                fan_out_context.get("person_id") if fan_out_context else None
-            ),
+            fan_out_person_id=(fan_out_context.get("person_id") if fan_out_context else None),
         )
         trace = open_automation_trace(tags)
 
@@ -554,9 +552,7 @@ class AutomationRunner:
         if isinstance(inputs_dict, dict):
             cap_override = inputs_dict.get("dollar_cap")
             if isinstance(cap_override, int | float) and cap_override > 0:
-                tool_grants = tool_grants.model_copy(
-                    update={"dollar_cap": float(cap_override)}
-                )
+                tool_grants = tool_grants.model_copy(update={"dollar_cap": float(cap_override)})
 
         chat_handle = _ConversationChatHandle(
             conversation_repo=self._conversations,
