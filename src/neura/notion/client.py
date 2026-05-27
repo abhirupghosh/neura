@@ -153,6 +153,33 @@ class NotionClient:
         raw = await self._request("POST", f"/databases/{database_id}/query", json=body)
         return {"results": [_trim_page(item) for item in raw.get("results", [])]}
 
+    async def list_users(
+        self,
+        *,
+        page_size: int = 100,
+        start_cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List users in the connected Notion workspace.
+
+        Used by the Phase 4a identity-link flow (project 014, NEURA-615)
+        to translate the authenticated Neura user's email into a Notion
+        person UUID via a server-side scan. The Notion API caps a single
+        page at 100; the caller drives pagination via ``start_cursor``.
+
+        Returns ``{results, next_cursor, has_more}``. Each entry in
+        ``results`` carries ``id``, ``name``, ``type``, and — for
+        ``type == 'person'`` — ``email``. Bots have no email.
+        """
+        params: dict[str, Any] = {"page_size": max(1, min(int(page_size), 100))}
+        if start_cursor:
+            params["start_cursor"] = start_cursor
+        raw = await self._request("GET", "/users", params=params)
+        return {
+            "results": [_trim_user(u) for u in raw.get("results", [])],
+            "next_cursor": raw.get("next_cursor"),
+            "has_more": bool(raw.get("has_more")),
+        }
+
 
 def _trim_search_result(item: dict[str, Any]) -> dict[str, Any]:
     object_kind = item.get("object")
@@ -223,6 +250,27 @@ def _join_rich_text(items: list[Any]) -> str:
             if text:
                 parts.append(text)
     return "".join(parts).strip()
+
+
+def _trim_user(user: dict[str, Any]) -> dict[str, Any]:
+    """Trim a ``/users`` entry to the fields the identity-link flow uses.
+
+    For ``type == 'person'`` the email lives at ``person.email``. Bots
+    expose no email. ``name`` is the Notion display name.
+    """
+    user_type = user.get("type")
+    out: dict[str, Any] = {
+        "id": user.get("id", ""),
+        "name": user.get("name"),
+        "type": user_type,
+    }
+    if user_type == "person":
+        person = user.get("person") or {}
+        if isinstance(person, dict):
+            email = person.get("email")
+            if isinstance(email, str):
+                out["email"] = email
+    return out
 
 
 def _trim_block(block: dict[str, Any]) -> dict[str, Any]:

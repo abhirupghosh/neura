@@ -134,6 +134,9 @@ class AppContext:
     automation_repo: Any | None = None
     automation_run_repo: Any | None = None
 
+    # User identity links (project 014, Phase 4a — NEURA-615)
+    user_identity_link_repo: Any | None = None
+
     # File storage (S3 / MinIO)
     s3_storage: Any | None = None
 
@@ -329,6 +332,7 @@ def create_app_context(settings: Settings) -> AppContext:
     user_github_installations_repo = None
     automation_repo = None
     automation_run_repo = None
+    user_identity_link_repo = None
     s3_storage = None
 
     # Boot the Postgres DB pool when connection settings are configured.
@@ -441,6 +445,15 @@ def create_app_context(settings: Settings) -> AppContext:
 
             automation_repo = AutomationRepository(db_pool)
             automation_run_repo = AutomationRunRepository(db_pool)
+
+            # User identity links (project 014, Phase 4a — NEURA-615).
+            # Backs the Notion identity link flow used by the Phase 4b
+            # fan-out resolver.
+            from neura.db.repositories.user_identity_link_repo import (
+                UserIdentityLinkRepository,
+            )
+
+            user_identity_link_repo = UserIdentityLinkRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -541,6 +554,7 @@ def create_app_context(settings: Settings) -> AppContext:
         user_github_installations_repo=user_github_installations_repo,
         automation_repo=automation_repo,
         automation_run_repo=automation_run_repo,
+        user_identity_link_repo=user_identity_link_repo,
         s3_storage=s3_storage,
     )
 
