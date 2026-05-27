@@ -173,6 +173,49 @@ class AutomationRunRepository(BaseRepository):
             tuple(values),
         )
 
+    async def list_siblings(self, run_id: str) -> list[dict]:
+        """Return the parent + every sibling for a fan-out run.
+
+        Powers ``GET /api/automations/runs/{run_id}/siblings`` (project
+        014, Phase 4b — NEURA-615). The semantics intentionally cover
+        both directions:
+
+        * If ``run_id`` *is* the parent (``parent_run_id IS NULL`` and
+          ``fan_out_key = '__parent__'``), return the parent row plus
+          every child whose ``parent_run_id`` matches.
+        * If ``run_id`` *is* a child, walk up to the parent via
+          ``parent_run_id`` and return the same set.
+        * If ``run_id`` is a leaf (non-fan-out) run, return ``[]`` —
+          the SiblingSwitcher is hidden for those.
+
+        Results are sorted parent-first, then siblings by
+        ``scheduled_for ASC, id ASC`` for a stable selector order.
+        """
+        rows = await self._execute(
+            "WITH anchor AS ("
+            f"  SELECT id, parent_run_id, fan_out_key FROM {self.TABLE} WHERE id = %s"
+            "), parent_id AS ("
+            "  SELECT CASE "
+            "    WHEN (SELECT parent_run_id FROM anchor) IS NULL "
+            "         AND (SELECT fan_out_key FROM anchor) = '__parent__' "
+            "      THEN (SELECT id FROM anchor) "
+            "    ELSE (SELECT parent_run_id FROM anchor) "
+            "  END AS id"
+            ") "
+            f"SELECT r.* FROM {self.TABLE} r "
+            "WHERE (SELECT id FROM parent_id) IS NOT NULL "
+            "  AND ("
+            "    r.id = (SELECT id FROM parent_id) "
+            "    OR r.parent_run_id = (SELECT id FROM parent_id)"
+            "  ) "
+            "ORDER BY "
+            "  CASE WHEN r.parent_run_id IS NULL THEN 0 ELSE 1 END, "
+            "  r.scheduled_for ASC, "
+            "  r.id ASC",
+            (run_id,),
+        )
+        return [_decode_row(r) for r in rows]
+
     async def link_chat(self, run_id: str, chat_id: int) -> None:
         """Stamp ``chat_id`` on the run.
 

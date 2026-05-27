@@ -52,6 +52,25 @@ reasonable choice and document it" instruction):
   + per-turn comparison is Phase 2 work (tracked under NEURA-613). Until
   then, cost values stamped onto ``automation_runs`` are zero — Langfuse
   is the source of truth for any provider-side spend.
+
+  **Phase 4b wiring update (NEURA-615):** the runner now reads
+  ``inputs_resolved.dollar_cap`` (when set by the fan-out path on the
+  tick endpoint) and overrides ``ToolGrants.dollar_cap`` on the
+  ``RunContext`` it hands to the kind. The cap is still not
+  *enforced* by any turn loop here — that's Phase 2 work — but the
+  per-child propagation contract from spec §Resolution of open
+  questions item 1 is now live end-to-end, so by the time the cap
+  meter lands the per-person automations will already be priced
+  correctly.
+
+* Fan-out routing (Phase 4b): when ``automation_runs.fan_out_context``
+  is non-null, the runner uses ``fan_out_context['user_id']`` as the
+  conversation owner instead of the automation's
+  ``owner_user_id``. The chat thus lands in the right per-user chat
+  list — the whole reason fan-out exists. ``fan_out_context`` is also
+  forwarded to the kind through ``RunContext.fan_out_context`` so
+  per-child kinds (``MeetingBrief``) can filter their data sources on
+  the resolved Notion person id.
 """
 
 from __future__ import annotations
@@ -445,10 +464,22 @@ class AutomationRunner:
             )
 
         # Owner & scope drive the conversation row's owner identity.
+        # Phase 4b (NEURA-615): fan-out child runs route the conversation
+        # to the resolved Notion person's Neura user, NOT the
+        # automation's owner. That's how each child brief lands in the
+        # right per-user chat list. Leaf runs (no ``fan_out_context``)
+        # keep the existing org/user routing.
         scope: str = automation["scope"]
-        owner_user_id: str = (
-            ORG_SERVICE_USER_ID if scope == "org" else str(automation["owner_user_id"])
+        fan_out_context_raw = run.get("fan_out_context")
+        fan_out_context: dict[str, Any] | None = (
+            fan_out_context_raw if isinstance(fan_out_context_raw, dict) else None
         )
+        if fan_out_context and isinstance(fan_out_context.get("user_id"), str):
+            owner_user_id: str = str(fan_out_context["user_id"])
+        else:
+            owner_user_id = (
+                ORG_SERVICE_USER_ID if scope == "org" else str(automation["owner_user_id"])
+            )
 
         # Open the Langfuse trace BEFORE creating the conversation so
         # the trace id can be stamped onto each persisted message from
@@ -461,9 +492,7 @@ class AutomationRunner:
             scope=scope,
             owner_user_id=str(automation["owner_user_id"]),
             fan_out_person_id=(
-                (run.get("fan_out_context") or {}).get("person_id")
-                if isinstance(run.get("fan_out_context"), dict)
-                else None
+                fan_out_context.get("person_id") if fan_out_context else None
             ),
         )
         trace = open_automation_trace(tags)
@@ -515,6 +544,20 @@ class AutomationRunner:
         except ValidationError:
             tool_grants = kind_cls.default_tool_grants
 
+        # Phase 4b (NEURA-615): if the tick endpoint propagated a
+        # per-child dollar cap via ``inputs_resolved.dollar_cap``, the
+        # runner overrides the automation-level cap before handing
+        # ``tool_grants`` to the kind. The cap is still not enforced
+        # by any per-turn meter (Phase 2 work) — but the propagation
+        # contract is now live end-to-end, so the kind sees the
+        # correct effective cap inside ``ctx.tool_grants.dollar_cap``.
+        if isinstance(inputs_dict, dict):
+            cap_override = inputs_dict.get("dollar_cap")
+            if isinstance(cap_override, int | float) and cap_override > 0:
+                tool_grants = tool_grants.model_copy(
+                    update={"dollar_cap": float(cap_override)}
+                )
+
         chat_handle = _ConversationChatHandle(
             conversation_repo=self._conversations,
             conversation_id=conversation_id,
@@ -531,7 +574,7 @@ class AutomationRunner:
             chat=chat_handle,
             state=state if self._redis is not None else _NoopKVStore(),
             trace=trace,
-            fan_out_context=run.get("fan_out_context"),
+            fan_out_context=fan_out_context,
         )
 
         # Drive the kind. The kind is responsible for streaming tool

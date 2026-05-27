@@ -174,7 +174,7 @@ class TestTickSuccess:
             headers={"X-Automations-Tick-Signature": _signature(body, "tick-secret")},
         )
         assert resp.status_code == 200
-        assert resp.json() == {"enqueued": 0, "skipped_conflict": 0}
+        assert resp.json() == {"enqueued": 0, "skipped_conflict": 0, "fan_out_parents": 0}
 
     def test_enqueues_due_rows(self, _enable_automations) -> None:
         auto_repo = AsyncMock()
@@ -199,7 +199,7 @@ class TestTickSuccess:
         )
         assert resp.status_code == 200
         payload = resp.json()
-        assert payload == {"enqueued": 1, "skipped_conflict": 0}
+        assert payload == {"enqueued": 1, "skipped_conflict": 0, "fan_out_parents": 0}
         queue.enqueue_automation_run.assert_awaited_once_with("run-1")
         auto_repo.claim_due_and_advance.assert_awaited_once()
 
@@ -227,7 +227,7 @@ class TestTickSuccess:
             headers={"X-Automations-Tick-Signature": _signature(body, "tick-secret")},
         )
         assert resp.status_code == 200
-        assert resp.json() == {"enqueued": 0, "skipped_conflict": 1}
+        assert resp.json() == {"enqueued": 0, "skipped_conflict": 1, "fan_out_parents": 0}
         queue.enqueue_automation_run.assert_not_awaited()
 
     def test_bad_schedule_skipped_per_row(self, _enable_automations) -> None:

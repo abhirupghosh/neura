@@ -30,7 +30,11 @@ from neura.automations.observability import (
 )
 from neura.automations.registry import KIND_REGISTRY, list_kinds, register, resolve
 from neura.automations.runner import AutomationRunner
-from neura.automations.scheduler import compute_next_run_at, initial_next_run_at
+from neura.automations.scheduler import (
+    compute_next_run_at,
+    initial_next_run_at,
+    resolve_fan_out,
+)
 from neura.automations.types import Brief, ChatHandle, KVStore, RunContext, build_brief_validator
 
 __all__ = [
@@ -58,4 +62,5 @@ __all__ = [
     "list_kinds",
     "register",
     "resolve",
+    "resolve_fan_out",
 ]

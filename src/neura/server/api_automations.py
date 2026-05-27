@@ -46,8 +46,10 @@ from neura.automations import (
     default_tool_grants,
     initial_next_run_at,
     resolve,
+    resolve_fan_out,
 )
 from neura.config import get_settings
+from neura.notion import NotionClient
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 log = structlog.get_logger(__name__)
@@ -170,8 +172,36 @@ class AutomationRunResponse(BaseModel):
 
 
 class TickResponse(BaseModel):
+    """Outcome summary for one ``POST /automations/tick`` invocation.
+
+    ``enqueued`` counts both leaf runs (non-fan-out automations) and
+    fan-out *child* runs that landed on the queue.
+    ``skipped_conflict`` counts both kinds of natural-key collisions
+    (a competing tick beat us to the row). ``fan_out_parents`` counts
+    fan-out parent runs (``fan_out_key='__parent__'``) the tick
+    created — every fan-out automation contributes exactly one parent
+    row even if zero children resolve, so this count is also "how many
+    fan-out automations fired this tick."
+    """
+
     enqueued: int
     skipped_conflict: int
+    fan_out_parents: int = 0
+
+
+class SiblingRunResponse(BaseModel):
+    """One sibling under a fan-out parent run.
+
+    Returned by ``GET /api/automations/runs/{run_id}/siblings``. Each
+    entry carries the minimum the SiblingSwitcher needs to render a
+    selector row + deep-link into the per-person chat.
+    """
+
+    run_id: str
+    chat_id: int | None = None
+    fan_out_context: dict[str, Any] | None = None
+    status: str
+    is_parent: bool = False
 
 
 class RunNowResponse(BaseModel):
@@ -212,6 +242,56 @@ def _queue_manager(request: Request) -> Any:
     if qm is None:
         raise HTTPException(503, "Queue manager not available")
     return qm
+
+
+def _identity_repo(request: Request) -> Any | None:
+    """Return the identity-link repo if Phase 4a's bootstrap wiring is live.
+
+    Returns ``None`` when the repo is not configured — fan-out
+    automations whose source is ``notion_people_in_db`` will then
+    resolve to zero children (with a warning log). Non-fan-out
+    automations are unaffected.
+    """
+    return getattr(_ctx(request), "user_identity_link_repo", None)
+
+
+def _build_notion_client_for_tick() -> NotionClient | None:
+    """Best-effort Notion client construction for fan-out resolution.
+
+    Returns ``None`` when ``NOTION_TOKEN`` is empty so a misconfigured
+    deploy degrades to "no fan-out children resolved" rather than
+    crashing the tick endpoint.
+    """
+    token = get_settings().NOTION_TOKEN
+    if not token:
+        return None
+    return NotionClient(token=token)
+
+
+def _derive_per_child_cap(
+    tool_grants: dict[str, Any] | None,
+    fan_out: dict[str, Any] | None,
+    *,
+    resolved_count: int,
+) -> float | None:
+    """Compute the per-child dollar cap for a fan-out parent.
+
+    Spec §Resolution of open questions item 1 (Phase 4b):
+    ``per_child_cap = dollar_cap / max(1, len(resolved))`` unless the
+    automation row pinned ``fan_out.per_child_cap_usd`` explicitly.
+    Returns ``None`` when the parent has no cap to propagate (in which
+    case the child inherits the runner's default tool-grant cap).
+    """
+    if isinstance(fan_out, dict):
+        explicit = fan_out.get("per_child_cap_usd")
+        if isinstance(explicit, int | float) and explicit > 0:
+            return float(explicit)
+    if isinstance(tool_grants, dict):
+        cap = tool_grants.get("dollar_cap")
+        if isinstance(cap, int | float) and cap > 0:
+            denom = max(1, resolved_count)
+            return float(cap) / denom
+    return None
 
 
 def _request_user(request: Request) -> Any:
@@ -349,6 +429,24 @@ async def _verify_tick_signature(request: Request) -> None:
 async def tick(request: Request) -> TickResponse:
     """Advance every due automation and enqueue ``automation_runs`` rows.
 
+    Two execution paths:
+
+    * **Leaf automation (``fan_out IS NULL``)** — one ``automation_runs``
+      row with ``fan_out_key=''`` and ``inputs_resolved`` copied from
+      the parent. Enqueued onto the worker queue directly.
+    * **Fan-out automation (``fan_out IS NOT NULL``)** — one parent
+      run row (``fan_out_key='__parent__'``, ``status='succeeded'`` —
+      the parent is a join-point with no execution), followed by N
+      child rows, one per identity-linked Notion person resolved via
+      :func:`resolve_fan_out`. Each child carries
+      ``parent_run_id=<parent.id>``,
+      ``fan_out_key='person:<notion_person_uuid>'``,
+      ``fan_out_context={person_id, user_id, person_name,
+      person_email}``, and an ``inputs_resolved`` with
+      ``dollar_cap = parent.tool_grants.dollar_cap / max(1, len(resolved))``
+      (per spec §Resolution of open questions item 1 / Phase 4b
+      cost-cap propagation).
+
     Returns a small JSON summary so a Railway-cron log line is useful
     by itself. Failures inside the loop are caught per-row so a single
     bad automation can't poison the whole tick.
@@ -359,10 +457,12 @@ async def tick(request: Request) -> TickResponse:
     repo = _automation_repo(request)
     run_repo = _run_repo(request)
     queue_manager = _queue_manager(request)
+    identity_repo = _identity_repo(request)
 
     now = datetime.now(UTC)
     enqueued = 0
     skipped_conflict = 0
+    fan_out_parents = 0
 
     def _advance(row: dict[str, Any]) -> Any:
         """Compute new next_run_at for one row; raise ValueError on bad cron."""
@@ -378,28 +478,134 @@ async def tick(request: Request) -> TickResponse:
     # swallowed by the repo so one bad schedule can't poison the batch.
     claimed_rows = await repo.claim_due_and_advance(now, _advance)
 
+    # Build the Notion client once per tick — every fan-out automation
+    # in this batch shares it, which keeps connection reuse working.
+    notion_client = _build_notion_client_for_tick()
+
     for row in claimed_rows:
-        run_row = await run_repo.create(
+        fan_out = row.get("fan_out")
+        if fan_out is None:
+            # ----- Leaf path -----
+            run_row = await run_repo.create(
+                automation_id=str(row["id"]),
+                scheduled_for=now,
+                inputs_resolved=row.get("inputs") or {},
+            )
+            if run_row is None:
+                skipped_conflict += 1
+                continue
+            try:
+                await queue_manager.enqueue_automation_run(str(run_row["id"]))
+                enqueued += 1
+            except Exception:  # noqa: BLE001 - boundary
+                log.warning(
+                    "automation.tick.enqueue_failed",
+                    run_id=str(run_row["id"]),
+                    exc_info=True,
+                )
+            continue
+
+        # ----- Fan-out path -----
+        # 1. Land the parent run row first so children can reference it.
+        parent_row = await run_repo.create(
             automation_id=str(row["id"]),
             scheduled_for=now,
+            fan_out_key="__parent__",
             inputs_resolved=row.get("inputs") or {},
         )
-        if run_row is None:
-            # Lost the race to another tick — should not happen now that
-            # the lock is held, but the UNIQUE constraint is a safety net.
+        if parent_row is None:
+            # Lost the race to a competing tick — every child for this
+            # (automation_id, scheduled_for) belongs to the other tick.
             skipped_conflict += 1
             continue
+        parent_id = str(parent_row["id"])
+        fan_out_parents += 1
+        # Mark the parent terminal immediately — it's a join point,
+        # never executed by the worker. The runner skips terminal rows
+        # so even an accidental enqueue is harmless, but we don't
+        # enqueue.
         try:
-            await queue_manager.enqueue_automation_run(str(run_row["id"]))
-            enqueued += 1
+            await run_repo.update_status(
+                parent_id,
+                status="succeeded",
+                started_at=now,
+                finished_at=now,
+            )
         except Exception:  # noqa: BLE001 - boundary
             log.warning(
-                "automation.tick.enqueue_failed",
-                run_id=str(run_row["id"]),
+                "automation.tick.parent_status_failed",
+                run_id=parent_id,
                 exc_info=True,
             )
 
-    return TickResponse(enqueued=enqueued, skipped_conflict=skipped_conflict)
+        # 2. Resolve the fan-out target list. Identity-repo absence is
+        #    a soft failure — the parent row stays as the audit trail.
+        if identity_repo is None:
+            log.warning(
+                "automation.tick.identity_repo_missing",
+                automation_id=str(row["id"]),
+            )
+            continue
+        try:
+            resolved = await resolve_fan_out(
+                row,
+                notion_client=notion_client,
+                identity_repo=identity_repo,
+            )
+        except Exception:  # noqa: BLE001 - resolver boundary
+            log.warning(
+                "automation.tick.fan_out_resolve_failed",
+                automation_id=str(row["id"]),
+                exc_info=True,
+            )
+            continue
+
+        # 3. Derive the per-child cap once for this fan-out.
+        per_child_cap = _derive_per_child_cap(
+            row.get("tool_grants"),
+            fan_out,
+            resolved_count=len(resolved),
+        )
+
+        # 4. Spawn one child per resolved person. Concurrency is bounded
+        #    at the worker level (arq's concurrency setting); the tick
+        #    spawns all children without throttling.
+        base_inputs = row.get("inputs") or {}
+        for person in resolved:
+            child_inputs: dict[str, Any] = dict(base_inputs)
+            if per_child_cap is not None:
+                child_inputs["dollar_cap"] = per_child_cap
+            child = await run_repo.create(
+                automation_id=str(row["id"]),
+                scheduled_for=now,
+                fan_out_key=f"person:{person['person_id']}",
+                parent_run_id=parent_id,
+                fan_out_context={
+                    "person_id": person["person_id"],
+                    "user_id": person["user_id"],
+                    "person_name": person.get("person_name"),
+                    "person_email": person.get("person_email"),
+                },
+                inputs_resolved=child_inputs,
+            )
+            if child is None:
+                skipped_conflict += 1
+                continue
+            try:
+                await queue_manager.enqueue_automation_run(str(child["id"]))
+                enqueued += 1
+            except Exception:  # noqa: BLE001 - boundary
+                log.warning(
+                    "automation.tick.enqueue_failed",
+                    run_id=str(child["id"]),
+                    exc_info=True,
+                )
+
+    return TickResponse(
+        enqueued=enqueued,
+        skipped_conflict=skipped_conflict,
+        fan_out_parents=fan_out_parents,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -683,6 +889,58 @@ async def list_runs(
     _require_visibility(user, automation)
     rows = await run_repo.list_for_automation(automation_id, limit=limit)
     return [_run_to_response(r, automation) for r in rows]
+
+
+@automations_router.get(
+    "/runs/{run_id}/siblings",
+    response_model=list[SiblingRunResponse],
+)
+async def list_run_siblings(
+    request: Request,
+    run_id: str,
+) -> list[SiblingRunResponse]:
+    """Return the parent + sibling fan-out runs for a fan-out child.
+
+    Phase 4b (NEURA-615): powers the admin-only ``SiblingSwitcher`` at
+    the top of any fan-out chat. The selector lists the parent join
+    point plus every sibling so the admin can switch between
+    per-person briefs without leaving the chat view.
+
+    Visibility uses the same rule as ``GET /runs/{run_id}``: org-scope
+    runs are visible to every authenticated user, user-scope is owner
+    or admin only. The component itself is hidden in the UI for
+    non-admins; the route still enforces the parent automation's
+    visibility so a curious client can't snoop on user-scope siblings.
+
+    Returns ``[]`` for a leaf (non-fan-out) run — the SiblingSwitcher
+    component never mounts in that case.
+    """
+    _ensure_enabled()
+    user = _request_user(request)
+    repo = _automation_repo(request)
+    run_repo = _run_repo(request)
+
+    run = await run_repo.get(run_id)
+    if not run:
+        raise HTTPException(404, "Not found")
+    automation = await repo.get(str(run["automation_id"]))
+    if automation is not None:
+        _require_visibility(user, automation)
+
+    rows = await run_repo.list_siblings(run_id)
+    out: list[SiblingRunResponse] = []
+    for r in rows:
+        out.append(
+            SiblingRunResponse(
+                run_id=str(r["id"]),
+                chat_id=r.get("chat_id"),
+                fan_out_context=r.get("fan_out_context"),
+                status=str(r["status"]),
+                is_parent=r.get("parent_run_id") is None
+                and str(r.get("fan_out_key") or "") == "__parent__",
+            )
+        )
+    return out
 
 
 @automations_router.get(
