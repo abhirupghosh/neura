@@ -410,23 +410,25 @@ def upgrade() -> None:
             """
         )
     )
+    # asyncpg refuses multi-statement prepared queries, so split each
+    # DROP + CREATE pair into its own op.execute() call.
+    op.execute(sa.text(f"DROP TRIGGER IF EXISTS trg_learning_touch ON {SCHEMA}.learning"))
     op.execute(
         sa.text(
             f"""
-            DROP TRIGGER IF EXISTS trg_learning_touch ON {SCHEMA}.learning;
             CREATE TRIGGER trg_learning_touch
               BEFORE UPDATE ON {SCHEMA}.learning
-              FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.touch_updated_at();
+              FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.touch_updated_at()
             """
         )
     )
+    op.execute(sa.text(f"DROP TRIGGER IF EXISTS trg_link_touch ON {SCHEMA}.link"))
     op.execute(
         sa.text(
             f"""
-            DROP TRIGGER IF EXISTS trg_link_touch ON {SCHEMA}.link;
             CREATE TRIGGER trg_link_touch
               BEFORE UPDATE ON {SCHEMA}.link
-              FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.touch_updated_at();
+              FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.touch_updated_at()
             """
         )
     )
