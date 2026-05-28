@@ -19,7 +19,6 @@ RUN uv sync --no-dev --no-editable --no-install-project
 
 # Copy source and install project
 COPY src/ src/
-COPY agents/ agents/
 COPY mcp_servers/ mcp_servers/
 RUN uv sync --no-dev --no-editable
 
