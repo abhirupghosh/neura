@@ -59,7 +59,7 @@ async def patched_pool(
     # Clear any leaked in-process waiter state between tests.
     question_waiter._reset_for_tests()
     # Disable Slack fan-out so the tools don't try to call out.
-    monkeypatch.setattr(orchestrator_mcp, "_FANOUT_DEPS", orchestrator_mcp.FanoutDeps())
+    monkeypatch.setattr(orchestrator_mcp, "_FANOUT_DEPS_OVERRIDE", orchestrator_mcp.FanoutDeps())
     # Force a short keep-alive interval so tests are fast.
     monkeypatch.setenv("MCP_KEEPALIVE_INTERVAL_SECONDS", "0.01")
     monkeypatch.delenv("MCP_LONG_POLL_DISABLED", raising=False)

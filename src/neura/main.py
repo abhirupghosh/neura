@@ -126,22 +126,6 @@ def create_app() -> FastAPI:
     application.include_router(design_system_router)
     register_api_me(application)
 
-    # Hosted MCP server exposing the design-system DB to remote agents.
-    # Mounted at /mcp/design-system with bearer-auth middleware.
-    register_design_system_mcp(application)
-
-    # Agent-workbench MCP servers — PR ↔ Linear linkage + evidence
-    # uploads, and per-PR/per-repo learnings. Both mounted alongside
-    # /mcp/design-system with the same shared bearer-auth gate.
-    register_pr_evidence_mcp(application)
-    register_agent_memory_mcp(application)
-
-    # Agent-orchestrator MCP server — ticket claim, heartbeat, progress,
-    # learnings. Shares the agent_workbench Postgres pool (same DB,
-    # different schema). NEU-3 ships DB-only writes; NEU-4 adds
-    # Linear/Slack fan-out on top of the same tool surface.
-    register_agent_orchestrator_mcp(application)
-
     # Static mount for prototype-shotgun assets. Wrapped in try/except so
     # a missing directory at startup (clean CI checkout, fresh deploy
     # before the first run) doesn't crash the server — the directory is
@@ -184,6 +168,35 @@ def create_app() -> FastAPI:
     # Bootstrap all services
     ctx = create_app_context(settings)
     application.state.ctx = ctx
+
+    # NEURA-617: MCP server registration MUST happen AFTER
+    # ``application.state.ctx = ctx`` because the orchestrator-MCP
+    # registration helper resolves fan-out dependencies
+    # (``slack_client``, ``user_linear_tokens_repo``,
+    # ``linear_oauth_config_repo``, ``linear_issue_repo``) off the ctx.
+    # The fan-out path now reads ``app.state.ctx`` lazily on every
+    # call (see :func:`neura.agent_orchestrator.orchestrator_mcp._get_fanout_deps`),
+    # but doing the registration AFTER the ctx is attached is the
+    # belt-and-suspenders defense: it makes the dependency direction
+    # explicit and prevents the "ctx is None at snapshot time → silent
+    # null deps for the life of the process" footgun from coming back
+    # if anyone ever switches the resolution back to eager.
+
+    # Hosted MCP server exposing the design-system DB to remote agents.
+    # Mounted at /mcp/design-system with bearer-auth middleware.
+    register_design_system_mcp(application)
+
+    # Agent-workbench MCP servers — PR ↔ Linear linkage + evidence
+    # uploads, and per-PR/per-repo learnings. Both mounted alongside
+    # /mcp/design-system with the same shared bearer-auth gate.
+    register_pr_evidence_mcp(application)
+    register_agent_memory_mcp(application)
+
+    # Agent-orchestrator MCP server — ticket claim, heartbeat, progress,
+    # learnings. Shares the agent_workbench Postgres pool (same DB,
+    # different schema). NEU-3 ships DB-only writes; NEU-4 adds
+    # Linear/Slack fan-out on top of the same tool surface.
+    register_agent_orchestrator_mcp(application)
 
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the

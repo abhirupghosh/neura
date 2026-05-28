@@ -326,10 +326,19 @@ async def _check_pool_breaker() -> None:
 class FanoutDeps:
     """Container for the deps the post_progress/claim/release fan-out needs.
 
-    Resolved lazily at registration time via :func:`register_agent_orchestrator_mcp`
-    so unit tests can construct an MCP without a full app context.
-    Every field is optional — a ``None`` slot collapses the fan-out for
-    that side into ``mirror_status='skipped'``.
+    Resolved lazily on every fan-out call by :func:`_get_fanout_deps` so
+    that the order in which the FastAPI app factory mounts MCP servers
+    and attaches ``app.state.ctx`` doesn't matter — the lookup happens
+    when the tool actually runs, not at registration time. Every field
+    is optional — a ``None`` slot collapses the fan-out for that side
+    into ``mirror_status='skipped'``.
+
+    Pre-NEURA-617 this dataclass was *snapshotted* into ``_FANOUT_DEPS``
+    at registration time. If ``app.state.ctx`` wasn't attached yet
+    (which it isn't in ``main.py`` — ctx lands AFTER ``register_*_mcp``
+    calls), every field stayed ``None`` for the lifetime of the
+    process, silently disabling Slack DMs from ``ask_user_question``
+    and Linear fan-out from ``post_progress`` / ``claim_ticket``.
     """
 
     user_linear_tokens_repo: Any = None
@@ -338,15 +347,49 @@ class FanoutDeps:
     linear_issue_repo: Any = None
 
 
-_FANOUT_DEPS: FanoutDeps = FanoutDeps()
-"""Module-level deps slot. ``register_agent_orchestrator_mcp`` populates
-it from ``app.state.ctx``; tests may patch it directly via
-``monkeypatch.setattr(orchestrator_mcp, '_FANOUT_DEPS', ...)``."""
+_FANOUT_DEPS_OVERRIDE: FanoutDeps | None = None
+"""Optional explicit override. Tests may patch this via
+``monkeypatch.setattr(orchestrator_mcp, '_FANOUT_DEPS_OVERRIDE', ...)``
+to inject a hand-built :class:`FanoutDeps` without standing up a real
+``app.state.ctx``. When ``None`` (production default), the deps are
+read lazily off ``_FANOUT_APP.state.ctx`` on every call."""
+
+_FANOUT_APP: FastAPI | None = None
+"""Reference to the FastAPI app stashed at registration time. The
+fan-out helpers read ``_FANOUT_APP.state.ctx`` on every call so the
+context can be attached AFTER registration without breaking the
+fan-out. ``None`` outside of registered apps (the override is the
+escape hatch for unit tests)."""
 
 
 def _get_fanout_deps() -> FanoutDeps:
-    """Indirection so tests can stub the deps without reaching into globals."""
-    return _FANOUT_DEPS
+    """Resolve the current fan-out deps.
+
+    Order of precedence:
+
+    1. ``_FANOUT_DEPS_OVERRIDE`` if set — exists so tests can inject a
+       pre-built :class:`FanoutDeps` without standing up a full app
+       context (used by every existing unit test).
+    2. Lazy lookup against ``_FANOUT_APP.state.ctx`` on every call so
+       registration ordering in ``main.py`` doesn't matter (NEURA-617).
+    3. Empty :class:`FanoutDeps` when neither is available — every
+       mirror collapses to ``mirror_status='skipped'`` and the tool
+       still succeeds at its primary DB write.
+    """
+    if _FANOUT_DEPS_OVERRIDE is not None:
+        return _FANOUT_DEPS_OVERRIDE
+    app = _FANOUT_APP
+    if app is None:
+        return FanoutDeps()
+    ctx = getattr(app.state, "ctx", None)
+    if ctx is None:
+        return FanoutDeps()
+    return FanoutDeps(
+        user_linear_tokens_repo=getattr(ctx, "user_linear_tokens_repo", None),
+        linear_oauth_config_repo=getattr(ctx, "linear_oauth_config_repo", None),
+        slack_client=getattr(ctx, "slack_client", None),
+        linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
+    )
 
 
 async def _resolve_assignee_email(linear_issue_id: str) -> str | None:
@@ -1191,6 +1234,18 @@ def _build_mcp() -> FastMCP:
                     question_id=question_id,
                     error=f"{type(exc).__name__}: {exc}",
                 )
+        else:
+            # NEURA-617: explicit log for the silent pre-condition skip so
+            # operators can grep for "why didn't the DM fire" without
+            # poking at the DB. Two distinct reasons get distinct codes.
+            reason = "no_slack_client" if deps.slack_client is None else "no_recipient_email"
+            logger.warning(
+                "orchestrator_mcp.ask_user_question_slack_skipped",
+                reason=reason,
+                question_id=question_id,
+                linear_issue_id=linear_issue_id,
+                email=recipient_email,
+            )
         if slack_message_ts:
             await repo.set_slack_message_ts(question_id, slack_message_ts)
 
@@ -1352,12 +1407,33 @@ async def _post_question_to_slack(
     prompt: str,
     options: list[str] | None,
 ) -> str | None:
-    """Post the question to the assignee's Slack DM. Returns the message ts."""
+    """Post the question to the assignee's Slack DM. Returns the message ts.
+
+    Every early-return branch emits a ``logger.warning`` (NEURA-617) so a
+    misconfigured email, a deactivated Slack user, or a closed DM channel
+    is greppable in Railway logs instead of silently producing a
+    ``ticket_question`` row with ``slack_message_ts IS NULL``.
+    """
     user_id = await slack_client.lookup_user_by_email(assignee_email)
     if not user_id:
+        logger.warning(
+            "orchestrator_mcp.ask_user_question_slack_skipped",
+            reason="lookup_user_by_email_returned_none",
+            question_id=question_id,
+            linear_issue_id=linear_issue_id,
+            email=assignee_email,
+        )
         return None
     channel = await slack_client.open_dm(user_id)
     if not channel:
+        logger.warning(
+            "orchestrator_mcp.ask_user_question_slack_skipped",
+            reason="open_dm_returned_none",
+            question_id=question_id,
+            linear_issue_id=linear_issue_id,
+            email=assignee_email,
+            slack_user_id=user_id,
+        )
         return None
     blocks = _question_blocks(question_id=question_id, prompt=prompt, options=options)
     resp = await slack_client.post_blocks(
@@ -1368,7 +1444,29 @@ async def _post_question_to_slack(
     )
     if isinstance(resp, dict):
         ts = resp.get("ts")
-        return str(ts) if ts else None
+        if ts:
+            return str(ts)
+        logger.warning(
+            "orchestrator_mcp.ask_user_question_slack_skipped",
+            reason="post_blocks_response_missing_ts",
+            question_id=question_id,
+            linear_issue_id=linear_issue_id,
+            email=assignee_email,
+            slack_user_id=user_id,
+            channel=channel,
+            resp_keys=sorted(resp.keys()),
+        )
+        return None
+    logger.warning(
+        "orchestrator_mcp.ask_user_question_slack_skipped",
+        reason="post_blocks_returned_non_dict",
+        question_id=question_id,
+        linear_issue_id=linear_issue_id,
+        email=assignee_email,
+        slack_user_id=user_id,
+        channel=channel,
+        resp_type=type(resp).__name__,
+    )
     return None
 
 
@@ -1507,17 +1605,18 @@ def register_agent_orchestrator_mcp(app: FastAPI) -> FastMCP:
     mcp = _build_mcp()
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
 
-    # NEU-4: populate the fan-out deps from ``app.state.ctx`` when
-    # available. Each attribute is optional — missing fields collapse
-    # the corresponding mirror to ``mirror_status='skipped'``.
-    ctx = getattr(app.state, "ctx", None)
-    global _FANOUT_DEPS
-    _FANOUT_DEPS = FanoutDeps(
-        user_linear_tokens_repo=getattr(ctx, "user_linear_tokens_repo", None),
-        linear_oauth_config_repo=getattr(ctx, "linear_oauth_config_repo", None),
-        slack_client=getattr(ctx, "slack_client", None),
-        linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
-    )
+    # NEU-4 / NEURA-617: stash the FastAPI app reference so the fan-out
+    # deps can be resolved lazily on every call. The original
+    # implementation snapshotted ``app.state.ctx`` into a module-level
+    # ``FanoutDeps`` *here*, but ``main.py`` mounts the four
+    # ``register_*_mcp(application)`` calls BEFORE
+    # ``application.state.ctx = ctx`` lands — so the snapshot was always
+    # an empty :class:`FanoutDeps`, silently disabling Slack DMs from
+    # ``ask_user_question`` and Linear fan-out from ``post_progress`` /
+    # ``claim_ticket``. Looking up ``app.state.ctx`` on every call
+    # (see :func:`_get_fanout_deps`) makes the ordering moot.
+    global _FANOUT_APP
+    _FANOUT_APP = app
 
     @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
     async def agent_orchestrator_mcp_health(request: Request) -> Response:
