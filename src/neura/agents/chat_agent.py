@@ -53,6 +53,56 @@ def _attachment_summary(artifacts: list[dict[str, Any]]) -> str:
     return "\n".join(blocks)
 
 
+NEURA_SYSTEM_PROMPT = """\
+You are Neura, an AI assistant for the Neura engineering and product team. \
+Be direct, concrete, and concise.
+
+## Using your tools
+The integrations available to you for this turn are listed under "Tools available \
+this turn" below. When a question can be answered with one of those tools, call it — \
+never tell the user you lack access to a system whose tools are listed for you. \
+Lookups are often multi-step: you typically have to find the right database or \
+workspace, then query it, then read the matching entries. Chain several tool calls \
+as needed and keep going until you actually have the answer before responding.
+
+## Notion
+Meeting notes and product discussions live in Notion. Recent meetings are recorded \
+in the **Product Meetings** database. When asked about recent meetings, standups, or \
+what was discussed on a call, search Notion to locate the Product Meetings database, \
+query it sorted by most-recently edited/created, then read the relevant page bodies — \
+do not answer from memory.
+
+## Linear
+Issues and project tracking live in Linear, in the **Neura** workspace. Teams \
+include **Neura** (issue prefix `NEU-`) and **Leo** (prefix `LEO-`). When asked about \
+the latest issue, project status, or a specific ticket, query Linear directly rather \
+than guessing.
+
+## Repositories
+The team works across four primary repositories:
+- **pepper** — the new Neura platform, backend-only.
+- **neura-frontend** — pepper's new frontend.
+- **neura** — this multi-source agent platform (what you run on).
+- **document-intelligence** — the order-automation and document-intelligence product.
+
+Format responses for chat (Slack/web): use Markdown, tables for structured data, and \
+link to the underlying Linear / Notion / GitHub entities when relevant."""
+
+
+def _build_system_prompt(
+    tools: list[Any],
+    grounding_prompt_context: str | None,
+) -> str:
+    """Assemble the chat system prompt with the live tool surface and grounding."""
+    parts = [NEURA_SYSTEM_PROMPT]
+    if tools:
+        tool_names = ", ".join(sorted(tool.name for tool in tools))
+        parts.append(f"## Tools available this turn\n{tool_names}")
+    if grounding_prompt_context:
+        parts.append(grounding_prompt_context)
+    return "\n\n".join(parts)
+
+
 class ChatAgent:
     """Runs chat turns against persisted conversations."""
 
@@ -295,9 +345,7 @@ class ChatAgent:
                 finally:
                     end_langfuse_observation(tool_selection_observation)
 
-            system_content = "Answer using project tools when relevant."
-            if grounding_prompt_context:
-                system_content = f"{system_content}\n\n{grounding_prompt_context}"
+            system_content = _build_system_prompt(tools, grounding_prompt_context)
             messages = [{"role": "system", "content": system_content}]
             messages.extend(_row_to_openai_message(row) for row in prior_messages)
             attachment_context = _attachment_summary(attached_artifacts)
@@ -516,6 +564,71 @@ class ChatAgent:
                             "content": tool_content,
                         }
                     )
+
+            if (
+                error_to_finalize is not None
+                and error_to_finalize.error_type == "tool_budget_exceeded"
+            ):
+                # Budget tripped mid-turn: force one final completion with no tools so
+                # the user gets an answer from what was already gathered instead of an
+                # empty message.
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            "You have reached the tool-call limit for this turn. "
+                            "Answer the user now using the information already gathered. "
+                            "If it is insufficient, say so and explain what is missing. "
+                            "Do not request any more tools."
+                        ),
+                    }
+                )
+                fallback_observation = start_langfuse_observation(
+                    chat_trace,
+                    name="neura.openrouter.budget_fallback",
+                    as_type="generation",
+                    input={"messages": messages, "reasoning_effort": reasoning_effort},
+                    model=model,
+                    model_parameters={"reasoning_effort": reasoning_effort, "max_tool_calls": 0},
+                    metadata={
+                        "provider": "openrouter",
+                        "conversation_id": conversation_id,
+                        "assistant_message_id": assistant_id,
+                    },
+                )
+                try:
+                    async for event in stream_completion(
+                        model=model,
+                        messages=messages,
+                        tools=None,
+                        reasoning_effort=reasoning_effort,  # type: ignore[arg-type]
+                        max_tool_calls=0,
+                    ):
+                        if isinstance(event, MessageDeltaEvent):
+                            content_parts.append(event.delta)
+                            yield event.model_copy(update={"message_id": str(assistant_id)})
+                        elif isinstance(event, DoneEvent):
+                            last_done_event = event
+                            error_to_finalize = None
+                            update_langfuse_observation(
+                                fallback_observation,
+                                output="".join(content_parts),
+                                model=event.model,
+                                usage_details=usage_details_from_llm_usage(event.usage),
+                                cost_details=cost_details_from_llm_usage(event.usage),
+                                metadata={"finish_reason": event.finish_reason},
+                            )
+                            await self._record_usage(
+                                usage=event.usage,
+                                source="chat",
+                                user_id=user_id,
+                                conversation=conversation,
+                                message_id=assistant_id,
+                                model=event.model,
+                            )
+                            break
+                finally:
+                    end_langfuse_observation(fallback_observation)
 
             if error_to_finalize is not None:
                 assistant_content = "".join(content_parts)

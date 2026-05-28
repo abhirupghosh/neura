@@ -140,7 +140,7 @@ class Settings(BaseSettings):
     # OpenRouter
     OPENROUTER_API_KEY: str = ""
     DEFAULT_AGENT_MODEL: str = "minimax/minimax-m2.5"
-    chat_max_tool_calls: int = Field(default=6)
+    chat_max_tool_calls: int = Field(default=25)
     chat_title_model: str = Field(default="openai/gpt-5.4-nano")
 
     # Linear
