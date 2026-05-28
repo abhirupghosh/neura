@@ -310,8 +310,8 @@ class ComponentsWriter:
                     list(payload.tags),
                     payload.storybook_ref,
                     payload.component_path,
-                    json.dumps(payload.props_schema) if payload.props_schema else None,
-                    json.dumps(payload.default_props) if payload.default_props else None,
+                    _coerce_jsonb(payload.props_schema),
+                    _coerce_jsonb(payload.default_props),
                     payload.description,
                     created_by,
                 )

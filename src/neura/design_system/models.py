@@ -24,10 +24,33 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+
+def _coerce_json_object(value: Any) -> Any:
+    """Tolerate a double-encoded JSONB cell on read.
+
+    A ``jsonb`` column whose value was written double-``json.dumps``-wrapped
+    decodes (via the pool's ``json.loads`` codec) to a ``str`` instead of a
+    ``dict`` — see the writer bug this guards against. Without this, a single
+    such row fails ``model_validate`` and 500s the entire list endpoint
+    (``repositories._rows_to_models`` validates rows in one comprehension).
+    Here we unwrap one layer when we get a JSON-string; anything else passes
+    through untouched so well-formed dicts and ``None`` are unaffected.
+    """
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
+# A ``jsonb`` object field that recovers gracefully from a double-encoded row.
+JsonObject = Annotated[dict[str, Any] | None, BeforeValidator(_coerce_json_object)]
 
 # ---------------------------------------------------------------------------
 # Enums (mirrored as Literal aliases for typed import sites)
@@ -183,8 +206,8 @@ class Component(_BlockBase):
     category: ComponentCategory | None = None
     tags: list[str] = Field(default_factory=list)
     component_path: str | None = None
-    props_schema: dict[str, Any] | None = None
-    default_props: dict[str, Any] | None = None
+    props_schema: JsonObject = None
+    default_props: JsonObject = None
     storybook_ref: str | None = None
 
 
@@ -596,8 +619,8 @@ class ComponentFull(_FullBase):
     category: ComponentCategory | None = None
     tags: list[str] = Field(default_factory=list)
     component_path: str | None = None
-    props_schema: dict[str, Any] | None = None
-    default_props: dict[str, Any] | None = None
+    props_schema: JsonObject = None
+    default_props: JsonObject = None
 
 
 class SectionFull(_FullBase):

@@ -131,6 +131,35 @@ class TestFlatBlockModels:
         assert component.status == "approved"
         assert component.version == 1
 
+    def test_component_recovers_double_encoded_jsonb_props(self) -> None:
+        """A double-encoded JSONB cell decodes to a JSON-string, not a dict.
+
+        Guards the production 500 where ``default_props`` for slug
+        ``otp-input`` was stored double-``json.dumps``-wrapped: the pool's
+        codec ``json.loads`` yielded the ``str`` ``'{"length": 6}'``, which
+        used to fail ``Component`` validation and 500 the whole list.
+        """
+        row = _flat_component_row(
+            default_props='{"length": 6}',
+            props_schema='{"otp": true}',
+        )
+        component = Component.model_validate(row)
+        assert component.default_props == {"length": 6}
+        assert component.props_schema == {"otp": True}
+
+    def test_component_props_passthrough_dict_and_none(self) -> None:
+        """Well-formed dicts and NULLs are untouched by the coercion."""
+        row = _flat_component_row(default_props={"variant": "x"}, props_schema=None)
+        component = Component.model_validate(row)
+        assert component.default_props == {"variant": "x"}
+        assert component.props_schema is None
+
+    def test_component_non_json_string_props_passes_through(self) -> None:
+        """A string that isn't valid JSON is left as-is (validation then fails)."""
+        row = _flat_component_row(default_props="not json")
+        with pytest.raises(ValidationError):
+            Component.model_validate(row)
+
     def test_section_validates_row(self) -> None:
         """``Section`` accepts a row with ``shell_area`` and layout config."""
         row = {
@@ -559,6 +588,20 @@ class TestComponentFullUnpackValidator:
         full = ComponentFull.model_validate(row)
         assert full.when_used == "Use when the user needs X."
         assert full.component_path == "foo.tsx"
+
+    def test_component_full_recovers_double_encoded_default_props(self) -> None:
+        """``ComponentFull`` recovers a double-encoded ``default_props`` cell too."""
+        nested = {
+            **_block_prose(),
+            "tags": [],
+            "component_path": None,
+            "props_schema": None,
+            "default_props": '{"length": 6}',
+            "canonical_prototype_id": None,
+        }
+        row = _nested_component_payload(component=nested)
+        full = ComponentFull.model_validate(row)
+        assert full.default_props == {"length": 6}
 
     def test_malformed_component_json_does_not_crash(self) -> None:
         """Bad JSON in ``component`` is skipped, validator continues."""
