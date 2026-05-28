@@ -64,9 +64,17 @@ class GitHubWebhookProcessor:
     async def process(self, event_type: str, payload: dict[str, Any]) -> None:
         """Dispatch a single GitHub webhook delivery to its handler.
 
-        No-op when the event type isn't one we care about, when the
-        payload has no repository, or when no Neura project is linked
-        to the repo.
+        No-op when the event type isn't one we care about or the
+        payload has no repository.
+
+        For repos that *are* linked to one or more Neura projects via
+        ``project_integrations``, we upsert one row per linked project
+        (legacy behavior — preserves per-project rollups). For repos
+        with no project link we upsert a single row with
+        ``project_id=NULL`` so the org-wide ``/repos`` page can surface
+        them. This is the fix for the silent-drop documented in
+        NEURA-620: previously the processor returned early whenever
+        ``list_projects_for_github_repo`` was empty.
         """
         if event_type not in _HANDLED_EVENTS:
             return
@@ -78,16 +86,23 @@ class GitHubWebhookProcessor:
         if not repo_full_name:
             return
 
-        project_ids = await list_projects_for_github_repo(
-            self._project_integration_repo, repo_full_name
-        )
-        if not project_ids:
-            logger.debug(
-                "github.webhook_no_linked_projects",
+        try:
+            project_ids = await list_projects_for_github_repo(
+                self._project_integration_repo, repo_full_name
+            )
+        except Exception:  # noqa: BLE001 — lookup must not crash the webhook
+            logger.warning(
+                "github.webhook_project_lookup_failed",
                 event_type=event_type,
                 repo=repo_full_name,
+                exc_info=True,
             )
-            return
+            project_ids = []
+
+        # Single ``project_id=None`` write for unlinked repos so the
+        # org-wide rollup includes them. Handlers iterate
+        # ``effective_ids`` and treat ``None`` as a normal target.
+        effective_ids: list[str | None] = list(project_ids) if project_ids else [None]
 
         owner, _, repo_name = repo_full_name.partition("/")
         if not owner or not repo_name:
@@ -95,7 +110,7 @@ class GitHubWebhookProcessor:
 
         try:
             if event_type == "pull_request":
-                await self._handle_pull_request(payload, repo_full_name, project_ids)
+                await self._handle_pull_request(payload, repo_full_name, effective_ids)
             elif event_type == "issue_comment":
                 issue = payload.get("issue") or {}
                 # Only PR-attached issue comments matter — the same event
@@ -103,12 +118,12 @@ class GitHubWebhookProcessor:
                 # is a non-empty dict when the issue is actually a PR.
                 if isinstance(issue, dict) and isinstance(issue.get("pull_request"), dict):
                     await self._handle_issue_comment(
-                        payload, repo_full_name, project_ids, owner, repo_name
+                        payload, repo_full_name, effective_ids, owner, repo_name
                     )
             elif event_type == "pull_request_review_comment":
-                await self._handle_review_comment(payload, repo_full_name, project_ids)
+                await self._handle_review_comment(payload, repo_full_name, effective_ids)
             elif event_type == "pull_request_review":
-                await self._handle_review(payload, repo_full_name, project_ids)
+                await self._handle_review(payload, repo_full_name, effective_ids)
         except Exception:  # noqa: BLE001 — webhook must never crash the caller
             logger.warning(
                 "github.webhook_process_failed",
@@ -125,7 +140,7 @@ class GitHubWebhookProcessor:
         self,
         payload: dict[str, Any],
         repo_full_name: str,
-        project_ids: list[str],
+        project_ids: list[str | None],
     ) -> None:
         """``pull_request`` events carry the full PR object — just upsert."""
         pr = payload.get("pull_request") or {}
@@ -152,7 +167,7 @@ class GitHubWebhookProcessor:
         self,
         payload: dict[str, Any],
         repo_full_name: str,
-        project_ids: list[str],
+        project_ids: list[str | None],
         owner: str,
         repo_name: str,
     ) -> None:
@@ -201,7 +216,7 @@ class GitHubWebhookProcessor:
         self,
         payload: dict[str, Any],
         repo_full_name: str,
-        project_ids: list[str],
+        project_ids: list[str | None],
     ) -> None:
         """``pull_request_review_comment`` carries the full PR alongside the comment."""
         pr = payload.get("pull_request") or {}
@@ -238,7 +253,7 @@ class GitHubWebhookProcessor:
         self,
         payload: dict[str, Any],
         repo_full_name: str,
-        project_ids: list[str],
+        project_ids: list[str | None],
     ) -> None:
         """``pull_request_review`` is an APPROVED/COMMENTED/CHANGES_REQUESTED row."""
         pr = payload.get("pull_request") or {}
