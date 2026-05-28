@@ -133,6 +133,110 @@ class NotionClient:
         )
         return {"results": [_trim_block(b) for b in raw.get("results", [])]}
 
+    async def _iter_all_children_raw(
+        self,
+        block_id: str,
+        *,
+        max_pages: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Fetch every child block of ``block_id``, following pagination.
+
+        Unlike :meth:`get_block_children` this returns the *raw* Notion
+        blocks (untrimmed) and walks ``next_cursor`` until ``has_more`` is
+        false, so a page body longer than 100 blocks is fully retrieved.
+        """
+        blocks: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(max_pages):
+            params: dict[str, Any] = {"page_size": 100}
+            if cursor:
+                params["start_cursor"] = cursor
+            raw = await self._request("GET", f"/blocks/{block_id}/children", params=params)
+            blocks.extend(raw.get("results", []))
+            if not raw.get("has_more"):
+                break
+            cursor = raw.get("next_cursor")
+            if not cursor:
+                break
+        return blocks
+
+    async def get_page_content(
+        self,
+        page_id: str,
+        *,
+        max_blocks: int = 2000,
+        max_depth: int = 8,
+    ) -> dict[str, Any]:
+        """Read a page's entire body in one call, rendered as markdown text.
+
+        Recursively walks all descendant blocks (toggles, columns, lists,
+        to-dos, transcripts, …) and paginates each level, so the LLM gets
+        the full page content from a single tool call instead of chaining
+        ``notion_get_block_children`` per nested block. Child *pages* and
+        child *databases* are listed as links rather than expanded inline,
+        to keep the read bounded to one document. ``max_blocks`` /
+        ``max_depth`` guard against runaway recursion; ``truncated`` is
+        true when the block cap was hit.
+        """
+        page = await self.get_page(page_id)
+        lines: list[str] = []
+        state = {"count": 0, "truncated": False}
+        await self._render_children(
+            page_id,
+            lines,
+            depth=0,
+            max_blocks=max_blocks,
+            max_depth=max_depth,
+            state=state,
+        )
+        return {
+            "id": page.get("id", ""),
+            "object": "page",
+            "url": page.get("url"),
+            "title": page.get("title", ""),
+            "last_edited_time": page.get("last_edited_time"),
+            "parent": page.get("parent"),
+            "text": "\n".join(lines).strip(),
+            "block_count": state["count"],
+            "truncated": state["truncated"],
+        }
+
+    async def _render_children(
+        self,
+        block_id: str,
+        lines: list[str],
+        *,
+        depth: int,
+        max_blocks: int,
+        max_depth: int,
+        state: dict[str, Any],
+    ) -> None:
+        if depth > max_depth:
+            return
+        children = await self._iter_all_children_raw(block_id)
+        for block in children:
+            if state["count"] >= max_blocks:
+                state["truncated"] = True
+                return
+            state["count"] += 1
+            line = _render_block_line(block, depth)
+            if line is not None:
+                lines.append(line)
+            block_type = block.get("type", "")
+            # Child pages/databases are separate documents — link, don't expand.
+            if block.get("has_children") and block_type not in {
+                "child_page",
+                "child_database",
+            }:
+                await self._render_children(
+                    str(block.get("id", "")),
+                    lines,
+                    depth=depth + 1,
+                    max_blocks=max_blocks,
+                    max_depth=max_depth,
+                    state=state,
+                )
+
     async def get_database(self, database_id: str) -> dict[str, Any]:
         raw = await self._request("GET", f"/databases/{database_id}")
         return _trim_database(raw)
@@ -271,6 +375,63 @@ def _trim_user(user: dict[str, Any]) -> dict[str, Any]:
             if isinstance(email, str):
                 out["email"] = email
     return out
+
+
+def _render_block_line(block: dict[str, Any], depth: int) -> str | None:
+    """Render one Notion block to a markdown-ish line at the given depth.
+
+    Returns ``None`` for blocks that carry no text of their own (e.g.
+    layout containers like ``column_list`` / ``column`` whose content
+    lives entirely in their children) so the recursion still descends
+    without emitting a blank line. Child pages and databases are rendered
+    as explicit ``[sub-page]`` / ``[sub-database]`` link lines and are
+    never expanded inline by the caller.
+    """
+    block_type = block.get("type", "")
+    indent = "  " * depth
+    payload = block.get(block_type) or {}
+    text = ""
+    if isinstance(payload, dict):
+        rich = payload.get("rich_text") or payload.get("text") or []
+        if isinstance(rich, list):
+            text = _join_rich_text(rich)
+
+    if block_type == "heading_1":
+        return f"{indent}# {text}" if text else None
+    if block_type == "heading_2":
+        return f"{indent}## {text}" if text else None
+    if block_type == "heading_3":
+        return f"{indent}### {text}" if text else None
+    if block_type == "bulleted_list_item":
+        return f"{indent}- {text}"
+    if block_type == "numbered_list_item":
+        return f"{indent}1. {text}"
+    if block_type == "to_do":
+        box = "[x]" if (isinstance(payload, dict) and payload.get("checked")) else "[ ]"
+        return f"{indent}- {box} {text}"
+    if block_type in {"quote", "callout"}:
+        return f"{indent}> {text}" if text else None
+    if block_type == "code":
+        language = payload.get("language", "") if isinstance(payload, dict) else ""
+        return f"{indent}```{language}\n{text}\n{indent}```" if text else None
+    if block_type == "divider":
+        return f"{indent}---"
+    if block_type == "child_page":
+        title = payload.get("title", "") if isinstance(payload, dict) else ""
+        return f"{indent}- [sub-page] {title} ({block.get('id', '')})"
+    if block_type == "child_database":
+        title = payload.get("title", "") if isinstance(payload, dict) else ""
+        return f"{indent}- [sub-database] {title} ({block.get('id', '')})"
+    if block_type == "table_row":
+        cells = payload.get("cells") or [] if isinstance(payload, dict) else []
+        rendered = [_join_rich_text(cell) if isinstance(cell, list) else "" for cell in cells]
+        return f"{indent}| " + " | ".join(rendered) + " |"
+    if block_type == "table":
+        return None  # rows render individually as children
+    if block_type in {"column_list", "column", "synced_block"}:
+        return None  # pure layout containers — descend into children only
+    # paragraph, toggle, transcription, and any unknown text-bearing block.
+    return f"{indent}{text}" if text else None
 
 
 def _trim_block(block: dict[str, Any]) -> dict[str, Any]:

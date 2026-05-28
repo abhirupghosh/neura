@@ -44,6 +44,7 @@ SENTRY_TOOLS = {"search_issues", "get_issue_details"}
 # build_notion_tools() emits; kept here for documentation only.
 NOTION_LLM_TOOL_NAMES = {
     "notion_query",
+    "notion_read_page",
     "notion_get_page",
     "notion_get_block_children",
     "notion_get_database",
