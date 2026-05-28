@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from neura.agents.registry import AgentRegistry
 from neura.bootstrap import AppContext, create_app_context
 from neura.config import Settings
 
@@ -15,13 +14,6 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-token")
     monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-signing-secret")
     return Settings()
-
-
-@pytest.fixture(autouse=True)
-def _reset_registry():
-    AgentRegistry.reset()
-    yield
-    AgentRegistry.reset()
 
 
 class TestAppContextMemoryStore:
