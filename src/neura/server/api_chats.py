@@ -22,7 +22,7 @@ from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import require_project_role_for_request
 
 DEFAULT_CHAT_MODEL = "anthropic/claude-sonnet-4.6"
-SLACK_DEFAULT_CHAT_MODEL = "deepseek/deepseek-v4-pro"
+SLACK_DEFAULT_CHAT_MODEL = "z-ai/glm-4.7:nitro"
 DEFAULT_REASONING_EFFORT = "medium"
 log = structlog.get_logger(__name__)
 

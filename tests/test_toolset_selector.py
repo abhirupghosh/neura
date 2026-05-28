@@ -277,6 +277,51 @@ async def test_personal_chat_gets_org_wide_linear_mcp_and_native_notion_tools(
     assert not any(call[0] == "notion" for call in manager.calls)
 
 
+@pytest.mark.asyncio
+async def test_parallel_web_search_surfaced_when_api_key_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, PARALLEL_API_KEY="pk-test"),
+    )
+    manager = FakeMCPManager()
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo([]),
+        mcp_manager=manager,
+    )
+
+    tools = await selector.select_for_project(None, "u1")
+    names = [tool.name for tool in tools]
+    assert "web_search" in names
+
+    web = tools[names.index("web_search")]
+    assert web.server_name == "parallel"
+    with respx.mock(base_url="https://api.parallel.ai/v1beta") as router:
+        router.post("/search").mock(return_value=httpx.Response(200, json={"results": []}))
+        result = await web.invoke({"query": "news", "depth": "deep"})
+    # Native client bypasses the MCP manager entirely.
+    assert not any(call[0] == "parallel" for call in manager.calls)
+    assert result["depth"] == "deep"
+
+
+@pytest.mark.asyncio
+async def test_parallel_web_search_absent_without_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, PARALLEL_API_KEY=""),
+    )
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo([]),
+        mcp_manager=FakeMCPManager(),
+    )
+
+    tools = await selector.select_for_project(None, "u1")
+    assert "web_search" not in [tool.name for tool in tools]
+
+
 @pytest.fixture(autouse=True)
 def _clear_settings_cache() -> Any:
     get_settings.cache_clear()

@@ -150,8 +150,8 @@ async def test_slack_chat_harness_persists_and_replies(
     }
 
 
-def test_slack_default_model_is_deepseek() -> None:
-    assert SLACK_DEFAULT_CHAT_MODEL == "deepseek/deepseek-v4-pro"
+def test_slack_default_model_is_glm() -> None:
+    assert SLACK_DEFAULT_CHAT_MODEL == "z-ai/glm-4.7:nitro"
 
 
 class FakeUserRepoNoPrefs:
