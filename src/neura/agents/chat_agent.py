@@ -40,6 +40,87 @@ from neura.observability.langfuse import (
 log = structlog.get_logger(__name__)
 
 
+GROUNDING_CALL_ID = "graph-grounding"
+
+
+class ContentBlocksBuilder:
+    """Builds an ordered ``content_blocks`` array in model-emission order.
+
+    The builder accumulates text deltas into the current text block and merges a
+    ``tool.start`` with its matching ``tool.result`` (by ``call_id``) into a single
+    ``tool_call`` block. Text emitted after a tool call opens a new text block.
+    Empty / whitespace-only text blocks are omitted from the final output, and the
+    graph-grounding pseudo-tool (``call_id == "graph-grounding"``) is never recorded
+    here — it lives only in the flat ``tool_calls`` array.
+
+    The shape matches the frontend collator contract exactly:
+
+    * text block:  ``{"type": "text", "text": "<markdown>"}``
+    * tool block:  ``{"type": "tool_call", "call_id": ..., "tool_name": ...,
+      "arguments": {...}, "result": <any|null>, "error": {...}|null}``
+    """
+
+    def __init__(self) -> None:
+        self._blocks: list[dict[str, Any]] = []
+        self._text_buffer: list[str] = []
+        # Maps a tool ``call_id`` to the index of its block in ``self._blocks`` so a
+        # later ``tool.result`` can merge into the block opened by ``tool.start``.
+        self._tool_block_index: dict[str, int] = {}
+
+    def add_text(self, delta: str) -> None:
+        if delta:
+            self._text_buffer.append(delta)
+
+    def _flush_text(self) -> None:
+        text = "".join(self._text_buffer)
+        self._text_buffer = []
+        if text.strip():
+            self._blocks.append({"type": "text", "text": text})
+
+    def add_tool_start(self, call_id: str, tool_name: str, arguments: dict[str, Any]) -> None:
+        if call_id == GROUNDING_CALL_ID:
+            return
+        self._flush_text()
+        block = {
+            "type": "tool_call",
+            "call_id": call_id,
+            "tool_name": tool_name,
+            "arguments": arguments,
+            "result": None,
+            "error": None,
+        }
+        self._tool_block_index[call_id] = len(self._blocks)
+        self._blocks.append(block)
+
+    def add_tool_result(self, call_id: str, result: Any, error: dict[str, Any] | None) -> None:
+        if call_id == GROUNDING_CALL_ID:
+            return
+        index = self._tool_block_index.get(call_id)
+        if index is None:
+            # A result without a preceding start (should not happen in normal flows):
+            # close any pending text and record a standalone tool_call block so the
+            # result is not silently dropped.
+            self._flush_text()
+            self._tool_block_index[call_id] = len(self._blocks)
+            self._blocks.append(
+                {
+                    "type": "tool_call",
+                    "call_id": call_id,
+                    "tool_name": "",
+                    "arguments": {},
+                    "result": result,
+                    "error": error,
+                }
+            )
+            return
+        self._blocks[index]["result"] = result
+        self._blocks[index]["error"] = error
+
+    def build(self) -> list[dict[str, Any]]:
+        self._flush_text()
+        return self._blocks
+
+
 def _row_to_openai_message(row: dict[str, Any]) -> dict[str, Any]:
     return {"role": row["role"], "content": row.get("content", "")}
 
@@ -264,12 +345,14 @@ class ChatAgent:
                 yield MessageCreatedEvent(message_id=str(assistant_id), role="assistant")
                 if content:
                     yield MessageDeltaEvent(message_id=str(assistant_id), delta=content)
+                slash_blocks = [{"type": "text", "text": content}] if content.strip() else []
                 await self._conversation_repo.update_message(
                     assistant_id,
                     content=content,
                     status="complete",
                     finish_reason="stop",
                     tool_calls=tool_calls,
+                    content_blocks=slash_blocks,
                     langfuse_trace_id=langfuse_trace_id,
                     langfuse_observation_id=langfuse_observation_id,
                 )
@@ -359,6 +442,7 @@ class ChatAgent:
             )
             content_parts: list[str] = []
             tool_calls: list[dict[str, Any]] = []
+            content_blocks_builder = ContentBlocksBuilder()
             tool_by_name = {tool.name: tool for tool in tools}
             openai_tools = [tool.to_openai_tool() for tool in tools] or None
             max_total_tool_calls = settings.chat_max_tool_calls
@@ -420,11 +504,15 @@ class ChatAgent:
                         if isinstance(event, MessageDeltaEvent):
                             content_parts.append(event.delta)
                             turn_content_parts.append(event.delta)
+                            content_blocks_builder.add_text(event.delta)
                             yield event.model_copy(update={"message_id": str(assistant_id)})
                         elif isinstance(event, ToolStartEvent):
                             total_tool_calls += 1
                             tool_calls.append(event.model_dump())
                             turn_tool_starts.append(event)
+                            content_blocks_builder.add_tool_start(
+                                event.call_id, event.tool_name, event.arguments
+                            )
                             yield event
                             tool_observation = start_langfuse_observation(
                                 chat_trace,
@@ -476,6 +564,11 @@ class ChatAgent:
                             end_langfuse_observation(tool_observation)
                             tool_calls.append(result_event.model_dump())
                             turn_tool_results.append(result_event)
+                            content_blocks_builder.add_tool_result(
+                                result_event.call_id,
+                                result_event.result,
+                                result_event.error,
+                            )
                             yield result_event
                         elif isinstance(event, ToolResultEvent):
                             continue
@@ -606,6 +699,7 @@ class ChatAgent:
                     ):
                         if isinstance(event, MessageDeltaEvent):
                             content_parts.append(event.delta)
+                            content_blocks_builder.add_text(event.delta)
                             yield event.model_copy(update={"message_id": str(assistant_id)})
                         elif isinstance(event, DoneEvent):
                             last_done_event = event
@@ -639,6 +733,7 @@ class ChatAgent:
                     error_type=error_to_finalize.error_type,
                     error_message=error_to_finalize.message,
                     tool_calls=[*tool_calls, grounding.to_tool_result()],
+                    content_blocks=content_blocks_builder.build(),
                     langfuse_trace_id=langfuse_trace_id,
                     langfuse_observation_id=langfuse_observation_id,
                 )
@@ -701,6 +796,7 @@ class ChatAgent:
                 status="complete",
                 finish_reason="stop",
                 tool_calls=[*tool_calls, grounding.to_tool_result()],
+                content_blocks=content_blocks_builder.build(),
                 langfuse_trace_id=langfuse_trace_id,
                 langfuse_observation_id=langfuse_observation_id,
             )

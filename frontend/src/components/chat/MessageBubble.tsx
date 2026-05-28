@@ -1,7 +1,13 @@
 "use client";
 
 import { ThumbsDown, ThumbsUp } from "lucide-react";
-import type { ConversationMessage, ConversationMessageFeedbackValue } from "@/lib/api";
+import { Streamdown } from "streamdown";
+import { code } from "@streamdown/code";
+import type {
+  ContentBlock,
+  ConversationMessage,
+  ConversationMessageFeedbackValue,
+} from "@/lib/api";
 import { SourcePillGroup } from "@/components/ui/source-pill-group";
 import { cn } from "@/lib/utils";
 import { Brief } from "@/components/brief/registry";
@@ -58,6 +64,14 @@ export function MessageBubble({
 
   const isBrief = isStructuredBriefMessage(message);
   const briefEnvelope = isBrief ? extractStructuredBriefEnvelope(message) : null;
+
+  // Ordered, interleaved body (project: chat markdown + tool ordering).
+  // When present, text runs render through Streamdown and tool calls
+  // render inline in emission order. Absent on legacy messages → fall
+  // back to rendering ``content`` through Streamdown.
+  const contentBlocks = message.content_blocks ?? [];
+  const hasContentBlocks = !isUser && contentBlocks.length > 0;
+  const isStreaming = message.status === "streaming";
 
   // Filter tool calls: drop the graph-grounding internal call and the
   // structured-brief envelope (which is the brief, not a tool call).
@@ -126,7 +140,20 @@ export function MessageBubble({
               : "rounded-2xl border bg-card px-4 py-2.5 text-sm leading-6 text-card-foreground"
           }
         >
-          <div className="whitespace-pre-wrap">{message.content}</div>
+          {isUser ? (
+            <div className="whitespace-pre-wrap">{message.content}</div>
+          ) : hasContentBlocks ? (
+            <InterleavedBlocks
+              blocks={contentBlocks}
+              isStreaming={isStreaming}
+              isAutomationChat={isAutomationChat}
+            />
+          ) : (
+            // Fallback for legacy messages with no content_blocks: still
+            // render markdown (+ GFM tables) through Streamdown instead
+            // of raw text. The flat tool-call list renders below.
+            <AssistantMarkdown content={message.content} isAnimating={isStreaming} />
+          )}
           {!isUser && sources.length > 0 && (
             <div className="mt-3">
               <SourcePillGroup
@@ -152,7 +179,10 @@ export function MessageBubble({
               </div>
             </div>
           )}
-          {visibleToolCalls.length ? (
+          {/* Flat tool-call list — only in the legacy fallback path.
+              When content_blocks is present, tool calls are already
+              interleaved inline via <InterleavedBlocks>. */}
+          {!hasContentBlocks && visibleToolCalls.length ? (
             <div className="mt-3 space-y-2">
               {visibleToolCalls.map((call, index) => (
                 <ToolCallBlock
@@ -185,6 +215,68 @@ export function MessageBubble({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Shared markdown renderer for assistant text. Streamdown bundles
+ * ``remark-gfm`` in its default remark plugins, so GFM tables, task
+ * lists, and strikethrough render out of the box. ``isAnimating``
+ * drives the streaming caret/animation on the trailing text block.
+ */
+function AssistantMarkdown({
+  content,
+  isAnimating = false,
+}: {
+  content: string;
+  isAnimating?: boolean;
+}) {
+  return (
+    <Streamdown
+      className="prose prose-sm max-w-none dark:prose-invert [&_code]:text-xs [&_pre]:rounded [&_pre]:bg-background [&_pre]:p-3 [&_table]:my-2 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1"
+      plugins={{ code }}
+      isAnimating={isAnimating}
+    >
+      {content}
+    </Streamdown>
+  );
+}
+
+/**
+ * Render an assistant message's ordered ``content_blocks`` inline, in
+ * model-emission order: ``text`` blocks through {@link AssistantMarkdown},
+ * ``tool_call`` blocks through {@link ToolCallBlock}. The trailing text
+ * block animates while the message is still streaming.
+ */
+function InterleavedBlocks({
+  blocks,
+  isStreaming,
+  isAutomationChat,
+}: {
+  blocks: ContentBlock[];
+  isStreaming: boolean;
+  isAutomationChat: boolean;
+}) {
+  // Index of the last text block — only it gets the streaming animation.
+  let lastTextIndex = -1;
+  blocks.forEach((block, index) => {
+    if (block.type === "text") lastTextIndex = index;
+  });
+
+  return (
+    <div className="space-y-2">
+      {blocks.map((block, index) =>
+        block.type === "text" ? (
+          <AssistantMarkdown
+            key={index}
+            content={block.text}
+            isAnimating={isStreaming && index === lastTextIndex}
+          />
+        ) : (
+          <ToolCallBlock key={index} call={block} defaultOpen={isAutomationChat} />
+        )
+      )}
     </div>
   );
 }

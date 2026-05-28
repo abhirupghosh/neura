@@ -29,7 +29,7 @@ def _decode_json(value: Any) -> Any:
 
 
 def _decode_row(row: dict[str, Any]) -> dict[str, Any]:
-    for key in ("tool_calls", "attachments"):
+    for key in ("tool_calls", "attachments", "content_blocks"):
         if key in row:
             row[key] = _decode_json(row[key])
     return row
@@ -169,6 +169,7 @@ class ConversationRepository(BaseRepository):
         author_user_id: str | None = None,
         model: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
+        content_blocks: list[dict[str, Any]] | None = None,
         attachments: list[dict[str, Any]] | None = None,
         status: MessageStatus = "complete",
         finish_reason: str | None = None,
@@ -183,10 +184,10 @@ class ConversationRepository(BaseRepository):
         message_id = await self._execute_insert(
             f"INSERT INTO {self.MESSAGE_TABLE} "
             "(conversation_id, author_user_id, role, content, model, status, "
-            "finish_reason, error_type, error_message, tool_calls, attachments, "
-            "langfuse_trace_id, langfuse_observation_id, slack_channel, slack_message_ts, "
-            "slack_thread_ts) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "finish_reason, error_type, error_message, tool_calls, content_blocks, "
+            "attachments, langfuse_trace_id, langfuse_observation_id, slack_channel, "
+            "slack_message_ts, slack_thread_ts) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 conversation_id,
                 author_user_id,
@@ -198,6 +199,7 @@ class ConversationRepository(BaseRepository):
                 error_type,
                 error_message,
                 _json_or_none(tool_calls),
+                _json_or_none(content_blocks),
                 _json_or_none(attachments),
                 langfuse_trace_id,
                 langfuse_observation_id,
@@ -234,6 +236,7 @@ class ConversationRepository(BaseRepository):
         error_type: str | None = None,
         error_message: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
+        content_blocks: list[dict[str, Any]] | None = None,
         langfuse_trace_id: str | None = None,
         langfuse_observation_id: str | None = None,
         slack_channel: str | None = None,
@@ -249,6 +252,10 @@ class ConversationRepository(BaseRepository):
             ("error_type", error_type),
             ("error_message", error_message),
             ("tool_calls", _json_or_none(tool_calls) if tool_calls is not None else None),
+            (
+                "content_blocks",
+                _json_or_none(content_blocks) if content_blocks is not None else None,
+            ),
             ("langfuse_trace_id", langfuse_trace_id),
             ("langfuse_observation_id", langfuse_observation_id),
             ("slack_channel", slack_channel),

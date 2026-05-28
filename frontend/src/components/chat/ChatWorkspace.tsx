@@ -32,6 +32,7 @@ import { ErrorBanner } from "./ErrorBanner";
 import { MessageList } from "./MessageList";
 import type { ReasoningEffort } from "./IntelligencePicker";
 import { extractMessageGrounding } from "./grounding";
+import { applyContentBlockEvent, finalizeContentBlocks } from "./content-blocks";
 
 const DEFAULT_REASONING: ReasoningEffort = "medium";
 
@@ -195,6 +196,7 @@ export function ChatWorkspace({
                 conversation_id: conversation.id,
                 role: "assistant",
                 content: "",
+                content_blocks: [],
                 status: "streaming",
               },
             ]);
@@ -202,7 +204,17 @@ export function ChatWorkspace({
             setMessages((current) =>
               current.map((message) =>
                 message.id === Number(event.message_id)
-                  ? { ...message, content: `${message.content}${event.delta}` }
+                  ? {
+                      ...message,
+                      content: `${message.content}${event.delta}`,
+                      // Build the ordered, interleaved body live. The
+                      // backend mirrors this so the post-``done`` refetch
+                      // matches the streaming view.
+                      content_blocks: applyContentBlockEvent(
+                        message.content_blocks || [],
+                        event
+                      ),
+                    }
                   : message
               )
             );
@@ -210,7 +222,18 @@ export function ChatWorkspace({
             setMessages((current) =>
               current.map((message) =>
                 message.id === assistantId
-                  ? { ...message, tool_calls: [...(message.tool_calls || []), event] }
+                  ? {
+                      ...message,
+                      // KEEP the raw flat tool_calls array for grounding
+                      // / brief extraction and back-compat.
+                      tool_calls: [...(message.tool_calls || []), event],
+                      // Merge into the interleaved content_blocks (excludes
+                      // graph-grounding / brief envelopes internally).
+                      content_blocks: applyContentBlockEvent(
+                        message.content_blocks || [],
+                        event
+                      ),
+                    }
                   : message
               )
             );
@@ -218,7 +241,14 @@ export function ChatWorkspace({
             setMessages((current) =>
               current.map((message) =>
                 message.id === Number(event.message_id)
-                  ? { ...message, status: "complete", model: event.model }
+                  ? {
+                      ...message,
+                      status: "complete",
+                      model: event.model,
+                      content_blocks: finalizeContentBlocks(
+                        message.content_blocks || []
+                      ),
+                    }
                   : message
               )
             );

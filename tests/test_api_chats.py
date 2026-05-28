@@ -413,6 +413,59 @@ def test_messages_expose_graph_grounding_metadata() -> None:
     assert message["suggested_followups"] == ["Trace Sapna's comments"]
 
 
+def test_messages_expose_content_blocks() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Mine"}
+    blocks = [
+        {"type": "text", "text": "Let me check."},
+        {
+            "type": "tool_call",
+            "call_id": "c1",
+            "tool_name": "linear_search",
+            "arguments": {"query": "bug"},
+            "result": {"results": ["NEURA-1"]},
+            "error": None,
+        },
+        {"type": "text", "text": "Found it."},
+    ]
+    repo.messages[1] = [
+        {
+            "id": 10,
+            "conversation_id": 1,
+            "role": "assistant",
+            "content": "Let me check.Found it.",
+            "status": "complete",
+            "content_blocks": blocks,
+        }
+    ]
+    client = _client(repo)
+
+    response = client.get("/api/chats/1/messages")
+
+    assert response.status_code == 200
+    assert response.json()[0]["content_blocks"] == blocks
+
+
+def test_messages_content_blocks_null_for_legacy_messages() -> None:
+    repo = FakeRepo()
+    repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Mine"}
+    repo.messages[1] = [
+        {
+            "id": 10,
+            "conversation_id": 1,
+            "role": "assistant",
+            "content": "Legacy answer",
+            "status": "complete",
+        }
+    ]
+    client = _client(repo)
+
+    response = client.get("/api/chats/1/messages")
+
+    assert response.status_code == 200
+    assert response.json()[0]["content_blocks"] is None
+
+
 def test_submit_message_feedback_records_row_and_langfuse_score(monkeypatch) -> None:
     repo = FakeRepo()
     repo.conversations[1] = {"id": 1, "user_id": "u1", "project_id": None, "title": "Mine"}
