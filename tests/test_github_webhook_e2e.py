@@ -569,8 +569,13 @@ class TestGitHubWebhookE2E:
         api_merged = client.get("/api/projects/p-acme/prs?state=merged").json()
         assert len(api_merged["prs"]) == 1
 
-    def test_unrelated_repo_is_ignored(self, client: TestClient, app: FastAPI) -> None:
-        """Scenario 6: a PR event for a repo with no project_integrations row is a no-op."""
+    def test_unlinked_repo_cached_with_null_project(self, client: TestClient, app: FastAPI) -> None:
+        """Scenario 6 (NEURA-620): a PR event for a repo with no
+        project_integrations row is now cached with ``project_id=None``
+        instead of being dropped, so the org-wide ``/repos`` page sees
+        it. The per-project PR list stays empty because the PR is not
+        linked to any project.
+        """
         payload = {
             "action": "opened",
             "repository": _repo_block("someoneelse/repo"),
@@ -583,10 +588,13 @@ class TestGitHubWebhookE2E:
 
         pr_repo: FakePRRepo = app.state.ctx.github_pr_repo
         comment_repo: FakeCommentRepo = app.state.ctx.github_pr_comment_repo
-        assert pr_repo.rows == {}
+        # One unlinked cache row keyed by (None, repo, pr_number).
+        assert list(pr_repo.rows.keys()) == [(None, "someoneelse/repo", 42)]
+        # No comments on a bare pull_request payload.
         assert comment_repo.rows == []
 
-        # And the project's PR list is still empty.
+        # The linked project's PR list is still empty — this PR isn't
+        # attached to p-acme.
         api = client.get("/api/projects/p-acme/prs").json()
         assert api["prs"] == []
         assert api["next_cursor"] is None
