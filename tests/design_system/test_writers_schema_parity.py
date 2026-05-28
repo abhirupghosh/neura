@@ -289,6 +289,38 @@ class TestComponentsWriter:
         assert row["category"] == "action"
         assert row["component_path"] == "src/Button.tsx"
 
+    async def test_jsonb_props_round_trip_as_object(self, asyncpg_pool: asyncpg.Pool) -> None:
+        """``default_props``/``props_schema`` persist as JSON objects, not strings.
+
+        Regression guard for the double-encode bug: the writer must hand the
+        dict to ``_coerce_jsonb`` (letting the pool codec encode once), never
+        pre-``json.dumps`` it — otherwise the cell stores a JSON string and
+        the read side 500s.
+        """
+        import json
+
+        async with asyncpg_pool.acquire() as conn:
+            await ComponentsWriter(conn).create(
+                _component_payload(
+                    slug="otp-like",
+                    props_schema={"length": "number"},
+                    default_props={"length": 6},
+                ),
+                created_by="a@b",
+            )
+            stored = await conn.fetchrow(
+                "SELECT jsonb_typeof(default_props) AS dp_type, "
+                "jsonb_typeof(props_schema) AS ps_type, "
+                "default_props, props_schema FROM components WHERE slug = 'otp-like'"
+            )
+        # The cells are JSON objects — NOT double-encoded strings.
+        assert stored["dp_type"] == "object"
+        assert stored["ps_type"] == "object"
+        dp = stored["default_props"]
+        if isinstance(dp, str):
+            dp = json.loads(dp)
+        assert dp == {"length": 6}
+
 
 # ---------------------------------------------------------------------------
 # Section writer
