@@ -358,12 +358,45 @@ export interface ConversationPerAskerAddendum {
   sources?: Array<ConversationSourcePill | string> | null;
 }
 
+/**
+ * An ordered slice of an assistant message's body, in model-emission
+ * order. The backend persists this array on assistant messages and the
+ * SSE consumer rebuilds the identical shape live so the streaming view
+ * matches the reloaded view.
+ *
+ *   - ``text``      — a run of markdown text accumulated from
+ *     ``message.delta`` events.
+ *   - ``tool_call`` — a MERGED tool invocation: ``arguments`` from the
+ *     ``tool.start`` event and ``result`` / ``error`` from the matching
+ *     ``tool.result`` event (matched by ``call_id``).
+ *
+ * The graph-grounding pseudo-tool (``call_id === "graph-grounding"``)
+ * and structured-brief envelopes are EXCLUDED from this array — they
+ * keep flowing through ``ConversationMessage.tool_calls`` for grounding
+ * and brief extraction.
+ */
+export type ContentBlock =
+  | { type: "text"; text: string }
+  | {
+      type: "tool_call";
+      call_id: string;
+      tool_name: string;
+      arguments: Record<string, unknown>;
+      result: unknown | null;
+      error: { type: string; message: string } | null;
+    };
+
 export interface ConversationMessage {
   id: number;
   conversation_id: number;
   author_user_id?: string | null;
   role: "user" | "assistant" | "tool";
   content: string;
+  // Ordered, interleaved body of an assistant message. Present on
+  // assistant messages from the SSE stream (rebuilt live) and from the
+  // persisted API. Null/absent on legacy messages — callers fall back
+  // to rendering ``content`` through the markdown renderer.
+  content_blocks?: ContentBlock[] | null;
   model?: string | null;
   status?: "streaming" | "complete" | "interrupted" | "errored";
   finish_reason?: string | null;
