@@ -26,7 +26,7 @@ class RecordingConversationRepository(ConversationRepository):
     async def _execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.queries.append((query, args))
         normalized = " ".join(query.split())
-        if "WHERE id = %s" in normalized and args:
+        if normalized.startswith("SELECT") and "WHERE id = %s" in normalized and args:
             return [self.rows_by_id[int(args[0])]]
         if "WHERE conversation_id = %s" in normalized:
             return [
@@ -36,6 +36,7 @@ class RecordingConversationRepository(ConversationRepository):
                     "role": "assistant",
                     "content": "hello",
                     "tool_calls": json.dumps([{"type": "tool.start"}]),
+                    "content_blocks": json.dumps([{"type": "text", "text": "hello"}]),
                     "attachments": None,
                 }
             ]
@@ -111,3 +112,64 @@ async def test_list_messages_casts_nullable_before_id_for_postgres() -> None:
     query, args = repo.queries[0]
     assert "%s::bigint IS NULL OR id < %s::bigint" in query
     assert args == (1, None, None, 100)
+
+
+@pytest.mark.asyncio
+async def test_list_messages_decodes_content_blocks() -> None:
+    repo = RecordingConversationRepository()
+
+    rows = await repo.list_messages(1)
+
+    assert rows[0]["content_blocks"] == [{"type": "text", "text": "hello"}]
+
+
+@pytest.mark.asyncio
+async def test_append_message_persists_content_blocks_column() -> None:
+    repo = RecordingConversationRepository()
+    blocks = [
+        {"type": "text", "text": "hi"},
+        {
+            "type": "tool_call",
+            "call_id": "c1",
+            "tool_name": "search",
+            "arguments": {"q": "x"},
+            "result": {"ok": True},
+            "error": None,
+        },
+    ]
+
+    await repo.append_message(
+        conversation_id=1,
+        role="assistant",
+        content="hi",
+        content_blocks=blocks,
+    )
+
+    insert_query, insert_args = repo.queries[0]
+    normalized = " ".join(insert_query.split())
+    assert "content_blocks" in normalized
+    # tool_calls (None) then content_blocks (json) then attachments (None) — by position.
+    assert json.loads(insert_args[10]) == blocks
+
+
+@pytest.mark.asyncio
+async def test_update_message_persists_content_blocks() -> None:
+    repo = RecordingConversationRepository()
+    blocks = [{"type": "text", "text": "answer"}]
+
+    await repo.update_message(7, content="answer", content_blocks=blocks)
+
+    update_query, update_args = repo.queries[0]
+    assert "content_blocks = %s" in update_query
+    # content_blocks is JSON-encoded in the value list.
+    assert json.dumps(blocks) in update_args
+
+
+@pytest.mark.asyncio
+async def test_update_message_omits_content_blocks_when_not_provided() -> None:
+    repo = RecordingConversationRepository()
+
+    await repo.update_message(7, content="answer")
+
+    update_query, _ = repo.queries[0]
+    assert "content_blocks" not in update_query

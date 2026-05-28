@@ -852,4 +852,140 @@ async def test_budget_exceeded_falls_back_to_final_answer(
     assert repo.updated["content"] == "Here is what I found so far."
     assert repo.updated["status"] == "complete"
     assert events[-1].type == "done"
+
+
+def test_content_blocks_builder_merges_tool_start_and_result() -> None:
+    builder = chat_agent.ContentBlocksBuilder()
+    builder.add_text("Let me check.")
+    builder.add_tool_start("c1", "linear_search", {"query": "bug"})
+    builder.add_tool_result("c1", {"results": ["NEURA-1"]}, None)
+    builder.add_text("Found it.")
+
+    assert builder.build() == [
+        {"type": "text", "text": "Let me check."},
+        {
+            "type": "tool_call",
+            "call_id": "c1",
+            "tool_name": "linear_search",
+            "arguments": {"query": "bug"},
+            "result": {"results": ["NEURA-1"]},
+            "error": None,
+        },
+        {"type": "text", "text": "Found it."},
+    ]
+
+
+def test_content_blocks_builder_omits_empty_text_and_grounding() -> None:
+    builder = chat_agent.ContentBlocksBuilder()
+    builder.add_text("   ")  # whitespace-only -> omitted
+    builder.add_tool_start("graph-grounding", "graph.grounding", {"x": 1})  # excluded
+    builder.add_tool_result("graph-grounding", {"type": "graph.grounding"}, None)  # excluded
+    builder.add_tool_start("c1", "search", {})
+    builder.add_tool_result("c1", "ok", None)
+
+    assert builder.build() == [
+        {
+            "type": "tool_call",
+            "call_id": "c1",
+            "tool_name": "search",
+            "arguments": {},
+            "result": "ok",
+            "error": None,
+        }
+    ]
+
+
+def test_content_blocks_builder_records_error_on_tool_block() -> None:
+    builder = chat_agent.ContentBlocksBuilder()
+    builder.add_tool_start("c1", "search", {"q": "x"})
+    builder.add_tool_result("c1", None, {"type": "ToolError", "message": "boom"})
+
+    assert builder.build() == [
+        {
+            "type": "tool_call",
+            "call_id": "c1",
+            "tool_name": "search",
+            "arguments": {"q": "x"},
+            "result": None,
+            "error": {"type": "ToolError", "message": "boom"},
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_chat_turn_persists_ordered_content_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeConversationRepo()
+    repo.project_id = "p1"
+    manager = FakeMCPManager()
+
+    async def fake_stream_completion(**kwargs: Any):
+        call_log = getattr(fake_stream_completion, "calls", 0) + 1
+        fake_stream_completion.calls = call_log  # type: ignore[attr-defined]
+        if call_log == 1:
+            yield MessageCreatedEvent(message_id="temp-1")
+            yield MessageDeltaEvent(message_id="temp-1", delta="Let me ")
+            yield MessageDeltaEvent(message_id="temp-1", delta="look that up.")
+            yield ToolStartEvent(
+                call_id="call-1",
+                tool_name="linear_search",
+                arguments={"query": "latest", "team_key": "SAI"},
+            )
+            yield ToolResultEvent(call_id="call-1", result=None, error=None)
+            yield DoneEvent(
+                message_id="temp-1",
+                model="openai/gpt-5.5",
+                finish_reason="tool_calls",
+            )
+        else:
+            yield MessageCreatedEvent(message_id="temp-2")
+            yield MessageDeltaEvent(message_id="temp-2", delta="The latest issue is NEURA-1.")
+            yield DoneEvent(
+                message_id="temp-2",
+                model="openai/gpt-5.5",
+                finish_reason="stop",
+            )
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Ordered Title", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(
+            conversation_repo=repo,
+            project_integration_repo=FakeIntegrationRepo(),
+            mcp_manager=manager,
+        ).run_chat_turn(
+            conversation_id=42,
+            user_message="what is the latest issue on Linear",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    blocks = repo.updated["content_blocks"]
+    assert blocks == [
+        {"type": "text", "text": "Let me look that up."},
+        {
+            "type": "tool_call",
+            "call_id": "call-1",
+            "tool_name": "linear_search",
+            "arguments": {"query": "latest", "team_key": "SAI"},
+            "result": {"results": [{"identifier": "NEURA-1"}]},
+            "error": None,
+        },
+        {"type": "text", "text": "The latest issue is NEURA-1."},
+    ]
+    # Grounding stays only in tool_calls, never in content_blocks.
+    assert all(
+        block.get("call_id") != "graph-grounding"
+        for block in blocks
+        if block["type"] == "tool_call"
+    )
+    # content + tool_calls remain unchanged (additive contract).
+    assert repo.updated["content"] == "Let me look that up.The latest issue is NEURA-1."
     assert all(event.type != "error" for event in events)
