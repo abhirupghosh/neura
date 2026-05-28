@@ -1,5 +1,12 @@
 """Tests for the bearer-authed ``/api/identities/*`` routes.
 
+The verify click-through routes (``POST /notion/begin``, ``POST /notion/verify``)
+were dropped in PR G — Notion identity is auto-linked from the auth
+layer on first sign-in. The auto-linker has its own test module:
+:mod:`tests.test_notion_identity_auto_linker`. This module covers what
+remains: the GET list, the DELETE unlink, and the cross-cutting auth
+gate.
+
 Mirrors the harness shape used by :mod:`tests.test_automations_routes`
 — a small ``FastAPI`` app per test with the route module wired in,
 ``api_auth_dependency`` + ``rate_limit_dependency`` overridden, the
@@ -20,7 +27,6 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.config import get_settings
-from neura.notion import NotionError
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.api_identities import identities_router
 
@@ -37,16 +43,8 @@ def _client(
     *,
     identity_repo: object,
     user: _U | None = None,
-    notion_responses: list[dict] | None = None,
-    notion_error: Exception | None = None,
 ) -> TestClient:
-    """Build a TestClient with the identities router and overridden deps.
-
-    ``notion_responses`` is a list of pages to return from
-    :meth:`NotionClient.list_users` in order; the route iterates until
-    ``has_more`` is False. ``notion_error`` short-circuits the first
-    call with the supplied exception.
-    """
+    """Build a TestClient with the identities router and overridden deps."""
     app = FastAPI()
     app.include_router(identities_router)
     app.dependency_overrides[api_auth_dependency] = lambda: "test"
@@ -61,26 +59,6 @@ def _client(
 
     app.add_middleware(UserMiddleware)
     app.state.ctx = SimpleNamespace(user_identity_link_repo=identity_repo)
-
-    # Stub the Notion client factory used by the route.
-    if notion_responses is not None or notion_error is not None:
-        import neura.server.api_identities as routes
-
-        class _FakeClient:
-            def __init__(self) -> None:
-                self._pages = list(notion_responses or [])
-
-            async def list_users(self, **_):
-                if notion_error is not None:
-                    raise notion_error
-                if not self._pages:
-                    return {"results": [], "next_cursor": None, "has_more": False}
-                return self._pages.pop(0)
-
-        # Patch the route's Notion client factory so tests don't reach the network.
-        original_factory = routes._build_notion_client
-        routes._build_notion_client = lambda: _FakeClient()  # type: ignore[assignment]
-        app.state._restore_factory = original_factory  # for the finalizer
     return TestClient(app)
 
 
@@ -101,24 +79,9 @@ def _link_row(**overrides) -> dict:
 @pytest.fixture(autouse=True)
 def _settings_reset(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-    monkeypatch.setenv("NOTION_TOKEN", "test-token")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
-
-
-@pytest.fixture(autouse=True)
-def _restore_notion_factory():
-    """Restore the real ``_build_notion_client`` after each test.
-
-    The per-test client may monkey-patch the factory; we don't want
-    that to bleed into the next test.
-    """
-    import neura.server.api_identities as routes
-
-    original = routes._build_notion_client
-    yield
-    routes._build_notion_client = original  # type: ignore[assignment]
 
 
 # ---------------------------------------------------------------------------
@@ -150,303 +113,6 @@ class TestList:
         with _client(identity_repo=None) as client:
             response = client.get("/api/identities", headers={"Authorization": "Bearer x"})
         assert response.status_code == 503
-
-
-# ---------------------------------------------------------------------------
-# POST /api/identities/notion/begin
-# ---------------------------------------------------------------------------
-
-
-class TestBegin:
-    def test_happy_path_single_match(self) -> None:
-        repo = AsyncMock()
-        notion_page = {
-            "results": [
-                {
-                    "id": "notion-uuid-1",
-                    "type": "person",
-                    "name": "Abhirup Ghosh",
-                    "email": "abhirup@abhirupghosh.com",
-                }
-            ],
-            "next_cursor": None,
-            "has_more": False,
-        }
-        with _client(identity_repo=repo, notion_responses=[notion_page]) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["matched"] is True
-        assert body["external_id"] == "notion-uuid-1"
-        assert body["external_email"] == "abhirup@abhirupghosh.com"
-        assert body["external_name"] == "Abhirup Ghosh"
-
-    def test_no_match_returns_matched_false(self) -> None:
-        repo = AsyncMock()
-        notion_page = {
-            "results": [
-                {
-                    "id": "other",
-                    "type": "person",
-                    "name": "Other",
-                    "email": "other@example.com",
-                }
-            ],
-            "next_cursor": None,
-            "has_more": False,
-        }
-        with _client(identity_repo=repo, notion_responses=[notion_page]) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["matched"] is False
-        assert body["external_id"] is None
-        assert body["message"] and "No Notion person" in body["message"]
-
-    def test_ambiguous_returns_matched_false(self) -> None:
-        repo = AsyncMock()
-        notion_page = {
-            "results": [
-                {
-                    "id": "a",
-                    "type": "person",
-                    "name": "A",
-                    "email": "abhirup@abhirupghosh.com",
-                },
-                {
-                    "id": "b",
-                    "type": "person",
-                    "name": "B",
-                    "email": "abhirup@abhirupghosh.com",
-                },
-            ],
-            "next_cursor": None,
-            "has_more": False,
-        }
-        with _client(identity_repo=repo, notion_responses=[notion_page]) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["matched"] is False
-        assert "ambiguous" in (body["message"] or "")
-
-    def test_user_without_email_short_circuits(self) -> None:
-        repo = AsyncMock()
-        user = _U(email=None)
-        # No notion stub needed — the route short-circuits before calling out.
-        with _client(identity_repo=repo, user=user) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["matched"] is False
-        assert "no email on file" in (body["message"] or "")
-
-    def test_paginates_until_match(self) -> None:
-        repo = AsyncMock()
-        page_1 = {
-            "results": [
-                {
-                    "id": "other",
-                    "type": "person",
-                    "name": "Other",
-                    "email": "other@example.com",
-                }
-            ],
-            "next_cursor": "cursor-2",
-            "has_more": True,
-        }
-        page_2 = {
-            "results": [
-                {
-                    "id": "target",
-                    "type": "person",
-                    "name": "Target",
-                    "email": "abhirup@abhirupghosh.com",
-                }
-            ],
-            "next_cursor": None,
-            "has_more": False,
-        }
-        with _client(identity_repo=repo, notion_responses=[page_1, page_2]) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["matched"] is True
-        assert body["external_id"] == "target"
-
-    def test_ignores_bots(self) -> None:
-        repo = AsyncMock()
-        # Bots have no `person.email`; if the route mishandled them it
-        # could match-by-name. Pin the behavior here.
-        notion_page = {
-            "results": [
-                {"id": "bot-1", "type": "bot", "name": "Some Bot"},
-                {
-                    "id": "person-1",
-                    "type": "person",
-                    "name": "Abhirup Ghosh",
-                    "email": "abhirup@abhirupghosh.com",
-                },
-            ],
-            "next_cursor": None,
-            "has_more": False,
-        }
-        with _client(identity_repo=repo, notion_responses=[notion_page]) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        body = response.json()
-        assert body["matched"] is True
-        assert body["external_id"] == "person-1"
-
-    def test_email_case_insensitive(self) -> None:
-        repo = AsyncMock()
-        notion_page = {
-            "results": [
-                {
-                    "id": "target",
-                    "type": "person",
-                    "name": "Target",
-                    "email": "Abhirup@neura.ai",
-                }
-            ],
-            "next_cursor": None,
-            "has_more": False,
-        }
-        with _client(identity_repo=repo, notion_responses=[notion_page]) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        body = response.json()
-        assert body["matched"] is True
-        assert body["external_id"] == "target"
-
-    def test_upstream_error_returns_502(self) -> None:
-        repo = AsyncMock()
-        with _client(
-            identity_repo=repo,
-            notion_error=NotionError("boom", status_code=500),
-        ) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        assert response.status_code == 502
-
-    def test_missing_notion_token_returns_503(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("NOTION_TOKEN", "")
-        get_settings.cache_clear()
-        repo = AsyncMock()
-        # No notion_responses — the route should bail before calling out.
-        with _client(identity_repo=repo) as client:
-            response = client.post(
-                "/api/identities/notion/begin",
-                headers={"Authorization": "Bearer x"},
-            )
-        assert response.status_code == 503
-
-
-# ---------------------------------------------------------------------------
-# POST /api/identities/notion/verify
-# ---------------------------------------------------------------------------
-
-
-class TestVerify:
-    def test_writes_link_row(self) -> None:
-        repo = AsyncMock()
-        repo.link = AsyncMock(return_value=_link_row())
-        with _client(identity_repo=repo) as client:
-            response = client.post(
-                "/api/identities/notion/verify",
-                headers={"Authorization": "Bearer x"},
-                json={
-                    "external_id": "notion-person-uuid-1",
-                    "external_email": "abhirup@abhirupghosh.com",
-                },
-            )
-        assert response.status_code == 201
-        body = response.json()
-        assert body["provider"] == "notion"
-        assert body["external_id"] == "notion-person-uuid-1"
-        repo.link.assert_awaited_once()
-        kwargs = repo.link.call_args.kwargs
-        assert kwargs["user_id"] == "user-1"
-        assert kwargs["provider"] == "notion"
-        assert kwargs["external_id"] == "notion-person-uuid-1"
-        # Audit email defaults to the session email when present.
-        assert kwargs["external_email"] == "abhirup@abhirupghosh.com"
-
-    def test_session_email_overrides_payload_email(self) -> None:
-        repo = AsyncMock()
-        repo.link = AsyncMock(return_value=_link_row())
-        with _client(identity_repo=repo) as client:
-            response = client.post(
-                "/api/identities/notion/verify",
-                headers={"Authorization": "Bearer x"},
-                json={
-                    "external_id": "notion-person-uuid-1",
-                    "external_email": "spoofed@example.com",
-                },
-            )
-        assert response.status_code == 201
-        kwargs = repo.link.call_args.kwargs
-        # The route prefers the trusted session email.
-        assert kwargs["external_email"] == "abhirup@abhirupghosh.com"
-
-    def test_falls_back_to_payload_email_when_session_has_none(self) -> None:
-        repo = AsyncMock()
-        repo.link = AsyncMock(return_value=_link_row(external_email="fallback@example.com"))
-        user = _U(email=None)
-        with _client(identity_repo=repo, user=user) as client:
-            response = client.post(
-                "/api/identities/notion/verify",
-                headers={"Authorization": "Bearer x"},
-                json={
-                    "external_id": "notion-person-uuid-1",
-                    "external_email": "fallback@example.com",
-                },
-            )
-        assert response.status_code == 201
-        kwargs = repo.link.call_args.kwargs
-        assert kwargs["external_email"] == "fallback@example.com"
-
-    def test_missing_external_id_returns_422(self) -> None:
-        repo = AsyncMock()
-        with _client(identity_repo=repo) as client:
-            response = client.post(
-                "/api/identities/notion/verify",
-                headers={"Authorization": "Bearer x"},
-                json={},
-            )
-        assert response.status_code == 422
-
-    def test_500_when_repo_returns_empty(self) -> None:
-        repo = AsyncMock()
-        repo.link = AsyncMock(return_value={})
-        with _client(identity_repo=repo) as client:
-            response = client.post(
-                "/api/identities/notion/verify",
-                headers={"Authorization": "Bearer x"},
-                json={"external_id": "x"},
-            )
-        assert response.status_code == 500
 
 
 # ---------------------------------------------------------------------------

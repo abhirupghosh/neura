@@ -168,6 +168,7 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                     )
                 )
                 request.state.user = created
+                _schedule_notion_auto_link(request, user_id=user_id, email=email)
                 return
             except Exception as exc:
                 if not _is_integrity_error(exc):
@@ -201,6 +202,57 @@ def _is_integrity_error(exc: Exception) -> bool:
     return (
         isinstance(exc, asyncpg.UniqueViolationError) or getattr(exc, "sqlstate", None) == "23505"
     )
+
+
+def _schedule_notion_auto_link(request: Request, *, user_id: str, email: str | None) -> None:
+    """Fire-and-forget the Notion identity auto-link for a freshly-created user.
+
+    Called from the user-creation branch of :func:`_populate_user_from_proxy`
+    after the new ``users`` row commits. Must NEVER block sign-in or
+    raise — the entire body is guarded and the actual lookup runs in a
+    background task. If Notion is misconfigured, unreachable, or the
+    user isn't in the workspace, we log a warning and move on.
+
+    The link is expected to land within a few hundred ms of first
+    sign-in; downstream code that reads ``user_identity_links`` (e.g.
+    the Phase 4b fan-out resolver) tolerates the gap by no-opping
+    when the row is absent.
+    """
+    try:
+        ctx = getattr(request.app.state, "ctx", None)
+        identity_repo = getattr(ctx, "user_identity_link_repo", None) if ctx else None
+        if identity_repo is None:
+            return
+
+        from neura.config import get_settings
+        from neura.notion.identity_auto_linker import auto_link_notion_identity
+
+        notion_token = get_settings().NOTION_TOKEN
+        if not notion_token:
+            return
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        task = loop.create_task(
+            auto_link_notion_identity(
+                user_id=user_id,
+                email=email,
+                identity_repo=identity_repo,
+                notion_token=notion_token,
+            )
+        )
+        # Keep a strong reference so the GC doesn't drop the task mid-flight
+        # (see https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task).
+        _BACKGROUND_AUTO_LINK_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_AUTO_LINK_TASKS.discard)
+    except Exception:
+        logger.warning("auth.notion_auto_link_schedule_failed", user_id=user_id, exc_info=True)
+
+
+_BACKGROUND_AUTO_LINK_TASKS: set[asyncio.Task[object | None]] = set()
 
 
 async def api_auth_dependency(
