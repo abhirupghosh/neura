@@ -68,6 +68,9 @@ packages = ["src/neura"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 addopts = "--cov=src/neura --cov-report=term-missing"
+markers = [
+    "app_repos: seed the set of GitHub-App-accessible repos for /api/repos tests",
+]
 
 [tool.ruff]
 target-version = "py312"

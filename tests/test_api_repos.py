@@ -40,12 +40,41 @@ def _make_settings() -> Settings:
 @dataclass
 class MockCtx:
     github_pr_repo: Any = None
+    redis: Any = None
     rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 @pytest.fixture
 def mock_ctx() -> MockCtx:
     return MockCtx(github_pr_repo=AsyncMock())
+
+
+@pytest.fixture(autouse=True)
+def _stub_app_enumeration(monkeypatch: pytest.MonkeyPatch, request: Any) -> None:
+    """Default: the GitHub App sees no repos.
+
+    Most existing tests only seed the ``github_prs`` rollup and assert on
+    it, so the App enumeration must be neutral (empty) unless a test
+    opts in. The endpoint left-joins App repos with rollups and falls
+    back to surfacing orphan cache rows for repos that aren't
+    App-accessible — which keeps the legacy "rollup rows show up"
+    assertions valid even with an empty App list.
+
+    A test opts into a specific App-accessible repo set with the
+    ``@pytest.mark.app_repos([...])`` marker.
+    """
+    from neura.github.repos_enumerator import AppAccessibleRepo
+
+    marker = request.node.get_closest_marker("app_repos")
+    repos: list[AppAccessibleRepo] = marker.args[0] if marker else []
+
+    async def _fake_enumerate(**_: Any) -> list[AppAccessibleRepo]:
+        return repos
+
+    monkeypatch.setattr(
+        "neura.server.api_repos.enumerate_app_accessible_repos",
+        _fake_enumerate,
+    )
 
 
 @pytest.fixture
@@ -173,6 +202,133 @@ class TestListRepos:
         ]
         body = client.get("/api/repos").json()
         assert body["repos"][0]["last_activity_at"] is None
+
+
+# ----------------------------------------------------------------------
+# GET /api/repos — NEURA-620 broadened enumeration (App repos left-merge)
+# ----------------------------------------------------------------------
+
+
+def _app_repo(full_name: str) -> Any:
+    from neura.github.repos_enumerator import AppAccessibleRepo
+
+    return AppAccessibleRepo(
+        repo_full_name=full_name,
+        html_url=f"https://github.com/{full_name}",
+        description=f"desc {full_name}",
+        installation_id=1,
+    )
+
+
+class TestListReposBroadened:
+    """The endpoint must surface every App-accessible repo, with PR
+    rollups left-merged in (zeros when no cache row exists)."""
+
+    @pytest.mark.app_repos([_app_repo("o/has-prs"), _app_repo("o/no-prs")])
+    def test_app_repo_without_cache_appears_with_zero_counts(
+        self, client: TestClient, mock_ctx: MockCtx
+    ) -> None:
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = [
+            {
+                "repo_full_name": "o/has-prs",
+                "open_pr_count": 5,
+                "closed_pr_count": 1,
+                "merged_pr_count": 9,
+                "total_pr_count": 15,
+                "last_activity_at": datetime(2026, 5, 1, tzinfo=UTC),
+                "linked_project_ids": ["p1"],
+            }
+        ]
+        body = client.get("/api/repos").json()
+        by_name = {r["repo_full_name"]: r for r in body["repos"]}
+        assert set(by_name) == {"o/has-prs", "o/no-prs"}
+
+        # Repo with cache keeps its rollup.
+        assert by_name["o/has-prs"]["open_pr_count"] == 5
+        assert by_name["o/has-prs"]["merged_pr_count"] == 9
+
+        # Repo with no cache still appears, zeroed, with no last activity.
+        assert by_name["o/no-prs"]["open_pr_count"] == 0
+        assert by_name["o/no-prs"]["total_pr_count"] == 0
+        assert by_name["o/no-prs"]["last_activity_at"] is None
+        assert by_name["o/no-prs"]["linked_project_ids"] == []
+
+    @pytest.mark.app_repos([_app_repo("o/has-prs")])
+    def test_html_url_and_description_surfaced(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = []
+        body = client.get("/api/repos").json()
+        repo = body["repos"][0]
+        assert repo["html_url"] == "https://github.com/o/has-prs"
+        assert repo["description"] == "desc o/has-prs"
+
+    @pytest.mark.app_repos([_app_repo("o/b"), _app_repo("o/a")])
+    def test_sorted_activity_desc_then_name_asc(
+        self, client: TestClient, mock_ctx: MockCtx
+    ) -> None:
+        # o/a has recent activity; o/b has none. Active repo leads, then
+        # the inactive tail sorts alphabetically.
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = [
+            {
+                "repo_full_name": "o/a",
+                "open_pr_count": 1,
+                "closed_pr_count": 0,
+                "merged_pr_count": 0,
+                "total_pr_count": 1,
+                "last_activity_at": datetime(2026, 5, 27, tzinfo=UTC),
+                "linked_project_ids": [],
+            }
+        ]
+        body = client.get("/api/repos").json()
+        assert [r["repo_full_name"] for r in body["repos"]] == ["o/a", "o/b"]
+
+    def test_orphan_cache_row_still_shown_when_app_lists_nothing(
+        self, client: TestClient, mock_ctx: MockCtx
+    ) -> None:
+        # App enumeration is empty (no marker) but a cache row exists —
+        # e.g. an installation was removed. Don't lose the history.
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = [
+            {
+                "repo_full_name": "o/orphan",
+                "open_pr_count": 2,
+                "closed_pr_count": 0,
+                "merged_pr_count": 0,
+                "total_pr_count": 2,
+                "last_activity_at": datetime(2026, 5, 10, tzinfo=UTC),
+                "linked_project_ids": ["p1"],
+            }
+        ]
+        body = client.get("/api/repos").json()
+        assert [r["repo_full_name"] for r in body["repos"]] == ["o/orphan"]
+        assert body["repos"][0]["open_pr_count"] == 2
+        # Orphan rows have no App metadata.
+        assert body["repos"][0]["html_url"] is None
+
+    @pytest.mark.app_repos([_app_repo("o/a")])
+    def test_enumeration_failure_degrades_to_cache_only(
+        self, client: TestClient, mock_ctx: MockCtx, monkeypatch: Any
+    ) -> None:
+        async def _boom(**_: Any) -> Any:
+            raise RuntimeError("github exploded")
+
+        monkeypatch.setattr(
+            "neura.server.api_repos.enumerate_app_accessible_repos",
+            _boom,
+        )
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = [
+            {
+                "repo_full_name": "o/cached",
+                "open_pr_count": 3,
+                "closed_pr_count": 0,
+                "merged_pr_count": 0,
+                "total_pr_count": 3,
+                "last_activity_at": None,
+                "linked_project_ids": [],
+            }
+        ]
+        # Endpoint must not 500 — it degrades to the cache rollup only.
+        r = client.get("/api/repos")
+        assert r.status_code == 200
+        assert [x["repo_full_name"] for x in r.json()["repos"]] == ["o/cached"]
 
 
 # ----------------------------------------------------------------------
@@ -321,3 +477,48 @@ class TestRepoLayer:
         assert "repo_full_name = %s" in sql
         assert "author_login ILIKE %s" in sql
         assert args == ("open", "o/r", "%alice%")
+
+    async def test_upsert_with_project_uses_named_constraint(self, mock_db: AsyncMock) -> None:
+        """The linked path conflict-targets the 3-column natural key."""
+        from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+        repo = GitHubPRRepository(mock_db)
+        await repo.upsert(
+            project_id="p1",
+            repo_full_name="o/r",
+            pr_number=7,
+            title="hi",
+        )
+        # First call is the INSERT ... ON CONFLICT.
+        sql, args = mock_db.execute.call_args_list[0].args
+        assert "ON CONFLICT (project_id, repo_full_name, pr_number)" in sql
+        assert "WHERE project_id IS NULL" not in sql
+        assert args[0] == "p1"
+
+    async def test_upsert_unlinked_uses_partial_index_conflict(self, mock_db: AsyncMock) -> None:
+        """project_id=None routes through the partial-index conflict target."""
+        from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+        repo = GitHubPRRepository(mock_db)
+        await repo.upsert(
+            project_id=None,
+            repo_full_name="o/r",
+            pr_number=7,
+            title="hi",
+        )
+        sql, args = mock_db.execute.call_args_list[0].args
+        assert "ON CONFLICT (repo_full_name, pr_number)" in sql
+        assert "WHERE project_id IS NULL" in sql
+        # project_id placeholder is bound to None.
+        assert args[0] is None
+        assert args[1] == "o/r"
+        assert args[2] == 7
+
+    async def test_get_with_null_project_uses_is_null(self, mock_db: AsyncMock) -> None:
+        from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+        repo = GitHubPRRepository(mock_db)
+        await repo.get(None, 7, repo_full_name="o/r")
+        sql, args = mock_db.execute.call_args.args
+        assert "project_id IS NULL" in sql
+        assert args == ("o/r", 7)

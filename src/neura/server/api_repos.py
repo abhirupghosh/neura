@@ -1,12 +1,17 @@
 """Org-wide repositories API.
 
-Aggregates across all projects that have a cached GitHub PR row in
-``github_prs`` to power the cross-project "Repositories" tab in the
-frontend.
+Powers the cross-project "Repositories" tab in the frontend.
 
-* ``GET /api/repos`` — distinct repos with rollup counts and the
-  projects that have linked each repo. Unpaginated (expect tens of repos
-  at most).
+* ``GET /api/repos`` — every repo the Neura GitHub App can see,
+  left-joined with PR rollups from ``github_prs``. Repos with no cached
+  PR data still appear (with zero counts) so a freshly-installed App or
+  a repo that has not yet emitted a webhook does not silently disappear
+  from the page. Unpaginated (expect tens to low-hundreds of repos at
+  most; if the App spans >50 installations or >1000 repos, add a
+  cursor parameter — see NEURA-620 PR for the escape hatch). The
+  installation→repos walk is Redis-cached for 5 minutes
+  (:func:`neura.redis_keys.repos_installation_list`) so steady-state
+  page-views don't hit GitHub.
 * ``GET /api/repos/prs`` — paginated PR firehose across all repos /
   projects, supporting ``state`` / ``repo`` / ``author`` filters. Uses
   the same opaque base64 cursor format as
@@ -22,7 +27,14 @@ from typing import Any
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
+from redis.asyncio import Redis
 
+from neura.config import get_settings
+from neura.github.repos_enumerator import (
+    AppAccessibleRepo,
+    enumerate_app_accessible_repos,
+)
+from neura.redis_keys import repos_installation_list
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.api_github import (
     GitHubPRResponse,
@@ -49,7 +61,13 @@ repos_router = APIRouter(
 
 
 class RepoSummary(BaseModel):
-    """One row of the ``GET /api/repos`` rollup."""
+    """One row of the ``GET /api/repos`` rollup.
+
+    Fields are intentionally additive — older frontend clients that
+    don't know about ``html_url`` / ``description`` (added in NEURA-620)
+    continue to read the rest of the row as before. Counts default to
+    zero so repos with no cached PR rows still serialize cleanly.
+    """
 
     repo_full_name: str
     open_pr_count: int = 0
@@ -58,6 +76,8 @@ class RepoSummary(BaseModel):
     total_pr_count: int = 0
     last_activity_at: str | None = None
     linked_project_ids: list[str] = []
+    html_url: str | None = None
+    description: str | None = None
 
 
 class RepoListResponse(BaseModel):
@@ -101,7 +121,99 @@ def _repo_row_to_summary(row: dict[str, Any]) -> RepoSummary:
         if isinstance(last_activity, datetime)
         else (last_activity if last_activity is None else str(last_activity)),
         linked_project_ids=linked_project_ids,
+        html_url=row.get("html_url"),
+        description=row.get("description"),
     )
+
+
+def _merge_app_repos_with_rollups(
+    app_repos: list[AppAccessibleRepo],
+    rollups: list[dict[str, Any]],
+) -> list[RepoSummary]:
+    """Left-merge GitHub-App-accessible repos with cached PR rollups.
+
+    Every entry in ``app_repos`` becomes a :class:`RepoSummary` — even
+    when there's no matching ``github_prs`` row, which is the common case
+    for a freshly-installed App. Rollups for repos the App can't see
+    (e.g. an installation was uninstalled but the cache row survived
+    thanks to the ``ON DELETE SET NULL`` FK from migration ``048``) are
+    appended at the end so the page still shows them; they keep the
+    rollup counts but have ``html_url=None`` / ``description=None``.
+
+    Ordering: ``last_activity_at DESC NULLS LAST, repo_full_name ASC``
+    — matches the contract the underlying ``list_repos_summary()``
+    already used so the UI's "most-recently-active repo first" mental
+    model is preserved when both sides have data.
+    """
+    rollup_by_name: dict[str, dict[str, Any]] = {}
+    for raw in rollups:
+        name = raw.get("repo_full_name")
+        if isinstance(name, str) and name:
+            rollup_by_name[name] = raw
+
+    merged: list[RepoSummary] = []
+    seen: set[str] = set()
+
+    for app_repo in app_repos:
+        rollup = rollup_by_name.get(app_repo.repo_full_name, {})
+        merged_row: dict[str, Any] = {
+            **rollup,
+            "repo_full_name": app_repo.repo_full_name,
+            "html_url": app_repo.html_url,
+            "description": app_repo.description,
+        }
+        merged.append(_repo_row_to_summary(merged_row))
+        seen.add(app_repo.repo_full_name)
+
+    # Cache rows whose repo is no longer App-accessible — keep them
+    # visible so cached PR activity isn't lost from the UI when an
+    # installation gets uninstalled.
+    for name, raw in rollup_by_name.items():
+        if name in seen:
+            continue
+        merged.append(_repo_row_to_summary(raw))
+
+    def _sort_key(s: RepoSummary) -> tuple[int, str, str]:
+        # NULLS LAST: rows with no last_activity_at get bucket 1 so they
+        # sort after every non-null row. Within a bucket, sort by name.
+        if s.last_activity_at is None:
+            return (1, "", s.repo_full_name)
+        # ISO-8601 timestamps sort lexically as datetimes, descending.
+        return (0, _negate_iso(s.last_activity_at), s.repo_full_name)
+
+    merged.sort(key=_sort_key)
+    return merged
+
+
+def _negate_iso(iso: str) -> str:
+    """Return a key that sorts *descending* by ISO-8601 timestamp.
+
+    Python's sort is ascending, so we invert each character against
+    its ASCII range. Same trick used elsewhere in the codebase for
+    keyset cursors; isolated here so the sort logic above is local
+    and unit-testable.
+    """
+    # 0x7e is '~' — the highest printable ASCII the timestamp will hit.
+    return "".join(chr(0x7E - ord(c)) for c in iso)
+
+
+async def _maybe_get_redis(ctx: Any) -> Any | None:
+    """Return a Redis client from the app context, or build one from settings.
+
+    The ``ctx`` object doesn't currently expose a Redis attribute —
+    we instantiate per request the same way :mod:`neura.github.app_auth`
+    does. Returning ``None`` causes the enumerator to fall back to its
+    in-process LRU, which is fine for tests and degraded operation.
+    """
+    redis_attr = getattr(ctx, "redis", None)
+    if redis_attr is not None:
+        return redis_attr
+    try:
+        settings = get_settings()
+        return Redis.from_url(settings.REDIS_URL)
+    except Exception:  # noqa: BLE001 — Redis is best-effort here
+        logger.warning("api_repos.redis_unavailable", exc_info=True)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -111,20 +223,52 @@ def _repo_row_to_summary(row: dict[str, Any]) -> RepoSummary:
 
 @repos_router.get("", response_model=RepoListResponse)
 async def list_repos(request: Request) -> RepoListResponse:
-    """List every cached repo with rollup counts and linked project ids.
+    """List every repo the GitHub App can see, with PR rollups merged in.
 
-    Read-only org-wide view — the ``api_auth_dependency`` already gates
-    access, so no per-project authorization is enforced here. The repo
-    method returns rows ordered by ``last_activity_at DESC NULLS LAST``;
-    we forward that order to the client.
+    This is the org-wide "Repositories" page data source (NEURA-620).
+    The endpoint:
+
+    1. Enumerates every repo accessible to the Neura GitHub App across
+       all installations. Redis-cached for 5 minutes (key
+       ``repos:installation_list:v1``) so steady-state page-views are a
+       single Redis ``GET`` — see
+       :func:`neura.github.repos_enumerator.enumerate_app_accessible_repos`.
+    2. Reads PR rollups (``open_pr_count`` / ``merged_pr_count`` / …)
+       from ``github_prs`` via
+       :meth:`GitHubPRRepository.list_repos_summary`.
+    3. Left-joins the two sets so every App-accessible repo appears,
+       with zero counts when no PRs are cached. Cache rows for repos
+       the App can no longer see are still surfaced so historical
+       activity isn't lost. Sorted by
+       ``last_activity_at DESC NULLS LAST, repo_full_name ASC``.
+
+    Returns an empty list (not 503) when the GitHub App is not
+    configured — installation enumeration raising
+    :class:`~neura.errors.CredentialDecryptionError` is treated as
+    "no App, no repos to show" so a fresh deploy without an App still
+    serves the page.
     """
     ctx = _ctx(request)
     pr_repo = getattr(ctx, "github_pr_repo", None)
     if pr_repo is None:
         raise HTTPException(503, "GitHub PR cache not available")
 
-    rows = await pr_repo.list_repos_summary()
-    return RepoListResponse(repos=[_repo_row_to_summary(r) for r in rows])
+    redis = await _maybe_get_redis(ctx)
+    try:
+        app_repos = await enumerate_app_accessible_repos(
+            redis=redis,
+            cache_key=repos_installation_list(),
+        )
+    except Exception:  # noqa: BLE001 — degrade to cache-only on enumeration failure
+        logger.warning(
+            "api_repos.app_enumeration_failed",
+            exc_info=True,
+        )
+        app_repos = []
+
+    rollups = await pr_repo.list_repos_summary()
+    merged = _merge_app_repos_with_rollups(app_repos, rollups)
+    return RepoListResponse(repos=merged)
 
 
 @repos_router.get("/prs", response_model=RepoPRListResponse)

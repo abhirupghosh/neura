@@ -21,14 +21,24 @@ class GitHubPRRepository(BaseRepository):
     async def upsert(
         self,
         *,
-        project_id: str,
+        project_id: str | None,
         repo_full_name: str,
         pr_number: int,
         **fields: object,
     ) -> dict:
         """Insert or update a single cached PR (atomic).
 
-        The natural key is ``(project_id, repo_full_name, pr_number)``.
+        When ``project_id`` is non-null, the natural key is
+        ``(project_id, repo_full_name, pr_number)`` — backed by the
+        ``uq_github_prs_project_repo_number`` constraint from migration
+        ``040``. When ``project_id`` is ``None`` (unlinked-repo path
+        introduced in migration ``048``), idempotency is enforced via
+        the partial unique index ``uq_github_prs_unlinked_repo_number``
+        on ``(repo_full_name, pr_number) WHERE project_id IS NULL`` —
+        we issue an ``ON CONFLICT`` against that partial index so
+        repeated webhook upserts for the same unlinked PR collapse to a
+        single row.
+
         ``fields`` is the set of mutable columns to write. Returns the
         upserted row as fetched back from Postgres so the caller has a
         canonical view (including the server-generated ``id`` UUID and
@@ -36,16 +46,36 @@ class GitHubPRRepository(BaseRepository):
         """
         _validate_column_names(fields.keys())
 
-        natural_cols = ["project_id", "repo_full_name", "pr_number"]
-        insert_cols = [*natural_cols, *fields.keys()]
-        sql = upsert_sql(
-            table=self.TABLE,
-            insert_columns=insert_cols,
-            conflict_columns=natural_cols,
-            update_columns=list(fields.keys()) or natural_cols,
-            dialect=self._dialect,
-        )
-        vals: list[object] = [project_id, repo_full_name, pr_number, *fields.values()]
+        if project_id is not None:
+            natural_cols = ["project_id", "repo_full_name", "pr_number"]
+            insert_cols = [*natural_cols, *fields.keys()]
+            sql = upsert_sql(
+                table=self.TABLE,
+                insert_columns=insert_cols,
+                conflict_columns=natural_cols,
+                update_columns=list(fields.keys()) or natural_cols,
+                dialect=self._dialect,
+            )
+            vals: list[object] = [project_id, repo_full_name, pr_number, *fields.values()]
+        else:
+            # Unlinked path: ON CONFLICT targets a partial unique index,
+            # not a constraint by name. ``upsert_sql`` can't emit the
+            # ``WHERE project_id IS NULL`` predicate, so we render the
+            # SQL directly here. Same column set, same EXCLUDED-update
+            # shape.
+            insert_cols = ["project_id", "repo_full_name", "pr_number", *fields.keys()]
+            placeholders = ", ".join(["%s"] * len(insert_cols))
+            update_cols = list(fields.keys()) or ["repo_full_name"]
+            update_sql = ", ".join(f"{c} = EXCLUDED.{c}" for c in update_cols)
+            sql = (
+                f"INSERT INTO {self.TABLE} ({', '.join(insert_cols)}) "
+                f"VALUES ({placeholders}) "
+                "ON CONFLICT (repo_full_name, pr_number) "
+                "WHERE project_id IS NULL "
+                f"DO UPDATE SET {update_sql}"
+            )
+            vals = [None, repo_full_name, pr_number, *fields.values()]
+
         await self._execute(sql, tuple(vals))
 
         row = await self.get(project_id, pr_number, repo_full_name=repo_full_name)
@@ -63,7 +93,7 @@ class GitHubPRRepository(BaseRepository):
 
     async def get(
         self,
-        project_id: str,
+        project_id: str | None,
         pr_number: int,
         *,
         repo_full_name: str | None = None,
@@ -75,17 +105,29 @@ class GitHubPRRepository(BaseRepository):
         get the first hit (there is no global uniqueness on
         ``(project_id, pr_number)`` alone — see the table's unique
         constraint).
+
+        Passing ``project_id=None`` queries the unlinked row(s) — same
+        shape as the upsert path introduced in migration ``048``. The
+        SQL uses ``IS NULL`` because ``= NULL`` never matches in
+        Postgres.
         """
+        project_clause = "project_id IS NULL" if project_id is None else "project_id = %s"
         if repo_full_name is not None:
+            args: tuple[object, ...] = (
+                (repo_full_name, pr_number)
+                if project_id is None
+                else (project_id, repo_full_name, pr_number)
+            )
             rows = await self._execute(
                 f"SELECT * FROM {self.TABLE} "
-                f"WHERE project_id = %s AND repo_full_name = %s AND pr_number = %s",
-                (project_id, repo_full_name, pr_number),
+                f"WHERE {project_clause} AND repo_full_name = %s AND pr_number = %s",
+                args,
             )
         else:
+            args = (pr_number,) if project_id is None else (project_id, pr_number)
             rows = await self._execute(
-                f"SELECT * FROM {self.TABLE} WHERE project_id = %s AND pr_number = %s",
-                (project_id, pr_number),
+                f"SELECT * FROM {self.TABLE} WHERE {project_clause} AND pr_number = %s",
+                args,
             )
         return rows[0] if rows else None
 

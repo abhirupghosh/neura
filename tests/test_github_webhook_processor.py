@@ -305,7 +305,11 @@ class TestDispatchGuards:
         assert pr_repo.rows == {}
         assert comment_repo.upserts == []
 
-    async def test_unlinked_repo_is_noop(self) -> None:
+    async def test_unlinked_repo_upserts_with_null_project(self) -> None:
+        """NEURA-620: webhooks for repos with no project_integrations row
+        used to be silently dropped. They now upsert with
+        ``project_id=None`` so the org-wide ``/repos`` page sees them.
+        """
         # mapping is empty so list_projects_for_github_repo returns []
         processor, pr_repo, comment_repo = _make_processor({})
         payload = {
@@ -314,8 +318,36 @@ class TestDispatchGuards:
             "pull_request": _pr_payload(),
         }
         await processor.process("pull_request", payload)
-        assert pr_repo.rows == {}
+        # Exactly one row, keyed by (None, "o/r", 42)
+        assert list(pr_repo.rows.keys()) == [(None, "o/r", 42)]
+        # No comment events on a bare pull_request payload
         assert comment_repo.upserts == []
+
+    async def test_project_lookup_failure_falls_back_to_unlinked(self) -> None:
+        """A crashing project-integrations lookup must not drop the
+        webhook — we fall back to the unlinked path so the cache still
+        sees the event."""
+
+        class _BoomRepo:
+            async def _execute(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+                raise RuntimeError("DB went sideways")
+
+        pr_repo = _FakePRRepo()
+        comment_repo = _FakeCommentRepo()
+        processor = GitHubWebhookProcessor(
+            pr_repo=pr_repo,
+            comment_repo=comment_repo,
+            project_integration_repo=_BoomRepo(),  # type: ignore[arg-type]
+        )
+        await processor.process(
+            "pull_request",
+            {
+                "action": "opened",
+                "repository": _repo_block(),
+                "pull_request": _pr_payload(),
+            },
+        )
+        assert list(pr_repo.rows.keys()) == [(None, "o/r", 42)]
 
     async def test_missing_repository_block_is_noop(self) -> None:
         processor, pr_repo, _ = _make_processor({"o/r": ["p1"]})
