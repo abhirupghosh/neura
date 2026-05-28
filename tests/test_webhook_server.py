@@ -16,6 +16,25 @@ from neura.server.middleware import HMACMiddleware
 SECRET = get_settings().GITHUB_WEBHOOK_SECRET
 
 
+def _disable_github_pr_processor(app_) -> None:
+    """Clear the GitHub PR cache repos on the bootstrap ctx.
+
+    These tests assert HTTP-layer behavior (signed payload accepted, returns
+    200 quickly). After phase 4 the route schedules a background task that
+    upserts into ``github_prs`` via the live DB pool, which isn't connected
+    in the unit-test process. Clearing the repos makes the route's
+    ``if pr_repo and comment_repo and int_repo`` guard short-circuit so no
+    background task is scheduled — the processor itself has its own tests
+    (`test_github_webhook_processor.py`, `test_github_webhook_e2e.py`).
+    """
+    ctx = getattr(app_.state, "ctx", None)
+    if ctx is None:
+        return
+    for attr in ("github_pr_repo", "github_pr_comment_repo"):
+        if hasattr(ctx, attr):
+            setattr(ctx, attr, None)
+
+
 def _sign(body: bytes, secret: str = SECRET) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
@@ -44,6 +63,7 @@ class TestHealthEndpoint:
 
 class TestGitHubWebhookEndpoint:
     def test_pull_request_event(self) -> None:
+        _disable_github_pr_processor(app)
         client = TestClient(app)
         payload = {
             "action": "opened",
@@ -59,6 +79,7 @@ class TestGitHubWebhookEndpoint:
         assert data["action"] == "opened"
 
     def test_issue_comment_event(self) -> None:
+        _disable_github_pr_processor(app)
         client = TestClient(app)
         payload = {
             "action": "created",
@@ -74,6 +95,7 @@ class TestGitHubWebhookEndpoint:
         assert data["action"] == "created"
 
     def test_review_comment_event(self) -> None:
+        _disable_github_pr_processor(app)
         client = TestClient(app)
         payload = {
             "action": "created",
@@ -89,6 +111,7 @@ class TestGitHubWebhookEndpoint:
 
     def test_returns_200_quickly(self) -> None:
         """Endpoint returns 200 without blocking on downstream processing."""
+        _disable_github_pr_processor(app)
         client = TestClient(app)
         payload = {
             "action": "opened",

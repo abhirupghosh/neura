@@ -617,6 +617,80 @@ export interface LinearAdminConfig {
   configured: boolean;
 }
 
+// ---------- GitHub PRs (project-scoped, cached locally) ----------
+
+export type GitHubPRState = "open" | "closed" | "merged";
+
+export interface GitHubPR {
+  id: string;
+  project_id: string;
+  repo_full_name: string;
+  pr_number: number;
+  title: string;
+  body: string | null;
+  state: GitHubPRState;
+  draft: boolean;
+  author_login: string;
+  author_avatar_url: string | null;
+  base_branch: string;
+  head_branch: string;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  comment_count: number;
+  review_comment_count: number;
+  review_count: number;
+  labels_json: string;
+  url: string;
+  created_at_remote: string | null;
+  updated_at_remote: string | null;
+  merged_at_remote: string | null;
+  closed_at_remote: string | null;
+}
+
+export interface GitHubPRListResponse {
+  prs: GitHubPR[];
+  next_cursor: string | null;
+}
+
+export type GitHubPRCommentKind = "issue_comment" | "review_comment";
+export type GitHubReviewState =
+  | "approved"
+  | "changes_requested"
+  | "commented"
+  | "dismissed";
+
+export interface GitHubPRComment {
+  id: string;
+  github_comment_id: number;
+  kind: GitHubPRCommentKind;
+  author_login: string;
+  author_avatar_url: string | null;
+  body: string;
+  path: string | null;
+  diff_hunk: string | null;
+  url: string;
+  created_at_remote: string | null;
+}
+
+export interface GitHubPRReview {
+  id: string;
+  github_comment_id: number;
+  kind: "review";
+  author_login: string;
+  author_avatar_url: string | null;
+  body: string | null;
+  state: GitHubReviewState;
+  url: string;
+  created_at_remote: string | null;
+}
+
+export interface GitHubPRCommentsResponse {
+  issue_comments: GitHubPRComment[];
+  review_comments: GitHubPRComment[];
+  reviews: GitHubPRReview[];
+}
+
 export interface SlackOAuthStatus {
   connected: boolean;
   slack_user_id: string;

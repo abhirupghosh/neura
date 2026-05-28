@@ -7,7 +7,7 @@ import uuid
 from typing import Any, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, model_validator
 
 from neura.projects.integrations import (
@@ -541,6 +541,7 @@ async def add_integration(
     project_id: str,
     body: AddIntegrationRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
 ) -> IntegrationResponse:
     """Add a new integration to a project.
 
@@ -583,7 +584,77 @@ async def add_integration(
         project_id=project_id,
         integration_type=integration_type,
     )
+
+    # GitHub-only: auto-backfill PRs + comments into the cache so the
+    # frontend's `/prs` tab has data the first time the user opens it.
+    # No equivalent for Linear (kept manual via the explicit sync
+    # endpoint) — see plan §8.
+    if integration_type == "github":
+        _schedule_github_backfill(request, background_tasks, project_id)
+
     return _integration_row_to_response(row)
+
+
+def _schedule_github_backfill(
+    request: Request, background_tasks: BackgroundTasks, project_id: str
+) -> None:
+    """Best-effort schedule of an initial GitHub backfill.
+
+    Resolves the cache repos + a GitHub client lazily from ``app.state.ctx``;
+    silently no-ops in setups (tests, preview envs) where the required
+    pieces aren't wired so the integration POST still returns 201.
+    """
+    ctx = getattr(request.app.state, "ctx", None)
+    if ctx is None:
+        return
+    pr_repo = getattr(ctx, "github_pr_repo", None)
+    comment_repo = getattr(ctx, "github_pr_comment_repo", None)
+    int_repo = getattr(ctx, "project_integration_repo", None)
+    if not pr_repo or not comment_repo or not int_repo:
+        return
+
+    async def _run() -> None:
+        # Resolve a GitHub client via the App-installation lookup the
+        # rest of the system already uses (``resolve_github_client_for_repo``).
+        # The token stays fresh across long-running backfills because the
+        # client re-resolves the installation token on every request.
+        from neura.github.app_auth import resolve_github_client_for_repo
+        from neura.github.sync import GitHubRepoSync
+        from neura.projects.integrations import get_github_integration
+
+        cfg = await get_github_integration(int_repo, project_id)
+        if cfg is None:
+            return
+
+        owner_login = cfg.repo_full_name.split("/", 1)[0]
+        client = await resolve_github_client_for_repo(owner_login)
+        if client is None:
+            logger.warning(
+                "github.backfill_no_client",
+                project_id=project_id,
+                owner=owner_login,
+            )
+            return
+
+        sync = GitHubRepoSync(
+            client=client,
+            pr_repo=pr_repo,
+            comment_repo=comment_repo,
+            project_integration_repo=int_repo,
+        )
+        try:
+            stats = await sync.sync_project(project_id)
+        finally:
+            await client.close()
+        logger.info(
+            "github.backfill_complete",
+            project_id=project_id,
+            prs=stats.prs,
+            comments=stats.comments,
+            errors=len(stats.errors),
+        )
+
+    background_tasks.add_task(_run)
 
 
 @project_router.patch(

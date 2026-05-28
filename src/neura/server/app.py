@@ -215,8 +215,60 @@ async def github_webhook(
 
                 background_tasks.add_task(process_installation_repositories_event, payload)
 
+            # PR + comment cache update — mirrors the Linear webhook
+            # dispatch at line ~270 below. The processor resolves
+            # `repository.full_name` to one or more linked projects,
+            # upserts the PR (fetching it via the GitHub client when
+            # the payload only carries an issue stub), upserts the
+            # comment, then recounts.
+            if x_github_event in (
+                "pull_request",
+                "issue_comment",
+                "pull_request_review",
+                "pull_request_review_comment",
+            ):
+                pr_repo = getattr(ctx, "github_pr_repo", None)
+                comment_repo = getattr(ctx, "github_pr_comment_repo", None)
+                int_repo = getattr(ctx, "project_integration_repo", None)
+                if pr_repo and comment_repo and int_repo:
+                    from neura.github.webhook_processor import GitHubWebhookProcessor
+
+                    processor = GitHubWebhookProcessor(
+                        pr_repo=pr_repo,
+                        comment_repo=comment_repo,
+                        project_integration_repo=int_repo,
+                        client=_resolve_github_client_for_payload(payload),
+                    )
+                    background_tasks.add_task(processor.process, x_github_event, payload)
+
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
+
+
+def _resolve_github_client_for_payload(payload: dict) -> Any | None:
+    """Return a :class:`GitHubClient` bound to the payload's installation, or None.
+
+    The processor uses the client only to enrich ``issue_comment``
+    events (where the payload doesn't carry the full PR). When the
+    install ID isn't on the payload (rare but possible for older
+    deliveries), we return None and the processor falls back to the
+    minimal ``issue`` object.
+    """
+    installation = payload.get("installation") or {}
+    install_id = installation.get("id") if isinstance(installation, dict) else None
+    if not install_id:
+        return None
+    try:
+        from neura.github.client import GitHubClient
+
+        return GitHubClient.from_installation(int(install_id))
+    except Exception:  # noqa: BLE001 — fail open
+        logger.warning(
+            "github.webhook_client_resolve_failed",
+            install_id=install_id,
+            exc_info=True,
+        )
+        return None
 
 
 @router.post("/linear")

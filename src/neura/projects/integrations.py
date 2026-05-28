@@ -6,9 +6,15 @@ with a discriminated union for polymorphic JSON storage.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+import json
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter, field_validator
+
+if TYPE_CHECKING:
+    from neura.db.repositories.project_integration_repo import (
+        ProjectIntegrationRepository,
+    )
 
 
 class LinearIntegrationConfig(BaseModel):
@@ -114,6 +120,58 @@ def parse_integration_config(
 ) -> LinearIntegrationConfig | GitHubIntegrationConfig | NotionIntegrationConfig:
     """Parse a config dict through the discriminated union."""
     return _integration_adapter.validate_python(data)
+
+
+async def get_github_integration(
+    repo: ProjectIntegrationRepository,
+    project_id: str,
+) -> GitHubIntegrationConfig | None:
+    """Fetch and parse a project's GitHub integration config.
+
+    Returns ``None`` when the project has no GitHub integration linked.
+    Centralizes the JSONB-string-to-typed-config plumbing so callers
+    (sync, webhook handlers, API routes) don't re-implement the parse
+    + isinstance check.
+    """
+    row = await repo.get_by_type(project_id, "github")
+    if not row:
+        return None
+    raw_config = row.get("config")
+    if isinstance(raw_config, str):
+        try:
+            raw_config = json.loads(raw_config)
+        except (json.JSONDecodeError, TypeError):
+            return None
+    if not isinstance(raw_config, dict):
+        return None
+    try:
+        parsed = parse_integration_config(raw_config)
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, GitHubIntegrationConfig) else None
+
+
+async def list_projects_for_github_repo(
+    repo: ProjectIntegrationRepository,
+    repo_full_name: str,
+) -> list[str]:
+    """Return every ``project_id`` linked to the given GitHub repo.
+
+    A single repo can fan out to multiple projects (rare today, but the
+    schema allows it), so the webhook processor needs every match.
+    Implemented as a JSONB ``->>`` query against
+    ``project_integrations.config``.
+    """
+    # Direct SQL via the repository's internal ``_execute``: keeps the
+    # JSONB query in one place and matches the project-integration_repo
+    # helpers' style (project_integration_repo.get_by_project uses the
+    # same access pattern).
+    rows = await repo._execute(  # noqa: SLF001 — same module family
+        "SELECT project_id FROM project_integrations "
+        "WHERE integration_type = %s AND config->>'repo_full_name' = %s",
+        ("github", repo_full_name),
+    )
+    return [r["project_id"] for r in rows if r.get("project_id")]
 
 
 def merge_integration_config(

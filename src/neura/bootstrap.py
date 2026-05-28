@@ -137,6 +137,10 @@ class AppContext:
     # User identity links (project 014, Phase 4a — NEURA-615)
     user_identity_link_repo: Any | None = None
 
+    # GitHub PR cache (github-repo-view)
+    github_pr_repo: Any | None = None
+    github_pr_comment_repo: Any | None = None
+
     # File storage (S3 / MinIO)
     s3_storage: Any | None = None
 
@@ -333,6 +337,8 @@ def create_app_context(settings: Settings) -> AppContext:
     automation_repo = None
     automation_run_repo = None
     user_identity_link_repo = None
+    github_pr_repo = None
+    github_pr_comment_repo = None
     s3_storage = None
 
     # Boot the Postgres DB pool when connection settings are configured.
@@ -454,6 +460,15 @@ def create_app_context(settings: Settings) -> AppContext:
             )
 
             user_identity_link_repo = UserIdentityLinkRepository(db_pool)
+
+            # GitHub PR cache (github-repo-view)
+            from neura.db.repositories.github_pr_comment_repo import (
+                GitHubPRCommentRepository,
+            )
+            from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+            github_pr_repo = GitHubPRRepository(db_pool)
+            github_pr_comment_repo = GitHubPRCommentRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -555,6 +570,8 @@ def create_app_context(settings: Settings) -> AppContext:
         automation_repo=automation_repo,
         automation_run_repo=automation_run_repo,
         user_identity_link_repo=user_identity_link_repo,
+        github_pr_repo=github_pr_repo,
+        github_pr_comment_repo=github_pr_comment_repo,
         s3_storage=s3_storage,
     )
 

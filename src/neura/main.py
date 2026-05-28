@@ -28,6 +28,7 @@ from neura.server.api_chats import chat_router
 from neura.server.api_codex_oauth import codex_oauth_router
 from neura.server.api_devin import devin_router
 from neura.server.api_files import file_router
+from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_identities import identities_router
 from neura.server.api_linear import linear_public_router, linear_router
@@ -117,6 +118,8 @@ def create_app() -> FastAPI:
     # surface that backs the Notion identity-link UI; the fan-out
     # resolver landing in Phase 4b consumes the rows this writes.
     application.include_router(identities_router)
+    application.include_router(github_project_router)
+    application.include_router(github_router)
     application.include_router(project_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)

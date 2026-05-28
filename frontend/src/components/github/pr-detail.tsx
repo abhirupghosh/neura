@@ -1,0 +1,428 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, ExternalLink, X } from "lucide-react";
+import { Streamdown } from "streamdown";
+import { code } from "@streamdown/code";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/hooks/use-is-mobile";
+import { getPRComments } from "@/lib/api/github";
+import { formatTimeAgo } from "@/lib/utils/time";
+import type {
+  GitHubPR,
+  GitHubPRComment,
+  GitHubPRCommentsResponse,
+  GitHubPRReview,
+  GitHubPRState,
+  GitHubReviewState,
+} from "@/lib/types";
+
+interface PRDetailProps {
+  pr: GitHubPR;
+  projectId: string;
+  onClose: () => void;
+}
+
+const STATE_BADGE: Record<GitHubPRState, string> = {
+  open: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/30",
+  merged: "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/30",
+  closed: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
+};
+
+const REVIEW_STATE_BADGE: Record<GitHubReviewState, string> = {
+  approved: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/30",
+  changes_requested: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
+  commented: "bg-muted text-muted-foreground border-border",
+  dismissed: "bg-muted text-muted-foreground border-border",
+};
+
+type CommentTab = "issue_comments" | "review_comments" | "reviews";
+
+const STREAMDOWN_PLUGINS = { code };
+
+export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
+  const [comments, setComments] = useState<GitHubPRCommentsResponse | null>(
+    null
+  );
+  const [loadingComments, setLoadingComments] = useState(true);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [tab, setTab] = useState<CommentTab>("issue_comments");
+  const isMobile = useIsMobile();
+
+  const fetchComments = useCallback(() => {
+    setLoadingComments(true);
+    setCommentsError(null);
+    getPRComments(projectId, pr.pr_number)
+      .then(setComments)
+      .catch((err) => {
+        setCommentsError(
+          err instanceof Error ? err.message : "Failed to load comments"
+        );
+      })
+      .finally(() => setLoadingComments(false));
+  }, [projectId, pr.pr_number]);
+
+  useEffect(() => {
+    // Defer the fetch to the next tick so we avoid setState-in-effect
+    // lint errors (mirrors `issue-list.tsx`).
+    const timeoutId = window.setTimeout(() => {
+      void fetchComments();
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [fetchComments]);
+
+  const labels = useMemo(() => {
+    if (!pr.labels_json) return [];
+    try {
+      return JSON.parse(pr.labels_json) as { name: string; color: string }[];
+    } catch {
+      return [];
+    }
+  }, [pr.labels_json]);
+
+  const tabCounts = useMemo(
+    () => ({
+      issue_comments: comments?.issue_comments.length ?? pr.comment_count,
+      review_comments:
+        comments?.review_comments.length ?? pr.review_comment_count,
+      reviews: comments?.reviews.length ?? pr.review_count,
+    }),
+    [comments, pr.comment_count, pr.review_comment_count, pr.review_count]
+  );
+
+  return (
+    <div
+      className={
+        isMobile
+          ? "fixed inset-0 z-50 flex"
+          : "fixed inset-y-0 right-0 z-50 flex"
+      }
+      data-testid="pr-detail-panel"
+      data-mobile={isMobile ? "true" : "false"}
+    >
+      {!isMobile && (
+        <div
+          className="flex-1 bg-black/20"
+          onClick={onClose}
+          data-testid="pr-detail-backdrop"
+        />
+      )}
+
+      <div
+        className={
+          isMobile
+            ? "flex h-full w-full flex-col bg-background overflow-y-auto"
+            : "w-[560px] bg-background border-l shadow-xl overflow-y-auto"
+        }
+        data-testid="pr-detail-content"
+      >
+        <div className="flex items-center justify-between border-b px-4 py-3 sticky top-0 bg-background z-10">
+          <div className="flex items-center gap-2 min-w-0">
+            {isMobile && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Back"
+                className="feel-press -ml-2 flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+              >
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+              </button>
+            )}
+            <span className="text-sm text-muted-foreground truncate">
+              {pr.repo_full_name}
+            </span>
+            <a
+              href={pr.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm font-medium feel-tabular hover:underline"
+            >
+              #{pr.pr_number}
+            </a>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={pr.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open in GitHub"
+              className="feel-press flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+            >
+              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+            </a>
+            {!isMobile && (
+              <button
+                onClick={onClose}
+                aria-label="Close"
+                className="feel-press flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 space-y-4">
+          <div className="space-y-2">
+            <h2 className="text-lg font-semibold">{pr.title}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[pr.state]}`}
+              >
+                {pr.state}
+              </span>
+              {pr.draft && (
+                <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                  Draft
+                </span>
+              )}
+              <span className="text-xs text-muted-foreground">
+                <code className="rounded bg-muted px-1 py-0.5">
+                  {pr.head_branch}
+                </code>
+                <span className="mx-1">→</span>
+                <code className="rounded bg-muted px-1 py-0.5">
+                  {pr.base_branch}
+                </code>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Avatar className="h-5 w-5 feel-image-outline">
+                {pr.author_avatar_url ? (
+                  <AvatarImage src={pr.author_avatar_url} alt="" />
+                ) : null}
+                <AvatarFallback className="text-[9px]">
+                  {pr.author_login.slice(0, 2).toUpperCase()}
+                </AvatarFallback>
+              </Avatar>
+              <span>{pr.author_login}</span>
+              {pr.updated_at_remote && (
+                <span>· updated {formatTimeAgo(pr.updated_at_remote)}</span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <span className="feel-tabular">
+                <span className="text-green-600">+{pr.additions}</span>{" "}
+                <span className="text-red-600">-{pr.deletions}</span>
+              </span>
+              <span className="feel-tabular">
+                {pr.changed_files} file{pr.changed_files === 1 ? "" : "s"}
+              </span>
+            </div>
+
+            {labels.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {labels.map((label) => (
+                  <span
+                    key={label.name}
+                    className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                    style={{
+                      backgroundColor: label.color
+                        ? `#${label.color}20`
+                        : undefined,
+                      color: label.color ? `#${label.color}` : undefined,
+                    }}
+                  >
+                    {label.name}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {pr.body && (
+            <div className="rounded-md border p-3">
+              <div className="prose prose-sm dark:prose-invert max-w-none">
+                <Streamdown plugins={STREAMDOWN_PLUGINS}>
+                  {pr.body}
+                </Streamdown>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className="flex gap-1 border-b">
+              <TabButton
+                active={tab === "issue_comments"}
+                onClick={() => setTab("issue_comments")}
+                label="Comments"
+                count={tabCounts.issue_comments}
+              />
+              <TabButton
+                active={tab === "review_comments"}
+                onClick={() => setTab("review_comments")}
+                label="Review comments"
+                count={tabCounts.review_comments}
+              />
+              <TabButton
+                active={tab === "reviews"}
+                onClick={() => setTab("reviews")}
+                label="Reviews"
+                count={tabCounts.reviews}
+              />
+            </div>
+
+            {loadingComments ? (
+              <div className="flex items-center justify-center py-8">
+                <div className="h-6 w-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+              </div>
+            ) : commentsError ? (
+              <p className="py-4 text-sm text-red-600">{commentsError}</p>
+            ) : (
+              <div className="space-y-3">
+                {tab === "issue_comments" &&
+                  renderCommentList(comments?.issue_comments ?? [])}
+                {tab === "review_comments" &&
+                  renderCommentList(comments?.review_comments ?? [])}
+                {tab === "reviews" &&
+                  renderReviewList(comments?.reviews ?? [])}
+              </div>
+            )}
+          </div>
+
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" asChild>
+              <a href={pr.url} target="_blank" rel="noopener noreferrer">
+                Open in GitHub
+              </a>
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface TabButtonProps {
+  active: boolean;
+  onClick: () => void;
+  label: string;
+  count: number;
+}
+
+function TabButton({ active, onClick, label, count }: TabButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={`feel-press -mb-px inline-flex min-h-10 items-center border-b-2 px-3 py-2 text-xs font-medium [transition:color_150ms_ease-out,border-color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] ${
+        active
+          ? "border-primary text-foreground"
+          : "border-transparent text-muted-foreground hover:text-foreground"
+      }`}
+    >
+      {label}{" "}
+      <span className="ml-1 text-muted-foreground feel-tabular">
+        ({count})
+      </span>
+    </button>
+  );
+}
+
+function renderCommentList(items: GitHubPRComment[]) {
+  if (items.length === 0) {
+    return <p className="py-4 text-sm text-muted-foreground">No comments.</p>;
+  }
+  return items.map((c) => <CommentCard key={c.id} comment={c} />);
+}
+
+function renderReviewList(items: GitHubPRReview[]) {
+  if (items.length === 0) {
+    return <p className="py-4 text-sm text-muted-foreground">No reviews.</p>;
+  }
+  return items.map((r) => <ReviewCard key={r.id} review={r} />);
+}
+
+function CommentCard({ comment }: { comment: GitHubPRComment }) {
+  return (
+    <div className="rounded-md border p-3">
+      <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <Avatar className="h-5 w-5 feel-image-outline">
+          {comment.author_avatar_url ? (
+            <AvatarImage src={comment.author_avatar_url} alt="" />
+          ) : null}
+          <AvatarFallback className="text-[9px]">
+            {comment.author_login.slice(0, 2).toUpperCase()}
+          </AvatarFallback>
+        </Avatar>
+        <a
+          href={comment.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-foreground hover:underline"
+        >
+          {comment.author_login}
+        </a>
+        {comment.created_at_remote && (
+          <span>· {formatTimeAgo(comment.created_at_remote)}</span>
+        )}
+      </div>
+
+      {comment.kind === "review_comment" && comment.path && (
+        <div className="mb-2 text-xs text-muted-foreground">
+          <code className="rounded bg-muted px-1 py-0.5">{comment.path}</code>
+        </div>
+      )}
+      {comment.kind === "review_comment" && comment.diff_hunk && (
+        <pre className="mb-2 overflow-x-auto rounded bg-muted p-2 text-[11px] leading-snug">
+          <code>{comment.diff_hunk}</code>
+        </pre>
+      )}
+
+      <div className="prose prose-sm dark:prose-invert max-w-none">
+        <Streamdown plugins={STREAMDOWN_PLUGINS}>
+          {comment.body}
+        </Streamdown>
+      </div>
+    </div>
+  );
+}
+
+function ReviewCard({ review }: { review: GitHubPRReview }) {
+  return (
+    <div className="rounded-md border p-3">
+      <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <Avatar className="h-5 w-5 feel-image-outline">
+          {review.author_avatar_url ? (
+            <AvatarImage src={review.author_avatar_url} alt="" />
+          ) : null}
+          <AvatarFallback className="text-[9px]">
+            {review.author_login.slice(0, 2).toUpperCase()}
+          </AvatarFallback>
+        </Avatar>
+        <a
+          href={review.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-foreground hover:underline"
+        >
+          {review.author_login}
+        </a>
+        <span
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide ${REVIEW_STATE_BADGE[review.state]}`}
+        >
+          {review.state.replace("_", " ")}
+        </span>
+        {review.created_at_remote && (
+          <span>· {formatTimeAgo(review.created_at_remote)}</span>
+        )}
+      </div>
+
+      {review.body ? (
+        <div className="prose prose-sm dark:prose-invert max-w-none">
+          <Streamdown plugins={STREAMDOWN_PLUGINS}>
+            {review.body}
+          </Streamdown>
+        </div>
+      ) : (
+        <p className="text-xs italic text-muted-foreground">
+          No review body — state only.
+        </p>
+      )}
+    </div>
+  );
+}

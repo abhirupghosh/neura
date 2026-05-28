@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -590,6 +591,80 @@ class GitHubClient:
         """
         url = f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
         return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
+    # -----------------------------------------------------------------
+    # Repo-wide PR listing (SAI: github-repo-view backfill)
+    # -----------------------------------------------------------------
+
+    async def list_all_prs(
+        self,
+        owner: str,
+        repo: str,
+        state: str = "all",
+        per_page: int = _DEFAULT_PER_PAGE,
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Yield pages of PRs for a repo, walking ``Link: rel="next"`` headers.
+
+        GitHub's state filter accepts ``open|closed|all`` (no ``merged`` —
+        ``merged_at`` distinguishes a merged PR from a closed-without-merge
+        one). Pages are yielded one at a time so the caller can stream
+        upserts into a database without buffering the full history in
+        memory; this matters for repos with thousands of PRs.
+
+        Unlike the bounded :meth:`_paginate`, this generator walks every
+        page until GitHub stops emitting a ``next`` link — the backfill
+        is expected to be exhaustive.
+        """
+        if state not in ("open", "closed", "all"):
+            raise ValueError(
+                f"state must be one of open|closed|all, got {state!r}",
+            )
+        params: dict[str, Any] = {
+            "state": state,
+            "per_page": per_page,
+            "sort": "updated",
+            "direction": "desc",
+        }
+        url: str | None = f"/repos/{owner}/{repo}/pulls"
+        first = True
+        while url:
+            if first:
+                response = await self._request("GET", url, params=params)
+                first = False
+            else:
+                response = await self._request("GET", url)
+            page = response.json()
+            if isinstance(page, list):
+                yield page
+            url = _next_page_url(response.headers.get("link"))
+
+    async def list_pr_reviews(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+    ) -> list[dict[str, Any]]:
+        """Return *all* reviews for a PR by walking the Link header.
+
+        Distinct from :meth:`get_pr_reviews` (single-page, kept for
+        backward compatibility) and from
+        :meth:`list_pr_reviews_paginated` (bounded by ``page_cap``). The
+        backfill path needs every review for accurate counts, so this
+        variant has no page cap.
+        """
+        url: str | None = f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
+        items: list[dict[str, Any]] = []
+        params: dict[str, Any] | None = {"per_page": per_page}
+        while url:
+            response = await self._request("GET", url, params=params)
+            page = response.json()
+            if isinstance(page, list):
+                items.extend(page)
+            url = _next_page_url(response.headers.get("link"))
+            params = None  # subsequent ``next`` URLs already carry their cursor
+        return items
 
     # -----------------------------------------------------------------
     # PR Companion / review-page reads (NEURA-500 phase 2): GraphQL overlay

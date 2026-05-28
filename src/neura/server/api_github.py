@@ -1,0 +1,436 @@
+"""GitHub PR cache API.
+
+Mirrors :mod:`neura.server.api_linear` for the GitHub side:
+
+* ``GET /api/projects/{project_id}/prs`` — paginated list with state +
+  cursor filters; denormalized counts are inlined so the frontend list
+  view doesn't need an N+1 fetch.
+* ``GET /api/projects/{project_id}/prs/{pr_number}`` — single PR detail.
+  Optional ``?repo=owner/name`` disambiguates the rare case where a
+  single project links to multiple repos (the natural key is
+  ``(project_id, repo_full_name, pr_number)`` — see Phase 1 risk #1).
+* ``GET /api/projects/{project_id}/prs/{pr_number}/comments`` — flat
+  comment list grouped by ``kind``.
+* ``POST /api/github/sync/{project_id}`` — kick off a backfill in a
+  background task; returns ``{"status": "queued"}`` immediately.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from datetime import datetime
+from typing import Any
+
+import structlog
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
+
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+
+logger = structlog.get_logger(__name__)
+
+
+# Mounted under /api/projects so the project-scoped routes share the
+# same auth + rate-limit stack as the rest of the project API.
+github_project_router = APIRouter(
+    prefix="/api/projects",
+    tags=["github"],
+    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
+
+# Mounted under /api/github so the cross-cutting sync trigger is
+# discoverable without nesting under a specific project_id in the URL.
+github_router = APIRouter(
+    prefix="/api/github",
+    tags=["github"],
+    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
+
+
+# ---------------------------------------------------------------------------
+# Response models
+# ---------------------------------------------------------------------------
+
+
+class GitHubPRResponse(BaseModel):
+    """A cached PR row, with denormalized counts inlined for the list view."""
+
+    id: str
+    project_id: str
+    repo_full_name: str
+    pr_number: int
+    title: str = ""
+    body: str | None = None
+    state: str = "open"
+    draft: bool = False
+    author_login: str = ""
+    author_avatar_url: str = ""
+    base_branch: str = ""
+    head_branch: str = ""
+    additions: int = 0
+    deletions: int = 0
+    changed_files: int = 0
+    comment_count: int = 0
+    review_comment_count: int = 0
+    review_count: int = 0
+    labels_json: str = ""
+    url: str = ""
+    created_at_remote: str | None = None
+    updated_at_remote: str | None = None
+    merged_at_remote: str | None = None
+    closed_at_remote: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class GitHubPRListResponse(BaseModel):
+    """Paginated list response."""
+
+    prs: list[GitHubPRResponse]
+    next_cursor: str | None = None
+
+
+class GitHubPRCommentResponse(BaseModel):
+    """A cached PR comment row across the three GitHub surfaces."""
+
+    id: str
+    pr_id: str
+    github_comment_id: int
+    kind: str
+    author_login: str = ""
+    author_avatar_url: str = ""
+    body: str = ""
+    path: str | None = None
+    diff_hunk: str | None = None
+    state: str | None = None
+    url: str = ""
+    created_at_remote: str | None = None
+    updated_at_remote: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class GitHubPRCommentsResponse(BaseModel):
+    """Comments for a PR grouped by ``kind`` for the detail panel."""
+
+    issue_comments: list[GitHubPRCommentResponse] = []
+    review_comments: list[GitHubPRCommentResponse] = []
+    reviews: list[GitHubPRCommentResponse] = []
+
+
+class GitHubSyncResponse(BaseModel):
+    """Background-task acknowledgement."""
+
+    status: str
+    project_id: str
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _ctx(request: Request) -> Any:
+    ctx = getattr(request.app.state, "ctx", None)
+    if ctx is None:
+        raise HTTPException(503, "Application context not available")
+    return ctx
+
+
+def _ts(value: Any) -> str | None:
+    """Render a datetime / string / None as an ISO-8601 string or None.
+
+    SQL drivers return ``datetime`` objects; ``json.dumps`` can't
+    serialize them directly, so we coerce to ``str`` consistently. None
+    stays None — the Pydantic response model marks the field as
+    optional.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _pr_row_to_response(row: dict[str, Any]) -> GitHubPRResponse:
+    return GitHubPRResponse(
+        id=row["id"],
+        project_id=row.get("project_id", ""),
+        repo_full_name=row.get("repo_full_name", ""),
+        pr_number=int(row.get("pr_number", 0)),
+        title=row.get("title", "") or "",
+        body=row.get("body"),
+        state=row.get("state", "open"),
+        draft=bool(row.get("draft", False)),
+        author_login=row.get("author_login", "") or "",
+        author_avatar_url=row.get("author_avatar_url", "") or "",
+        base_branch=row.get("base_branch", "") or "",
+        head_branch=row.get("head_branch", "") or "",
+        additions=int(row.get("additions", 0) or 0),
+        deletions=int(row.get("deletions", 0) or 0),
+        changed_files=int(row.get("changed_files", 0) or 0),
+        comment_count=int(row.get("comment_count", 0) or 0),
+        review_comment_count=int(row.get("review_comment_count", 0) or 0),
+        review_count=int(row.get("review_count", 0) or 0),
+        labels_json=row.get("labels_json", "") or "",
+        url=row.get("url", "") or "",
+        created_at_remote=_ts(row.get("created_at_remote")),
+        updated_at_remote=_ts(row.get("updated_at_remote")),
+        merged_at_remote=_ts(row.get("merged_at_remote")),
+        closed_at_remote=_ts(row.get("closed_at_remote")),
+        created_at=_ts(row.get("created_at")),
+        updated_at=_ts(row.get("updated_at")),
+    )
+
+
+def _comment_row_to_response(row: dict[str, Any]) -> GitHubPRCommentResponse:
+    return GitHubPRCommentResponse(
+        id=row["id"],
+        pr_id=row["pr_id"],
+        github_comment_id=int(row.get("github_comment_id", 0) or 0),
+        kind=row.get("kind", ""),
+        author_login=row.get("author_login", "") or "",
+        author_avatar_url=row.get("author_avatar_url", "") or "",
+        body=row.get("body", "") or "",
+        path=row.get("path"),
+        diff_hunk=row.get("diff_hunk"),
+        state=row.get("state"),
+        url=row.get("url", "") or "",
+        created_at_remote=_ts(row.get("created_at_remote")),
+        updated_at_remote=_ts(row.get("updated_at_remote")),
+        created_at=_ts(row.get("created_at")),
+        updated_at=_ts(row.get("updated_at")),
+    )
+
+
+def _encode_cursor(updated_at_remote: Any, pr_id: str) -> str:
+    """Base64-encode the keyset cursor for the list response.
+
+    The cursor is opaque to the frontend; it carries the two sort
+    columns (``updated_at_remote DESC NULLS LAST, id DESC``) so the
+    next page can resume without re-reading the table.
+    """
+    payload = json.dumps({"u": _ts(updated_at_remote), "i": pr_id})
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+
+
+def _decode_cursor(raw: str) -> tuple[str | None, str] | None:
+    """Inverse of :func:`_encode_cursor`. Returns ``None`` on bad input."""
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode()).decode()
+        data = json.loads(decoded)
+        pr_id = data.get("i")
+        if not isinstance(pr_id, str):
+            return None
+        u = data.get("u")
+        if u is not None and not isinstance(u, str):
+            return None
+        return (u, pr_id)
+    except Exception:  # noqa: BLE001 — opaque cursor: bad input → start over
+        return None
+
+
+def _filter_by_state(rows: list[dict[str, Any]], state: str) -> list[dict[str, Any]]:
+    if state == "all":
+        return rows
+    return [r for r in rows if r.get("state") == state]
+
+
+def _apply_cursor(
+    rows: list[dict[str, Any]],
+    cursor: tuple[str | None, str] | None,
+) -> list[dict[str, Any]]:
+    """Return only rows strictly after the cursor in ``(updated_at, id) DESC`` order.
+
+    ``cursor=None`` returns the whole list. The repository orders by
+    ``updated_at_remote DESC NULLS LAST`` which we preserve here so the
+    keyset comparison matches the SQL ordering exactly.
+    """
+    if cursor is None:
+        return rows
+    cur_u, cur_id = cursor
+
+    def _is_after(row: dict[str, Any]) -> bool:
+        u = _ts(row.get("updated_at_remote"))
+        row_id = row.get("id", "")
+        if u != cur_u:
+            # NULLS LAST: rows with a non-null u rank ahead of NULL.
+            if u is None:
+                return cur_u is None and row_id < cur_id
+            if cur_u is None:
+                # The cursor pointed at a NULL row; everything non-null
+                # is already earlier in the list.
+                return False
+            return u < cur_u
+        return row_id < cur_id
+
+    return [r for r in rows if _is_after(r)]
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+
+@github_project_router.get("/{project_id}/prs", response_model=GitHubPRListResponse)
+async def list_prs(
+    project_id: str,
+    request: Request,
+    state: str = Query("all", pattern="^(open|closed|merged|all)$"),
+    limit: int = Query(50, ge=1, le=200),
+    cursor: str | None = Query(None),
+) -> GitHubPRListResponse:
+    """List cached PRs for a project, paginated by keyset cursor.
+
+    The cursor encodes ``(updated_at_remote, id)`` so concurrent inserts
+    don't shift rows underneath an open list view (offset pagination
+    would).
+    """
+    ctx = _ctx(request)
+    pr_repo = getattr(ctx, "github_pr_repo", None)
+    if pr_repo is None:
+        raise HTTPException(503, "GitHub PR cache not available")
+
+    # We fetch with ``state=None`` (no SQL-level filter) when the caller
+    # asked for ``all`` so the repository's ORDER BY stays in one place,
+    # then filter in Python — keeps the repo API small and the cursor
+    # logic centralized here.
+    sql_state = state if state != "all" else None
+    rows = await pr_repo.list_by_project(project_id, state=sql_state)
+    rows = _filter_by_state(rows, state)
+
+    decoded = _decode_cursor(cursor) if cursor else None
+    after_cursor = _apply_cursor(rows, decoded)
+    page = after_cursor[:limit]
+    next_cursor: str | None = None
+    if len(after_cursor) > limit:
+        last = page[-1]
+        next_cursor = _encode_cursor(last.get("updated_at_remote"), last.get("id", ""))
+
+    return GitHubPRListResponse(
+        prs=[_pr_row_to_response(r) for r in page],
+        next_cursor=next_cursor,
+    )
+
+
+@github_project_router.get(
+    "/{project_id}/prs/{pr_number}",
+    response_model=GitHubPRResponse,
+)
+async def get_pr(
+    project_id: str,
+    pr_number: int,
+    request: Request,
+    repo: str | None = Query(
+        None,
+        description="Optional owner/name disambiguator when a project links to multiple repos",
+    ),
+) -> GitHubPRResponse:
+    """Get a single cached PR by ``(project_id, pr_number)``.
+
+    Pass ``?repo=owner/name`` to disambiguate when the project is linked
+    to more than one repo. Without it we return the first match — most
+    projects have exactly one linked repo so this is fine in practice.
+    """
+    ctx = _ctx(request)
+    pr_repo = getattr(ctx, "github_pr_repo", None)
+    if pr_repo is None:
+        raise HTTPException(503, "GitHub PR cache not available")
+
+    row = await pr_repo.get(project_id, pr_number, repo_full_name=repo)
+    if not row:
+        raise HTTPException(404, "PR not found")
+    return _pr_row_to_response(row)
+
+
+@github_project_router.get(
+    "/{project_id}/prs/{pr_number}/comments",
+    response_model=GitHubPRCommentsResponse,
+)
+async def get_pr_comments(
+    project_id: str,
+    pr_number: int,
+    request: Request,
+    repo: str | None = Query(None),
+) -> GitHubPRCommentsResponse:
+    """List cached comments for a PR, grouped by ``kind`` for the detail panel."""
+    ctx = _ctx(request)
+    pr_repo = getattr(ctx, "github_pr_repo", None)
+    comment_repo = getattr(ctx, "github_pr_comment_repo", None)
+    if pr_repo is None or comment_repo is None:
+        raise HTTPException(503, "GitHub PR cache not available")
+
+    pr_row = await pr_repo.get(project_id, pr_number, repo_full_name=repo)
+    if not pr_row:
+        raise HTTPException(404, "PR not found")
+
+    rows = await comment_repo.list_by_pr(pr_row["id"])
+    grouped = GitHubPRCommentsResponse()
+    for r in rows:
+        resp = _comment_row_to_response(r)
+        if resp.kind == "issue_comment":
+            grouped.issue_comments.append(resp)
+        elif resp.kind == "review_comment":
+            grouped.review_comments.append(resp)
+        elif resp.kind == "review":
+            grouped.reviews.append(resp)
+    return grouped
+
+
+@github_router.post("/sync/{project_id}", response_model=GitHubSyncResponse)
+async def trigger_sync(
+    project_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> GitHubSyncResponse:
+    """Kick off a full re-sync from GitHub into the cache.
+
+    Returns immediately with ``status="queued"`` because backfilling a
+    large repo can take minutes. The same task that the integration POST
+    schedules — keeps the manual + automatic paths in lockstep.
+    """
+    ctx = _ctx(request)
+    pr_repo = getattr(ctx, "github_pr_repo", None)
+    comment_repo = getattr(ctx, "github_pr_comment_repo", None)
+    int_repo = getattr(ctx, "project_integration_repo", None)
+    if not pr_repo or not comment_repo or not int_repo:
+        raise HTTPException(503, "GitHub PR cache not available")
+
+    project_repo = getattr(ctx, "project_repo", None)
+    if project_repo is not None:
+        project = await project_repo.get(project_id)
+        if not project:
+            raise HTTPException(404, "Project not found")
+
+    async def _run() -> None:
+        from neura.github.app_auth import resolve_github_client_for_repo
+        from neura.github.sync import GitHubRepoSync
+        from neura.projects.integrations import get_github_integration
+
+        cfg = await get_github_integration(int_repo, project_id)
+        if cfg is None:
+            return
+        owner_login = cfg.repo_full_name.split("/", 1)[0]
+        client = await resolve_github_client_for_repo(owner_login)
+        if client is None:
+            logger.warning(
+                "github.sync_manual_no_client",
+                project_id=project_id,
+                owner=owner_login,
+            )
+            return
+        sync = GitHubRepoSync(
+            client=client,
+            pr_repo=pr_repo,
+            comment_repo=comment_repo,
+            project_integration_repo=int_repo,
+        )
+        try:
+            await sync.sync_project(project_id)
+        finally:
+            await client.close()
+
+    background_tasks.add_task(_run)
+    return GitHubSyncResponse(status="queued", project_id=project_id)

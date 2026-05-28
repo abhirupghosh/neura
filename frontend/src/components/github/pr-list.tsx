@@ -1,0 +1,274 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ExternalLink, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { listPRs, syncRepo } from "@/lib/api/github";
+import { formatTimeAgo } from "@/lib/utils/time";
+import type { GitHubPR, GitHubPRState } from "@/lib/types";
+import { PRDetail } from "./pr-detail";
+
+interface PRListProps {
+  projectId: string;
+}
+
+type StateFilter = "all" | GitHubPRState;
+
+// Mirrors `issue-list.tsx`: state lives locally, no SWR (the data is
+// project-scoped and the Linear list uses the same pattern). State filter
+// goes through the API so the cache-side `state` index actually carries
+// its weight; search is client-side over the loaded page.
+const STATE_BADGE: Record<GitHubPRState, string> = {
+  open: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/30",
+  merged: "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/30",
+  closed: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
+};
+
+export function PRList({ projectId }: PRListProps) {
+  const [prs, setPrs] = useState<GitHubPR[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedPR, setSelectedPR] = useState<GitHubPR | null>(null);
+  const [search, setSearch] = useState("");
+  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  const fetchPRs = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    listPRs(projectId, { state: stateFilter })
+      .then((res) => setPrs(res.prs))
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Failed to load PRs");
+      })
+      .finally(() => setLoading(false));
+  }, [projectId, stateFilter]);
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      void fetchPRs();
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [fetchPRs]);
+
+  const handleSync = useCallback(async () => {
+    setSyncing(true);
+    setSyncStatus(null);
+    try {
+      const res = await syncRepo(projectId);
+      setSyncStatus(`Sync ${res.status}`);
+    } catch (err) {
+      setSyncStatus(
+        err instanceof Error ? `Sync failed: ${err.message}` : "Sync failed"
+      );
+    } finally {
+      setSyncing(false);
+      // Clear status after a few seconds so the header doesn't get sticky.
+      window.setTimeout(() => setSyncStatus(null), 4000);
+    }
+  }, [projectId]);
+
+  const filtered = useMemo(
+    () =>
+      prs.filter(
+        (pr) =>
+          !search ||
+          pr.title.toLowerCase().includes(search.toLowerCase()) ||
+          String(pr.pr_number).includes(search) ||
+          pr.author_login.toLowerCase().includes(search.toLowerCase())
+      ),
+    [prs, search]
+  );
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12 text-center">
+        <h3 className="text-lg font-medium text-red-600">Error loading PRs</h3>
+        <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+        <Button onClick={fetchPRs} className="mt-4" size="sm">
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <select
+          value={stateFilter}
+          onChange={(e) => setStateFilter(e.target.value as StateFilter)}
+          className="h-10 rounded-md border bg-background px-3 text-sm"
+        >
+          <option value="all">All</option>
+          <option value="open">Open</option>
+          <option value="merged">Merged</option>
+          <option value="closed">Closed</option>
+        </select>
+        <input
+          type="text"
+          placeholder="Search PRs..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="h-10 flex-1 rounded-md border px-3 text-sm"
+        />
+        <Button
+          onClick={handleSync}
+          size="sm"
+          variant="outline"
+          disabled={syncing}
+          className="feel-press h-10"
+        >
+          <span
+            className="feel-icon-twin mr-2 h-4 w-4"
+            aria-hidden="true"
+          >
+            <span data-icon-state={syncing ? "active" : "inactive"}>
+              <RefreshCw className="h-4 w-4 animate-spin" />
+            </span>
+            <span data-icon-state={syncing ? "inactive" : "active"}>
+              <RefreshCw className="h-4 w-4" />
+            </span>
+          </span>
+          Sync now
+        </Button>
+        {syncStatus && (
+          <span className="text-xs text-muted-foreground">{syncStatus}</span>
+        )}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="py-8 text-center text-muted-foreground">
+          {search || stateFilter !== "all" ? "No matching PRs" : "No PRs found"}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border">
+          <table className="w-full">
+            <thead>
+              <tr className="border-b bg-muted/50">
+                <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                  #
+                </th>
+                <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Title
+                </th>
+                <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                  State
+                </th>
+                <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Author
+                </th>
+                <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Comments
+                </th>
+                <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Updated
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((pr) => (
+                <PRRow
+                  key={pr.id}
+                  pr={pr}
+                  onSelect={() => setSelectedPR(pr)}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {selectedPR && (
+        <PRDetail
+          pr={selectedPR}
+          projectId={projectId}
+          onClose={() => setSelectedPR(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+interface PRRowProps {
+  pr: GitHubPR;
+  onSelect: () => void;
+}
+
+function PRRow({ pr, onSelect }: PRRowProps) {
+  const totalComments =
+    pr.comment_count + pr.review_comment_count + pr.review_count;
+  const commentsTitle =
+    `${pr.comment_count} issue · ` +
+    `${pr.review_comment_count} review · ` +
+    `${pr.review_count} reviews`;
+  return (
+    <tr
+      className="feel-press border-b cursor-pointer hover:bg-accent/50 [transition:background-color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)]"
+      onClick={onSelect}
+    >
+      <td className="px-4 py-2 text-sm text-muted-foreground feel-tabular">
+        <a
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`Open PR #${pr.pr_number} in GitHub`}
+          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md px-2 py-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
+        >
+          #{pr.pr_number}
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+        </a>
+      </td>
+      <td className="px-4 py-2 text-sm">
+        <div className="flex items-center gap-2">
+          <span className="font-medium feel-pretty">{pr.title}</span>
+          {pr.draft && (
+            <span className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+              Draft
+            </span>
+          )}
+        </div>
+      </td>
+      <td className="px-4 py-2 text-sm">
+        <span
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[pr.state]}`}
+        >
+          {pr.state}
+        </span>
+      </td>
+      <td className="px-4 py-2 text-sm text-muted-foreground">
+        <div className="flex items-center gap-2">
+          <Avatar className="h-5 w-5 feel-image-outline">
+            {pr.author_avatar_url ? (
+              <AvatarImage src={pr.author_avatar_url} alt="" />
+            ) : null}
+            <AvatarFallback className="text-[9px]">
+              {pr.author_login.slice(0, 2).toUpperCase()}
+            </AvatarFallback>
+          </Avatar>
+          <span>{pr.author_login}</span>
+        </div>
+      </td>
+      <td
+        className="px-4 py-2 text-sm text-muted-foreground feel-tabular"
+        title={commentsTitle}
+      >
+        {totalComments}
+      </td>
+      <td className="px-4 py-2 text-sm text-muted-foreground feel-tabular">
+        {pr.updated_at_remote ? formatTimeAgo(pr.updated_at_remote) : "-"}
+      </td>
+    </tr>
+  );
+}

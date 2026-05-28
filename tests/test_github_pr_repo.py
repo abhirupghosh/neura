@@ -1,0 +1,341 @@
+"""Unit tests for ``GitHubPRRepository`` and ``GitHubPRCommentRepository``.
+
+Mirrors :mod:`tests.db.test_linear_repos`. Uses an ``AsyncMock`` ``db``
+stand-in so we exercise the SQL shape + return contract without booting
+a real Postgres.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from neura.db.repositories.github_pr_comment_repo import GitHubPRCommentRepository
+from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+
+@pytest.fixture
+def mock_db() -> AsyncMock:
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=[])
+    db.pool = AsyncMock()
+    db.dialect = "postgres"
+    return db
+
+
+# ----------------------------------------------------------------------
+# GitHubPRRepository
+# ----------------------------------------------------------------------
+
+
+class TestGitHubPRRepoUpsert:
+    async def test_insert_path_returns_persisted_row(self, mock_db: AsyncMock) -> None:
+        """First-time upsert: INSERT runs, then we SELECT the row back."""
+        repo = GitHubPRRepository(mock_db)
+        persisted = {
+            "id": "pr-uuid-1",
+            "project_id": "p1",
+            "repo_full_name": "abhirupghosh/neura",
+            "pr_number": 42,
+            "title": "Add foo",
+            "state": "open",
+        }
+        mock_db.execute.side_effect = [
+            [],  # the INSERT ... ON CONFLICT statement
+            [persisted],  # SELECT in get()
+        ]
+
+        result = await repo.upsert(
+            project_id="p1",
+            repo_full_name="abhirupghosh/neura",
+            pr_number=42,
+            title="Add foo",
+            state="open",
+        )
+
+        assert result == persisted
+        # First call must be the upsert SQL.
+        upsert_sql = mock_db.execute.call_args_list[0].args[0]
+        assert "INSERT INTO github_prs" in upsert_sql
+        assert "ON CONFLICT" in upsert_sql
+        assert "project_id" in upsert_sql
+        assert "repo_full_name" in upsert_sql
+        assert "pr_number" in upsert_sql
+
+    async def test_update_path_carries_new_fields(self, mock_db: AsyncMock) -> None:
+        """Second upsert: ON CONFLICT DO UPDATE — verify update column list."""
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.side_effect = [
+            [],  # upsert
+            [
+                {
+                    "id": "pr-uuid-1",
+                    "project_id": "p1",
+                    "repo_full_name": "owner/repo",
+                    "pr_number": 1,
+                    "state": "merged",
+                    "title": "Merged",
+                }
+            ],
+        ]
+
+        result = await repo.upsert(
+            project_id="p1",
+            repo_full_name="owner/repo",
+            pr_number=1,
+            state="merged",
+            title="Merged",
+        )
+
+        assert result["state"] == "merged"
+        upsert_sql = mock_db.execute.call_args_list[0].args[0]
+        assert "DO UPDATE SET" in upsert_sql
+        assert "state = EXCLUDED.state" in upsert_sql
+        assert "title = EXCLUDED.title" in upsert_sql
+
+    async def test_upsert_falls_back_when_select_empty(self, mock_db: AsyncMock) -> None:
+        """If the post-write SELECT returns nothing (fake DB), return the merged payload."""
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.side_effect = [[], []]  # upsert, then SELECT miss
+
+        result = await repo.upsert(
+            project_id="p1",
+            repo_full_name="o/r",
+            pr_number=7,
+            title="t",
+        )
+
+        assert result == {
+            "project_id": "p1",
+            "repo_full_name": "o/r",
+            "pr_number": 7,
+            "title": "t",
+        }
+
+
+class TestGitHubPRRepoQueries:
+    async def test_get_hit(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = [{"id": "pr-uuid-1", "project_id": "p1", "pr_number": 12}]
+        result = await repo.get("p1", 12)
+        assert result is not None
+        assert result["pr_number"] == 12
+
+    async def test_get_miss(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        result = await repo.get("p1", 99)
+        assert result is None
+
+    async def test_get_with_repo_full_name_uses_three_arg_where(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.get("p1", 1, repo_full_name="owner/repo")
+        sql, args = mock_db.execute.call_args.args
+        assert "AND repo_full_name = %s" in sql
+        assert args == ("p1", "owner/repo", 1)
+
+    async def test_list_by_project_no_state_filter(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = [{"id": "x", "project_id": "p1"}]
+        result = await repo.list_by_project("p1")
+        assert len(result) == 1
+        sql, args = mock_db.execute.call_args.args
+        assert "ORDER BY updated_at_remote DESC NULLS LAST" in sql
+        assert "state" not in sql.split("ORDER BY")[0]  # no state clause before ORDER BY
+        assert args == ("p1",)
+
+    async def test_list_by_project_filters_state(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_project("p1", state="merged")
+        sql, args = mock_db.execute.call_args.args
+        assert "AND state = %s" in sql
+        assert args == ("p1", "merged")
+
+
+class TestGitHubPRRepoMutations:
+    async def test_delete_targets_uuid_pk(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRRepository(mock_db)
+        await repo.delete("pr-uuid-1")
+        sql, args = mock_db.execute.call_args.args
+        assert sql == "DELETE FROM github_prs WHERE id = %s"
+        assert args == ("pr-uuid-1",)
+
+    async def test_bulk_upsert_strips_server_columns(self, mock_db: AsyncMock) -> None:
+        """Server-managed cols (id, created_at, updated_at) must be dropped before re-upsert."""
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+
+        await repo.bulk_upsert(
+            [
+                {
+                    "id": "should-be-dropped",
+                    "created_at": "ignored",
+                    "updated_at": "ignored",
+                    "project_id": "p1",
+                    "repo_full_name": "o/r",
+                    "pr_number": 1,
+                    "title": "t1",
+                },
+                {
+                    "project_id": "p1",
+                    "repo_full_name": "o/r",
+                    "pr_number": 2,
+                    "title": "t2",
+                },
+            ]
+        )
+
+        # Each row → 2 calls (upsert + SELECT in get()).
+        assert mock_db.execute.call_count == 4
+        # The first call's SQL must not name the server-managed columns.
+        sql = mock_db.execute.call_args_list[0].args[0]
+        assert "created_at" not in sql
+        # ``id`` appears nowhere in the INSERT column list.
+        cols_block = sql.split("VALUES")[0]
+        assert " id" not in cols_block
+
+    async def test_recount_runs_single_statement_with_three_subqueries(
+        self, mock_db: AsyncMock
+    ) -> None:
+        repo = GitHubPRRepository(mock_db)
+        await repo.recount("pr-uuid-1")
+        sql, args = mock_db.execute.call_args.args
+        assert "UPDATE github_prs" in sql
+        assert sql.count("SELECT COUNT(*) FROM github_pr_comments") == 3
+        assert "kind = 'issue_comment'" in sql
+        assert "kind = 'review_comment'" in sql
+        assert "kind = 'review'" in sql
+        assert args == ("pr-uuid-1", "pr-uuid-1", "pr-uuid-1", "pr-uuid-1")
+
+
+class TestGitHubPRRecountAccuracy:
+    """End-to-end recount semantics against an in-memory fake DB.
+
+    Inserts 2 issue_comments + 1 review_comment + 1 review, runs
+    ``recount``, asserts the three counter columns now reflect those
+    totals. We mock at the SQL layer because the schema lives in
+    Postgres; the assertion is on the SQL we emit, not the actual
+    counter update.
+    """
+
+    async def test_counts_match_after_inserts(self) -> None:
+        # Simulate the DB by stubbing ``execute`` to track INSERTs / UPDATEs
+        # and resolve the three correlated subqueries on demand.
+        store: dict[str, list[dict]] = {"comments": []}
+
+        async def fake_execute(query: str, args: tuple = ()) -> list[dict]:
+            q = query.strip()
+            if q.startswith("INSERT INTO github_pr_comments"):
+                # Pull (github_comment_id, kind, pr_id) from positional args.
+                store["comments"].append(
+                    {
+                        "github_comment_id": args[0],
+                        "kind": args[1],
+                        "pr_id": args[2],
+                    }
+                )
+                return []
+            if q.startswith("SELECT * FROM github_pr_comments"):
+                # Used by the comment upsert's post-write SELECT.
+                gid, kind = args
+                return [
+                    c
+                    for c in store["comments"]
+                    if c["github_comment_id"] == gid and c["kind"] == kind
+                ]
+            if q.startswith("UPDATE github_prs SET"):
+                pr_id = args[-1]
+                store["pr"] = {
+                    "id": pr_id,
+                    "comment_count": sum(
+                        1
+                        for c in store["comments"]
+                        if c["pr_id"] == pr_id and c["kind"] == "issue_comment"
+                    ),
+                    "review_comment_count": sum(
+                        1
+                        for c in store["comments"]
+                        if c["pr_id"] == pr_id and c["kind"] == "review_comment"
+                    ),
+                    "review_count": sum(
+                        1
+                        for c in store["comments"]
+                        if c["pr_id"] == pr_id and c["kind"] == "review"
+                    ),
+                }
+                return []
+            return []
+
+        db = AsyncMock()
+        db.execute = AsyncMock(side_effect=fake_execute)
+        db.dialect = "postgres"
+        db.pool = AsyncMock()
+
+        comments = GitHubPRCommentRepository(db)
+        prs = GitHubPRRepository(db)
+
+        await comments.upsert(github_comment_id=1, kind="issue_comment", pr_id="pr-1")
+        await comments.upsert(github_comment_id=2, kind="issue_comment", pr_id="pr-1")
+        await comments.upsert(github_comment_id=3, kind="review_comment", pr_id="pr-1")
+        await comments.upsert(github_comment_id=4, kind="review", pr_id="pr-1")
+
+        await prs.recount("pr-1")
+
+        assert store["pr"] == {
+            "id": "pr-1",
+            "comment_count": 2,
+            "review_comment_count": 1,
+            "review_count": 1,
+        }
+
+
+# ----------------------------------------------------------------------
+# GitHubPRCommentRepository
+# ----------------------------------------------------------------------
+
+
+class TestGitHubPRCommentRepo:
+    async def test_upsert_conflict_target_is_id_and_kind(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.side_effect = [
+            [],
+            [
+                {
+                    "id": "c-uuid-1",
+                    "github_comment_id": 12345,
+                    "kind": "issue_comment",
+                    "pr_id": "pr-1",
+                    "body": "hi",
+                }
+            ],
+        ]
+
+        result = await repo.upsert(
+            github_comment_id=12345,
+            kind="issue_comment",
+            pr_id="pr-1",
+            body="hi",
+        )
+
+        assert result["body"] == "hi"
+        sql = mock_db.execute.call_args_list[0].args[0]
+        assert "INSERT INTO github_pr_comments" in sql
+        assert "ON CONFLICT (github_comment_id, kind)" in sql
+
+    async def test_list_by_pr_orders_oldest_first(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_pr("pr-1")
+        sql, args = mock_db.execute.call_args.args
+        assert "ORDER BY created_at_remote ASC" in sql
+        assert args == ("pr-1",)
+
+    async def test_delete_uses_natural_key(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        await repo.delete(987, "review")
+        sql, args = mock_db.execute.call_args.args
+        assert "WHERE github_comment_id = %s AND kind = %s" in sql
+        assert args == (987, "review")
