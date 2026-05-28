@@ -39,6 +39,7 @@ import hmac
 import json
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -558,8 +559,11 @@ class TestGitHubWebhookE2E:
         pr_repo: FakePRRepo = app.state.ctx.github_pr_repo
         pr_row = next(iter(pr_repo.rows.values()))
         assert pr_row["state"] == "merged"
-        assert pr_row["merged_at_remote"] == merged_at
-        assert pr_row["closed_at_remote"] == merged_at
+        # NEURA-621: _map_pr_fields parses the *_remote columns into aware
+        # datetimes (asyncpg rejects raw ISO strings on the timestamptz cols).
+        expected = datetime(2026, 1, 6, 12, 0, tzinfo=UTC)
+        assert pr_row["merged_at_remote"] == expected
+        assert pr_row["closed_at_remote"] == expected
 
         # API still returns it under state=all and under state=merged.
         api_all = client.get("/api/projects/p-acme/prs?state=all").json()
