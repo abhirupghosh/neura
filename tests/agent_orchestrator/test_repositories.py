@@ -149,6 +149,45 @@ class TestTicketClaimRepository:
         reaped = await repo.reap_stale(now=future)
         assert claim.claim_token in reaped
 
+    async def test_list_all_for_issue_orders_newest_first(self, pg_pool: asyncpg.Pool) -> None:
+        """Claim history returns every row (active + released), newest claim first.
+
+        Re-claiming the same ticket inserts a new row because the unique
+        partial index ``uq_ticket_claim_active`` only covers
+        ``released_at IS NULL``. The history is therefore the natural
+        chronological log of every claim attempt against the ticket.
+        """
+        repo = TicketClaimRepository(pg_pool)
+        first = await repo.claim("NEURA-108", _new_uuid())
+        await repo.release(first.claim_token, "manual_release")
+        second = await repo.claim("NEURA-108", _new_uuid())
+        await repo.release(second.claim_token, "workflow_terminal")
+        third = await repo.claim("NEURA-108", _new_uuid())
+        # third is still active; first and second are released.
+
+        history = await repo.list_all_for_issue("NEURA-108")
+        assert len(history) == 3
+        # Newest first.
+        tokens = [c.claim_token for c in history]
+        assert tokens == [third.claim_token, second.claim_token, first.claim_token]
+        # Released rows still carry their reason.
+        assert history[1].released_reason == "workflow_terminal"
+        assert history[2].released_reason == "manual_release"
+        # Active row at index 0 has no released_at.
+        assert history[0].released_at is None
+
+    async def test_list_all_for_issue_empty_for_unknown_ticket(self, pg_pool: asyncpg.Pool) -> None:
+        repo = TicketClaimRepository(pg_pool)
+        assert await repo.list_all_for_issue("SAI-DOES-NOT-EXIST") == []
+
+    async def test_list_all_for_issue_respects_limit(self, pg_pool: asyncpg.Pool) -> None:
+        repo = TicketClaimRepository(pg_pool)
+        for _ in range(3):
+            claim = await repo.claim("NEURA-109", _new_uuid())
+            await repo.release(claim.claim_token, "manual_release")
+        history = await repo.list_all_for_issue("NEURA-109", limit=2)
+        assert len(history) == 2
+
 
 # ===========================================================================
 # TicketRepoRepository

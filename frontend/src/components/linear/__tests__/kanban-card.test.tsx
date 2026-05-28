@@ -114,3 +114,30 @@ describe("KanbanCard childCount affordance", () => {
     expect(card!.className).toContain("ring-primary");
   });
 });
+
+describe("KanbanCard Linear link affordance (NEURA-618)", () => {
+  it("renders no link when issue.url is empty", async () => {
+    await mount(<KanbanCard issue={makeIssue({ url: "" })} />);
+    expect(
+      container.querySelector('[data-testid="kanban-card-linear-link"]')
+    ).toBeNull();
+  });
+
+  it("renders an external link to issue.url when present", async () => {
+    await mount(
+      <KanbanCard
+        issue={makeIssue({ url: "https://linear.app/platform/issue/NEURA-618" })}
+      />
+    );
+    const link = container.querySelector<HTMLAnchorElement>(
+      '[data-testid="kanban-card-linear-link"]'
+    );
+    expect(link).not.toBeNull();
+    expect(link!.href).toBe("https://linear.app/platform/issue/NEURA-618");
+    expect(link!.target).toBe("_blank");
+    expect(link!.rel).toContain("noopener");
+    expect(link!.rel).toContain("noreferrer");
+    expect(link!.getAttribute("aria-label")).toContain("View");
+    expect(link!.getAttribute("aria-label")).toContain("in Linear");
+  });
+});

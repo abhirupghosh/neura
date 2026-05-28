@@ -98,6 +98,19 @@ class _FakeConn:
                 for c in self._t.claims
                 if c["linear_issue_id"] in ids and c.get("released_at") is None
             ]
+        # list_all_for_issue (claim history) — single id, ORDER BY claimed_at DESC
+        if (
+            "FROM agent_orchestrator.ticket_claim" in norm
+            and "linear_issue_id = $1" in norm
+            and "ORDER BY claimed_at DESC" in norm
+        ):
+            issue_id = params[0]
+            limit = params[1] if len(params) > 1 else 50
+            return sorted(
+                [c for c in self._t.claims if c["linear_issue_id"] == issue_id],
+                key=lambda c: c["claimed_at"],
+                reverse=True,
+            )[:limit]
         # latest_for_issues (DISTINCT ON)
         if "DISTINCT ON" in norm and "ticket_progress" in norm:
             ids = set(params[0])
@@ -913,3 +926,149 @@ def test_project_board_uses_team_fallback_when_linear_project_missing() -> None:
         r = client.get("/api/projects/proj-1/board")
     assert r.status_code == 200, r.text
     assert len(r.json()["issues"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Claim-history endpoint (NEURA-618)
+# ---------------------------------------------------------------------------
+
+
+class TestClaimHistoryEndpoint:
+    """Coverage for ``GET /api/tickets/{linear_issue_id}/claim-history``.
+
+    The endpoint sources directly from ``agent_orchestrator.ticket_claim``
+    — the canonical state of "who holds this ticket". Released rows live
+    forever; new claims insert fresh rows because the partial unique
+    index ``uq_ticket_claim_active`` only covers ``released_at IS NULL``.
+    The table is therefore the natural per-ticket audit log.
+    """
+
+    def test_returns_empty_history_for_cold_ticket(self) -> None:
+        app = _make_app(inject_user=_make_user())
+        with TestClient(app) as client:
+            r = client.get("/api/tickets/NEU-COLD/claim-history")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        assert payload["linear_issue_id"] == "NEU-COLD"
+        assert payload["entries"] == []
+        # Provenance footer fields are always populated so the UI can
+        # render "source: Postgres @ <ts>" unconditionally.
+        assert payload["source"] == "agent_orchestrator.ticket_claim"
+        assert payload["fetched_at"]  # non-empty isoformat string
+
+    def test_returns_active_and_released_claims_newest_first(self) -> None:
+        """Active claim + two released claims surface in newest-first order."""
+        user_uuid = "11111111-1111-1111-1111-111111111111"
+        first_claim_at = datetime(2026, 5, 25, 12, 0, 0, tzinfo=UTC)
+        second_claim_at = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC)
+        third_claim_at = datetime(2026, 5, 27, 12, 0, 0, tzinfo=UTC)
+        tables = _Tables(
+            claims=[
+                {
+                    "id": "c1",
+                    "tenant_id": None,
+                    "linear_issue_id": "NEU-300",
+                    "claim_token": "ct-1",
+                    "claimed_by_user_id": user_uuid,
+                    "claimed_at": first_claim_at,
+                    "last_heartbeat_at": first_claim_at,
+                    "released_at": datetime(2026, 5, 25, 13, 0, 0, tzinfo=UTC),
+                    "released_reason": "manual_release",
+                    "claim_ttl_seconds": 1800,
+                    "metadata": {},
+                },
+                {
+                    "id": "c2",
+                    "tenant_id": None,
+                    "linear_issue_id": "NEU-300",
+                    "claim_token": "ct-2",
+                    "claimed_by_user_id": user_uuid,
+                    "claimed_at": second_claim_at,
+                    "last_heartbeat_at": second_claim_at,
+                    "released_at": datetime(2026, 5, 26, 13, 0, 0, tzinfo=UTC),
+                    "released_reason": "heartbeat_timeout",
+                    "claim_ttl_seconds": 1800,
+                    "metadata": {},
+                },
+                {
+                    "id": "c3",
+                    "tenant_id": None,
+                    "linear_issue_id": "NEU-300",
+                    "claim_token": "ct-3",
+                    "claimed_by_user_id": user_uuid,
+                    "claimed_at": third_claim_at,
+                    "last_heartbeat_at": third_claim_at,
+                    "released_at": None,
+                    "released_reason": None,
+                    "claim_ttl_seconds": 1800,
+                    "metadata": {},
+                },
+            ]
+        )
+        app = _make_app(
+            inject_user=_make_user(user_uuid),
+            tables=tables,
+        )
+        with TestClient(app) as client:
+            r = client.get("/api/tickets/NEU-300/claim-history")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        # Newest first.
+        tokens = [e["claim_token"] for e in payload["entries"]]
+        assert tokens == ["ct-3", "ct-2", "ct-1"]
+        # Active row carries no released_at.
+        assert payload["entries"][0]["released_at"] is None
+        assert payload["entries"][0]["released_reason"] is None
+        # Released rows preserve their reason.
+        assert payload["entries"][1]["released_reason"] == "heartbeat_timeout"
+        assert payload["entries"][2]["released_reason"] == "manual_release"
+        # Names are resolved best-effort from the user_repo.
+        assert payload["entries"][0]["claimed_by_user_name"] == "abhirup"
+
+    def test_ignores_claims_for_other_tickets(self) -> None:
+        """A claim row scoped to a different ticket must not leak."""
+        user_uuid = "11111111-1111-1111-1111-111111111111"
+        now = datetime(2026, 5, 27, 12, 0, 0, tzinfo=UTC)
+        tables = _Tables(
+            claims=[
+                {
+                    "id": "c1",
+                    "tenant_id": None,
+                    "linear_issue_id": "NEU-400",
+                    "claim_token": "ct-1",
+                    "claimed_by_user_id": user_uuid,
+                    "claimed_at": now,
+                    "last_heartbeat_at": now,
+                    "released_at": None,
+                    "released_reason": None,
+                    "claim_ttl_seconds": 1800,
+                    "metadata": {},
+                },
+                {
+                    "id": "c2",
+                    "tenant_id": None,
+                    "linear_issue_id": "NEU-401",
+                    "claim_token": "ct-2",
+                    "claimed_by_user_id": user_uuid,
+                    "claimed_at": now,
+                    "last_heartbeat_at": now,
+                    "released_at": None,
+                    "released_reason": None,
+                    "claim_ttl_seconds": 1800,
+                    "metadata": {},
+                },
+            ]
+        )
+        app = _make_app(inject_user=_make_user(user_uuid), tables=tables)
+        with TestClient(app) as client:
+            r = client.get("/api/tickets/NEU-400/claim-history")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        assert len(payload["entries"]) == 1
+        assert payload["entries"][0]["claim_token"] == "ct-1"
+
+    def test_auth_gate(self) -> None:
+        app = _make_app(inject_user=None, skip_auth_override=True)
+        with TestClient(app) as client:
+            r = client.get("/api/tickets/NEU-500/claim-history")
+        assert r.status_code in (401, 403)

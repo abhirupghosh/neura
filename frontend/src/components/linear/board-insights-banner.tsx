@@ -2,6 +2,7 @@
 
 import {
   Bot,
+  Database,
   FolderGit2,
   HelpCircle,
   ListChecks,
@@ -144,48 +145,61 @@ export function BoardInsightsBanner({
   testid = "ticket-board-insights",
 }: BoardInsightsBannerProps) {
   return (
-    <div
-      className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
-      data-testid={testid}
-    >
-      <InsightTile
-        label="Tickets"
-        value={insights.totalIssues}
-        icon={<ListChecks className="h-3.5 w-3.5" />}
-        testid="insight-tickets"
-      />
-      <InsightTile
-        label="Active claims"
-        value={insights.activeClaims}
-        icon={<Bot className="h-3.5 w-3.5" />}
-        emphasis={insights.activeClaims > 0 ? "info" : "default"}
-        testid="insight-active-claims"
-      />
-      <InsightTile
-        label="In progress"
-        value={insights.inProgress}
-        icon={<MessageSquareText className="h-3.5 w-3.5" />}
-        testid="insight-in-progress"
-      />
-      <InsightTile
-        label="Open questions"
-        value={insights.openQuestions}
-        icon={<HelpCircle className="h-3.5 w-3.5" />}
-        emphasis={insights.openQuestions > 0 ? "warn" : "default"}
-        testid="insight-open-questions"
-      />
-      <InsightTile
-        label="Recent learnings"
-        value={insights.recentLearnings}
-        icon={<ScrollText className="h-3.5 w-3.5" />}
-        testid="insight-recent-learnings"
-      />
-      <InsightTile
-        label="Linked repos"
-        value={insights.linkedRepos}
-        icon={<FolderGit2 className="h-3.5 w-3.5" />}
-        testid="insight-linked-repos"
-      />
+    <div className="space-y-1">
+      <div
+        className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
+        data-testid={testid}
+      >
+        <InsightTile
+          label="Tickets"
+          value={insights.totalIssues}
+          icon={<ListChecks className="h-3.5 w-3.5" />}
+          testid="insight-tickets"
+        />
+        <InsightTile
+          label="Active claims"
+          value={insights.activeClaims}
+          icon={<Bot className="h-3.5 w-3.5" />}
+          emphasis={insights.activeClaims > 0 ? "info" : "default"}
+          testid="insight-active-claims"
+        />
+        <InsightTile
+          label="In progress"
+          value={insights.inProgress}
+          icon={<MessageSquareText className="h-3.5 w-3.5" />}
+          testid="insight-in-progress"
+        />
+        <InsightTile
+          label="Open questions"
+          value={insights.openQuestions}
+          icon={<HelpCircle className="h-3.5 w-3.5" />}
+          emphasis={insights.openQuestions > 0 ? "warn" : "default"}
+          testid="insight-open-questions"
+        />
+        <InsightTile
+          label="Recent learnings"
+          value={insights.recentLearnings}
+          icon={<ScrollText className="h-3.5 w-3.5" />}
+          testid="insight-recent-learnings"
+        />
+        <InsightTile
+          label="Linked repos"
+          value={insights.linkedRepos}
+          icon={<FolderGit2 className="h-3.5 w-3.5" />}
+          testid="insight-linked-repos"
+        />
+      </div>
+      <p
+        className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"
+        data-testid="insights-source-footer"
+        title="Counts are computed from agent_orchestrator.* Postgres tables (SoT)."
+      >
+        <Database className="h-3 w-3" />
+        <span>
+          source:{" "}
+          <span className="feel-tabular">agent_orchestrator.* Postgres</span>
+        </span>
+      </p>
     </div>
   );
 }

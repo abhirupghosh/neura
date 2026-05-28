@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { TeamKanbanBoard } from "@/components/linear/team-kanban-board";
 import { AgentOrchestratorDetailDrawer } from "@/components/linear/agent-orchestrator-detail-drawer";
-import { writeLastTeamId } from "@/lib/api/agent-orchestrator";
+import {
+  useTeamBoard,
+  writeLastTeamId,
+} from "@/lib/api/agent-orchestrator";
 
 /**
  * Team-scoped kanban — root issues for one Linear team. Sub-issues
@@ -27,6 +30,15 @@ export default function TeamBoardPage() {
     setSelectedIssueId(issueId);
   }, []);
 
+  // SWR de-dupes by key, so this is the same in-flight request as the
+  // one inside TeamKanbanBoard — used here only to resolve the Linear
+  // URL + human identifier for the drawer header.
+  const { data: boardData } = useTeamBoard(teamId);
+  const selectedIssue = useMemo(() => {
+    if (!selectedIssueId) return null;
+    return boardData?.issues.find((r) => r.issue.id === selectedIssueId)?.issue ?? null;
+  }, [boardData, selectedIssueId]);
+
   useEffect(() => {
     if (teamId) writeLastTeamId(teamId);
   }, [teamId]);
@@ -40,6 +52,8 @@ export default function TeamBoardPage() {
       />
       <AgentOrchestratorDetailDrawer
         linearIssueId={selectedIssueId}
+        linearUrl={selectedIssue?.url ?? null}
+        linearIdentifier={selectedIssue?.identifier ?? null}
         onClose={() => setSelectedIssueId(null)}
       />
     </div>

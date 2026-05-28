@@ -3,6 +3,7 @@
 import {
   Bot,
   ChevronRight,
+  ExternalLink,
   FolderGit2,
   HelpCircle,
   Layers,
@@ -200,7 +201,23 @@ export function KanbanCard({
       <div className="flex items-start gap-2">
         <IssuePriorityIcon priority={issue.priority} />
         <div className="flex-1 min-w-0">
-          <p className="feel-tabular text-xs text-muted-foreground">{issue.identifier}</p>
+          <div className="flex items-center gap-1.5">
+            <p className="feel-tabular text-xs text-muted-foreground">{issue.identifier}</p>
+            {issue.url ? (
+              <a
+                href={issue.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                data-testid="kanban-card-linear-link"
+                aria-label={`View ${issue.identifier} in Linear`}
+                title="View in Linear"
+                className="inline-flex h-3.5 w-3.5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:text-foreground"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            ) : null}
+          </div>
           <p className="text-sm font-medium leading-snug mt-0.5 text-pretty">
             {issue.title}
           </p>

@@ -3,8 +3,11 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   ChevronDown,
+  Database,
+  ExternalLink,
   Inbox,
   ListChecks,
   MessageCircle,
@@ -19,7 +22,9 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import {
+  useTicketClaimHistory,
   useTicketTimeline,
+  type ClaimHistoryEntry,
   type TimelineLearningEntry,
   type TimelineProgressEntry,
   type TimelineQuestionEntry,
@@ -30,9 +35,23 @@ interface Props {
   /** Pass ``null`` to keep the drawer closed (also pauses SWR polling). */
   linearIssueId: string | null;
   onClose: () => void;
+  /**
+   * Optional Linear URL for the selected ticket (e.g.
+   * ``https://linear.app/platform/issue/NEURA-123``). When provided, the
+   * drawer header renders a "View in Linear" link next to the ticket id
+   * so the user can jump to the upstream record in one click. Sourced
+   * from ``issue.url`` on the board / overlay payload.
+   */
+  linearUrl?: string | null;
+  /**
+   * Optional human-readable identifier (e.g. ``NEURA-123``). When provided
+   * the drawer header shows this instead of the raw UUID — the UUID is
+   * an internal id no human types.
+   */
+  linearIdentifier?: string | null;
 }
 
-type TabId = "all" | "progress" | "questions" | "learnings";
+type TabId = "all" | "progress" | "questions" | "learnings" | "claims";
 
 const KIND_COLORS: Record<string, string> = {
   gotcha: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
@@ -68,8 +87,14 @@ const LEARNING_BODY_PREVIEW_CHARS = 160;
  * tells SWR to drop the subscription. Filter state lives in component
  * state — closing + reopening the drawer resets the view to All.
  */
-export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props) {
+export function AgentOrchestratorDetailDrawer({
+  linearIssueId,
+  onClose,
+  linearUrl,
+  linearIdentifier,
+}: Props) {
   const { data, isLoading } = useTicketTimeline(linearIssueId);
+  const { data: claimHistory } = useTicketClaimHistory(linearIssueId);
   const open = linearIssueId !== null;
 
   const [tab, setTab] = useState<TabId>("all");
@@ -81,6 +106,24 @@ export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props)
     [data, query, activeTag]
   );
 
+  const filteredClaims = useMemo(() => {
+    const entries = claimHistory?.entries ?? [];
+    const q = query.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((c) => {
+      const hay = [
+        c.claimed_by_user_name,
+        c.claimed_by_user_id,
+        c.released_reason,
+        c.claim_token,
+      ]
+        .filter((x): x is string => Boolean(x))
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [claimHistory, query]);
+
   const allTags = useMemo(() => collectTags(data?.learnings ?? []), [data]);
 
   const counts = filtered
@@ -88,12 +131,14 @@ export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props)
         progress: filtered.progress.length,
         questions: filtered.open_questions.length,
         learnings: filtered.learnings.length,
+        claims: filteredClaims.length,
       }
-    : { progress: 0, questions: 0, learnings: 0 };
+    : { progress: 0, questions: 0, learnings: 0, claims: filteredClaims.length };
 
   const showProgress = tab === "all" || tab === "progress";
   const showQuestions = tab === "all" || tab === "questions";
   const showLearnings = tab === "all" || tab === "learnings";
+  const showClaims = tab === "all" || tab === "claims";
 
   return (
     <Sheet
@@ -119,8 +164,23 @@ export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props)
               Ticket timeline
             </span>
             <br />
-            <span className="feel-tabular text-base font-semibold">
-              {linearIssueId ?? ""}
+            <span className="inline-flex items-center gap-2">
+              <span className="feel-tabular text-base font-semibold">
+                {linearIdentifier || linearIssueId || ""}
+              </span>
+              {linearUrl ? (
+                <a
+                  href={linearUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="timeline-linear-link"
+                  aria-label="View in Linear"
+                  title="View in Linear"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : null}
             </span>
           </SheetTitle>
         </SheetHeader>
@@ -139,7 +199,9 @@ export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props)
               <TabButton
                 id="all"
                 label="All"
-                count={counts.progress + counts.questions + counts.learnings}
+                count={
+                  counts.progress + counts.questions + counts.learnings + counts.claims
+                }
                 active={tab === "all"}
                 onClick={() => setTab("all")}
               />
@@ -164,6 +226,13 @@ export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props)
                 count={counts.learnings}
                 active={tab === "learnings"}
                 onClick={() => setTab("learnings")}
+              />
+              <TabButton
+                id="claims"
+                label="Claims"
+                count={counts.claims}
+                active={tab === "claims"}
+                onClick={() => setTab("claims")}
               />
             </div>
 
@@ -290,7 +359,42 @@ export function AgentOrchestratorDetailDrawer({ linearIssueId, onClose }: Props)
                   </ol>
                 </Section>
               )}
+
+              {showClaims && (
+                <Section
+                  icon={<Bot className="h-3.5 w-3.5" />}
+                  label="Claim history"
+                  count={filteredClaims.length}
+                  emptyHint="No claim activity yet — the ticket is open."
+                >
+                  <ol className="space-y-2">
+                    {filteredClaims.map((c) => (
+                      <ClaimRow key={c.id} entry={c} />
+                    ))}
+                  </ol>
+                </Section>
+              )}
             </div>
+          )}
+
+          {claimHistory && (
+            <p
+              className="mt-6 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"
+              data-testid="timeline-source-footer"
+            >
+              <Database className="h-3 w-3" />
+              <span>
+                source: <span className="feel-tabular">{claimHistory.source}</span>
+                {claimHistory.fetched_at ? (
+                  <>
+                    {" @ "}
+                    <span className="feel-tabular">
+                      {new Date(claimHistory.fetched_at).toLocaleTimeString()}
+                    </span>
+                  </>
+                ) : null}
+              </span>
+            </p>
           )}
         </div>
       </SheetContent>
@@ -430,6 +534,73 @@ function QuestionRow({ entry }: { entry: TimelineQuestionEntry }) {
             {entry.slack_message_ts && (
               <span className="text-primary underline">Answer in Slack</span>
             )}
+          </p>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function ClaimRow({ entry }: { entry: ClaimHistoryEntry }) {
+  const isActive = entry.released_at === null;
+  const claimedBy =
+    entry.claimed_by_user_name ||
+    entry.claimed_by_user_id.slice(0, 8) ||
+    "agent";
+  const claimedAt = new Date(entry.claimed_at);
+  const releasedAt = entry.released_at ? new Date(entry.released_at) : null;
+  const heartbeatAt = entry.last_heartbeat_at
+    ? new Date(entry.last_heartbeat_at)
+    : null;
+
+  return (
+    <li
+      className={`rounded-md border p-3 text-sm ${
+        isActive
+          ? "border-sky-500/40 bg-sky-500/5"
+          : "border-border bg-card"
+      }`}
+      data-testid="claim-history-entry"
+      data-active={isActive ? "true" : "false"}
+    >
+      <div className="flex items-start gap-2">
+        <Bot
+          className={`mt-0.5 h-4 w-4 shrink-0 ${
+            isActive ? "text-sky-600" : "text-muted-foreground"
+          }`}
+        />
+        <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium">{claimedBy}</span>
+            <span
+              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider ${
+                isActive
+                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  : "bg-muted text-muted-foreground"
+              }`}
+            >
+              {isActive ? "active" : (entry.released_reason ?? "released")}
+            </span>
+          </div>
+          <p className="feel-tabular mt-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+            claimed {claimedAt.toLocaleString()}
+            {releasedAt ? (
+              <>
+                {" · released "}
+                {releasedAt.toLocaleString()}
+              </>
+            ) : heartbeatAt ? (
+              <>
+                {" · last heartbeat "}
+                {heartbeatAt.toLocaleString()}
+              </>
+            ) : null}
+          </p>
+          <p
+            className="feel-tabular mt-0.5 text-[10px] text-muted-foreground/70"
+            title={entry.claim_token}
+          >
+            token <span className="feel-tabular">{entry.claim_token.slice(0, 8)}</span>
           </p>
         </div>
       </div>

@@ -149,6 +149,27 @@ export interface TimelineResponse {
   learnings: TimelineLearningEntry[];
 }
 
+export interface ClaimHistoryEntry {
+  id: string;
+  claim_token: string;
+  claimed_by_user_id: string;
+  claimed_by_user_name: string | null;
+  claimed_at: string;
+  last_heartbeat_at: string;
+  released_at: string | null;
+  released_reason: string | null;
+  claim_ttl_seconds: number;
+}
+
+export interface ClaimHistoryResponse {
+  linear_issue_id: string;
+  entries: ClaimHistoryEntry[];
+  /** Constant identifier for the SoT table — rendered in the provenance footer. */
+  source: string;
+  /** Server-side timestamp at which the rows were read. */
+  fetched_at: string;
+}
+
 // ---------------------------------------------------------------------------
 // Fetcher (mirrors the api.ts apiFetch convention)
 // ---------------------------------------------------------------------------
@@ -338,6 +359,24 @@ export function useTeamBoard(teamId: string | null) {
 export function useTicketTimeline(linearIssueId: string | null) {
   return useSWR<TimelineResponse>(
     linearIssueId ? `/api/tickets/${linearIssueId}/timeline` : null,
+    fetchJson,
+    {
+      refreshInterval: FIFTEEN_SECONDS_MS,
+      revalidateOnFocus: true,
+    }
+  );
+}
+
+/**
+ * Fetch the per-ticket claim history (active + released rows). Sourced
+ * directly from ``agent_orchestrator.ticket_claim`` — the canonical SoT
+ * for "who holds this ticket". Polled at the same 15s cadence as the
+ * other drawer hooks so a fresh claim / release surfaces without a
+ * manual refresh.
+ */
+export function useTicketClaimHistory(linearIssueId: string | null) {
+  return useSWR<ClaimHistoryResponse>(
+    linearIssueId ? `/api/tickets/${linearIssueId}/claim-history` : null,
     fetchJson,
     {
       refreshInterval: FIFTEEN_SECONDS_MS,

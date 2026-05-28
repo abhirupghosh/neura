@@ -294,6 +294,42 @@ class TicketClaimRepository:
             rows = await conn.fetch(sql, linear_issue_ids)
         return {row["linear_issue_id"]: _row_to_claim(row) for row in rows}
 
+    async def list_all_for_issue(
+        self,
+        linear_issue_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[TicketClaim]:
+        """Return every claim row for ``linear_issue_id``, newest first.
+
+        Unlike :meth:`list_active_for_issues`, this includes released
+        claims (``released_at IS NOT NULL``). Powers the per-ticket
+        "Claim history" drawer tab — the user can see who held the
+        ticket, when they released, and why
+        (``manual_release`` / ``heartbeat_timeout`` /
+        ``workflow_terminal`` / ``client_disconnect``).
+
+        ``claim_ticket`` inserts a fresh row each call because the unique
+        partial index ``uq_ticket_claim_active`` only spans rows with
+        ``released_at IS NULL``. The history therefore *is* the table
+        — no separate audit log needed.
+
+        Sorted by ``claimed_at DESC`` so the most recent claim heads the
+        list. ``limit`` defaults to 50; raise the cap if a ticket gets
+        re-claimed an order of magnitude more often (no real-world
+        ticket today comes close).
+        """
+        sql = f"""
+            SELECT {_TICKET_CLAIM_COLS}
+              FROM {SCHEMA}.ticket_claim
+             WHERE linear_issue_id = $1
+             ORDER BY claimed_at DESC
+             LIMIT $2
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, linear_issue_id, limit)
+        return [_row_to_claim(row) for row in rows]
+
     async def reap_stale(self, now: datetime | None = None) -> list[str]:
         """Release every claim whose heartbeat is past its TTL.
 
