@@ -110,9 +110,7 @@ def _pr_row(pr_number: int, **overrides: Any) -> dict[str, Any]:
 
 
 class TestListRepos:
-    def test_empty_db_returns_empty_list(
-        self, client: TestClient, mock_ctx: MockCtx
-    ) -> None:
+    def test_empty_db_returns_empty_list(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_repos_summary.return_value = []
         r = client.get("/api/repos")
         assert r.status_code == 200
@@ -183,33 +181,25 @@ class TestListRepos:
 
 
 class TestListRepoPRs:
-    def test_empty_db_returns_empty_page(
-        self, client: TestClient, mock_ctx: MockCtx
-    ) -> None:
+    def test_empty_db_returns_empty_page(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = []
         r = client.get("/api/repos/prs")
         assert r.status_code == 200
         assert r.json() == {"prs": [], "next_cursor": None}
 
-    def test_default_state_is_open(
-        self, client: TestClient, mock_ctx: MockCtx
-    ) -> None:
+    def test_default_state_is_open(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = []
         client.get("/api/repos/prs")
         kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
         assert kwargs.get("state") == "open"
 
-    def test_state_all_passes_none_to_repo(
-        self, client: TestClient, mock_ctx: MockCtx
-    ) -> None:
+    def test_state_all_passes_none_to_repo(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = []
         client.get("/api/repos/prs?state=all")
         kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
         assert kwargs.get("state") is None
 
-    def test_filters_by_state_and_repo(
-        self, client: TestClient, mock_ctx: MockCtx
-    ) -> None:
+    def test_filters_by_state_and_repo(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = [
             _pr_row(1, repo_full_name="o/r"),
         ]
@@ -225,17 +215,13 @@ class TestListRepoPRs:
             "author_login": None,
         }
 
-    def test_author_filter_forwarded(
-        self, client: TestClient, mock_ctx: MockCtx
-    ) -> None:
+    def test_author_filter_forwarded(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = []
         client.get("/api/repos/prs?author=alice")
         kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
         assert kwargs.get("author_login") == "alice"
 
-    def test_paginates_with_cursor(
-        self, client: TestClient, mock_ctx: MockCtx
-    ) -> None:
+    def test_paginates_with_cursor(self, client: TestClient, mock_ctx: MockCtx) -> None:
         all_rows = [
             _pr_row(3, updated_at_remote=datetime(2026, 1, 5, tzinfo=UTC)),
             _pr_row(2, updated_at_remote=datetime(2026, 1, 4, tzinfo=UTC)),
@@ -247,9 +233,7 @@ class TestListRepoPRs:
         assert [p["pr_number"] for p in page1["prs"]] == [3, 2]
         assert page1["next_cursor"]
 
-        r2 = client.get(
-            f"/api/repos/prs?state=all&limit=2&cursor={page1['next_cursor']}"
-        )
+        r2 = client.get(f"/api/repos/prs?state=all&limit=2&cursor={page1['next_cursor']}")
         page2 = r2.json()
         assert [p["pr_number"] for p in page2["prs"]] == [1]
         assert page2["next_cursor"] is None
@@ -283,9 +267,7 @@ class TestRepoLayer:
         db.dialect = "postgres"
         return db
 
-    async def test_list_repos_summary_uses_group_by_and_array_agg(
-        self, mock_db: AsyncMock
-    ) -> None:
+    async def test_list_repos_summary_uses_group_by_and_array_agg(self, mock_db: AsyncMock) -> None:
         from neura.db.repositories.github_pr_repo import GitHubPRRepository
 
         repo = GitHubPRRepository(mock_db)
@@ -311,9 +293,7 @@ class TestRepoLayer:
         assert "ORDER BY updated_at_remote DESC NULLS LAST, id DESC" in sql
         assert args == ()
 
-    async def test_list_all_state_merged_uses_merged_at_remote(
-        self, mock_db: AsyncMock
-    ) -> None:
+    async def test_list_all_state_merged_uses_merged_at_remote(self, mock_db: AsyncMock) -> None:
         from neura.db.repositories.github_pr_repo import GitHubPRRepository
 
         repo = GitHubPRRepository(mock_db)
@@ -322,9 +302,7 @@ class TestRepoLayer:
         assert "merged_at_remote IS NOT NULL" in sql
         assert args == ()
 
-    async def test_list_all_state_closed_excludes_merged(
-        self, mock_db: AsyncMock
-    ) -> None:
+    async def test_list_all_state_closed_excludes_merged(self, mock_db: AsyncMock) -> None:
         from neura.db.repositories.github_pr_repo import GitHubPRRepository
 
         repo = GitHubPRRepository(mock_db)
