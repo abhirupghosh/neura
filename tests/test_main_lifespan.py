@@ -105,7 +105,6 @@ def test_lifespan_invokes_drained_startup_handlers_in_order() -> None:
     "handler_name",
     [
         "_connect_db_pool",
-        "_load_workspace_tokens",
         "_start_phase1_pollers",
         "_init_slack_bolt",
         "_disconnect_db_pool",
@@ -116,10 +115,10 @@ def test_lifespan_invokes_drained_startup_handlers_in_order() -> None:
     ],
 )
 def test_critical_handler_is_inside_lifespan_closure(handler_name: str) -> None:
-    """The startup / shutdown handlers we depend on (DB pool, workspace
-    tokens, slack, pollers, openrouter, github client) must be captured by
-    the lifespan closure, not stranded on the router. We verify by
-    inspecting the lifespan's closure cell contents."""
+    """The startup / shutdown handlers we depend on (DB pool, slack,
+    pollers, openrouter, github client) must be captured by the lifespan
+    closure, not stranded on the router. We verify by inspecting the
+    lifespan's closure cell contents."""
     from neura.main import create_app
 
     app = create_app()

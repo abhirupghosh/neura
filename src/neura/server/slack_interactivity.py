@@ -142,8 +142,7 @@ async def _lookup_neura_user_id_for_slack_user(
             return None
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT id FROM users WHERE LOWER(email) = LOWER($1) "
-                "AND is_active = TRUE LIMIT 1",
+                "SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND is_active = TRUE LIMIT 1",
                 email,
             )
     except Exception:  # noqa: BLE001 — defensive

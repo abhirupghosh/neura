@@ -172,9 +172,7 @@ class TestPostComment:
         assert result.status == "failed"
         assert result.reason == "auth_error"
 
-    async def test_missing_comment_id_returns_failed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_missing_comment_id_returns_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_api_key(monkeypatch)
 
         # Patch the client's create_comment to return a payload with no id.
