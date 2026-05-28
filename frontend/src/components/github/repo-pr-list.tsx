@@ -14,6 +14,8 @@ interface RepoPRListProps {
   onLoadMore: () => void;
   error: string | null;
   onRetry: () => void;
+  /** Filter-aware empty-state message, e.g. "No open PRs in owner/name". */
+  emptyLabel?: string;
 }
 
 const STATE_BADGE: Record<GitHubPRState, string> = {
@@ -41,6 +43,7 @@ export function RepoPRList({
   onLoadMore,
   error,
   onRetry,
+  emptyLabel = "No PRs found",
 }: RepoPRListProps) {
   if (loading) {
     return (
@@ -64,14 +67,19 @@ export function RepoPRList({
 
   if (prs.length === 0) {
     return (
-      <div className="py-8 text-center text-muted-foreground">No PRs found</div>
+      <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-12 text-center">
+        <p className="text-sm font-medium text-foreground">{emptyLabel}</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Try a different repository or PR state.
+        </p>
+      </div>
     );
   }
 
   return (
     <div className="space-y-3">
-      <div className="overflow-hidden rounded-lg border">
-        <table className="w-full">
+      <div className="overflow-x-auto rounded-lg border">
+        <table className="w-full min-w-[40rem]">
           <thead>
             <tr className="border-b bg-muted/50">
               <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
