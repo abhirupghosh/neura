@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
-last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+last_updated: '2026-05-27'
+last_reviewed_at: '2026-05-27'
+review_due_at: '2026-08-27'
 review_cadence: 90d
-human_summary: "Runbook for Railway PR preview environments \u2014 degraded-mode boot, /health, NEURA_SKIP_DB_LIFESPAN, what works and what does not."
-machine_summary: "Runbook for Railway PR preview environments \u2014 degraded-mode boot, /health, NEURA_SKIP_DB_LIFESPAN, what works and what does not."
+human_summary: "Runbook for Railway PR preview environments \u2014 per-PR Postgres+Redis via reference variables, NEURA_SKIP_DB_LIFESPAN fallback, Infisical sync gotcha, what works and what does not."
+machine_summary: "Runbook for Railway PR preview environments \u2014 per-PR Postgres+Redis via reference variables, NEURA_SKIP_DB_LIFESPAN fallback, Infisical sync gotcha, what works and what does not."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -46,6 +46,13 @@ changelog:
   change_type: metadata_backfill
   summary: Added frontmatter during Phase 1 of the documentation overhaul (project 012). Body content preserved from migration.
   content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-05-27'
+  author: claude-code
+  change_type: updated
+  summary: Reversed NEURA-562 decision — per-PR Postgres+Redis is now provisioned via Railway reference variables on neura-api/neura-worker (DATABASE_URL/REDIS_URL = ${{ Postgres.* }} / ${{ Redis.* }}). NEURA_SKIP_DB_LIFESPAN remains as a fallback. Added "Infisical → Railway sync gotcha" section documenting the 2026-05-27 API_AUTH_TOKEN production outage and the empty-secret-overwrite rule.
+  content_changed: true
   reviewers: []
   related_pr: null
 --->

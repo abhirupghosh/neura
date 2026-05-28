@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
-last_reviewed_at: '2026-05-23'
-review_due_at: '2026-06-23'
+last_updated: '2026-05-27'
+last_reviewed_at: '2026-05-27'
+review_due_at: '2026-08-27'
 review_cadence: 90d
-human_summary: "Runbook for Railway PR preview environments \u2014 degraded-mode boot, /health, NEURA_SKIP_DB_LIFESPAN, what works and what does not."
-machine_summary: "Runbook for Railway PR preview environments \u2014 degraded-mode boot, /health, NEURA_SKIP_DB_LIFESPAN, what works and what does not."
+human_summary: "Runbook for Railway PR preview environments \u2014 per-PR Postgres+Redis via reference variables, NEURA_SKIP_DB_LIFESPAN fallback, Infisical sync gotcha, what works and what does not."
+machine_summary: "Runbook for Railway PR preview environments \u2014 per-PR Postgres+Redis via reference variables, NEURA_SKIP_DB_LIFESPAN fallback, Infisical sync gotcha, what works and what does not."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -48,80 +48,92 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-05-27'
+  author: claude-code
+  change_type: updated
+  summary: Reversed NEURA-562 decision — per-PR Postgres+Redis is now provisioned via Railway reference variables on neura-api/neura-worker (DATABASE_URL/REDIS_URL = ${{ Postgres.* }} / ${{ Redis.* }}). NEURA_SKIP_DB_LIFESPAN remains as a fallback. Added "Infisical → Railway sync gotcha" section documenting the 2026-05-27 API_AUTH_TOKEN production outage and the empty-secret-overwrite rule.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 ---
 
 # Railway PR Preview Environments
 
-> **Status (NEURA-562, May 2026):** Preview envs are configured for **degraded-mode boot** — they come up without a Postgres connection. DB-touching endpoints return `external/db_not_configured`; everything else (frontend rendering, static routes, `/health`) works. Use previews for "did the build break?" and frontend smoke tests, not for full integration tests.
+> **Status (May 27, 2026):** Preview envs now boot with a **per-PR Postgres + Redis**. `neura-api` and `neura-worker` resolve `DATABASE_URL` and `REDIS_URL` via Railway reference variables (`${{ Postgres.DATABASE_URL }}` / `${{ Redis.REDIS_URL }}`), so they auto-pick up the PR-specific credentials when Railway provisions the per-env database. `neura-auth` stays prod-only — preview API points at `neura-auth-production-*.up.railway.app` via `AUTH_SERVER_URL`.
+>
+> **Decision reversal:** NEURA-562 (May 2026) shipped degraded-mode boot via `NEURA_SKIP_DB_LIFESPAN` because per-PR Postgres added ~$5/PR/month and ~30s spin-up. Recovered May 27 once we hit a critical mass of PRs whose checks were blocked by the missing DB. The skip flag remains wired as a fallback for emergencies (see "Fallback: degraded-mode boot" below) but the default expectation is real per-PR Postgres.
 
 ## What a preview env is
 
-Every PR opened against `main` triggers Railway to spin up an **ephemeral environment** named `neura-pr-<N>` that contains the same services as production:
+Every PR opened against `main` triggers Railway to spin up an **ephemeral environment** named `neura-pr-<N>` that contains:
 
 - `neura-api` (Python / FastAPI)
 - `neura-frontend` (Next.js standalone)
 - `neura-worker` (background queue runner)
+- `Postgres` (ephemeral, auto-provisioned per env)
+- `Redis` (ephemeral, auto-provisioned per env)
 
-The env is duplicated from production's settings and env-vars, with one exception: **Postgres and Redis are NOT spun up per preview.** Railway's PR-env template only copies *service definitions* that are part of the project's own Docker/Nixpacks build. Managed databases stay in the prod environment only.
+`neura-auth` is deliberately **not** replicated — preview envs share the production auth server. Sessions issued by production auth therefore work transparently in any PR preview.
 
-This is the root cause behind every "neura-api FAILURE" check on a PR — see NEURA-562 for the full archaeology.
+Each preview gets a fresh Postgres + Redis with auto-generated credentials. The `Postgres` service mounts a volume and runs `alembic upgrade head` at startup of `neura-api`; PR-specific schema migrations are exercised end-to-end as part of every preview deploy.
 
 ## What works in a preview env
 
 | Service | Works | Notes |
 |---|---|---|
-| `neura-api` `/health` | Yes | Returns `{"status": "ok"}` immediately, no DB touch |
-| `neura-api` non-DB routes | Yes | Anything that doesn't dereference `ctx.db_pool` |
-| `neura-api` DB-touching routes | **No** | Return `external/db_not_configured` — they guard on `db_pool is None` |
+| `neura-api` `/health` | Yes | Returns `{"status": "ok"}` after lifespan completes |
+| `neura-api` DB-touching routes | Yes | Per-PR Postgres is live; alembic runs at startup |
 | `neura-frontend` build | Yes | Next.js standalone build runs end-to-end |
 | `neura-frontend` `/health` | Yes | `frontend/src/app/health/route.ts` — returns 200 OK, no backend proxy |
-| `neura-frontend` SSR/RSC pages that call API | Partial | Calls to `/api/...` proxy to `BACKEND_URL`; routes that need DB will see 503 |
-| MCP servers (`/mcp/design-system`, etc.) | **No** | Need the design-system Postgres |
-| Slack / Linear / GitHub webhooks | **No** | Need DB for token storage |
+| `neura-frontend` SSR/RSC pages that call API | Yes | Proxies to per-PR `neura-api` via `BACKEND_URL` |
+| MCP servers (`/mcp/design-system`, etc.) | **No** | The `design_system` database is a separate Postgres DB that exists only in production. Preview MCP calls return `DesignSystemNotConfiguredError` |
+| Slack / Linear / GitHub webhooks | Partial | DB is present, but external services route to production webhooks — PR webhook endpoints aren't registered with Slack/Linear/GitHub |
+| Better Auth sessions | Yes | Preview shares the production `neura-auth` — log in once at prod, sessions roam |
 
-## The fix (NEURA-562)
+## How the wiring works
 
-Two independent root causes, two independent fixes:
+### Reference variables (the load-bearing bit)
 
-### 1. `neura-api` — `NEURA_SKIP_DB_LIFESPAN`
+`neura-api` and `neura-worker` production env have:
 
-Set `NEURA_SKIP_DB_LIFESPAN=1` on every PR preview env. The startup handler in `src/neura/main.py` short-circuits before calling `asyncpg.create_pool`, the FastAPI lifespan completes, `/health` answers 200, and Railway marks the deploy healthy.
-
-DB-dependent routes still need `ctx.db_pool` to be non-None to function — they all already guard for that and return `external/db_not_configured` or `RuntimeError("Database pool not connected")` from the repository layer.
-
-### 2. `neura-frontend` — explicit `/health` route
-
-`frontend/src/app/health/route.ts` returns `200 "ok"` — no DB, no backend proxy, no async work. Railway's healthcheck loop has a 60-second window; a trivial static response means we never time out.
-
-### Why not per-preview Postgres?
-
-Per-preview Postgres ("ephemeral service replication" in Railway's docs) is the highest-fidelity option but adds ~$5/month per active preview and ~30s to preview spin-up time. Most PRs don't need DB validation at preview time — local `pytest` and CI's MySQL-backed integration suite already cover that path. We can revisit if we start landing more PRs whose changes only manifest at the DB layer.
-
-### Why not use prod DB from previews?
-
-Pointing `DATABASE_URL` at the prod public hostname is the cheapest fix but means any PR that introduces a destructive migration, a test that writes rows, or an agent that loops on `INSERT` would touch prod data. Hard veto.
-
-## How to set up a new preview env manually
-
-```bash
-# Link the Railway CLI to the PR env (Railway auto-creates one when the PR opens):
-railway link --project neura --environment neura-pr-<N>
-
-# Set the skip-DB flag on every service in the env:
-railway variables --service neura-api set NEURA_SKIP_DB_LIFESPAN=1
-railway variables --service neura-worker set NEURA_SKIP_DB_LIFESPAN=1
-# (neura-frontend doesn't touch the DB so it doesn't need the flag.)
-
-# Trigger a redeploy:
-railway up --service neura-api
+```
+DATABASE_URL = ${{ Postgres.DATABASE_URL }}
+REDIS_URL    = ${{ Redis.REDIS_URL }}
+DESIGN_SYSTEM_DATABASE_URL = postgresql://${{ Postgres.PGUSER }}:${{ Postgres.PGPASSWORD }}@${{ Postgres.RAILWAY_PRIVATE_DOMAIN }}:${{ Postgres.PGPORT }}/design_system
 ```
 
-Railway's PR-env template should carry `NEURA_SKIP_DB_LIFESPAN=1` automatically once it's set on the template — verify by inspecting the env's variables tab in the Railway dashboard.
+Railway resolves these at deploy time against **whatever Postgres/Redis service is in the same environment**. Production picks the prod Postgres. PR previews pick their own ephemeral Postgres. No code change required to switch.
+
+### Per-PR Postgres provisioning
+
+In Railway, the `Postgres` and `Redis` services have **"Replicate in PR Previews"** enabled. When a PR opens, Railway clones the service definitions into the new env, generates fresh credentials, and triggers an initial deployment. `neura-api`'s docker entrypoint then runs `alembic upgrade head` against the empty DB before the FastAPI lifespan starts.
+
+### Auth flow
+
+`neura-auth` is **not** replicated. `AUTH_SERVER_URL` on `neura-api` resolves to the prod auth server (`https://neura-auth-production-*.up.railway.app`). Sessions issued by prod work in every preview. The frontend proxy injects an HMAC-signed `X-User-Id` header keyed off `API_AUTH_TOKEN`; backend `api_auth_dependency` validates the signature using the same shared secret.
+
+## Fallback: degraded-mode boot
+
+If per-PR Postgres replication is broken (e.g., volume cloning quota hit), neura-api can boot in degraded mode:
+
+```bash
+railway link --project neura --environment neura-pr-<N>
+railway variables --service neura-api --set NEURA_SKIP_DB_LIFESPAN=1
+railway variables --service neura-worker --set NEURA_SKIP_DB_LIFESPAN=1
+railway redeploy --service neura-api --yes
+railway redeploy --service neura-worker --yes
+```
+
+The startup handler in `src/neura/main.py` short-circuits before `asyncpg.create_pool`. The lifespan completes, `/health` answers 200, and DB-touching routes return `external/db_not_configured` from the repository layer. Use this only as an outage stopgap — the primary expectation is real DB.
+
+## Why not use prod DB from previews?
+
+Pointing `DATABASE_URL` at the prod public hostname is the cheapest fix but means any PR that introduces a destructive migration, a test that writes rows, or an agent that loops on `INSERT` would touch prod data. Hard veto.
 
 ## How to check preview env health
 
 ```bash
-# Find the PR env's deploy URLs:
+# Link the Railway CLI to the PR env:
 railway link --project neura --environment neura-pr-<N>
 railway status
 
@@ -134,7 +146,68 @@ railway logs --service neura-api 2>&1 | tail -50
 railway logs --service neura-frontend 2>&1 | tail -50
 ```
 
-If `/health` returns 200 on both services, the deploy is healthy. Look for `lifespan.db_skipped` in the `neura-api` logs — that's the signal that the NEURA-562 gate fired.
+If both `/health` endpoints return 200 and `neura-api` logs show `db.pool_connected dialect=postgres host=postgres.railway.internal`, the deploy is healthy. If logs show `lifespan.db_skipped`, the env is running the degraded fallback (something probably blocked Postgres provisioning — see "Fallback" above).
+
+To confirm reference variables resolved correctly inside the running container:
+
+```bash
+railway variables --service neura-api --kv | grep -E "^(DATABASE_URL|REDIS_URL|DESIGN_SYSTEM_DATABASE_URL)="
+```
+
+The output shows the fully-resolved URLs, with the PR-specific Postgres/Redis passwords (different from prod).
+
+## Infisical → Railway sync gotcha
+
+> ⚠️ **Production-impacting:** This caused the **2026-05-27 API_AUTH_TOKEN outage** (~6 minutes of full-site 401s after login). Read this before doing any `infisical secrets set --env=prod`.
+
+Neura production secrets are synced from **Infisical → Railway** by an Infisical integration. The integration runs on every Infisical secret write. Crucially:
+
+- **If a key has different values on Infisical and Railway, the Infisical value wins.**
+- **An empty string in Infisical counts as a value** — the integration overwrites the Railway value with `""`.
+
+This means: any Railway env var that is non-empty on Railway but **empty or missing in Infisical** will be silently cleared the next time anyone runs `infisical secrets set` against prod, for any unrelated key. The clearing happens to every affected key in the sync, not just the one being written.
+
+### The 2026-05-27 incident
+
+- `API_AUTH_TOKEN` was non-empty on Railway (`bc65b5c0…`) but **empty in Infisical**.
+- An unrelated `infisical secrets set --env=prod AUTOMATIONS_ENABLED=true` triggered a full Infisical → Railway sync.
+- The empty Infisical value for `API_AUTH_TOKEN` overwrote the Railway value across **all three services** (neura-api, neura-worker, neura-frontend).
+- The frontend proxy lost the bearer token; every API call returned 401 "Invalid or missing API token" until the token was restored manually.
+
+### Pre-flight audit before any `infisical secrets set` on prod
+
+Run this **before** changing any production secret in Infisical:
+
+```bash
+# 1. List Infisical keys with empty string values (sync-time bombs).
+infisical export --env=prod --format=dotenv | grep -E "=''$" | sed "s/=''$//" | sort > /tmp/infisical-empty.txt
+
+# 2. For each empty key, check whether Railway has a non-empty value.
+cd /home/abhirup/code/neura
+while read key; do
+  for svc in neura-api neura-worker neura-frontend; do
+    val=$(railway variables --service "$svc" --kv 2>/dev/null | grep -E "^${key}=" | cut -d= -f2-)
+    if [ -n "$val" ]; then
+      echo "TIME-BOMB: $svc.$key (empty in Infisical, '${val:0:20}…' on Railway)"
+    fi
+  done
+done < /tmp/infisical-empty.txt
+```
+
+Any key that appears in the output will be wiped the moment you run the next `infisical secrets set`. Backfill it into Infisical first:
+
+```bash
+RAILWAY_VAL=$(railway variables --service neura-api --kv | grep "^KEY=" | cut -d= -f2-)
+infisical secrets set --env=prod "KEY=$RAILWAY_VAL"
+```
+
+### Remediation if it happens again
+
+1. Identify the wiped key by curl'ing prod with the previous expected behavior and inspecting which auth/feature went dark.
+2. Restore the value on **all three services** with `railway variables --service <svc> --set KEY=<value> --skip-deploys`.
+3. Set the same value in Infisical so the next sync preserves it.
+4. `railway redeploy --service <svc> --yes` for each affected service.
+5. Add a row to the audit table in this runbook.
 
 ## How to override an env var on a single preview
 
@@ -152,15 +225,17 @@ Railway auto-destroys the PR env when the PR is closed or merged. No manual clea
 
 ## Limitations and follow-ups
 
-- **No DB integration testing in previews.** PRs that need a real Postgres at preview time should either spin up a local stack via `docker compose` and screenshot the result, or wait for NEURA-562-followup (per-PR Postgres).
-- **Webhooks don't work.** No DB means no token storage means GitHub / Slack / Linear can't authenticate against the preview. Test those flows locally or in a personal Railway env.
-- **MCP servers return errors.** Both the design-system MCP and the agent-workbench MCP need their respective Postgres. Preview previews will surface `DesignSystemNotConfiguredError` if anything tries to call them.
-- **Future:** if preview-time DB validation becomes a recurring need, prefer Option B (per-PR ephemeral Postgres) over Option A (preview points at prod). Option A would be a footgun the first time a destructive migration lands.
+- **`design_system` database is prod-only.** It's a separate Postgres DB on the same cluster, not auto-created per preview. Design-system MCP routes return `DesignSystemNotConfiguredError` in previews. If a PR needs to validate design-system changes, point `DESIGN_SYSTEM_DATABASE_URL` at staging or run the test locally.
+- **External webhooks route to prod.** GitHub / Slack / Linear deliver to the production webhook URLs registered with each provider; a PR preview's webhook endpoints are never called by the external service. Test webhook-handling PRs locally or against a personal Railway env with ngrok forwarding.
+- **Cost.** Each active preview burns ~$5/month for the extra Postgres + Redis. Close stale PRs promptly; Railway tears the env down on close/merge.
+- **Cold-start time.** Per-PR Postgres adds ~30s to first deploy while the volume initializes and alembic runs.
 
 ## Related
 
-- NEURA-539 — original lifespan-handler outage (the framework on which NEURA-562's gate sits)
+- NEURA-539 — original lifespan-handler outage (the framework `NEURA_SKIP_DB_LIFESPAN` sits on)
+- NEURA-562 — degraded-mode boot fallback (now secondary path, primary is per-PR Postgres)
 - `src/neura/main.py` — the `_connect_db_pool` startup handler with the `NEURA_SKIP_DB_LIFESPAN` gate
-- `src/neura/config.py` — the `NEURA_SKIP_DB_LIFESPAN` setting
+- `src/neura/config.py` — the `NEURA_SKIP_DB_LIFESPAN`, `DATABASE_URL`, `REDIS_URL` settings
 - `frontend/src/app/health/route.ts` — the frontend healthcheck route
 - `railway.toml` — `healthcheckPath = "/health"` (applies to every service in the project)
+- `CLAUDE.md` § "Environment Variables" — Infisical is the source of truth for prod secrets
