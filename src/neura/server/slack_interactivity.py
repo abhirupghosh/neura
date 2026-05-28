@@ -126,18 +126,25 @@ async def _lookup_neura_user_id_for_slack_user(
 ) -> str | None:
     """Resolve a Neura ``users.id`` from a Slack user id.
 
-    Looks up via the email associated with the Slack user — the
-    interactivity payload only carries Slack identifiers, so we round-
-    trip through ``users.lookupByEmail`` … or fall back to a NULL stamp
-    when the mapping is unknown.
+    After the per-user Slack OAuth flow was retired, the only Slack ↔
+    Neura mapping source is the static ``SLACK_USER_MAP`` env var
+    (handled by :func:`neura.slack.thread_store.resolve_slack_user`).
+    We resolve the answerer's email through that map, then look up the
+    matching ``users.id`` by email.
     """
+    if not slack_user_id:
+        return None
     try:
+        from neura.slack.thread_store import resolve_slack_user
+
+        email = await resolve_slack_user(slack_user_id)
+        if not email:
+            return None
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT u.id FROM users u "
-                "JOIN user_slack_tokens t ON t.user_id::text = u.id::text "
-                "WHERE t.slack_user_id = $1 AND u.is_active = TRUE LIMIT 1",
-                slack_user_id,
+                "SELECT id FROM users WHERE LOWER(email) = LOWER($1) "
+                "AND is_active = TRUE LIMIT 1",
+                email,
             )
     except Exception:  # noqa: BLE001 — defensive
         return None

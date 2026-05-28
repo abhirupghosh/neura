@@ -73,7 +73,6 @@ class SlackThreadReplyFlow(FlowDefinition):
                 mcp_manager=context.get("mcp_manager"),
                 llm_usage_repo=context.get("llm_usage_repo"),
                 graph_grounding_service=context.get("graph_grounding_service"),
-                user_slack_tokens_repo=context.get("user_slack_tokens_repo"),
                 user_repo=context.get("user_repo"),
             ).run(payload)
 

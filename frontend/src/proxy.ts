@@ -6,12 +6,10 @@ export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const isLoginPage = pathname === "/login";
   const isAuthApi = pathname.startsWith("/api/auth");
-  const isOAuthCallbackPage = pathname === "/settings/slack/callback";
 
-  // Allow external-facing routes through without auth (webhooks, OAuth redirects, health).
+  // Allow external-facing routes through without auth (webhooks, Slack events, health).
   if (
     isAuthApi ||
-    isOAuthCallbackPage ||
     pathname.startsWith("/webhook/") ||
     pathname.startsWith("/slack/") ||
     pathname === "/health"

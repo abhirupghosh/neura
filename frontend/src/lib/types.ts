@@ -694,13 +694,6 @@ export interface RepoListResponse {
   repos: RepoSummary[];
 }
 
-export interface SlackOAuthStatus {
-  connected: boolean;
-  slack_user_id: string;
-  slack_team_id: string;
-  slack_team_name: string;
-}
-
 export interface GitHubAppInstallation {
   id: string;
   user_id: string;

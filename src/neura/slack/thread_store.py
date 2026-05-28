@@ -5,7 +5,6 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
 
 import structlog
 
@@ -58,17 +57,8 @@ class SlackChannelSummary:
 
 _slack_threads: dict[str, SlackThread] = {}  # thread_ts -> SlackThread
 _channel_threads: dict[str, list[str]] = {}  # channel_id -> [thread_ts, ...]
-_user_map: dict[str, str] = {}  # slack_user_id -> canonical email (static fallback)
+_user_map: dict[str, str] = {}  # slack_user_id -> canonical email (static map)
 _email_aliases: dict[str, str] = {}  # alias email -> canonical email
-
-# DB-backed repos for OAuth-based user resolution
-_user_slack_tokens_repo: Any = None
-_user_repo: Any = None
-# In-memory cache: slack_user_id -> email (populated from DB lookups)
-# Positive-only cache with TTL. Negative misses always hit DB (cheap) so
-# multi-worker deployments don't serve stale None entries indefinitely.
-_db_user_cache: dict[str, tuple[str, float]] = {}  # slack_user_id -> (email, expires_at)
-_DB_USER_CACHE_TTL = 60.0  # seconds
 
 
 # ---------------------------------------------------------------------------
@@ -103,38 +93,6 @@ def configure_user_map(mapping: dict[str, str | list[str]]) -> None:
     )
 
 
-def configure_repos(
-    user_slack_tokens_repo: Any = None,
-    user_repo: Any = None,
-) -> None:
-    """Set the DB repos used for OAuth-based Slack user resolution.
-
-    When both repos are set, resolve_slack_user will query user_slack_tokens
-    to find the Neura user_id for a given slack_user_id, then look up their
-    email from the users table. This makes the mapping dynamic and based on
-    the OAuth connection rather than a static env var.
-    """
-    global _user_slack_tokens_repo, _user_repo  # noqa: PLW0603
-    _user_slack_tokens_repo = user_slack_tokens_repo
-    _user_repo = user_repo
-    if user_slack_tokens_repo and user_repo:
-        logger.info("slack.thread_store.db_repos_configured")
-
-
-def invalidate_user_cache(slack_user_id: str) -> None:
-    """Remove a cached slack_user_id -> email entry.
-
-    Must be called when a user disconnects their Slack account so that
-    stale mappings are not served from the in-memory cache.
-    """
-    removed = _db_user_cache.pop(slack_user_id, None)
-    if removed is not None:
-        logger.info(
-            "slack.thread_store.cache_invalidated",
-            slack_user_id=slack_user_id,
-        )
-
-
 def resolve_email(email: str) -> str:
     """Normalize an email through the alias map.
 
@@ -145,54 +103,13 @@ def resolve_email(email: str) -> str:
 
 
 async def resolve_slack_user(slack_user_id: str) -> str | None:
-    """Resolve a Slack user ID to a Neura email address.
+    """Resolve a Slack user ID to a Neura email address via the static map.
 
-    Resolution order:
-    1. In-memory TTL cache (positive hits only, 60s TTL)
-    2. DB lookup via user_slack_tokens + users tables (OAuth-based)
-    3. Static SLACK_USER_MAP fallback (legacy env var)
-
-    Returns the email or None if the user is unmapped.
+    After the per-user Slack OAuth flow was retired, the only mapping
+    source is :func:`configure_user_map` (driven by the
+    ``SLACK_USER_MAP`` env var). Returns ``None`` when the user is
+    unmapped.
     """
-    import time
-
-    # 1. Check TTL cache (positive hits only)
-    if slack_user_id in _db_user_cache:
-        email, expires_at = _db_user_cache[slack_user_id]
-        if time.monotonic() < expires_at:
-            return email
-        # Expired — evict and re-query
-        del _db_user_cache[slack_user_id]
-
-    # 2. DB lookup if repos are configured
-    if _user_slack_tokens_repo and _user_repo:
-        try:
-            token_row = await _user_slack_tokens_repo.get_by_slack_user_id(slack_user_id)
-            if token_row:
-                user = await _user_repo.get_by_id(token_row["user_id"])
-                if user:
-                    email = user.email if hasattr(user, "email") else user.get("email")
-                    if email:
-                        _db_user_cache[slack_user_id] = (
-                            email,
-                            time.monotonic() + _DB_USER_CACHE_TTL,
-                        )
-                        logger.debug(
-                            "slack.thread_store.user_resolved_from_db",
-                            slack_user_id=slack_user_id,
-                            email=email,
-                        )
-                        return email
-            # No negative caching — DB miss is cheap and avoids stale None
-            # entries across multi-worker deployments.
-        except Exception:
-            logger.warning(
-                "slack.thread_store.db_lookup_failed",
-                slack_user_id=slack_user_id,
-                exc_info=True,
-            )
-
-    # 3. Static map fallback
     return _user_map.get(slack_user_id)
 
 

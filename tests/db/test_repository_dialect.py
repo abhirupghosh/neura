@@ -20,9 +20,7 @@ from neura.db.repositories.linear_issue_repo import LinearIssueRepository
 from neura.db.repositories.linear_team_repo import LinearTeamRepository
 from neura.db.repositories.linear_workflow_state_repo import LinearWorkflowStateRepository
 from neura.db.repositories.project_member_repo import ProjectMemberRepository
-from neura.db.repositories.slack_oauth_config_repo import SlackOAuthConfigRepository
 from neura.db.repositories.user_github_installations_repo import UserGithubInstallationsRepo
-from neura.db.repositories.user_slack_tokens_repo import UserSlackTokensRepository
 
 
 class CapturePool:
@@ -89,23 +87,6 @@ class TestUpsertDialectMatrix:
         repo = LinearIssueRepository(pool)  # type: ignore[arg-type]
         await repo.upsert(issue_id="i1", title="t", state_id="s1")
         _assert_dialect_idiom(pool.last[0], dialect)
-
-    async def test_user_slack_tokens_repo(self, pool: CapturePool, dialect: str) -> None:
-        repo = UserSlackTokensRepository(pool)  # type: ignore[arg-type]
-        # No slack_user_id supplied so the duplicate-detection guard is skipped.
-        await repo.upsert(user_id="u1", bot_access_token="bat")
-        upsert_query = next(q for q, _ in pool.queries if "INSERT INTO" in q)
-        _assert_dialect_idiom(upsert_query, dialect)
-
-    async def test_slack_oauth_config_repo(self, pool: CapturePool, dialect: str) -> None:
-        # Seed an existing row so the repo's ``get()`` short-circuits before
-        # falling back to settings-based env config (which leaks process state
-        # across tests).
-        pool.set_select_rows([{"id": "slack-oauth-config", "client_id": "old"}])
-        repo = SlackOAuthConfigRepository(pool)  # type: ignore[arg-type]
-        await repo.upsert(client_id="cid", client_secret="cs")
-        upsert_query = next(q for q, _ in pool.queries if "INSERT INTO" in q)
-        _assert_dialect_idiom(upsert_query, dialect)
 
     async def test_github_app_config_repo(self, pool: CapturePool, dialect: str) -> None:
         pool.set_select_rows([{"id": "github-app-config", "app_id": "old"}])

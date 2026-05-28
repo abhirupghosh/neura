@@ -8,6 +8,7 @@ from neura.agents import chat_agent
 from neura.agents.openrouter_chat import DoneEvent, MessageCreatedEvent, MessageDeltaEvent
 from neura.server.api_chats import SLACK_DEFAULT_CHAT_MODEL
 from neura.slack.chat_harness import SlackChatHarness, clean_slack_prompt, slack_legacy_session_id
+from neura.slack.thread_store import configure_user_map
 
 
 class FakeSlackClient:
@@ -76,14 +77,12 @@ class FakeConversationRepo:
         self.title = title
 
 
-class FakeSlackTokensRepo:
-    async def get_by_slack_user_id(self, slack_user_id: str) -> dict[str, Any] | None:
-        return {"user_id": "u1"} if slack_user_id == "U1" else None
-
-
 class FakeUserRepo:
     async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
         return {"default_model": "openai/gpt-5.5", "reasoning_by_model": {"openai/gpt-5.5": "low"}}
+
+    async def get_by_email(self, email: str) -> dict[str, Any] | None:
+        return {"id": "u1", "email": email}
 
     async def get_by_id(self, user_id: str) -> dict[str, Any] | None:
         return {"id": user_id, "email": "agent@abhirupghosh.com"}
@@ -114,11 +113,11 @@ async def test_slack_chat_harness_persists_and_replies(
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
     monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+    configure_user_map({"U1": "agent@abhirupghosh.com"})
 
     result = await SlackChatHarness(
         slack_client=slack,
         conversation_repo=conversations,
-        user_slack_tokens_repo=FakeSlackTokensRepo(),
         user_repo=FakeUserRepo(),
     ).run(
         {
@@ -151,6 +150,9 @@ class FakeUserRepoNoPrefs:
     async def get_model_reasoning_prefs(self, user_id: str) -> dict[str, Any]:
         return {}
 
+    async def get_by_email(self, email: str) -> dict[str, Any] | None:
+        return {"id": "u1", "email": email}
+
     async def get_by_id(self, user_id: str) -> dict[str, Any] | None:
         return {"id": user_id, "email": "agent@abhirupghosh.com"}
 
@@ -174,11 +176,11 @@ async def test_slack_chat_harness_uses_slack_default_model_when_no_prefs(
 
     monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
     monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+    configure_user_map({"U1": "agent@abhirupghosh.com"})
 
     result = await SlackChatHarness(
         slack_client=slack,
         conversation_repo=conversations,
-        user_slack_tokens_repo=FakeSlackTokensRepo(),
         user_repo=FakeUserRepoNoPrefs(),
     ).run(
         {

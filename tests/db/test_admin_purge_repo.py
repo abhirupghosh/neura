@@ -304,7 +304,6 @@ async def test_record_redaction_applies_all_effects_in_one_transaction() -> None
         query.split()[2] for query, _args in cursor.calls if query.startswith("DELETE FROM user_")
     }
     assert token_tables == {
-        "user_slack_tokens",
         "user_linear_tokens",
         "user_github_installations",
     }

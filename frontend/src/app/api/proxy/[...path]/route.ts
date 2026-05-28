@@ -48,7 +48,6 @@ async function handler(
   const isOAuthProxy =
     path.length >= 3 &&
     ((path[0] === "linear" && path[1] === "oauth") ||
-      (path[0] === "slack" && path[1] === "oauth") ||
       (path[0] === "github" && path[1] === "oauth"));
   const backendBaseUrl = isOAuthProxy ? OAUTH_BACKEND_URL : BACKEND_URL;
   const url = new URL(backendPath, backendBaseUrl);

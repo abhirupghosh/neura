@@ -110,7 +110,7 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     Tries the Neura ``users`` table first (backward compat). If the ID is not
     found there, tries the forwarded email before falling back to creating a
     local ``users`` row for the Better Auth identity. This keeps foreign-keyed
-    tables like ``user_linear_tokens`` and ``user_slack_tokens`` writable.
+    tables like ``user_linear_tokens`` writable.
     """
     db_pool = _get_db_pool(request)
     email = request.headers.get("x-user-email", "")

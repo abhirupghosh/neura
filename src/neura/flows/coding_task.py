@@ -253,13 +253,11 @@ class CodingTaskFlow(FlowDefinition):
                 memory_context = memory.to_prompt_context()
                 prompt = f"{prompt}\n\n## Project Context\n{memory_context}"
 
-            # Per-user Linear OAuth was retired (migration
-            # ``046_drop_linear_oauth_surfaces``); the spawned agent's
-            # Linear MCP authenticates with the org-wide ``LINEAR_API_KEY``
-            # resolved from the MCP config env, so no per-request token is
-            # injected here.
-            linear_token: str | None = None
-
+            # Per-user Linear OAuth (migration 046) and per-user Slack OAuth
+            # (migration 047) were both retired. There is no Slack-user-id →
+            # Neura user_id mapping and no per-user Linear token to inject;
+            # the spawned agent's MCP servers authenticate with org-wide env
+            # tokens (``LINEAR_API_KEY`` etc.) resolved from the MCP config.
             agent_result = None
             if lifecycle:
                 working_dir = worktree_path or context.get("working_dir")
@@ -268,7 +266,6 @@ class CodingTaskFlow(FlowDefinition):
                         self._agent_name,
                         prompt,
                         working_dir,
-                        linear_token=linear_token,
                     )
                     logger.info(
                         "coding_task.agent_done",

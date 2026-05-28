@@ -34,7 +34,7 @@ from neura.server.api_me import register_api_me
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_repos import repos_router
-from neura.server.api_slack_oauth import slack_oauth_public_router, slack_oauth_router
+from neura.server.api_slack import slack_router
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
 from neura.server.middleware import (
@@ -101,8 +101,7 @@ def create_app() -> FastAPI:
     application.include_router(browser_test_router)
     application.include_router(auth_router)
     application.include_router(linear_router)
-    application.include_router(slack_oauth_router)
-    application.include_router(slack_oauth_public_router)
+    application.include_router(slack_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
     # Automations primitive (project 014) — routers always registered
@@ -232,7 +231,6 @@ def create_app() -> FastAPI:
             "mcp_manager": ctx.mcp_manager,
             "llm_usage_repo": ctx.llm_usage_repo,
             "graph_grounding_service": ctx.graph_grounding_service,
-            "user_slack_tokens_repo": ctx.user_slack_tokens_repo,
             "user_repo": ctx.user_repo,
         }
 
@@ -285,27 +283,6 @@ def create_app() -> FastAPI:
             await ctx.mcp_manager.start_all(ctx.mcp_configs)
 
     @application.on_event("startup")
-    async def _load_workspace_tokens() -> None:
-        """Load workspace-level tokens from DB into MCP overrides.
-
-        The Linear workspace key now comes directly from
-        ``settings.LINEAR_API_KEY`` (Infisical); the DB-backed
-        fallback was removed alongside the per-user OAuth surface
-        in migration ``046_drop_linear_oauth_surfaces``.
-        """
-        # Slack workspace tokens → stored for Bolt init
-        if ctx.slack_oauth_config_repo:
-            try:
-                tokens = await ctx.slack_oauth_config_repo.get_workspace_tokens()
-                ctx.workspace_tokens = tokens  # type: ignore[attr-defined]
-                logger.info(
-                    "workspace_tokens.slack_loaded",
-                    bot_configured=bool(tokens.get("bot_access_token")),
-                )
-            except Exception:
-                logger.warning("workspace_tokens.slack_load_failed", exc_info=True)
-
-    @application.on_event("startup")
     async def _start_phase1_pollers() -> None:
         """Wire Figma and Railway Phase 1 pollers into the live app lifecycle."""
         from neura.ingest.phase1_polling import start_phase1_polling_tasks
@@ -314,24 +291,19 @@ def create_app() -> FastAPI:
 
     @application.on_event("startup")
     async def _init_slack_bolt() -> None:
-        """Create and mount Slack Bolt app using DB tokens with env fallback."""
+        """Create and mount the Slack Bolt app using org-wide env tokens."""
         from neura.server.slack import create_slack_bolt_app, mount_slack, start_socket_mode
 
-        ws_tokens: dict[str, str] = getattr(ctx, "workspace_tokens", {})
-
-        bot_token = ws_tokens.get("bot_access_token") or settings.SLACK_BOT_TOKEN
-        signing_secret = ws_tokens.get("signing_secret") or settings.SLACK_SIGNING_SECRET
-        app_token = ws_tokens.get("app_token") or settings.SLACK_APP_TOKEN
+        bot_token = settings.SLACK_BOT_TOKEN
+        signing_secret = settings.SLACK_SIGNING_SECRET
+        app_token = settings.SLACK_APP_TOKEN
 
         if not bot_token or not signing_secret:
-            logger.info("slack.disabled", reason="no bot_token or signing_secret available")
+            logger.info(
+                "slack.disabled",
+                reason="SLACK_BOT_TOKEN or SLACK_SIGNING_SECRET not set",
+            )
             return
-
-        # Replace bootstrap SlackClient if we got a DB-sourced bot token
-        if ws_tokens.get("bot_access_token"):
-            from neura.slack.client import SlackClient
-
-            ctx.slack_client = SlackClient(token=bot_token)
 
         bolt = create_slack_bolt_app(
             bot_token=bot_token,

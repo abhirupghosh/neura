@@ -169,16 +169,6 @@ def linear_cache_channel(project_id: str) -> str:
     return _prefix(f"linear:cache:{project_id}")
 
 
-def slack_oauth_state(state: str) -> str:
-    """Key for Slack OAuth CSRF state token (TTL 10 min)."""
-    return _prefix(f"slack:oauth:state:{state}")
-
-
-def slack_oauth_confirm(code: str) -> str:
-    """Key for Slack OAuth confirmation code (TTL 5 min)."""
-    return _prefix(f"slack:oauth:confirm:{code}")
-
-
 def github_app_install_token(installation_id: int) -> str:
     """Key for cached GitHub App installation access token (TTL 45 min)."""
     return _prefix(f"github:app:install_token:{installation_id}")

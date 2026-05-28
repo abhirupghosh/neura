@@ -70,7 +70,6 @@ class SlackMentionFlow(FlowDefinition):
                 mcp_manager=context.get("mcp_manager"),
                 llm_usage_repo=context.get("llm_usage_repo"),
                 graph_grounding_service=context.get("graph_grounding_service"),
-                user_slack_tokens_repo=context.get("user_slack_tokens_repo"),
                 user_repo=context.get("user_repo"),
             ).run(payload)
 
@@ -115,15 +114,14 @@ class SlackMentionFlow(FlowDefinition):
         except Exception:
             pass
 
-        # Per-user Linear OAuth was retired (migration
-        # ``046_drop_linear_oauth_surfaces``); the spawned agent's Linear
-        # MCP authenticates with the org-wide ``LINEAR_API_KEY`` resolved
-        # from the MCP config env, so no per-request token is injected.
-        linear_token: str | None = None
-
+        # Per-user Linear OAuth (migration 046) and per-user Slack OAuth
+        # (migration 047) were both retired. There is no Slack-user-id →
+        # Neura user_id mapping and no per-user Linear token to inject; the
+        # spawned agent's MCP servers authenticate with org-wide env tokens
+        # (``LINEAR_API_KEY`` etc.) resolved from the MCP config.
         try:
             agent_id, result = await lifecycle_manager.spawn_streaming(
-                _DEFAULT_AGENT, text, work_dir, renderer, linear_token=linear_token
+                _DEFAULT_AGENT, text, work_dir, renderer
             )
 
             elapsed = time.monotonic() - start

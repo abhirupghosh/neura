@@ -113,10 +113,6 @@ class AppContext:
     cron_orchestration_service: Any | None = None
     e2e_seed_service: Any | None = None
 
-    # Slack OAuth Integration
-    slack_oauth_config_repo: Any | None = None
-    user_slack_tokens_repo: Any | None = None
-
     # GitHub App Integration (NEURA-485)
     github_app_config_repo: Any | None = None
     github_app_installations_repo: Any | None = None
@@ -184,9 +180,6 @@ def create_app_context(settings: Settings) -> AppContext:
             logger.info("bootstrap.slack_user_map_configured", count=len(user_map))
         except json.JSONDecodeError:
             logger.error("bootstrap.slack_user_map_invalid", raw=settings.SLACK_USER_MAP[:100])
-
-    # 3c. Configure DB-backed Slack user resolution (wired after repos are created below)
-    # This is deferred to after repo creation — see the configure_repos call near the end.
 
     # 4. GitHub client
     # Under the GitHub App architecture (NEURA-485), every API call must be made
@@ -317,8 +310,6 @@ def create_app_context(settings: Settings) -> AppContext:
     llm_usage_repo = None
     ingest_event_repo = None
     meeting_preferences_repo = None
-    slack_oauth_config_repo = None
-    user_slack_tokens_repo = None
     github_app_config_repo = None
     github_app_installations_repo = None
     user_github_installations_repo = None
@@ -359,17 +350,11 @@ def create_app_context(settings: Settings) -> AppContext:
             )
             from neura.db.repositories.project_member_repo import ProjectMemberRepository
             from neura.db.repositories.project_repo import ProjectRepository
-            from neura.db.repositories.slack_oauth_config_repo import (
-                SlackOAuthConfigRepository,
-            )
             from neura.db.repositories.tasks import TaskRepository
             from neura.db.repositories.user_github_installations_repo import (
                 UserGithubInstallationsRepo,
             )
             from neura.db.repositories.user_repo import UserRepository
-            from neura.db.repositories.user_slack_tokens_repo import (
-                UserSlackTokensRepository,
-            )
             from neura.ingest.repository import IngestEventRepository
             from neura.meetings import MeetingPreferenceRepository
 
@@ -401,10 +386,6 @@ def create_app_context(settings: Settings) -> AppContext:
             llm_usage_repo = LLMUsageRepository(db_pool)
             ingest_event_repo = IngestEventRepository(db_pool)
             meeting_preferences_repo = MeetingPreferenceRepository(db_pool)
-
-            # Slack OAuth repos
-            slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
-            user_slack_tokens_repo = UserSlackTokensRepository(db_pool)
 
             # GitHub App repos (NEURA-485)
             github_app_config_repo = GitHubAppConfigRepo(db_pool)
@@ -456,15 +437,6 @@ def create_app_context(settings: Settings) -> AppContext:
             supports_object_acl=settings.S3_SUPPORTS_OBJECT_ACL,
         )
         logger.info("bootstrap.s3_storage_created", bucket=settings.S3_BUCKET)
-
-    # Wire DB-backed Slack user resolution into the thread store
-    if user_slack_tokens_repo and user_repo:
-        from neura.slack.thread_store import configure_repos
-
-        configure_repos(
-            user_slack_tokens_repo=user_slack_tokens_repo,
-            user_repo=user_repo,
-        )
 
     # Wire DB-backed GitHub App credentials so manifest-stored app_id/private_key
     # take precedence over env-var fallback in app_auth.load_app_credentials.
@@ -525,8 +497,6 @@ def create_app_context(settings: Settings) -> AppContext:
         meeting_proxy_service=meeting_intelligence_service,
         cron_orchestration_service=meeting_intelligence_service,
         e2e_seed_service=meeting_intelligence_service,
-        slack_oauth_config_repo=slack_oauth_config_repo,
-        user_slack_tokens_repo=user_slack_tokens_repo,
         github_app_config_repo=github_app_config_repo,
         github_app_installations_repo=github_app_installations_repo,
         user_github_installations_repo=user_github_installations_repo,

@@ -51,7 +51,6 @@ class SlackChatHarness:
         mcp_manager: Any | None = None,
         llm_usage_repo: Any | None = None,
         graph_grounding_service: Any | None = None,
-        user_slack_tokens_repo: Any | None = None,
         user_repo: Any | None = None,
     ) -> None:
         self._slack_client = slack_client
@@ -61,7 +60,6 @@ class SlackChatHarness:
         self._mcp_manager = mcp_manager
         self._llm_usage_repo = llm_usage_repo
         self._graph_grounding_service = graph_grounding_service
-        self._user_slack_tokens_repo = user_slack_tokens_repo
         self._user_repo = user_repo
 
     async def run(self, payload: dict[str, Any]) -> FlowResult:
@@ -164,29 +162,18 @@ class SlackChatHarness:
     async def _resolve_user_id(self, slack_user_id: str) -> str | None:
         if not slack_user_id:
             return None
+        if self._user_repo is None:
+            return None
         try:
-            from neura.auth.resolve_user import resolve_neura_user_id
+            from neura.slack.thread_store import resolve_slack_user
 
-            resolved = await resolve_neura_user_id(
-                slack_user_id=slack_user_id,
-                user_slack_tokens_repo=self._user_slack_tokens_repo,
-            )
-            if resolved:
-                return resolved
+            email = await resolve_slack_user(slack_user_id)
+            if email:
+                user = await self._user_repo.get_by_email(email)
+                if user:
+                    return user.id if hasattr(user, "id") else user.get("id")
         except Exception:
-            logger.warning("slack_chat.user_resolution_failed", exc_info=True)
-
-        if self._user_repo is not None:
-            try:
-                from neura.slack.thread_store import resolve_slack_user
-
-                email = await resolve_slack_user(slack_user_id)
-                if email:
-                    user = await self._user_repo.get_by_email(email)
-                    if user:
-                        return user.id if hasattr(user, "id") else user.get("id")
-            except Exception:
-                logger.warning("slack_chat.email_user_resolution_failed", exc_info=True)
+            logger.warning("slack_chat.email_user_resolution_failed", exc_info=True)
         return None
 
     async def _ensure_conversation(

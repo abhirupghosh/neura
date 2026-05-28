@@ -65,7 +65,6 @@ import type {
   LinearWorkflowState,
   LinearIssue,
   LinearBoardResponse,
-  SlackOAuthStatus,
   GitHubAppInstallation,
   OrgBrainEntity,
   PrCompanion,
@@ -1145,28 +1144,6 @@ export async function syncLinearProject(
 }
 
 // ---------- Slack ----------
-
-export async function getSlackOAuthStatus(): Promise<SlackOAuthStatus> {
-  return apiFetch<SlackOAuthStatus>("/api/slack/oauth/status");
-}
-
-export async function getSlackOAuthUrl(
-  returnTo?: string
-): Promise<{ authorize_url: string }> {
-  const qs = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
-  return apiFetch<{ authorize_url: string }>(`/api/slack/oauth/authorize${qs}`);
-}
-
-export async function disconnectSlack(): Promise<void> {
-  const res = await fetch(
-    `${API_BASE}${proxyPath("/api/slack/oauth/disconnect")}`,
-    { method: "DELETE", headers: { "Content-Type": "application/json" } }
-  );
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
 
 export async function getSlackChannels(): Promise<SlackChannel[]> {
   return apiFetch<SlackChannel[]>("/api/slack/channels");
