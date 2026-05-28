@@ -503,13 +503,13 @@ def test_extra_body_encodes_anthropic_thinking_without_pin() -> None:
 def test_extra_body_pins_glm_to_google_vertex_with_reasoning() -> None:
     body = openrouter_chat._extra_body("z-ai/glm-4.7:nitro", "low")
     assert body["reasoning"] == {"effort": "low"}
-    assert body["provider"] == {"only": ["google-vertex"], "allow_fallbacks": False}
+    assert body["provider"] == {"order": ["google-vertex"], "allow_fallbacks": True}
 
 
 def test_extra_body_pins_gpt_oss_to_groq_with_reasoning() -> None:
     body = openrouter_chat._extra_body("openai/gpt-oss-120b:nitro", "medium")
     assert body["reasoning"] == {"effort": "medium"}
-    assert body["provider"] == {"only": ["groq"], "allow_fallbacks": False}
+    assert body["provider"] == {"order": ["groq"], "allow_fallbacks": True}
 
 
 def test_extra_body_leaves_unpinned_models_without_provider() -> None:
@@ -529,5 +529,5 @@ async def test_stream_completion_sends_provider_pin_in_request() -> None:
     await _collect_events(model="z-ai/glm-4.7:nitro", reasoning_effort="low")
 
     body = json.loads(route.calls.last.request.content)
-    assert body["provider"] == {"only": ["google-vertex"], "allow_fallbacks": False}
+    assert body["provider"] == {"order": ["google-vertex"], "allow_fallbacks": True}
     assert body["reasoning"] == {"effort": "low"}
