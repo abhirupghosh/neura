@@ -25,7 +25,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 
-type ModelFamily = "anthropic" | "openai" | "deepseek";
+type ModelFamily = "anthropic" | "openai" | "deepseek" | "zai";
 
 type ModelEntry = {
   id: string;
@@ -37,11 +37,25 @@ type ModelEntry = {
 
 const MODELS: ModelEntry[] = [
   {
-    id: "anthropic/claude-sonnet-4.5",
+    id: "anthropic/claude-sonnet-4.6",
     label: "Sonnet",
-    fullLabel: "Claude Sonnet 4.5",
+    fullLabel: "Claude Sonnet 4.6",
     description: "Balanced reasoning and speed. The everyday default.",
     family: "anthropic",
+  },
+  {
+    id: "openai/gpt-oss-120b:nitro",
+    label: "GPT-OSS 120B",
+    fullLabel: "GPT-OSS 120B",
+    description: "Open-weight OpenAI model on Groq. Fast, graded reasoning.",
+    family: "openai",
+  },
+  {
+    id: "z-ai/glm-4.7:nitro",
+    label: "GLM 4.7",
+    fullLabel: "Z.ai GLM 4.7",
+    description: "Strong open model on Vertex. Reasons thoroughly by default.",
+    family: "zai",
   },
   {
     id: "openai/gpt-5.5",
@@ -107,6 +121,7 @@ const FAMILY_DOT: Record<ModelFamily, string> = {
   anthropic: "bg-orange-500",
   openai: "bg-emerald-500",
   deepseek: "bg-sky-500",
+  zai: "bg-violet-500",
 };
 
 function findModel(id: string): ModelEntry {
