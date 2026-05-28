@@ -155,8 +155,11 @@ def _ts(value: Any) -> str | None:
 
 def _pr_row_to_response(row: dict[str, Any]) -> GitHubPRResponse:
     return GitHubPRResponse(
-        id=row["id"],
-        project_id=row.get("project_id", ""),
+        # asyncpg yields uuid.UUID; the response model is str. project_id is
+        # nullable since migration 048 (backfilled rows have no project), so
+        # coalesce None → "".
+        id=str(row["id"]),
+        project_id=str(row.get("project_id") or ""),
         repo_full_name=row.get("repo_full_name", ""),
         pr_number=int(row.get("pr_number", 0)),
         title=row.get("title", "") or "",
@@ -186,8 +189,8 @@ def _pr_row_to_response(row: dict[str, Any]) -> GitHubPRResponse:
 
 def _comment_row_to_response(row: dict[str, Any]) -> GitHubPRCommentResponse:
     return GitHubPRCommentResponse(
-        id=row["id"],
-        pr_id=row["pr_id"],
+        id=str(row["id"]),
+        pr_id=str(row["pr_id"]),
         github_comment_id=int(row.get("github_comment_id", 0) or 0),
         kind=row.get("kind", ""),
         author_login=row.get("author_login", "") or "",
@@ -211,7 +214,9 @@ def _encode_cursor(updated_at_remote: Any, pr_id: str) -> str:
     columns (``updated_at_remote DESC NULLS LAST, id DESC``) so the
     next page can resume without re-reading the table.
     """
-    payload = json.dumps({"u": _ts(updated_at_remote), "i": pr_id})
+    # asyncpg returns the id column as a uuid.UUID, which json.dumps can't
+    # serialize — coerce to str so the cursor round-trips as plain JSON.
+    payload = json.dumps({"u": _ts(updated_at_remote), "i": str(pr_id)})
     return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
 
 
@@ -254,7 +259,9 @@ def _apply_cursor(
 
     def _is_after(row: dict[str, Any]) -> bool:
         u = _ts(row.get("updated_at_remote"))
-        row_id = row.get("id", "")
+        # Coerce to str: asyncpg yields uuid.UUID for the id column, but the
+        # cursor carries a str — comparing UUID < str raises TypeError.
+        row_id = str(row.get("id", ""))
         if u != cur_u:
             # NULLS LAST: rows with a non-null u rank ahead of NULL.
             if u is None:

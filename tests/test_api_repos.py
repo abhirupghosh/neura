@@ -394,6 +394,30 @@ class TestListRepoPRs:
         assert [p["pr_number"] for p in page2["prs"]] == [1]
         assert page2["next_cursor"] is None
 
+    def test_paginates_with_uuid_ids(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        # NEURA-621 regression: asyncpg returns the id column as uuid.UUID.
+        # _encode_cursor must json-serialize it and _apply_cursor must not
+        # compare UUID < str — both raised 500s once the cache held real rows.
+        import uuid
+
+        all_rows = [
+            _pr_row(3, id=uuid.uuid4(), updated_at_remote=datetime(2026, 1, 5, tzinfo=UTC)),
+            _pr_row(2, id=uuid.uuid4(), updated_at_remote=datetime(2026, 1, 4, tzinfo=UTC)),
+            _pr_row(1, id=uuid.uuid4(), updated_at_remote=datetime(2026, 1, 3, tzinfo=UTC)),
+        ]
+        mock_ctx.github_pr_repo.list_all.return_value = all_rows
+        r1 = client.get("/api/repos/prs?state=all&limit=2")
+        assert r1.status_code == 200
+        page1 = r1.json()
+        assert [p["pr_number"] for p in page1["prs"]] == [3, 2]
+        assert page1["next_cursor"]
+
+        r2 = client.get(f"/api/repos/prs?state=all&limit=2&cursor={page1['next_cursor']}")
+        assert r2.status_code == 200
+        page2 = r2.json()
+        assert [p["pr_number"] for p in page2["prs"]] == [1]
+        assert page2["next_cursor"] is None
+
     def test_invalid_state_rejected(self, client: TestClient) -> None:
         assert client.get("/api/repos/prs?state=bogus").status_code == 422
 
