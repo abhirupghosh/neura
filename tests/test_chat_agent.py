@@ -10,6 +10,7 @@ from neura.agents import chat_agent
 from neura.agents.chat_agent import ChatAgent
 from neura.agents.openrouter_chat import (
     DoneEvent,
+    ErrorEvent,
     MessageCreatedEvent,
     MessageDeltaEvent,
     ToolResultEvent,
@@ -756,3 +757,99 @@ async def test_run_chat_turn_records_langfuse_tool_observation(
     assert tool_observation.input == {"query": "bug"}
     assert tool_observation.updates[-1]["output"] == {"results": [{"identifier": "NEURA-1"}]}
     assert tool_observation.ended is True
+
+
+@pytest.mark.asyncio
+async def test_system_prompt_includes_org_context_and_tool_surface(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Langfuse traces showed the model denying it had Notion/Linear tools it
+    # actually held, and not knowing the Neura Notion/Linear/repo structure.
+    # The system prompt must carry that context plus the live tool surface.
+    repo = FakeConversationRepo()
+    repo.project_id = "p1"
+    captured: dict[str, Any] = {}
+
+    async def fake_stream_completion(**kwargs: Any):
+        captured.update(kwargs)
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="ok")
+        yield DoneEvent(message_id="temp", model="openai/gpt-5.5")
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Title", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    _ = [
+        event
+        async for event in ChatAgent(
+            conversation_repo=repo,
+            project_integration_repo=FakeIntegrationRepo(),
+            mcp_manager=FakeMCPManager(),
+        ).run_chat_turn(
+            conversation_id=42,
+            user_message="what meetings happened recently",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    system_msg = captured["messages"][0]
+    assert system_msg["role"] == "system"
+    content = system_msg["content"]
+    assert "Product Meetings" in content
+    assert "NEU-" in content and "Neura" in content
+    for repo_name in ("pepper", "neura-frontend", "neura", "document-intelligence"):
+        assert repo_name in content
+    # The live tool surface must be listed so the model stops denying its tools.
+    assert "linear_search" in content
+
+
+@pytest.mark.asyncio
+async def test_budget_exceeded_falls_back_to_final_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Langfuse traces 4f2fead3 and 68bb5000 returned an empty message when the
+    # tool-call budget tripped mid-turn. The agent must instead force one final
+    # no-tools completion so the user gets a real answer.
+    repo = FakeConversationRepo()
+    call_log: list[dict[str, Any]] = []
+
+    async def fake_stream_completion(**kwargs: Any):
+        call_log.append(kwargs)
+        if len(call_log) == 1:
+            yield MessageCreatedEvent(message_id="temp-1")
+            yield ErrorEvent(
+                error_type="tool_budget_exceeded",
+                message="Tool call budget exceeded: max 25",
+                http_status=None,
+            )
+        else:
+            yield MessageCreatedEvent(message_id="temp-2")
+            yield MessageDeltaEvent(message_id="temp-2", delta="Here is what I found so far.")
+            yield DoneEvent(message_id="temp-2", model="openai/gpt-5.5", finish_reason="stop")
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Budget Title", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+
+    events = [
+        event
+        async for event in ChatAgent(conversation_repo=repo).run_chat_turn(
+            conversation_id=42,
+            user_message="what was discussed yesterday",
+            user_id="u1",
+            model="openai/gpt-5.5",
+        )
+    ]
+
+    assert len(call_log) == 2, "agent must run a final no-tools completion after budget exceed"
+    assert call_log[1]["tools"] is None
+    assert repo.updated["content"] == "Here is what I found so far."
+    assert repo.updated["status"] == "complete"
+    assert events[-1].type == "done"
+    assert all(event.type != "error" for event in events)
