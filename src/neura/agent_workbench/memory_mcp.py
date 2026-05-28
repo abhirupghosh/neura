@@ -79,6 +79,16 @@ _AUTH_REALM = "neura-agent-memory"
 _CAP_READ = "read:agent_memory"
 _CAP_WRITE = "write:agent_memory"
 
+
+def _deprecated(new_tool_name: str) -> str:
+    """Return the standard deprecation prefix tagging each legacy tool description."""
+    return (
+        f"[DEPRECATED -> /mcp/agent-workbench/{new_tool_name}] "
+        f"This tool will be removed once telemetry shows no live traffic "
+        f"(targeting ~4 weeks after the consolidated server ships). "
+    )
+
+
 _MAX_LIMIT = 200
 
 LimitInt = Annotated[int, Field(default=50, ge=1, le=_MAX_LIMIT)]
@@ -163,7 +173,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="record_learning",
         description=(
-            "Persist a learning attached to a repo (and optionally a "
+            _deprecated("record_learning")
+            + "Persist a learning attached to a repo (and optionally a "
             "specific PR). ``kind`` is one of root_cause / pattern / "
             "surprise / gotcha / decision / reference. The row is "
             "automatically indexed by tsvector (title weighted A, body "
@@ -209,7 +220,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="search_learnings",
         description=(
-            "Search across all learnings. With ``query`` set, results are "
+            _deprecated("search_learnings")
+            + "Search across all learnings. With ``query`` set, results are "
             "ranked by Postgres ``ts_rank_cd`` over the title-A / "
             "content-B tsvector and the response carries "
             "``ranked_by='ts_rank'``. Without a query the response is a "
@@ -262,7 +274,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="list_learnings_for_pr",
         description=(
-            "Paginate learnings scoped to a single PR, ordered by "
+            _deprecated("search_learnings (use repo + pr_number filter)")
+            + "Paginate learnings scoped to a single PR, ordered by "
             "``created_at DESC``. Optional ``kind`` filter."
         ),
         annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
@@ -302,7 +315,10 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="get_learning",
-        description=("Fetch one learning row by id. 404 surfaces as ``error.code=not_found``."),
+        description=(
+            _deprecated("uv run neura workbench get-learning (CLI)")
+            + "Fetch one learning row by id. 404 surfaces as ``error.code=not_found``."
+        ),
         annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
     )
     @_tool("get_learning")
@@ -325,7 +341,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="delete_learning",
         description=(
-            "Hard-delete a learning row. The row is gone — there is no "
+            _deprecated("uv run neura workbench delete-learning (CLI)")
+            + "Hard-delete a learning row. The row is gone — there is no "
             "soft-delete or status workflow on agent-memory."
         ),
         annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
@@ -345,7 +362,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="tag_learning",
         description=(
-            "Atomically add and/or remove tags on one learning row. Both "
+            _deprecated("uv run neura workbench tag-learning (CLI)")
+            + "Atomically add and/or remove tags on one learning row. Both "
             "lists are optional but at least one must be non-empty. "
             "Returns the updated row. 404 surfaces as "
             "``error.code=not_found``."

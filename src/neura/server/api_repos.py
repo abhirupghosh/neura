@@ -97,7 +97,8 @@ def _repo_row_to_summary(row: dict[str, Any]) -> RepoSummary:
         closed_pr_count=int(row.get("closed_pr_count", 0) or 0),
         merged_pr_count=int(row.get("merged_pr_count", 0) or 0),
         total_pr_count=int(row.get("total_pr_count", 0) or 0),
-        last_activity_at=_ts(last_activity) if isinstance(last_activity, datetime)
+        last_activity_at=_ts(last_activity)
+        if isinstance(last_activity, datetime)
         else (last_activity if last_activity is None else str(last_activity)),
         linked_project_ids=linked_project_ids,
     )

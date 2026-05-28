@@ -45,6 +45,7 @@ from neura.server.middleware import (
     RateLimitMiddleware,
     TenantContextMiddleware,
 )
+from neura.workbench.workbench_mcp import register_agent_workbench_mcp
 
 # Load .env into os.environ so that MCP config resolvers (which use
 # os.environ.get) can access API keys like LINEAR_API_KEY, GREPTILE_API_KEY, etc.
@@ -199,6 +200,14 @@ def create_app() -> FastAPI:
     # different schema). NEU-3 ships DB-only writes; NEU-4 adds
     # Linear/Slack fan-out on top of the same tool surface.
     register_agent_orchestrator_mcp(application)
+
+    # Consolidated agent-workbench MCP (24 → 12+1 tools). Mounted at
+    # /mcp/agent-workbench alongside the three legacy servers above so
+    # existing clients keep working during the 4-week deprecation
+    # window. Backed by unified agent_workbench.learning +
+    # agent_workbench.link tables (Alembic 044_workbench_consolidation).
+    # See docs/decisions/0021-agent-workbench-mcp-consolidation.md.
+    register_agent_workbench_mcp(application)
 
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the

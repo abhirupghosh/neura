@@ -90,6 +90,16 @@ _AUTH_REALM = "neura-pr-evidence"
 _CAP_READ = "read:pr_evidence"
 _CAP_WRITE = "write:pr_evidence"
 
+
+def _deprecated(new_tool_name: str) -> str:
+    """Return the standard deprecation prefix tagging each legacy tool description."""
+    return (
+        f"[DEPRECATED -> /mcp/agent-workbench/{new_tool_name}] "
+        f"This tool will be removed once telemetry shows no live traffic "
+        f"(targeting ~4 weeks after the consolidated server ships). "
+    )
+
+
 # Cap on the presigned-GET ttl any client can request. One hour is the
 # longest a single agent-driven debug loop should need a private URL;
 # beyond that we'd rather force a fresh tool call so revoked rows can't
@@ -220,7 +230,7 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="link_pr_ticket",
         description=(
-            "UPSERT a (repo, pr_number) → Linear-ticket linkage. Re-running "
+            _deprecated("link") + "UPSERT a (repo, pr_number) → Linear-ticket linkage. Re-running "
             "with the same (repo, pr_number) updates the link without "
             "changing ``created_by``. Returns the persisted PRLink."
         ),
@@ -262,7 +272,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="unlink_pr_ticket",
         description=(
-            "Remove the linkage row for ``(repo, pr_number)``. Evidence and "
+            _deprecated("uv run neura workbench unlink (CLI)")
+            + "Remove the linkage row for ``(repo, pr_number)``. Evidence and "
             "learnings recorded against the PR are NOT deleted — they live "
             "in their own tables and can be browsed even after unlink."
         ),
@@ -289,7 +300,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="get_pr_context",
         description=(
-            "One-shot context bundle for a PR: the link row (if any), total "
+            _deprecated("get_context")
+            + "One-shot context bundle for a PR: the link row (if any), total "
             "evidence + learning counts, and the 5 most recent of each "
             "ordered by ``created_at DESC``. Suitable for a SessionStart "
             "hook that wants 'what do I already know about this PR'."
@@ -340,7 +352,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="upload_evidence",
         description=(
-            "Upload a base64-encoded artifact (screenshot, video, log, …) "
+            _deprecated("upload_evidence")
+            + "Upload a base64-encoded artifact (screenshot, video, log, …) "
             "to R2 and record the metadata. Decoded size is capped at "
             "``AGENT_WORKBENCH_MAX_UPLOAD_BYTES`` (25 MB default). When "
             "``public=False`` the object lives in the private bucket — use "
@@ -408,7 +421,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="list_evidence",
         description=(
-            "Page through evidence rows for one PR. Optional filters: "
+            _deprecated("list_evidence")
+            + "Page through evidence rows for one PR. Optional filters: "
             "``kind`` (one of the EvidenceKind literals), ``agent_id``, "
             "``tags_any`` (intersection match). Returns ``{items, total, "
             "next_offset}`` — ``next_offset`` is ``None`` when the page "
@@ -452,7 +466,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="get_evidence",
         description=(
-            "Fetch one evidence row. When ``public_url IS NULL`` the row "
+            _deprecated("get_evidence")
+            + "Fetch one evidence row. When ``public_url IS NULL`` the row "
             "also carries a ``presigned_url`` valid for ``presign_seconds`` "
             "(default 600, max 3600). 404 surfaces as "
             "``error.code=not_found``."
@@ -499,7 +514,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="delete_evidence",
         description=(
-            "Hard-delete the evidence row. When ``delete_r2_object=True`` "
+            _deprecated("uv run neura workbench delete-evidence (CLI)")
+            + "Hard-delete the evidence row. When ``delete_r2_object=True`` "
             "(default) also issues a best-effort R2 DELETE — the response "
             "carries both ``deleted`` (the DB outcome) and ``r2_deleted`` "
             "(the storage outcome) so callers can tell when a stale R2 "

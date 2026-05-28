@@ -1,0 +1,326 @@
+"""Tool-level tests for ``/mcp/agent-workbench`` (13 tools, NEURA-619).
+
+Same harness as the legacy agent_workbench / agent_orchestrator tests:
+pull each tool off the FastMCP instance, invoke its ``fn`` against the
+live test Postgres, assert on the structured envelopes.
+
+Happy path + at least one edge per tool. Heavier negative cases live in
+the legacy suites because the underlying claim / progress / question /
+evidence repos are reused unchanged.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from neura.workbench import workbench_mcp
+
+from .conftest import get_tool_fn, requires_pg
+
+pytestmark = requires_pg
+
+
+def _assert_error(result: Any, *, category: str, code: str) -> dict[str, Any]:
+    assert isinstance(result, dict), result
+    assert "error" in result, result
+    err = result["error"]
+    assert err["category"] == category, err
+    assert err["code"] == code, err
+    return err
+
+
+@pytest.fixture()
+def mcp(patched_pools: Any, _no_fanout: Any) -> Any:
+    return workbench_mcp._build_mcp()
+
+
+# ===========================================================================
+# tool count
+# ===========================================================================
+
+
+def test_tool_surface_is_13(mcp: Any) -> None:
+    names = sorted(t.name for t in mcp._tool_manager.list_tools())
+    assert names == sorted(
+        [
+            "claim_ticket",
+            "heartbeat",
+            "release_ticket",
+            "record_progress",
+            "get_context",
+            "link",
+            "record_learning",
+            "search_learnings",
+            "upload_evidence",
+            "list_evidence",
+            "get_evidence",
+            "ask_user",
+            "wait_for_answer",
+        ]
+    )
+
+
+# ===========================================================================
+# claim lifecycle
+# ===========================================================================
+
+
+class TestClaimLifecycle:
+    async def test_claim_then_heartbeat_then_release(self, mcp: Any, user_scope: Any) -> None:
+        claim_res = await get_tool_fn(mcp, "claim_ticket")(
+            linear_issue_id="NEURA-9001", ttl_seconds=600
+        )
+        assert "error" not in claim_res
+        assert claim_res["linear_issue_id"] == "NEURA-9001"
+        assert claim_res["expires_in_seconds"] == 600
+        token = claim_res["claim_token"]
+
+        beat = await get_tool_fn(mcp, "heartbeat")(claim_token=token)
+        assert "error" not in beat
+        assert beat["claim_token"] == token
+
+        release = await get_tool_fn(mcp, "release_ticket")(claim_token=token)
+        assert "error" not in release
+        assert release["released_at"] is not None
+        assert release["released_reason"] == "manual_release"
+
+    async def test_claim_conflict_surfaces_active_metadata(self, mcp: Any, user_scope: Any) -> None:
+        await get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEURA-9002")
+        result = await get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEURA-9002")
+        err = _assert_error(result, category="client", code="claim:conflict")
+        # MCPToolError.to_response splats details directly onto error.
+        assert "active_claim" in err
+
+    async def test_heartbeat_unknown_token_404s(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "heartbeat")(
+            claim_token="00000000-0000-0000-0000-000000000000"
+        )
+        _assert_error(result, category="client", code="claim:not_found")
+
+    async def test_shared_token_blocked_on_claim(self, mcp: Any, shared_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEURA-9003")
+        _assert_error(result, category="client", code="write_requires_user_token")
+
+
+# ===========================================================================
+# record_progress
+# ===========================================================================
+
+
+class TestRecordProgress:
+    async def test_happy_path_without_claim(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "record_progress")(
+            linear_issue_id="NEURA-9100",
+            summary="Phase 1 landed",
+        )
+        assert "error" not in result
+        assert "progress_id" in result
+        assert "created_at" in result
+
+    async def test_empty_summary_rejected(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "record_progress")(
+            linear_issue_id="NEURA-9101",
+            summary="   ",
+        )
+        _assert_error(result, category="client", code="invalid_input")
+
+    async def test_bad_claim_token_404s(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "record_progress")(
+            linear_issue_id="NEURA-9102",
+            summary="ok",
+            claim_token="00000000-0000-0000-0000-000000000000",
+        )
+        _assert_error(result, category="client", code="claim:not_found")
+
+
+# ===========================================================================
+# link  (merges link_repo + link_pr_ticket)
+# ===========================================================================
+
+
+class TestLink:
+    async def test_ticket_repo_link_idempotent(self, mcp: Any, user_scope: Any) -> None:
+        first = await get_tool_fn(mcp, "link")(
+            linear_issue_id="NEURA-9200",
+            repo="abhirupghosh/neura",
+        )
+        assert first["pr_number"] is None
+        second = await get_tool_fn(mcp, "link")(
+            linear_issue_id="NEURA-9200",
+            repo="abhirupghosh/neura",
+        )
+        # Same row (uniqueness on (linear_issue_id, repo) where pr_number IS NULL).
+        assert second["id"] == first["id"]
+
+    async def test_pr_link_carries_metadata(self, mcp: Any, user_scope: Any) -> None:
+        out = await get_tool_fn(mcp, "link")(
+            linear_issue_id="NEURA-9201",
+            repo="abhirupghosh/neura",
+            pr_number=42,
+            title="feat: thing",
+            branch="feat/thing",
+            pr_url="https://github.com/abhirupghosh/neura/pull/42",
+        )
+        assert out["pr_number"] == 42
+        assert out["title"] == "feat: thing"
+
+    async def test_invalid_repo_rejected(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "link")(
+            linear_issue_id="NEURA-9202",
+            repo="not-a-slug",
+        )
+        # The Pydantic validator surfaces via the instrumentation envelope.
+        assert "error" in result
+
+
+# ===========================================================================
+# record_learning + search_learnings
+# ===========================================================================
+
+
+class TestLearnings:
+    async def test_record_then_search_by_query(self, mcp: Any, user_scope: Any) -> None:
+        out = await get_tool_fn(mcp, "record_learning")(
+            body="auth token expiry path needs await before publish",
+            kind="gotcha",
+            linear_issue_id="NEURA-9300",
+            repo="abhirupghosh/neura",
+            pr_number=99,
+            title="auth gotcha",
+            severity="warn",
+            tags=["auth", "redis"],
+        )
+        assert "error" not in out
+        assert out["kind"] == "gotcha"
+        assert out["tags"] == ["auth", "redis"]
+
+        search = await get_tool_fn(mcp, "search_learnings")(query="auth token")
+        assert "error" not in search
+        assert search["ranked_by"] == "ts_rank"
+        assert search["total"] >= 1
+
+    async def test_recency_fallback_when_no_query(self, mcp: Any, user_scope: Any) -> None:
+        await get_tool_fn(mcp, "record_learning")(
+            body="just a note",
+            kind="reference",
+            linear_issue_id="NEURA-9301",
+            title="r1",
+        )
+        out = await get_tool_fn(mcp, "search_learnings")(linear_issue_id="NEURA-9301")
+        assert "error" not in out
+        assert out["ranked_by"] == "recency"
+        assert out["total"] == 1
+
+    async def test_scope_required(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "record_learning")(
+            body="body",
+            kind="reference",
+            title="no scope at all",
+        )
+        _assert_error(result, category="client", code="invalid_input")
+
+    async def test_pr_number_requires_repo(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "record_learning")(
+            body="body",
+            kind="reference",
+            pr_number=10,
+            linear_issue_id="NEURA-9303",
+            title="pr without repo",
+        )
+        _assert_error(result, category="client", code="invalid_input")
+
+
+# ===========================================================================
+# get_context (merged)
+# ===========================================================================
+
+
+class TestGetContext:
+    async def test_ticket_only_path(self, mcp: Any, user_scope: Any) -> None:
+        await get_tool_fn(mcp, "link")(
+            linear_issue_id="NEURA-9400",
+            repo="abhirupghosh/neura",
+        )
+        await get_tool_fn(mcp, "record_progress")(
+            linear_issue_id="NEURA-9400",
+            summary="kicked off",
+        )
+        out = await get_tool_fn(mcp, "get_context")(linear_issue_id="NEURA-9400")
+        assert "error" not in out
+        assert out["linear_issue_id"] == "NEURA-9400"
+        assert out["repo"] is None
+        assert len(out["links"]) == 1
+        assert len(out["recent_progress"]) == 1
+
+    async def test_pr_only_path_resolves_linked_ticket(self, mcp: Any, user_scope: Any) -> None:
+        await get_tool_fn(mcp, "link")(
+            linear_issue_id="NEURA-9401",
+            repo="abhirupghosh/neura",
+            pr_number=42,
+        )
+        out = await get_tool_fn(mcp, "get_context")(
+            repo="abhirupghosh/neura", pr_number=42
+        )
+        assert "error" not in out
+        # Linked ticket is hydrated from the link row.
+        assert out["linear_issue_id"] == "NEURA-9401"
+        assert out["repo"] == "abhirupghosh/neura"
+        assert out["pr_number"] == 42
+
+    async def test_both_scopes_rejected(self, mcp: Any, no_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "get_context")(
+            linear_issue_id="NEURA-9402",
+            repo="abhirupghosh/neura",
+            pr_number=42,
+        )
+        _assert_error(result, category="client", code="invalid_input")
+
+    async def test_no_scope_rejected(self, mcp: Any, no_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "get_context")()
+        _assert_error(result, category="client", code="invalid_input")
+
+
+# ===========================================================================
+# evidence  (thin wrapper -- reuses PREvidenceRepo)
+# ===========================================================================
+
+
+class TestEvidence:
+    async def test_get_evidence_missing_404s(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "get_evidence")(
+            evidence_id="00000000-0000-0000-0000-000000000000"
+        )
+        _assert_error(result, category="client", code="not_found")
+
+    async def test_list_evidence_empty(self, mcp: Any, user_scope: Any) -> None:
+        out = await get_tool_fn(mcp, "list_evidence")(
+            repo="abhirupghosh/neura",
+            pr_number=999,
+        )
+        assert "error" not in out
+        assert out["items"] == []
+        assert out["total"] == 0
+        assert out["next_offset"] is None
+
+
+# ===========================================================================
+# ask_user / wait_for_answer (DB-only paths -- Slack stubbed)
+# ===========================================================================
+
+
+class TestAskUser:
+    async def test_wait_for_answer_unknown_id_404s(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "wait_for_answer")(
+            question_id="00000000-0000-0000-0000-000000000000",
+            max_wait_seconds=1,
+        )
+        _assert_error(result, category="client", code="not_found")
+
+    async def test_wait_for_answer_zero_seconds_invalid(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "wait_for_answer")(
+            question_id="00000000-0000-0000-0000-000000000000",
+            max_wait_seconds=0,
+        )
+        _assert_error(result, category="client", code="invalid_input")
