@@ -136,6 +136,85 @@ class GitHubPRRepository(BaseRepository):
                 **row,
             )
 
+    async def list_repos_summary(self) -> list[dict]:
+        """Aggregate one row per distinct ``repo_full_name``.
+
+        Returns rollup counts (``open_pr_count`` / ``closed_pr_count`` /
+        ``merged_pr_count`` / ``total_pr_count``), the most recent
+        ``updated_at_remote`` across the repo's PRs as
+        ``last_activity_at`` (``NULLS LAST``), and the set of distinct
+        ``project_id`` values that have a row for the repo as
+        ``linked_project_ids``. Sorted by ``last_activity_at DESC NULLS
+        LAST`` so the firehose UI leads with the most recently active
+        repos.
+
+        Single round-trip — uses conditional aggregation rather than
+        N subqueries so the query stays cheap even with many repos.
+        ``merged`` is defined as ``merged_at_remote IS NOT NULL``;
+        ``closed`` is ``state='closed' AND merged_at_remote IS NULL``
+        (a merged PR is also ``state='closed'`` on GitHub, but UX-wise
+        a merged PR should not double-count as a closed one).
+        """
+        return await self._execute(
+            f"""
+            SELECT
+                repo_full_name,
+                COUNT(*) FILTER (WHERE state = 'open') AS open_pr_count,
+                COUNT(*) FILTER (
+                    WHERE state = 'closed' AND merged_at_remote IS NULL
+                ) AS closed_pr_count,
+                COUNT(*) FILTER (WHERE merged_at_remote IS NOT NULL) AS merged_pr_count,
+                COUNT(*) AS total_pr_count,
+                MAX(updated_at_remote) AS last_activity_at,
+                ARRAY_AGG(DISTINCT project_id) AS linked_project_ids
+            FROM {self.TABLE}
+            GROUP BY repo_full_name
+            ORDER BY MAX(updated_at_remote) DESC NULLS LAST, repo_full_name ASC
+            """,
+        )
+
+    async def list_all(
+        self,
+        *,
+        state: str | None = None,
+        repo_full_name: str | None = None,
+        author_login: str | None = None,
+    ) -> list[dict]:
+        """List cached PRs across all projects, newest remote-update first.
+
+        Mirrors :meth:`list_by_project` but without the project filter.
+        Used by the org-wide ``/api/repos/prs`` firehose endpoint.
+
+        ``state='merged'`` is special-cased to ``merged_at_remote IS NOT
+        NULL`` (the table stores merged PRs as ``state='closed'`` because
+        that's what GitHub returns). ``state='closed'`` further filters
+        on ``merged_at_remote IS NULL`` so merged PRs don't double-count
+        as closed. ``state=None`` skips the state filter. ``author_login``
+        is a case-insensitive substring match (``ILIKE``).
+        """
+        clauses: list[str] = []
+        args: list[object] = []
+        if state == "merged":
+            clauses.append("merged_at_remote IS NOT NULL")
+        elif state == "closed":
+            clauses.append("state = %s AND merged_at_remote IS NULL")
+            args.append("closed")
+        elif state is not None:
+            clauses.append("state = %s")
+            args.append(state)
+        if repo_full_name is not None:
+            clauses.append("repo_full_name = %s")
+            args.append(repo_full_name)
+        if author_login is not None:
+            clauses.append("author_login ILIKE %s")
+            args.append(f"%{author_login}%")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} {where} "
+            f"ORDER BY updated_at_remote DESC NULLS LAST, id DESC",
+            tuple(args),
+        )
+
     async def delete(self, pr_id: str) -> None:
         """Delete a cached PR by its server-generated ``id`` (uuid)."""
         await self._execute(

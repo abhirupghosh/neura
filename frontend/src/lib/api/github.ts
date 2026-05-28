@@ -9,12 +9,18 @@
 //   GET  /api/projects/{project_id}/prs/{pr_number}
 //   GET  /api/projects/{project_id}/prs/{pr_number}/comments
 //   POST /api/github/sync/{project_id}
+//
+// Org-wide repos dashboard (NEURA-XXX, see backend agent in parallel):
+//   GET  /api/repos                       — RepoSummary[] aggregated across linked projects
+//   GET  /api/repos/prs?state&repo&author&limit&cursor — firehose PR list
 
 import type {
   GitHubPR,
   GitHubPRCommentsResponse,
   GitHubPRListResponse,
   GitHubPRState,
+  RepoSummary,
+  RepoListResponse,
 } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
@@ -84,4 +90,32 @@ export async function syncRepo(
     `/api/github/sync/${encodeURIComponent(projectId)}`,
     { method: "POST" }
   );
+}
+
+// ---------- Org-wide repos dashboard ----------
+
+export async function listRepos(): Promise<RepoSummary[]> {
+  const res = await ghFetch<RepoListResponse>(`/api/repos`);
+  return res.repos;
+}
+
+export interface ListAllPRsOptions {
+  state?: GitHubPRState | "all";
+  repo?: string;
+  author?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export async function listAllPRs(
+  opts: ListAllPRsOptions = {}
+): Promise<GitHubPRListResponse> {
+  const params = new URLSearchParams();
+  if (opts.state) params.set("state", opts.state);
+  if (opts.repo) params.set("repo", opts.repo);
+  if (opts.author) params.set("author", opts.author);
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  return ghFetch<GitHubPRListResponse>(`/api/repos/prs${qs ? `?${qs}` : ""}`);
 }

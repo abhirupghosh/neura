@@ -35,6 +35,7 @@ from neura.server.api_linear import linear_public_router, linear_router
 from neura.server.api_me import register_api_me
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
+from neura.server.api_repos import repos_router
 from neura.server.api_slack_oauth import slack_oauth_public_router, slack_oauth_router
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
@@ -120,6 +121,7 @@ def create_app() -> FastAPI:
     application.include_router(identities_router)
     application.include_router(github_project_router)
     application.include_router(github_router)
+    application.include_router(repos_router)
     application.include_router(project_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)

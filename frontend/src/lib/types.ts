@@ -691,6 +691,22 @@ export interface GitHubPRCommentsResponse {
   reviews: GitHubPRReview[];
 }
 
+// ---------- Org-wide repos dashboard ----------
+
+export interface RepoSummary {
+  repo_full_name: string;
+  open_pr_count: number;
+  closed_pr_count: number;
+  merged_pr_count: number;
+  total_pr_count: number;
+  last_activity_at: string | null;
+  linked_project_ids: string[];
+}
+
+export interface RepoListResponse {
+  repos: RepoSummary[];
+}
+
 export interface SlackOAuthStatus {
   connected: boolean;
   slack_user_id: string;

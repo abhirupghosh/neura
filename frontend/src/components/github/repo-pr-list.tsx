@@ -1,0 +1,203 @@
+"use client";
+
+import { ExternalLink } from "lucide-react";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import { formatTimeAgo } from "@/lib/utils/time";
+import type { GitHubPR, GitHubPRState } from "@/lib/types";
+
+interface RepoPRListProps {
+  prs: GitHubPR[];
+  loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  onLoadMore: () => void;
+  error: string | null;
+  onRetry: () => void;
+}
+
+const STATE_BADGE: Record<GitHubPRState, string> = {
+  open: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/30",
+  merged:
+    "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/30",
+  closed: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
+};
+
+/**
+ * Org-wide PR list. Unlike `<PRList>` (which is project-scoped and owns its
+ * own fetch + sync controls), this component is *presentational* — fetching
+ * and pagination state live in the parent page so the URL query params can
+ * drive everything.
+ *
+ * Distinct from the project view: each row carries a "Repo" column so the
+ * firehose is readable, and PR detail navigates out to GitHub (we don't have
+ * a project_id to scope the in-app PRDetail drawer against in the org view).
+ */
+export function RepoPRList({
+  prs,
+  loading,
+  loadingMore,
+  hasMore,
+  onLoadMore,
+  error,
+  onRetry,
+}: RepoPRListProps) {
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12 text-center">
+        <h3 className="text-lg font-medium text-red-600">Error loading PRs</h3>
+        <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+        <Button onClick={onRetry} className="mt-4" size="sm">
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
+  if (prs.length === 0) {
+    return (
+      <div className="py-8 text-center text-muted-foreground">No PRs found</div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="overflow-hidden rounded-lg border">
+        <table className="w-full">
+          <thead>
+            <tr className="border-b bg-muted/50">
+              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                Repo
+              </th>
+              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                #
+              </th>
+              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                Title
+              </th>
+              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                State
+              </th>
+              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                Author
+              </th>
+              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                Comments
+              </th>
+              <th className="px-4 py-2 text-left text-xs font-medium text-muted-foreground">
+                Updated
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {prs.map((pr) => (
+              <PRRow key={pr.id} pr={pr} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {hasMore && (
+        <div className="flex justify-center">
+          <Button
+            onClick={onLoadMore}
+            variant="outline"
+            size="sm"
+            disabled={loadingMore}
+            className="feel-press"
+          >
+            {loadingMore ? "Loading…" : "Load more"}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface PRRowProps {
+  pr: GitHubPR;
+}
+
+function PRRow({ pr }: PRRowProps) {
+  const totalComments =
+    pr.comment_count + pr.review_comment_count + pr.review_count;
+  const commentsTitle =
+    `${pr.comment_count} issue · ` +
+    `${pr.review_comment_count} review · ` +
+    `${pr.review_count} reviews`;
+  const shortRepo = pr.repo_full_name.split("/")[1] ?? pr.repo_full_name;
+
+  return (
+    <tr className="border-b [transition:background-color_150ms_ease-out] hover:bg-accent/50">
+      <td className="px-4 py-2 text-sm text-muted-foreground">
+        <span className="feel-tabular" title={pr.repo_full_name}>
+          {shortRepo}
+        </span>
+      </td>
+      <td className="px-4 py-2 text-sm text-muted-foreground feel-tabular">
+        <a
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Open PR #${pr.pr_number} in GitHub`}
+          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md px-2 py-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
+        >
+          #{pr.pr_number}
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+        </a>
+      </td>
+      <td className="px-4 py-2 text-sm">
+        <a
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center gap-2 hover:underline"
+        >
+          <span className="font-medium feel-pretty">{pr.title}</span>
+          {pr.draft && (
+            <span className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+              Draft
+            </span>
+          )}
+        </a>
+      </td>
+      <td className="px-4 py-2 text-sm">
+        <span
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[pr.state]}`}
+        >
+          {pr.state}
+        </span>
+      </td>
+      <td className="px-4 py-2 text-sm text-muted-foreground">
+        <div className="flex items-center gap-2">
+          <Avatar className="h-5 w-5 feel-image-outline">
+            {pr.author_avatar_url ? (
+              <AvatarImage src={pr.author_avatar_url} alt="" />
+            ) : null}
+            <AvatarFallback className="text-[9px]">
+              {pr.author_login.slice(0, 2).toUpperCase()}
+            </AvatarFallback>
+          </Avatar>
+          <span>{pr.author_login}</span>
+        </div>
+      </td>
+      <td
+        className="px-4 py-2 text-sm text-muted-foreground feel-tabular"
+        title={commentsTitle}
+      >
+        {totalComments}
+      </td>
+      <td className="px-4 py-2 text-sm text-muted-foreground feel-tabular">
+        {pr.updated_at_remote ? formatTimeAgo(pr.updated_at_remote) : "-"}
+      </td>
+    </tr>
+  );
+}
