@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -259,11 +260,28 @@ def _map_pr_fields(pr: dict[str, Any]) -> dict[str, Any]:
         "changed_files": int(pr.get("changed_files") or 0),
         "labels_json": labels_json,
         "url": pr.get("html_url") or pr.get("url") or "",
-        "created_at_remote": pr.get("created_at"),
-        "updated_at_remote": pr.get("updated_at"),
-        "merged_at_remote": pr.get("merged_at"),
-        "closed_at_remote": pr.get("closed_at"),
+        "created_at_remote": _parse_ts(pr.get("created_at")),
+        "updated_at_remote": _parse_ts(pr.get("updated_at")),
+        "merged_at_remote": _parse_ts(pr.get("merged_at")),
+        "closed_at_remote": _parse_ts(pr.get("closed_at")),
     }
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    """Parse a GitHub ISO-8601 timestamp string into an aware datetime.
+
+    The ``github_prs`` ``*_remote`` columns are ``timestamptz``; asyncpg
+    binds them via a prepared statement and rejects raw strings with
+    ``DataError``. GitHub emits ``...Z``-suffixed UTC timestamps, which
+    ``datetime.fromisoformat`` only accepts once normalized to ``+00:00``.
+    Returns ``None`` for null/blank/malformed input so the column nulls out.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def _map_issue_comment_fields(c: dict[str, Any]) -> dict[str, Any]:

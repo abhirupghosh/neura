@@ -104,9 +104,7 @@ async def _backfill_repo(
                 updated_at_raw = pr.get("updated_at")
                 if pr_state == "closed" and isinstance(updated_at_raw, str):
                     try:
-                        updated_at = datetime.fromisoformat(
-                            updated_at_raw.replace("Z", "+00:00")
-                        )
+                        updated_at = datetime.fromisoformat(updated_at_raw.replace("Z", "+00:00"))
                     except ValueError:
                         updated_at = None
                     if updated_at is not None and updated_at < since:
@@ -158,7 +156,19 @@ async def _run(
         dialect="postgres",
         ssl=settings.postgres_ssl_mode,
     )
+    await db_pool.connect()
     pr_repo = GitHubPRRepository(db_pool)
+
+    # GitHub App credentials live encrypted in github_app_config, not in
+    # env vars. app_auth.load_app_credentials only reads them when a
+    # config-repo getter is registered (the app does this during
+    # bootstrap). A standalone script must wire it explicitly or every
+    # installation call falls through to the empty GITHUB_APP_* env vars.
+    from neura.db.repositories.github_app_config_repo import GitHubAppConfigRepo
+    from neura.github.app_auth import set_config_repo_getter
+
+    app_config_repo = GitHubAppConfigRepo(db_pool)
+    set_config_repo_getter(lambda: app_config_repo)
 
     installations = await list_app_installations()
     _eprint(f"discovered {len(installations)} installation(s)")
@@ -184,9 +194,7 @@ async def _run(
         try:
             repos = await list_installation_repositories(install_id)
         except GitHubAPIError as exc:
-            totals["errors"].append(
-                f"install {install_id}: list repos failed ({exc})"
-            )
+            totals["errors"].append(f"install {install_id}: list repos failed ({exc})")
             continue
 
         client = GitHubClient.from_installation(install_id)

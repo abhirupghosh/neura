@@ -143,6 +143,28 @@ class TestMapPRFields:
         assert mapped["head_branch"] == "feature/foo"
         assert mapped["base_branch"] == "main"
 
+    def test_remote_timestamps_parsed_to_datetime(self) -> None:
+        # NEURA-621: asyncpg binds the *_remote columns (timestamptz) via a
+        # prepared statement and rejects raw ISO strings, so _map_pr_fields
+        # must emit aware datetimes — not the GitHub "...Z" strings.
+        from datetime import datetime
+
+        mapped = _map_pr_fields(
+            {
+                "created_at": "2026-05-27T04:54:22Z",
+                "updated_at": "2026-05-27T05:00:00Z",
+                "merged_at": None,
+                "closed_at": None,
+            }
+        )
+        assert isinstance(mapped["created_at_remote"], datetime)
+        assert mapped["created_at_remote"].tzinfo is not None
+        assert isinstance(mapped["updated_at_remote"], datetime)
+        # null/blank/malformed input nulls the column out
+        assert mapped["merged_at_remote"] is None
+        assert mapped["closed_at_remote"] is None
+        assert _map_pr_fields({"updated_at": "not-a-date"})["updated_at_remote"] is None
+
 
 # ----------------------------------------------------------------------
 # sync_project
