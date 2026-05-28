@@ -5,8 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { cn } from "@/lib/utils";
 import { listAllPRs, listRepos } from "@/lib/api/github";
-import type { GitHubPR, GitHubPRState, RepoSummary } from "@/lib/types";
-import { RepoFilterBar } from "@/components/github/repo-filter-bar";
+import type { GitHubPR, RepoSummary } from "@/lib/types";
+import { RepoFilterSelect } from "@/components/github/repo-filter-select";
 import { RepoPRList } from "@/components/github/repo-pr-list";
 
 type StateFilter = "open" | "closed" | "merged" | "all";
@@ -31,6 +31,13 @@ function ReposPageInner() {
   const stateFilter = parseState(searchParams.get("state"));
   const repoFilter = searchParams.get("repo");
   const authorFilter = searchParams.get("author") ?? "";
+
+  // Friendly empty-state message reflecting the active filters, e.g.
+  // "No open PRs in abhirupghosh/neura".
+  const stateWord = stateFilter === "all" ? "" : `${stateFilter} `;
+  const repoScope = repoFilter ? ` in ${repoFilter}` : " across all repositories";
+  const authorScope = authorFilter ? ` by ${authorFilter}` : "";
+  const emptyLabel = `No ${stateWord}PRs${repoScope}${authorScope}`;
 
   // Local input mirror so typing doesn't hammer router pushes.
   const [authorInput, setAuthorInput] = useState(authorFilter);
@@ -122,81 +129,88 @@ function ReposPageInner() {
         </p>
       </header>
 
-      {/* Repo chips */}
-      {reposError ? (
-        <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-sm text-red-600">
-          Failed to load repos.
-        </div>
-      ) : repos ? (
-        <RepoFilterBar
-          repos={repos}
-          selected={repoFilter}
-          onSelect={(repo) => updateQuery({ repo })}
-        />
-      ) : (
-        <div className="h-10 animate-pulse rounded-md bg-muted/40" />
-      )}
-
-      {/* State tabs + author search */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div
-          role="tablist"
-          aria-label="PR state"
-          className="inline-flex rounded-md border bg-background p-0.5"
-        >
-          {STATE_TABS.map((tab) => {
-            const active = stateFilter === tab.value;
-            return (
-              <button
-                key={tab.value}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() =>
-                  updateQuery({
-                    state: tab.value === "open" ? null : tab.value,
-                  })
-                }
-                className={cn(
-                  "feel-press rounded px-3 py-1.5 text-sm font-medium transition-colors duration-150 ease-out",
-                  active
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                )}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <form
-          className="flex flex-1 items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            updateQuery({ author: authorInput || null });
-          }}
-        >
-          <input
-            type="text"
-            placeholder="Filter by author login…"
-            value={authorInput}
-            onChange={(e) => setAuthorInput(e.target.value)}
-            className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm"
+      {/*
+        Filter controls. Stack vertically on mobile (no horizontal scroll at
+        320px) and flow into a single row from `sm` upward. The repo combobox
+        replaces the old horizontally-scrolling chip strip.
+      */}
+      <div className="flex flex-col gap-3">
+        {/* Repo combobox */}
+        {reposError ? (
+          <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-sm text-red-600">
+            Failed to load repos.
+          </div>
+        ) : repos ? (
+          <RepoFilterSelect
+            repos={repos}
+            selected={repoFilter}
+            onSelect={(repo) => updateQuery({ repo })}
           />
-          {authorFilter && (
-            <button
-              type="button"
-              onClick={() => {
-                setAuthorInput("");
-                updateQuery({ author: null });
-              }}
-              className="text-xs text-muted-foreground underline-offset-2 hover:underline"
-            >
-              Clear
-            </button>
-          )}
-        </form>
+        ) : (
+          <div className="h-10 animate-pulse rounded-md bg-muted/40" />
+        )}
+
+        {/* State filter + author search */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div
+            role="tablist"
+            aria-label="PR state"
+            className="inline-flex w-full overflow-hidden rounded-md border bg-background p-0.5 sm:w-auto"
+          >
+            {STATE_TABS.map((tab) => {
+              const active = stateFilter === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() =>
+                    updateQuery({
+                      state: tab.value === "open" ? null : tab.value,
+                    })
+                  }
+                  className={cn(
+                    "feel-press flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors duration-150 ease-out sm:flex-none",
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  )}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <form
+            className="flex flex-1 items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateQuery({ author: authorInput || null });
+            }}
+          >
+            <input
+              type="text"
+              placeholder="Filter by author login…"
+              value={authorInput}
+              onChange={(e) => setAuthorInput(e.target.value)}
+              className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm"
+            />
+            {authorFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthorInput("");
+                  updateQuery({ author: null });
+                }}
+                className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:underline"
+              >
+                Clear
+              </button>
+            )}
+          </form>
+        </div>
       </div>
 
       <RepoPRList
@@ -207,6 +221,7 @@ function ReposPageInner() {
         onLoadMore={loadMore}
         error={prError}
         onRetry={fetchFirstPage}
+        emptyLabel={emptyLabel}
       />
     </div>
   );
