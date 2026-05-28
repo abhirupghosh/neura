@@ -95,6 +95,13 @@ class SlackChatHarness:
             slack_user_id=slack_user_id,
             user_id=user_id,
         )
+        await self._backfill_thread_history(
+            conversation_id=int(conversation["id"]),
+            channel=channel,
+            thread_ts=thread_ts,
+            current_ts=ts,
+            bot_user_id=bot_user_id,
+        )
         model, reasoning_effort = await self._model_reasoning_for_user(user_id)
         agent = ChatAgent(
             conversation_repo=self._conversation_repo,
@@ -199,6 +206,72 @@ class SlackChatHarness:
             title=f"Slack {channel_name} {slack_user_id}".strip()[:255],
             legacy_session_id=legacy_session_id,
         )
+
+    async def _backfill_thread_history(
+        self,
+        *,
+        conversation_id: int,
+        channel: str,
+        thread_ts: str,
+        current_ts: str,
+        bot_user_id: str,
+    ) -> None:
+        """Backfill prior human thread messages into the conversation as context.
+
+        Fetches the Slack thread, then appends any human messages we have not
+        already persisted as ``user`` rows so the agent reads them as history.
+        The current triggering message is skipped (the agent appends it itself)
+        and Neura's own bot messages are never re-inserted. Idempotent: the
+        ts-dedup guarantees a repeated mention does not duplicate rows. Any
+        Slack/history failure is swallowed so it never blocks answering.
+        """
+        try:
+            replies = await self._slack_client.get_thread_replies(channel, thread_ts)
+            if not replies:
+                return
+
+            existing = await self._conversation_repo.list_messages(conversation_id)
+            known_ts = {
+                str(message.get("slack_message_ts"))
+                for message in existing
+                if message.get("slack_message_ts")
+            }
+
+            for reply in replies:
+                reply_ts = str(reply.get("ts") or "")
+                text = str(reply.get("text") or "").strip()
+                if not reply_ts or not text:
+                    continue
+                if reply_ts == current_ts:
+                    # The agent's run_chat_turn appends the triggering message.
+                    continue
+                if reply_ts in known_ts:
+                    continue
+                if self._is_neura_message(reply, bot_user_id=bot_user_id):
+                    continue
+                await self._conversation_repo.append_message(
+                    conversation_id=conversation_id,
+                    role="user",
+                    content=text,
+                    slack_channel=channel,
+                    slack_message_ts=reply_ts,
+                    slack_thread_ts=thread_ts,
+                )
+                known_ts.add(reply_ts)
+        except Exception:
+            logger.warning(
+                "slack_chat.thread_backfill_failed",
+                channel=channel,
+                thread_ts=thread_ts,
+                exc_info=True,
+            )
+
+    @staticmethod
+    def _is_neura_message(reply: dict[str, Any], *, bot_user_id: str) -> bool:
+        """Return True if the reply was authored by Neura (a bot message)."""
+        if reply.get("bot_id"):
+            return True
+        return bool(bot_user_id) and str(reply.get("user") or "") == bot_user_id
 
     async def _model_reasoning_for_user(self, user_id: str) -> tuple[str, str]:
         if self._user_repo is None:

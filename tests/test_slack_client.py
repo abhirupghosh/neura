@@ -137,3 +137,52 @@ class TestAddReaction:
             channel="C001", timestamp="111.222", name="thumbsup"
         )
         assert result["ok"] is True
+
+
+class TestGetThreadReplies:
+    async def test_returns_simplified_chronological_dicts(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {
+            "messages": [
+                {"user": "U2", "text": "second", "ts": "100.002"},
+                {"user": "U1", "text": "first", "ts": "100.001"},
+                {"user": "", "text": "bot msg", "ts": "100.003", "bot_id": "B1"},
+            ]
+        }.get(k, d)
+        mock_web_client.conversations_replies.return_value = response
+
+        result = await slack_client.get_thread_replies(channel="C001", thread_ts="100.001")
+
+        mock_web_client.conversations_replies.assert_called_once_with(
+            channel="C001", ts="100.001", limit=50
+        )
+        assert result == [
+            {"user": "U1", "text": "first", "ts": "100.001", "bot_id": None},
+            {"user": "U2", "text": "second", "ts": "100.002", "bot_id": None},
+            {"user": "", "text": "bot msg", "ts": "100.003", "bot_id": "B1"},
+        ]
+
+    async def test_returns_empty_on_missing_scope(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.get = lambda k, d=None: {"error": "missing_scope"}.get(k, d)
+        mock_web_client.conversations_replies.side_effect = SlackApiError(
+            message="missing_scope",
+            response=response,
+        )
+
+        result = await slack_client.get_thread_replies(channel="C001", thread_ts="100.001")
+
+        assert result == []
+
+    async def test_returns_empty_on_unexpected_error(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        mock_web_client.conversations_replies.side_effect = RuntimeError("boom")
+
+        result = await slack_client.get_thread_replies(channel="C001", thread_ts="100.001")
+
+        assert result == []
