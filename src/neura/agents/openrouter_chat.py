@@ -101,7 +101,21 @@ def _client(api_key: str | None = None) -> AsyncOpenAI:
     return AsyncOpenAI(api_key=key or "missing-openrouter-api-key", base_url=OPENROUTER_BASE_URL)
 
 
-def _reasoning_extra_body(model: str, reasoning_effort: ReasoningEffort) -> dict[str, Any]:
+# OpenRouter provider pins: force a model onto one specific host. Pinned
+# requests use `allow_fallbacks: False` so a model never silently lands on a
+# different provider — these slugs are chosen for their cost/latency/quant
+# profile and a fallback would change those characteristics. The model id
+# includes its `:nitro` throughput-sort suffix; the pin narrows that to a
+# single allowed provider. Verified live on OpenRouter (2026-05-28): GLM 4.7
+# serves from google-vertex and gpt-oss-120b from groq, both with reasoning
+# and tool-calling support.
+PROVIDER_PINS: dict[str, str] = {
+    "z-ai/glm-4.7:nitro": "google-vertex",
+    "openai/gpt-oss-120b:nitro": "groq",
+}
+
+
+def _reasoning_body(model: str, reasoning_effort: ReasoningEffort) -> dict[str, Any]:
     if model.startswith(("anthropic/", "~anthropic/")):
         budgets: dict[ReasoningEffort, int] = {"low": 2048, "medium": 8192, "high": 32768}
         return {
@@ -110,7 +124,20 @@ def _reasoning_extra_body(model: str, reasoning_effort: ReasoningEffort) -> dict
                 "budget_tokens": budgets[reasoning_effort],
             }
         }
+    # gpt-oss-120b honours graded effort natively (low/medium/high map to real
+    # reasoning-token budgets). GLM 4.7 accepts the same field but treats
+    # reasoning as on/off rather than graded — effort still toggles thinking,
+    # it just does not scale it. Both are encoded identically here.
     return {"reasoning": {"effort": reasoning_effort}}
+
+
+def _extra_body(model: str, reasoning_effort: ReasoningEffort) -> dict[str, Any]:
+    """Build the OpenRouter ``extra_body``: reasoning encoding plus any pin."""
+    body = _reasoning_body(model, reasoning_effort)
+    provider = PROVIDER_PINS.get(model)
+    if provider:
+        body["provider"] = {"only": [provider], "allow_fallbacks": False}
+    return body
 
 
 def _error_code(exc: openai.APIError) -> str:
@@ -221,7 +248,7 @@ async def stream_completion(
             "model": model,
             "messages": messages,
             "stream": True,
-            "extra_body": _reasoning_extra_body(model, reasoning_effort),
+            "extra_body": _extra_body(model, reasoning_effort),
         }
         if tools is not None:
             create_kwargs["tools"] = tools

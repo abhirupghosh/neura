@@ -31,6 +31,9 @@ def build_notion_tools(client: NotionClient) -> list[dict[str, Any]]:
     async def _get_page(args: dict[str, Any]) -> dict[str, Any]:
         return await client.get_page(str(args["page_id"]))
 
+    async def _read_page(args: dict[str, Any]) -> dict[str, Any]:
+        return await client.get_page_content(str(args["page_id"]))
+
     async def _get_block_children(args: dict[str, Any]) -> dict[str, Any]:
         return await client.get_block_children(
             str(args["block_id"]),
@@ -80,11 +83,37 @@ def build_notion_tools(client: NotionClient) -> list[dict[str, Any]]:
             "invoke": _search,
         },
         {
+            "name": "notion_read_page",
+            "description": (
+                "Read the FULL body of a Notion page in a single call. "
+                "Recursively walks every nested block (toggles, columns, "
+                "lists, to-dos, transcripts) and paginates automatically, "
+                "returning the page rendered as markdown text plus its title "
+                "and url. Sub-pages and sub-databases are listed as "
+                "'[sub-page]' / '[sub-database]' links (with their id) rather "
+                "than expanded inline — read those separately if needed. "
+                "Prefer this over notion_get_block_children whenever you want "
+                "to read what a page says."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "page_id": {
+                        "type": "string",
+                        "description": "Notion page UUID (with or without hyphens).",
+                    },
+                },
+                "required": ["page_id"],
+            },
+            "invoke": _read_page,
+        },
+        {
             "name": "notion_get_page",
             "description": (
-                "Fetch a Notion page's metadata (title, url, parent, last edit "
-                "time) by page id. To read the body of the page, use "
-                "notion_get_block_children with the same id."
+                "Fetch a Notion page's metadata only (title, url, parent, last "
+                "edit time) by page id. To read the page's actual content, use "
+                "notion_read_page instead — it returns the full rendered body "
+                "in one call."
             ),
             "parameters": {
                 "type": "object",
@@ -101,9 +130,13 @@ def build_notion_tools(client: NotionClient) -> list[dict[str, Any]]:
         {
             "name": "notion_get_block_children",
             "description": (
-                "Fetch the child blocks (page body content) of a Notion page or "
-                "block. Each block is trimmed to id, type, has_children, and "
-                "plain text."
+                "Fetch only ONE level of child blocks of a Notion page or "
+                "block (no recursion into nested blocks, no auto-pagination "
+                "past the page size). Each block is trimmed to id, type, "
+                "has_children, and plain text. For reading a page's content "
+                "prefer notion_read_page, which fetches the whole body in one "
+                "call; use this only when you need raw block-level detail or a "
+                "specific block's direct children."
             ),
             "parameters": {
                 "type": "object",

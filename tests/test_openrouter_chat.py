@@ -491,3 +491,43 @@ async def test_summarize_title_uses_settings_default_model(monkeypatch: pytest.M
 
     body = json.loads(route.calls.last.request.content)
     assert body["model"] == "openai/custom-title"
+
+
+def test_extra_body_encodes_anthropic_thinking_without_pin() -> None:
+    body = openrouter_chat._extra_body("anthropic/claude-sonnet-4.6", "high")
+    assert body["thinking"] == {"type": "enabled", "budget_tokens": 32768}
+    assert "provider" not in body
+    assert "reasoning" not in body
+
+
+def test_extra_body_pins_glm_to_google_vertex_with_reasoning() -> None:
+    body = openrouter_chat._extra_body("z-ai/glm-4.7:nitro", "low")
+    assert body["reasoning"] == {"effort": "low"}
+    assert body["provider"] == {"only": ["google-vertex"], "allow_fallbacks": False}
+
+
+def test_extra_body_pins_gpt_oss_to_groq_with_reasoning() -> None:
+    body = openrouter_chat._extra_body("openai/gpt-oss-120b:nitro", "medium")
+    assert body["reasoning"] == {"effort": "medium"}
+    assert body["provider"] == {"only": ["groq"], "allow_fallbacks": False}
+
+
+def test_extra_body_leaves_unpinned_models_without_provider() -> None:
+    body = openrouter_chat._extra_body("openai/gpt-5.5", "medium")
+    assert body == {"reasoning": {"effort": "medium"}}
+
+
+@respx.mock
+async def test_stream_completion_sends_provider_pin_in_request() -> None:
+    route = respx.post(OPENROUTER_CHAT_URL).mock(
+        return_value=_stream_response(
+            _chunk(model="z-ai/glm-4.7:nitro", delta={"content": "hi"}),
+            _chunk(model="z-ai/glm-4.7:nitro", finish_reason="stop"),
+        )
+    )
+
+    await _collect_events(model="z-ai/glm-4.7:nitro", reasoning_effort="low")
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["provider"] == {"only": ["google-vertex"], "allow_fallbacks": False}
+    assert body["reasoning"] == {"effort": "low"}

@@ -140,6 +140,153 @@ async def test_get_block_children_trims_to_text(notion_token: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_page_content_recurses_and_calls_out_subpages(notion_token: str) -> None:
+    """One call should pull nested block text and leave sub-pages as links."""
+    # assert_all_called is off because the sub-page route is registered only
+    # to prove it is NOT fetched (sub-pages stay links, never expanded).
+    with respx.mock(base_url="https://api.notion.com/v1", assert_all_called=False) as router:
+        router.get("/pages/page-1").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "object": "page",
+                    "id": "page-1",
+                    "url": "https://www.notion.so/page-1",
+                    "last_edited_time": "2026-05-01T00:00:00Z",
+                    "properties": {"Name": {"type": "title", "title": [{"plain_text": "Standup"}]}},
+                },
+            )
+        )
+        # Top level: a heading, a toggle container (empty text, has_children),
+        # and a child page. The toggle's text lives one level down.
+        router.get("/blocks/page-1/children").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "has_more": False,
+                    "results": [
+                        {
+                            "id": "h1",
+                            "type": "heading_2",
+                            "has_children": False,
+                            "heading_2": {"rich_text": [{"plain_text": "Action Items"}]},
+                        },
+                        {
+                            "id": "toggle-1",
+                            "type": "toggle",
+                            "has_children": True,
+                            "toggle": {"rich_text": [{"plain_text": "Details"}]},
+                        },
+                        {
+                            "id": "cp-1",
+                            "type": "child_page",
+                            "has_children": True,
+                            "child_page": {"title": "Sub Notes"},
+                        },
+                    ],
+                },
+            )
+        )
+        toggle_route = router.get("/blocks/toggle-1/children").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "has_more": False,
+                    "results": [
+                        {
+                            "id": "td-1",
+                            "type": "to_do",
+                            "has_children": False,
+                            "to_do": {
+                                "checked": True,
+                                "rich_text": [{"plain_text": "Ship it"}],
+                            },
+                        }
+                    ],
+                },
+            )
+        )
+        subpage_route = router.get("/blocks/cp-1/children").mock(
+            return_value=httpx.Response(200, json={"has_more": False, "results": []})
+        )
+
+        client = NotionClient(notion_token)
+        result = await client.get_page_content("page-1")
+
+    assert result["title"] == "Standup"
+    assert result["truncated"] is False
+    assert result["block_count"] == 4  # heading + toggle + child_page + nested to_do
+    text = result["text"]
+    assert "## Action Items" in text
+    assert "Details" in text
+    # Nested to-do is indented under the toggle and checked.
+    assert "  - [x] Ship it" in text
+    # Sub-page is called out as a link, not expanded.
+    assert "[sub-page] Sub Notes (cp-1)" in text
+    assert toggle_route.called
+    assert not subpage_route.called
+
+
+@pytest.mark.asyncio
+async def test_get_page_content_paginates_children(notion_token: str) -> None:
+    """A body longer than one page is fully retrieved via next_cursor."""
+    with respx.mock(base_url="https://api.notion.com/v1") as router:
+        router.get("/pages/page-2").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "object": "page",
+                    "id": "page-2",
+                    "url": "https://www.notion.so/page-2",
+                    "last_edited_time": "2026-05-01T00:00:00Z",
+                    "properties": {"Name": {"type": "title", "title": [{"plain_text": "Long"}]}},
+                },
+            )
+        )
+        route = router.get("/blocks/page-2/children").mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "has_more": True,
+                        "next_cursor": "cur-2",
+                        "results": [
+                            {
+                                "id": "p1",
+                                "type": "paragraph",
+                                "has_children": False,
+                                "paragraph": {"rich_text": [{"plain_text": "page one"}]},
+                            }
+                        ],
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "has_more": False,
+                        "results": [
+                            {
+                                "id": "p2",
+                                "type": "paragraph",
+                                "has_children": False,
+                                "paragraph": {"rich_text": [{"plain_text": "page two"}]},
+                            }
+                        ],
+                    },
+                ),
+            ]
+        )
+
+        client = NotionClient(notion_token)
+        result = await client.get_page_content("page-2")
+
+    assert route.call_count == 2
+    assert "start_cursor=cur-2" in str(route.calls.last.request.url)
+    assert "page one" in result["text"]
+    assert "page two" in result["text"]
+
+
+@pytest.mark.asyncio
 async def test_query_database_passes_filter_and_sorts(notion_token: str) -> None:
     with respx.mock(base_url="https://api.notion.com/v1") as router:
         route = router.post("/databases/db-1/query").mock(
@@ -211,6 +358,7 @@ async def test_build_notion_tools_exposes_curated_set(notion_token: str) -> None
 
     assert names == [
         "notion_query",
+        "notion_read_page",
         "notion_get_page",
         "notion_get_block_children",
         "notion_get_database",

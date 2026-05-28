@@ -148,6 +148,7 @@ async def test_project_notion_integration_uses_native_tools_and_project_token(
 
     assert names == [
         "notion_query",
+        "notion_read_page",
         "notion_get_page",
         "notion_get_block_children",
         "notion_get_database",
