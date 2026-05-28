@@ -171,7 +171,7 @@ function ReposPageInner() {
                     })
                   }
                   className={cn(
-                    "feel-press flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors duration-150 ease-out sm:flex-none",
+                    "feel-press flex-1 rounded px-2 py-1.5 text-center text-sm font-medium whitespace-nowrap transition-colors duration-150 ease-out sm:flex-none sm:px-3",
                     active
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:bg-accent hover:text-foreground"
