@@ -54,6 +54,7 @@ class ConversationMessageResponse(BaseModel):
     error_type: str | None = None
     error_message: str | None = None
     tool_calls: list[dict[str, Any]] | None = None
+    content_blocks: list[dict[str, Any]] | None = None
     attachments: list[dict[str, Any]] | None = None
     langfuse_trace_id: str | None = None
     langfuse_observation_id: str | None = None

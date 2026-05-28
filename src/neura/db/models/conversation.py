@@ -45,6 +45,9 @@ class ConversationMessage:
     slack_message_ts: str | None
     slack_thread_ts: str | None
     created_at: datetime
+    # Ordered text/tool-call segments in model-emission order. NULL for messages
+    # that predate the feature; ``None`` here preserves that backward-compat signal.
+    content_blocks: list[dict[str, Any]] | None = None
 
 
 @dataclass
