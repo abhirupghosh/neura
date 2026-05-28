@@ -174,6 +174,18 @@ def github_app_install_token(installation_id: int) -> str:
     return _prefix(f"github:app:install_token:{installation_id}")
 
 
+def repos_installation_list() -> str:
+    """Key for the cached union of repos across every GitHub App installation.
+
+    Used by the org-wide ``GET /api/repos`` endpoint (NEURA-620). TTL 5 min
+    — short enough that a newly-installed repo surfaces within a coffee
+    break, long enough that the page does not re-fetch on every reload.
+    The ``v1`` suffix lets us bust the cache by bumping the version
+    without touching Redis directly.
+    """
+    return _prefix("repos:installation_list:v1")
+
+
 def github_app_manifest_state(state: str) -> str:
     """Key for GitHub App manifest CSRF state token (TTL 10 min)."""
     return _prefix(f"github:app:manifest:state:{state}")

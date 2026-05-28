@@ -185,3 +185,58 @@ async def list_app_installations() -> list[dict[str, Any]]:
             f"list installations failed: {response.text}",
         )
     return response.json()
+
+
+async def list_installation_repositories(installation_id: int) -> list[dict[str, Any]]:
+    """List every repository accessible to a single installation.
+
+    Authenticates with the installation's short-lived access token (cached
+    in Redis by :func:`get_installation_token`) and walks
+    ``GET /installation/repositories`` via ``Link: rel="next"`` so the
+    full per-installation repo set is returned even on installations
+    with hundreds of repos.
+
+    Returns the raw GitHub repo dicts (``full_name``, ``html_url``,
+    ``description``, plus the rest of the GitHub repository schema) —
+    callers project out the fields they need.
+    """
+    token = await get_installation_token(installation_id)
+    repos: list[dict[str, Any]] = []
+    url: str | None = f"{_GITHUB_API_BASE}/installation/repositories"
+    params: dict[str, Any] | None = {"per_page": 100}
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        while url:
+            response = await client.get(
+                url,
+                params=params,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            if response.status_code >= 400:
+                raise GitHubAPIError(
+                    response.status_code,
+                    f"list installation repositories failed: {response.text}",
+                )
+            payload = response.json()
+            page_repos = payload.get("repositories", []) if isinstance(payload, dict) else []
+            if isinstance(page_repos, list):
+                repos.extend(r for r in page_repos if isinstance(r, dict))
+            # Follow Link: rel="next" verbatim; reset params so the
+            # cursor on the next URL stays intact.
+            link = response.headers.get("link")
+            url = _parse_link_next(link)
+            params = None
+    return repos
+
+
+def _parse_link_next(link_header: str | None) -> str | None:
+    """Extract the ``rel="next"`` URL from a GitHub Link header."""
+    if not link_header:
+        return None
+    import re
+
+    match = re.search(r'<([^>]+)>;\s*rel="next"', link_header)
+    return match.group(1) if match else None
