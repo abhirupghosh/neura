@@ -101,12 +101,14 @@ def _client(api_key: str | None = None) -> AsyncOpenAI:
     return AsyncOpenAI(api_key=key or "missing-openrouter-api-key", base_url=OPENROUTER_BASE_URL)
 
 
-# OpenRouter provider pins: force a model onto one specific host. Pinned
-# requests use `allow_fallbacks: False` so a model never silently lands on a
-# different provider — these slugs are chosen for their cost/latency/quant
-# profile and a fallback would change those characteristics. The model id
-# includes its `:nitro` throughput-sort suffix; the pin narrows that to a
-# single allowed provider. Verified live on OpenRouter (2026-05-28): GLM 4.7
+# OpenRouter provider pins: *prefer* a model on one specific host. These
+# slugs are chosen for the cost/latency/quant profile of the pinned provider,
+# so it is routed first via `order: [provider]` — but `allow_fallbacks: True`
+# lets OpenRouter route elsewhere when the preferred host is unavailable or
+# rate-limited upstream. (A hard `only` pin with no fallback took Slack down
+# with a 429 when google-vertex's shared GLM-4.7 pool was rate-limited.) The
+# model id includes its `:nitro` throughput-sort suffix; the pin narrows the
+# preferred provider only. Verified live on OpenRouter (2026-05-28): GLM 4.7
 # serves from google-vertex and gpt-oss-120b from groq, both with reasoning
 # and tool-calling support.
 PROVIDER_PINS: dict[str, str] = {
@@ -136,7 +138,7 @@ def _extra_body(model: str, reasoning_effort: ReasoningEffort) -> dict[str, Any]
     body = _reasoning_body(model, reasoning_effort)
     provider = PROVIDER_PINS.get(model)
     if provider:
-        body["provider"] = {"only": [provider], "allow_fallbacks": False}
+        body["provider"] = {"order": [provider], "allow_fallbacks": True}
     return body
 
 
