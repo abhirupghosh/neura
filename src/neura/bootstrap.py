@@ -95,8 +95,6 @@ class AppContext:
     browser_test_credential_repo: Any | None = None
 
     # Linear Integration
-    linear_oauth_config_repo: Any | None = None
-    user_linear_tokens_repo: Any | None = None
     linear_issue_repo: Any | None = None
     linear_workflow_state_repo: Any | None = None
     linear_team_repo: Any | None = None
@@ -306,8 +304,6 @@ def create_app_context(settings: Settings) -> AppContext:
     browser_test_credential_repo = None
     user_repo = None
     db_pool = None
-    linear_oauth_config_repo = None
-    user_linear_tokens_repo = None
     linear_issue_repo = None
     linear_workflow_state_repo = None
     linear_team_repo = None
@@ -353,9 +349,6 @@ def create_app_context(settings: Settings) -> AppContext:
                 GitHubAppInstallationsRepo,
             )
             from neura.db.repositories.linear_issue_repo import LinearIssueRepository
-            from neura.db.repositories.linear_oauth_config_repo import (
-                LinearOAuthConfigRepository,
-            )
             from neura.db.repositories.linear_team_repo import LinearTeamRepository
             from neura.db.repositories.linear_workflow_state_repo import (
                 LinearWorkflowStateRepository,
@@ -372,9 +365,6 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.tasks import TaskRepository
             from neura.db.repositories.user_github_installations_repo import (
                 UserGithubInstallationsRepo,
-            )
-            from neura.db.repositories.user_linear_tokens_repo import (
-                UserLinearTokensRepository,
             )
             from neura.db.repositories.user_repo import UserRepository
             from neura.db.repositories.user_slack_tokens_repo import (
@@ -398,8 +388,6 @@ def create_app_context(settings: Settings) -> AppContext:
             user_repo = UserRepository(db_pool)
 
             # Linear integration repos
-            linear_oauth_config_repo = LinearOAuthConfigRepository(db_pool)
-            user_linear_tokens_repo = UserLinearTokensRepository(db_pool)
             linear_issue_repo = LinearIssueRepository(db_pool)
             linear_workflow_state_repo = LinearWorkflowStateRepository(db_pool)
             linear_team_repo = LinearTeamRepository(db_pool)
@@ -498,7 +486,6 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client=slack_client,
         db_pool=db_pool,
         meeting_preferences_repository=meeting_preferences_repo,
-        linear_oauth_config_repo=linear_oauth_config_repo,
         default_linear_team_id=settings.LINEAR_TEAM_ID,
     )
 
@@ -520,8 +507,6 @@ def create_app_context(settings: Settings) -> AppContext:
         browser_test_run_repo=browser_test_run_repo,
         browser_test_credential_repo=browser_test_credential_repo,
         user_repo=user_repo,
-        linear_oauth_config_repo=linear_oauth_config_repo,
-        user_linear_tokens_repo=user_linear_tokens_repo,
         linear_issue_repo=linear_issue_repo,
         linear_workflow_state_repo=linear_workflow_state_repo,
         linear_team_repo=linear_team_repo,

@@ -179,37 +179,20 @@ def _get_member_repo(request: Request) -> Any | None:
     return getattr(ctx, "project_member_repo", None) if ctx else None
 
 
-async def _get_linear_client(request: Request) -> Any:
-    """Get a LinearGraphQLClient for the current user."""
-    from neura.db.repositories.linear_oauth_config_repo import LinearOAuthConfigRepository
-    from neura.db.repositories.user_linear_tokens_repo import UserLinearTokensRepository
+async def _get_linear_client(request: Request) -> Any:  # noqa: ARG001 — kept for symmetry
+    """Get a :class:`LinearGraphQLClient` authenticated with the org token.
+
+    Per-user Linear OAuth was retired in favour of the org-wide
+    ``LINEAR_API_KEY`` (see migration ``046_drop_linear_oauth_surfaces``).
+    """
+    from neura.config import get_settings
     from neura.linear.client import LinearGraphQLClient
-    from neura.linear.token_manager import TokenManager
 
-    ctx = getattr(request.app.state, "ctx", None)
-    db_pool = getattr(ctx, "db_pool", None) if ctx else None
-    if not db_pool:
-        raise HTTPException(503, "Database not available")
+    api_key = (get_settings().LINEAR_API_KEY or "").strip()
+    if not api_key:
+        raise HTTPException(503, "Linear is not configured (LINEAR_API_KEY missing)")
 
-    config_repo = getattr(ctx, "linear_oauth_config_repo", None) if ctx else None
-    token_repo = getattr(ctx, "user_linear_tokens_repo", None) if ctx else None
-    if not config_repo or not token_repo:
-        config_repo = LinearOAuthConfigRepository(db_pool)
-        token_repo = UserLinearTokensRepository(db_pool)
-
-    user = getattr(request.state, "user", None)
-    user_id = getattr(user, "id", None) or (user.get("id") if isinstance(user, dict) else None)
-    if not user_id:
-        raise HTTPException(401, "Not authenticated")
-
-    token_mgr = TokenManager(token_repo=token_repo, config_repo=config_repo)
-    try:
-        access_token = await token_mgr.get_valid_token(user_id)
-    except Exception as exc:
-        logger.warning("project.linear_token_unavailable", user_id=user_id, exc_info=True)
-        raise HTTPException(401, "Linear not connected") from exc
-
-    return LinearGraphQLClient(access_token)
+    return LinearGraphQLClient(api_key)
 
 
 def _extract_team_ids(project: dict[str, Any]) -> list[str]:

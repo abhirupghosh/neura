@@ -1,4 +1,11 @@
-"""Tests for Linear API routes."""
+"""Tests for Linear API routes.
+
+Per-user Linear OAuth was retired (migration
+``046_drop_linear_oauth_surfaces``); every Linear API call now
+authenticates with the org-wide ``LINEAR_API_KEY``. The OAuth status /
+disconnect / admin-config endpoints and their frontend-origin helpers
+were removed, so the tests that covered them are gone too.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +15,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.requests import Request
 
 from neura.config import Settings
 
@@ -41,8 +47,6 @@ class MockUser:
 @dataclass
 class MockContext:
     db_pool: Any = None
-    linear_oauth_config_repo: Any = None
-    user_linear_tokens_repo: Any = None
     linear_issue_repo: Any = None
     linear_workflow_state_repo: Any = None
     linear_team_repo: Any = None
@@ -53,8 +57,6 @@ class MockContext:
 def mock_ctx() -> MockContext:
     ctx = MockContext(
         db_pool=AsyncMock(),
-        linear_oauth_config_repo=AsyncMock(),
-        user_linear_tokens_repo=AsyncMock(),
         linear_issue_repo=AsyncMock(),
         linear_workflow_state_repo=AsyncMock(),
         linear_team_repo=AsyncMock(),
@@ -70,7 +72,7 @@ def app(mock_ctx: MockContext) -> Any:
     from starlette.middleware.base import BaseHTTPMiddleware
 
     from neura.server.api_auth import api_auth_dependency
-    from neura.server.api_linear import linear_public_router, linear_router
+    from neura.server.api_linear import linear_router
     from neura.server.api_projects import project_router
 
     _make_settings()
@@ -78,7 +80,6 @@ def app(mock_ctx: MockContext) -> Any:
     application = FastAPI()
     application.dependency_overrides[api_auth_dependency] = lambda: "test-api-token"
     application.include_router(linear_router)
-    application.include_router(linear_public_router)
     application.include_router(project_router)
     application.state.ctx = mock_ctx
     application.state.mock_user = MockUser()
@@ -97,159 +98,6 @@ def app(mock_ctx: MockContext) -> Any:
 @pytest.fixture
 def client(app: Any) -> TestClient:
     return TestClient(app)
-
-
-class TestOAuthStatus:
-    def test_not_connected(self, client: TestClient, mock_ctx: MockContext) -> None:
-        mock_ctx.user_linear_tokens_repo.get_by_user.return_value = None
-        response = client.get("/api/linear/oauth/status")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["connected"] is False
-
-    def test_connected(self, client: TestClient, mock_ctx: MockContext) -> None:
-        mock_ctx.user_linear_tokens_repo.get_by_user.return_value = {
-            "linear_user_id": "lu1",
-            "token_expires_at": "2026-12-31T00:00:00",
-        }
-        response = client.get("/api/linear/oauth/status")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["connected"] is True
-        assert data["linear_user_id"] == "lu1"
-
-
-class TestOAuthDisconnect:
-    def test_disconnect(self, client: TestClient, mock_ctx: MockContext) -> None:
-        response = client.delete("/api/linear/oauth/disconnect")
-        assert response.status_code == 200
-        mock_ctx.user_linear_tokens_repo.delete.assert_called_once()
-
-
-class TestAdminConfig:
-    def test_get_config_unconfigured(self, client: TestClient, mock_ctx: MockContext) -> None:
-        mock_ctx.linear_oauth_config_repo.get.return_value = None
-        response = client.get("/api/linear/admin/config")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["configured"] is False
-
-    def test_get_config_configured(self, client: TestClient, mock_ctx: MockContext) -> None:
-        mock_ctx.linear_oauth_config_repo.get.return_value = {
-            "client_id": "cid",
-            "redirect_uri": "https://app/cb",
-            "webhook_secret": "ws",
-        }
-        response = client.get("/api/linear/admin/config")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["configured"] is True
-        assert data["client_id"] == "cid"
-        assert data["webhook_secret_configured"] is True
-
-    def test_get_config_rejects_inactive_admin(
-        self,
-        client: TestClient,
-    ) -> None:
-        client.app.state.mock_user = MockUser(is_active=False)
-
-        response = client.get("/api/linear/admin/config")
-
-        assert response.status_code == 403
-        assert response.json()["detail"] == "Admin account is inactive"
-
-    def test_save_config(self, client: TestClient, mock_ctx: MockContext) -> None:
-        from cryptography.fernet import Fernet
-
-        key = Fernet.generate_key().decode()
-        settings = _make_settings(LINEAR_TOKEN_ENCRYPTION_KEY=key)
-
-        with patch("neura.linear.crypto.get_settings", return_value=settings):
-            response = client.put(
-                "/api/linear/admin/config",
-                json={
-                    "client_id": "new-cid",
-                    "client_secret": "new-secret",
-                    "redirect_uri": "https://app/cb",
-                },
-            )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["client_id"] == "new-cid"
-        mock_ctx.linear_oauth_config_repo.upsert.assert_called_once()
-
-
-class TestFrontendOrigin:
-    def _make_request(self, headers: dict[str, str]) -> Request:
-        raw_headers = [
-            (key.lower().encode("latin-1"), value.encode("latin-1"))
-            for key, value in headers.items()
-        ]
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/api/linear/oauth/authorize",
-            "query_string": b"",
-            "headers": raw_headers,
-        }
-        return Request(scope)
-
-    def test_uses_frontend_url_setting_for_custom_domain(self) -> None:
-        from neura.server.api_linear import _get_frontend_origin
-
-        request = self._make_request({"origin": "https://ignored.example.com"})
-        settings = _make_settings(FRONTEND_URL="https://neura.abhirupghosh.com")
-
-        with patch("neura.config.get_settings", return_value=settings):
-            assert _get_frontend_origin(request) == "https://neura.abhirupghosh.com"
-
-    def test_allows_railway_origin_when_frontend_url_missing(self) -> None:
-        from neura.server.api_linear import _get_frontend_origin
-
-        request = self._make_request({"origin": "https://preview.up.railway.app"})
-        settings = _make_settings(FRONTEND_URL="")
-
-        with patch("neura.config.get_settings", return_value=settings):
-            assert _get_frontend_origin(request) == "https://preview.up.railway.app"
-
-    def test_prefers_explicit_return_to_over_frontend_url(self) -> None:
-        from neura.server.api_linear import _get_frontend_origin
-
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/api/linear/oauth/authorize",
-            "query_string": (
-                b"return_to=https%3A%2F%2Fneura-frontend-pr-41.up.railway.app"
-            ),
-            "headers": [],
-        }
-        request = Request(scope)
-        settings = _make_settings(FRONTEND_URL="https://neura.abhirupghosh.com")
-
-        with patch("neura.config.get_settings", return_value=settings):
-            assert (
-                _get_frontend_origin(request)
-                == "https://neura-frontend-pr-41.up.railway.app"
-            )
-
-    def test_rejects_non_http_return_to_scheme(self) -> None:
-        from neura.server.api_linear import _get_frontend_origin
-
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/api/linear/oauth/authorize",
-            "query_string": (
-                b"return_to=javascript%3A%2F%2Fneura-frontend-pr-41.up.railway.app"
-            ),
-            "headers": [],
-        }
-        request = Request(scope)
-        settings = _make_settings(FRONTEND_URL="https://neura.abhirupghosh.com")
-
-        with patch("neura.config.get_settings", return_value=settings):
-            assert _get_frontend_origin(request) == "https://neura.abhirupghosh.com"
 
 
 class TestTeams:
@@ -345,6 +193,19 @@ class TestLinearMetadata:
         assert response.status_code == 200
         data = response.json()
         assert data == [{"id": "l1", "name": "Bug", "color": "#f00"}]
+
+
+class TestLinearClientAuth:
+    def test_missing_api_key_returns_503(self, client: TestClient) -> None:
+        """With no ``LINEAR_API_KEY`` configured, Linear API reads 503."""
+        # No team cache → falls through to the live client, which needs a key.
+        client.app.state.ctx.linear_team_repo.list_all.return_value = []
+        with patch(
+            "neura.config.get_settings",
+            return_value=_make_settings(LINEAR_API_KEY=""),
+        ):
+            response = client.get("/api/linear/teams")
+        assert response.status_code == 503
 
 
 class TestBoard:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -223,10 +222,10 @@ def test_comment_body_keeps_scope_narrow_and_adds_available_links() -> None:
 @pytest.mark.asyncio
 async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
     monkeypatch.setenv("FRONTEND_URL", "https://neura.abhirupghosh.com")
+    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
     get_settings.cache_clear()
     db = RecordingWritebackDb()
-    config_repo = SimpleNamespace(get_workspace_api_key=AsyncMock(return_value="linear-token"))
-    ctx = SimpleNamespace(db_pool=db, linear_oauth_config_repo=config_repo)
+    ctx = SimpleNamespace(db_pool=db)
     draft = _github_pr_draft()
 
     FakeLinearClient.instances = []
@@ -261,10 +260,10 @@ async def test_webhook_writeback_posts_once_on_replay(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_failed_writeback_marker_can_be_reclaimed_on_retry(monkeypatch) -> None:
     monkeypatch.setenv("FRONTEND_URL", "https://neura.abhirupghosh.com")
+    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
     get_settings.cache_clear()
     db = RecordingWritebackDb()
-    config_repo = SimpleNamespace(get_workspace_api_key=AsyncMock(return_value="linear-token"))
-    ctx = SimpleNamespace(db_pool=db, linear_oauth_config_repo=config_repo)
+    ctx = SimpleNamespace(db_pool=db)
     draft = _github_pr_draft()
 
     FakeLinearClient.instances = []

@@ -49,7 +49,6 @@ class MeetingIntelligenceService:
         db_pool: Any | None = None,
         meeting_repository: Any | None = None,
         meeting_preferences_repository: Any | None = None,
-        linear_oauth_config_repo: Any | None = None,
         linear_client_factory: Callable[[str], Any] | None = None,
         default_linear_team_id: str = "",
         default_linear_label_name: str = "from-neura",
@@ -61,7 +60,6 @@ class MeetingIntelligenceService:
         self._preferences_repository = meeting_preferences_repository or (
             MeetingPreferenceRepository(db_pool) if db_pool is not None else None
         )
-        self._linear_oauth_config_repo = linear_oauth_config_repo
         self._linear_client_factory = linear_client_factory
         self._default_linear_team_id = default_linear_team_id
         self._default_linear_label_name = default_linear_label_name
@@ -908,13 +906,16 @@ class MeetingIntelligenceService:
         }
 
     async def _linear_access_token(self) -> str | None:
-        repo = self._linear_oauth_config_repo
-        get_workspace_api_key = getattr(repo, "get_workspace_api_key", None) if repo else None
-        token = await get_workspace_api_key() if callable(get_workspace_api_key) else None
-        if not token:
-            from neura.config import get_settings
+        """Return the org-wide Linear API key, or ``None`` when unset.
 
-            token = get_settings().LINEAR_API_KEY
+        The DB-backed ``linear_oauth_config.workspace_api_key`` fallback
+        was retired alongside the per-user OAuth surface (see migration
+        ``046_drop_linear_oauth_surfaces``). Every Linear-bound meeting
+        action now authenticates with ``settings.LINEAR_API_KEY``.
+        """
+        from neura.config import get_settings
+
+        token = get_settings().LINEAR_API_KEY
         return str(token) if token else None
 
     @staticmethod

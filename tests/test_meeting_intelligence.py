@@ -87,16 +87,6 @@ class ExplodingSlackClient(RecordingSlackClient):
         raise RuntimeError("slack unavailable")
 
 
-class RecordingLinearConfigRepo:
-    async def get_workspace_api_key(self) -> str:
-        return "linear-token"
-
-
-class MissingLinearConfigRepo:
-    async def get_workspace_api_key(self) -> str | None:
-        return None
-
-
 class RecordingLinearClient:
     calls: list[dict[str, Any]] = []
     label_calls: list[str] = []
@@ -1205,11 +1195,16 @@ async def test_repository_backed_meeting_missing_or_hidden_fails_closed() -> Non
 
 
 @pytest.mark.asyncio
-async def test_action_item_approval_can_create_real_linear_issue() -> None:
+async def test_action_item_approval_can_create_real_linear_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
     RecordingLinearClient.calls = []
     RecordingLinearClient.label_calls = []
     service = MeetingIntelligenceService(
-        linear_oauth_config_repo=RecordingLinearConfigRepo(),
         linear_client_factory=RecordingLinearClient,
     )
 
@@ -1243,14 +1238,20 @@ async def test_action_item_approval_can_create_real_linear_issue() -> None:
         }
     ]
     assert RecordingLinearClient.label_calls == []
+    get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
-async def test_action_item_approval_uses_default_linear_team_and_from_neura_label() -> None:
+async def test_action_item_approval_uses_default_linear_team_and_from_neura_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
     RecordingLinearClient.calls = []
     RecordingLinearClient.label_calls = []
     service = MeetingIntelligenceService(
-        linear_oauth_config_repo=RecordingLinearConfigRepo(),
         linear_client_factory=RecordingLinearClient,
         default_linear_team_id="team-default",
     )
@@ -1280,6 +1281,7 @@ async def test_action_item_approval_uses_default_linear_team_and_from_neura_labe
             },
         }
     ]
+    get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
@@ -1291,7 +1293,6 @@ async def test_action_item_approval_fails_without_fake_issue_when_linear_writeba
     get_settings.cache_clear()
     monkeypatch.setenv("LINEAR_API_KEY", "")
     service = MeetingIntelligenceService(
-        linear_oauth_config_repo=MissingLinearConfigRepo(),
         linear_client_factory=RecordingLinearClient,
         default_linear_team_id="team-default",
     )
@@ -1318,7 +1319,6 @@ async def test_action_item_approval_uses_local_draft_when_linear_repo_has_no_tea
     monkeypatch.setenv("LINEAR_API_KEY", "")
     RecordingLinearClient.calls = []
     service = MeetingIntelligenceService(
-        linear_oauth_config_repo=MissingLinearConfigRepo(),
         linear_client_factory=RecordingLinearClient,
     )
 
@@ -1348,7 +1348,6 @@ async def test_action_item_approval_uses_env_linear_api_key_when_oauth_config_mi
     RecordingLinearClient.calls = []
     RecordingLinearClient.label_calls = []
     service = MeetingIntelligenceService(
-        linear_oauth_config_repo=MissingLinearConfigRepo(),
         linear_client_factory=RecordingLinearClient,
         default_linear_team_id="team-default",
     )
@@ -1364,11 +1363,16 @@ async def test_action_item_approval_uses_env_linear_api_key_when_oauth_config_mi
 
 
 @pytest.mark.asyncio
-async def test_action_item_approval_with_existing_linear_issue_is_idempotent() -> None:
+async def test_action_item_approval_with_existing_linear_issue_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
     RecordingLinearClient.calls = []
     RecordingLinearClient.label_calls = []
     service = MeetingIntelligenceService(
-        linear_oauth_config_repo=RecordingLinearConfigRepo(),
         linear_client_factory=RecordingLinearClient,
         default_linear_team_id="team-default",
     )
@@ -1385,6 +1389,7 @@ async def test_action_item_approval_with_existing_linear_issue_is_idempotent() -
     assert first["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
     assert second["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
     assert len(RecordingLinearClient.calls) == 1
+    get_settings.cache_clear()
 
 
 def test_pre_meeting_brief_template_snapshot() -> None:

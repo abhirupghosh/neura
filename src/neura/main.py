@@ -29,7 +29,7 @@ from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_identities import identities_router
-from neura.server.api_linear import linear_public_router, linear_router
+from neura.server.api_linear import linear_router
 from neura.server.api_me import register_api_me
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
@@ -101,7 +101,6 @@ def create_app() -> FastAPI:
     application.include_router(browser_test_router)
     application.include_router(auth_router)
     application.include_router(linear_router)
-    application.include_router(linear_public_router)
     application.include_router(slack_oauth_router)
     application.include_router(slack_oauth_public_router)
     application.include_router(github_app_router)
@@ -171,8 +170,8 @@ def create_app() -> FastAPI:
     # NEURA-617: MCP server registration MUST happen AFTER
     # ``application.state.ctx = ctx`` because the orchestrator-MCP
     # registration helper resolves fan-out dependencies
-    # (``slack_client``, ``user_linear_tokens_repo``,
-    # ``linear_oauth_config_repo``, ``linear_issue_repo``) off the ctx.
+    # (``slack_client``, ``linear_issue_repo``,
+    # ``user_identity_link_repo``) off the ctx.
     # The fan-out path now reads ``app.state.ctx`` lazily on every
     # call (see :func:`neura.agent_orchestrator.orchestrator_mcp._get_fanout_deps`),
     # but doing the registration AFTER the ctx is attached is the
@@ -237,15 +236,6 @@ def create_app() -> FastAPI:
             "user_repo": ctx.user_repo,
         }
 
-        # Wire Linear token manager when repos are available
-        if ctx.user_linear_tokens_repo and ctx.linear_oauth_config_repo:
-            from neura.linear.token_manager import TokenManager
-
-            flow_context["linear_token_manager"] = TokenManager(
-                token_repo=ctx.user_linear_tokens_repo,
-                config_repo=ctx.linear_oauth_config_repo,
-            )
-
         result = await flow.execute(event, flow_context)
         logger.info(
             "slack.flow_executed",
@@ -296,19 +286,13 @@ def create_app() -> FastAPI:
 
     @application.on_event("startup")
     async def _load_workspace_tokens() -> None:
-        """Load workspace-level tokens from DB into MCP overrides."""
-        from neura.mcp.server_config import set_mcp_env_overrides
+        """Load workspace-level tokens from DB into MCP overrides.
 
-        # Linear workspace API key → MCP fallback
-        if ctx.linear_oauth_config_repo:
-            try:
-                api_key = await ctx.linear_oauth_config_repo.get_workspace_api_key()
-                if api_key:
-                    set_mcp_env_overrides({"LINEAR_API_KEY": api_key})
-                    logger.info("workspace_tokens.linear_api_key_loaded")
-            except Exception:
-                logger.warning("workspace_tokens.linear_load_failed", exc_info=True)
-
+        The Linear workspace key now comes directly from
+        ``settings.LINEAR_API_KEY`` (Infisical); the DB-backed
+        fallback was removed alongside the per-user OAuth surface
+        in migration ``046_drop_linear_oauth_surfaces``.
+        """
         # Slack workspace tokens → stored for Bolt init
         if ctx.slack_oauth_config_repo:
             try:

@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/dialog";
 import {
   createProject,
-  getLinearOAuthStatus,
   getLinearProjects,
   getLinearTeams,
   listGitHubAppInstallations,
@@ -79,13 +78,16 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
     if (!open) return;
 
     setLinearMetadataLoading(true);
-    Promise.all([
-      getLinearOAuthStatus().catch(() => ({ connected: false } as const)),
-      getLinearTeams().catch(() => []),
-    ])
-      .then(([status, fetchedTeams]) => {
-        setLinearConnected(Boolean(status.connected));
+    // Per-user Linear OAuth was retired; Linear is reachable whenever the
+    // org-wide token yields teams. Treat a non-empty team list as connected.
+    getLinearTeams()
+      .then((fetchedTeams) => {
+        setLinearConnected(fetchedTeams.length > 0);
         setTeams(fetchedTeams);
+      })
+      .catch(() => {
+        setLinearConnected(false);
+        setTeams([]);
       })
       .finally(() => setLinearMetadataLoading(false));
   }, [open]);

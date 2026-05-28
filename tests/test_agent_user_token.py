@@ -101,10 +101,17 @@ class TestBuildMCPServersWithToken:
 
 
 class TestFlowPassesToken:
-    """Verify that flows resolve and forward the linear_token kwarg."""
+    """Verify that flows forward the ``linear_token`` kwarg.
 
-    async def test_slack_mention_passes_token_to_spawn(self) -> None:
-        """SlackMentionFlow resolves user token and passes to spawn_streaming."""
+    Per-user Linear OAuth was retired (migration
+    ``046_drop_linear_oauth_surfaces``); flows no longer resolve a
+    per-user token, so ``linear_token`` is always ``None`` and the
+    spawned agent's Linear MCP authenticates with the org-wide
+    ``LINEAR_API_KEY`` resolved from the MCP config env.
+    """
+
+    async def test_slack_mention_passes_none_token_to_spawn(self) -> None:
+        """SlackMentionFlow always passes ``linear_token=None`` now."""
         from neura.events.normalized import NormalizedEvent
         from neura.flows.slack_mention import SlackMentionFlow
 
@@ -122,9 +129,6 @@ class TestFlowPassesToken:
         slack_client = AsyncMock()
         slack_client.get_channel_name = AsyncMock(return_value="general")
 
-        token_mgr = AsyncMock()
-        token_mgr.get_valid_token = AsyncMock(return_value="user-linear-token")
-
         user_slack_repo = AsyncMock()
         user_slack_repo.get_by_slack_user_id = AsyncMock(return_value={"user_id": "u1"})
 
@@ -136,17 +140,16 @@ class TestFlowPassesToken:
                 "lifecycle_manager": lifecycle,
                 "work_dir": "/tmp/test",
                 "user_slack_tokens_repo": user_slack_repo,
-                "linear_token_manager": token_mgr,
             },
         )
 
-        # Verify spawn_streaming was called with linear_token kwarg
+        # The Linear token is no longer resolved per-user; spawn gets None.
         lifecycle.spawn_streaming.assert_called_once()
         call_kwargs = lifecycle.spawn_streaming.call_args
-        assert call_kwargs.kwargs.get("linear_token") == "user-linear-token"
+        assert call_kwargs.kwargs.get("linear_token") is None
 
     async def test_slack_mention_no_token_passes_none(self) -> None:
-        """When user has no Linear token, None is passed (fallback to env)."""
+        """When no repos are wired, None is passed (fallback to env)."""
         from neura.events.normalized import NormalizedEvent
         from neura.flows.slack_mention import SlackMentionFlow
 

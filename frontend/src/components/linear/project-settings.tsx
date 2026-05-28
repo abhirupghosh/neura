@@ -20,7 +20,6 @@ import {
   updateIntegration,
   getLinearTeams,
   syncLinearProject,
-  getLinearOAuthStatus,
   listIntegrations,
 } from "@/lib/api";
 import type {
@@ -66,14 +65,15 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
     Promise.all([
       getProject(projectId),
       getLinearTeams().catch(() => []),
-      getLinearOAuthStatus().catch(() => ({ connected: false })),
       listIntegrations(projectId).catch(() => []),
     ])
-      .then(async ([proj, t, oauthStatus, ints]) => {
+      .then(async ([proj, t, ints]) => {
         setProject(proj);
         setTeams(t);
         setSelectedTeamId(proj.linear_team_id || "");
-        setConnected(Boolean(oauthStatus.connected));
+        // Per-user Linear OAuth was retired; Linear is reachable whenever
+        // the org-wide token yields teams.
+        setConnected(t.length > 0);
         setIntegrations(ints);
         if (proj.linear_project_id) {
           try {

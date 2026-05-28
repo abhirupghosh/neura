@@ -4,12 +4,17 @@ Covers the non-raising contract end-to-end: every failure mode collapses
 to a :class:`CommentResult` with the right ``status`` / ``reason`` so the
 fan-out coroutine in :mod:`neura.agent_orchestrator.orchestrator_mcp`
 can persist the mirror state without ever crashing the tool call.
+
+Per-user Linear OAuth was retired (migration
+``046_drop_linear_oauth_surfaces``); the Linear write now authenticates
+with the org-wide ``LINEAR_API_KEY`` read from settings, so these tests
+stub :func:`neura.config.get_settings` instead of a ``TokenManager``.
 """
 
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -25,32 +30,13 @@ from neura.agent_orchestrator.linear_writer import (
 )
 
 # ---------------------------------------------------------------------------
-# Test fixtures
+# Token stubbing helpers
 # ---------------------------------------------------------------------------
 
 
-class _FakeTokenManager:
-    """Stub :class:`TokenManager` used to bypass real OAuth refresh."""
-
-    def __init__(self, *, token: str | None = None, exc: Exception | None = None) -> None:
-        self._token = token
-        self._exc = exc
-
-    async def get_valid_token(self, user_id: str) -> str:  # noqa: ARG002
-        if self._exc is not None:
-            raise self._exc
-        assert self._token is not None
-        return self._token
-
-
-@pytest.fixture
-def token_repo() -> Any:
-    return MagicMock(name="UserLinearTokensRepository")
-
-
-@pytest.fixture
-def config_repo() -> Any:
-    return MagicMock(name="LinearOAuthConfigRepository")
+def _install_api_key(monkeypatch: pytest.MonkeyPatch, key: str | None = "lin_token_123") -> None:
+    """Patch the workspace-token resolver to return ``key`` (or None)."""
+    monkeypatch.setattr(linear_writer, "_resolve_workspace_token", lambda: key)
 
 
 # ---------------------------------------------------------------------------
@@ -108,89 +94,20 @@ class TestFormatters:
 
 
 # ---------------------------------------------------------------------------
-# post_claim_comment — token resolution
+# post_claim_comment — API key resolution
 # ---------------------------------------------------------------------------
 
 
 class TestTokenResolution:
-    async def test_no_token_repo_skips(self) -> None:
+    async def test_missing_api_key_skips(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_api_key(monkeypatch, key=None)
         result = await post_claim_comment(
             linear_issue_id="NEU-1",
-            user_id="u-1",
             body_md="hi",
-            token_repo=None,
-            config_repo=None,
+            user_id="u-1",
         )
         assert result.status == "skipped"
-        assert result.reason == "no_token_repo"
-
-    async def test_token_missing_skips(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
-    ) -> None:
-        from neura.linear import token_manager
-        from neura.linear.errors import LinearAuthError
-
-        def _factory(**_kwargs: Any) -> Any:
-            return _FakeTokenManager(exc=LinearAuthError("User is not connected to Linear"))
-
-        monkeypatch.setattr(token_manager, "TokenManager", _factory)
-        result = await post_claim_comment(
-            linear_issue_id="NEU-1",
-            user_id="u-1",
-            body_md="hi",
-            token_repo=token_repo,
-            config_repo=config_repo,
-        )
-        assert result.status == "skipped"
-        assert result.reason == "no_token"
-
-    async def test_token_expired_skips(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
-    ) -> None:
-        from neura.linear import token_manager
-        from neura.linear.errors import LinearAuthError
-
-        def _factory(**_kwargs: Any) -> Any:
-            return _FakeTokenManager(exc=LinearAuthError("Token refresh failed: invalid_grant"))
-
-        monkeypatch.setattr(token_manager, "TokenManager", _factory)
-        result = await post_claim_comment(
-            linear_issue_id="NEU-1",
-            user_id="u-1",
-            body_md="hi",
-            token_repo=token_repo,
-            config_repo=config_repo,
-        )
-        assert result.status == "skipped"
-        assert result.reason == "token_expired"
-
-    async def test_unexpected_token_error_skips(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
-    ) -> None:
-        from neura.linear import token_manager
-
-        def _factory(**_kwargs: Any) -> Any:
-            return _FakeTokenManager(exc=RuntimeError("db down"))
-
-        monkeypatch.setattr(token_manager, "TokenManager", _factory)
-        result = await post_claim_comment(
-            linear_issue_id="NEU-1",
-            user_id="u-1",
-            body_md="hi",
-            token_repo=token_repo,
-            config_repo=config_repo,
-        )
-        assert result.status == "skipped"
-        assert result.reason == "token_resolution_failed"
+        assert result.reason == "no_api_key"
 
 
 # ---------------------------------------------------------------------------
@@ -198,24 +115,10 @@ class TestTokenResolution:
 # ---------------------------------------------------------------------------
 
 
-def _install_token_stub(monkeypatch: pytest.MonkeyPatch, token: str = "lin_token_123") -> None:
-    from neura.linear import token_manager
-
-    def _factory(**_kwargs: Any) -> Any:
-        return _FakeTokenManager(token=token)
-
-    monkeypatch.setattr(token_manager, "TokenManager", _factory)
-
-
 class TestPostComment:
     @respx.mock
-    async def test_happy_path(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
-    ) -> None:
-        _install_token_stub(monkeypatch)
+    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_api_key(monkeypatch)
         route = respx.post("https://api.linear.app/graphql").mock(
             return_value=httpx.Response(
                 200,
@@ -231,67 +134,48 @@ class TestPostComment:
         )
         result = await post_claim_comment(
             linear_issue_id="NEU-42",
-            user_id="u-1",
             body_md="**Agent**: claim",
-            token_repo=token_repo,
-            config_repo=config_repo,
+            user_id="u-1",
         )
         assert result.status == "ok"
         assert result.comment_id == "lc_abc123"
         assert route.called
-        # Bearer auth flowed through
+        # Bearer auth flowed through from the org-wide key
         sent_auth = route.calls.last.request.headers["Authorization"]
         assert sent_auth == "Bearer lin_token_123"
 
     @respx.mock
-    async def test_graphql_error_returns_failed(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
-    ) -> None:
-        _install_token_stub(monkeypatch)
+    async def test_graphql_error_returns_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_api_key(monkeypatch)
         respx.post("https://api.linear.app/graphql").mock(
             return_value=httpx.Response(200, json={"errors": [{"message": "issue not found"}]})
         )
         result = await post_claim_comment(
             linear_issue_id="NEU-X",
-            user_id="u-1",
             body_md="body",
-            token_repo=token_repo,
-            config_repo=config_repo,
+            user_id="u-1",
         )
         assert result.status == "failed"
         assert result.reason == "api_error"
 
     @respx.mock
-    async def test_auth_failure_returns_failed(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
-    ) -> None:
-        _install_token_stub(monkeypatch)
+    async def test_auth_failure_returns_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_api_key(monkeypatch)
         respx.post("https://api.linear.app/graphql").mock(
             return_value=httpx.Response(401, text="bad token")
         )
         result = await post_claim_comment(
             linear_issue_id="NEU-X",
-            user_id="u-1",
             body_md="body",
-            token_repo=token_repo,
-            config_repo=config_repo,
+            user_id="u-1",
         )
         assert result.status == "failed"
         assert result.reason == "auth_error"
 
     async def test_missing_comment_id_returns_failed(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _install_token_stub(monkeypatch)
+        _install_api_key(monkeypatch)
 
         # Patch the client's create_comment to return a payload with no id.
         async def _no_id(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -304,21 +188,16 @@ class TestPostComment:
         )
         result = await post_claim_comment(
             linear_issue_id="NEU-X",
-            user_id="u-1",
             body_md="body",
-            token_repo=token_repo,
-            config_repo=config_repo,
+            user_id="u-1",
         )
         assert result.status == "failed"
         assert result.reason == "no_comment_id"
 
     async def test_transport_exception_returns_failed(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        token_repo: Any,
-        config_repo: Any,
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _install_token_stub(monkeypatch)
+        _install_api_key(monkeypatch)
 
         async def _boom(*args: Any, **kwargs: Any) -> dict[str, Any]:
             raise RuntimeError("connection refused")
@@ -330,10 +209,8 @@ class TestPostComment:
         )
         result = await post_claim_comment(
             linear_issue_id="NEU-X",
-            user_id="u-1",
             body_md="body",
-            token_repo=token_repo,
-            config_repo=config_repo,
+            user_id="u-1",
         )
         assert result.status == "failed"
         assert result.reason == "unexpected_error"

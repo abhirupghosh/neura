@@ -4,17 +4,24 @@ Phase 3 of project 013 (NEU-4). The orchestrator MCP server posts
 progress, claim, and release events to the database first
 (``ticket_progress`` + ``ticket_claim``) and then mirrors them out to
 Linear and Slack via fire-and-forget fan-out tasks. This module owns
-the Linear half of that mirror: it resolves a per-user OAuth token,
-constructs a :class:`LinearGraphQLClient`, calls
+the Linear half of that mirror: it pulls the org-wide
+``LINEAR_API_KEY`` from settings, constructs a
+:class:`LinearGraphQLClient`, calls
 :meth:`LinearGraphQLClient.create_comment`, and returns a structured
 :class:`CommentResult`.
+
+Per-user Linear OAuth was retired in favour of the org-wide API key
+(see ADR-046 / migration ``046_drop_linear_oauth_surfaces``). Every
+mirror writes as the shared Neura service identity; there is no
+fan-out path that depends on a Neura user having connected their own
+Linear account.
 
 Failure mode (ADR-0017 §Decision 4)
 -----------------------------------
 Mirror failures **must not** block the underlying tool call. Every
-exit path returns a :class:`CommentResult` — token-missing,
-token-expired, comment-create failure, all of them. The caller writes
-the resulting status back to ``ticket_progress.mirrored_to_linear`` /
+exit path returns a :class:`CommentResult` — missing API key, GraphQL
+error, transport error, all of them. The caller writes the resulting
+status back to ``ticket_progress.mirrored_to_linear`` /
 ``linear_comment_id`` so the kanban UI can render a "mirror failed"
 badge without dropping the in-memory work.
 
@@ -51,10 +58,9 @@ MirrorStatus = Literal["ok", "skipped", "failed"]
 
 * ``ok``      — Linear returned a comment id; the row should be marked
                 ``mirrored_to_linear=true``.
-* ``skipped`` — non-error skip (e.g. user has no Linear OAuth token).
-                The row stays ``mirrored_to_linear=false``; this is the
-                normal path for system-agent runs where no human owns
-                the ticket.
+* ``skipped`` — non-error skip (e.g. ``LINEAR_API_KEY`` is not
+                configured in this environment). The row stays
+                ``mirrored_to_linear=false``.
 * ``failed``  — Linear raised an exception. The row stays
                 ``mirrored_to_linear=false``; the caller may surface a
                 "retry" affordance in the kanban UI.
@@ -166,83 +172,52 @@ def format_progress_comment_body(
 # ---------------------------------------------------------------------------
 
 
-async def _resolve_user_token(
-    user_id: str,
-    *,
-    token_repo: Any,
-    config_repo: Any,
-) -> tuple[str | None, str | None]:
-    """Resolve a usable Linear OAuth token for ``user_id``.
+def _resolve_workspace_token() -> str | None:
+    """Return the org-wide Linear API key, or ``None`` when unset.
 
-    Returns ``(access_token, skip_reason)`` — one of the two will be
-    ``None``. ``skip_reason`` is a short stable string suitable for
-    the :class:`CommentResult.reason` field so callers can surface it
-    in metrics dashboards.
+    The fan-out callers translate ``None`` into a
+    :class:`CommentResult` with ``status='skipped'`` /
+    ``reason='no_api_key'`` so a Linear-less deployment still succeeds
+    at the primary DB write.
     """
-    from neura.linear.token_manager import TokenManager
+    from neura.config import get_settings
 
-    if token_repo is None or config_repo is None:
-        return None, "no_token_repo"
-
-    token_mgr = TokenManager(token_repo=token_repo, config_repo=config_repo)
-    try:
-        token = await token_mgr.get_valid_token(user_id)
-    except LinearAuthError as exc:
-        msg = str(exc).lower()
-        if "not connected" in msg or "no refresh token" in msg or "no tokens" in msg:
-            return None, "no_token"
-        if "refresh failed" in msg or "expired" in msg:
-            return None, "token_expired"
-        return None, "auth_error"
-    except Exception as exc:  # noqa: BLE001 — defensive: never raise from fan-out
-        logger.warning(
-            "linear_writer.token_resolution_failed",
-            user_id=user_id,
-            error=f"{type(exc).__name__}: {exc}",
-        )
-        return None, "token_resolution_failed"
-    return token, None
+    key = get_settings().LINEAR_API_KEY
+    return key.strip() if key else None
 
 
 async def post_claim_comment(
     *,
     linear_issue_id: str,
-    user_id: str,
     body_md: str,
-    token_repo: Any,
-    config_repo: Any,
+    user_id: str | None = None,
 ) -> CommentResult:
-    """Post one Linear comment on ``linear_issue_id`` as ``user_id``.
+    """Post one Linear comment on ``linear_issue_id``.
 
     Used for claim / progress / release fan-out. The function never
-    raises — every failure mode (no token, expired token, GraphQL
-    error, transport error) is collapsed into a
-    :class:`CommentResult` with the relevant ``status`` /
-    ``reason`` so the caller can persist the mirror state to
-    ``ticket_progress.mirrored_to_linear``.
+    raises — every failure mode (missing API key, GraphQL error,
+    transport error) is collapsed into a :class:`CommentResult` with
+    the relevant ``status`` / ``reason`` so the caller can persist the
+    mirror state to ``ticket_progress.mirrored_to_linear``.
 
     Args:
         linear_issue_id: The Linear issue id (UUID or ``TEAM-123`` form;
             Linear accepts either as ``issueId`` on commentCreate).
-        user_id: The Neura user id whose Linear OAuth token authorises
-            the write.
         body_md: Linear-flavored markdown body.
-        token_repo: :class:`UserLinearTokensRepository` (typically
-            from ``app.state.ctx.user_linear_tokens_repo``).
-        config_repo: :class:`LinearOAuthConfigRepository` (typically
-            from ``app.state.ctx.linear_oauth_config_repo``).
+        user_id: Optional Neura user id — kept purely for telemetry so
+            logs can correlate a fan-out attempt with the user who
+            triggered the underlying tool call. The Linear write itself
+            is always authenticated by the org-wide ``LINEAR_API_KEY``.
     """
-    access_token, skip = await _resolve_user_token(
-        user_id, token_repo=token_repo, config_repo=config_repo
-    )
+    access_token = _resolve_workspace_token()
     if access_token is None:
         logger.info(
             "linear_writer.skipped",
             linear_issue_id=linear_issue_id,
             user_id=user_id,
-            reason=skip,
+            reason="no_api_key",
         )
-        return CommentResult(status="skipped", reason=skip)
+        return CommentResult(status="skipped", reason="no_api_key")
 
     try:
         async with LinearGraphQLClient(access_token) as client:

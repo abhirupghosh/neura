@@ -354,12 +354,16 @@ class FanoutDeps:
     calls), every field stayed ``None`` for the lifetime of the
     process, silently disabling Slack DMs from ``ask_user_question``
     and Linear fan-out from ``post_progress`` / ``claim_ticket``.
+
+    Per-user Linear OAuth was retired in favour of the org-wide
+    ``LINEAR_API_KEY``; the Linear mirror reads the key straight from
+    settings inside :mod:`neura.agent_orchestrator.linear_writer`, so
+    this container only exposes the deps the Slack mirror still needs.
     """
 
-    user_linear_tokens_repo: Any = None
-    linear_oauth_config_repo: Any = None
     slack_client: Any = None
     linear_issue_repo: Any = None
+    user_identity_link_repo: Any = None
 
 
 _FANOUT_DEPS_OVERRIDE: FanoutDeps | None = None
@@ -400,21 +404,25 @@ def _get_fanout_deps() -> FanoutDeps:
     if ctx is None:
         return FanoutDeps()
     return FanoutDeps(
-        user_linear_tokens_repo=getattr(ctx, "user_linear_tokens_repo", None),
-        linear_oauth_config_repo=getattr(ctx, "linear_oauth_config_repo", None),
         slack_client=getattr(ctx, "slack_client", None),
         linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
+        user_identity_link_repo=getattr(ctx, "user_identity_link_repo", None),
     )
 
 
 async def _resolve_assignee_email(linear_issue_id: str) -> str | None:
     """Resolve the Linear assignee's Neura-user email for Slack DM.
 
-    The ``linear_issues`` cache exposes ``assignee_id`` (a Linear user UUID)
-    but not an email. We join through ``user_linear_tokens`` (which maps
-    ``linear_user_id`` → Neura ``user_id``) to the ``users`` table to
-    recover the email. Returns ``None`` (and lets the caller collapse to
-    ``mirror_status='skipped'``) when any link in the chain is missing.
+    The ``linear_issues`` cache exposes ``assignee_id`` (a Linear user
+    UUID) but not an email. Per-user Linear OAuth was retired in favour
+    of the org-wide ``LINEAR_API_KEY`` (see migration
+    ``046_drop_linear_oauth_surfaces``), so we no longer have the
+    ``user_linear_tokens`` join column to walk back to a Neura user.
+    We now consult ``user_identity_links`` rows tagged
+    ``provider='linear'`` — populated by the upcoming Linear identity
+    link flow (project 014, Phase 4a). Returns ``None`` (and lets the
+    caller collapse to ``mirror_status='skipped'``) when any link in
+    the chain is missing.
     """
     deps = _get_fanout_deps()
     issue_repo = deps.linear_issue_repo
@@ -441,8 +449,10 @@ async def _resolve_assignee_email(linear_issue_id: str) -> str | None:
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT u.email FROM users u "
-            "JOIN user_linear_tokens t ON t.user_id::text = u.id::text "
-            "WHERE t.linear_user_id = $1 AND u.is_active = TRUE LIMIT 1",
+            "JOIN user_identity_links l ON l.user_id::text = u.id::text "
+            "WHERE l.provider = 'linear' AND l.external_id = $1 "
+            "  AND u.is_active = TRUE "
+            "LIMIT 1",
             str(assignee_linear_id),
         )
     if row is None:
@@ -494,8 +504,6 @@ async def _fanout_progress(
         linear_issue_id=linear_issue_id,
         user_id=user_id,
         body_md=linear_body,
-        token_repo=deps.user_linear_tokens_repo,
-        config_repo=deps.linear_oauth_config_repo,
     )
     slack_coro = slack_notifier.post_progress_dm(
         linear_issue_id=linear_issue_id,
@@ -584,8 +592,6 @@ async def _fanout_claim(
             linear_issue_id=linear_issue_id,
             user_id=user_id,
             body_md=linear_body,
-            token_repo=deps.user_linear_tokens_repo,
-            config_repo=deps.linear_oauth_config_repo,
         ),
         slack_notifier.post_claim_dm(
             linear_issue_id=linear_issue_id,
@@ -614,8 +620,6 @@ async def _fanout_release(
             linear_issue_id=linear_issue_id,
             user_id=user_id,
             body_md=linear_body,
-            token_repo=deps.user_linear_tokens_repo,
-            config_repo=deps.linear_oauth_config_repo,
         ),
         slack_notifier.post_release_dm(
             linear_issue_id=linear_issue_id,

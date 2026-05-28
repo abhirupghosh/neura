@@ -286,18 +286,14 @@ async def _writeback_one(
     return "posted"
 
 
-async def _linear_workspace_token(ctx: Any) -> str:
-    config_repo = getattr(ctx, "linear_oauth_config_repo", None)
-    if config_repo is not None:
-        get_workspace_api_key = getattr(config_repo, "get_workspace_api_key", None)
-        if callable(get_workspace_api_key):
-            try:
-                token = await get_workspace_api_key()
-                if token:
-                    return str(token)
-            except Exception:
-                logger.warning("pr_companion.linear_workspace_token_lookup_failed", exc_info=True)
+async def _linear_workspace_token(ctx: Any) -> str:  # noqa: ARG001 — kept for backwards-compat
+    """Return the org-wide Linear API key.
 
+    The DB-backed ``linear_oauth_config.workspace_api_key`` fallback
+    was retired alongside the per-user OAuth surface (see migration
+    ``046_drop_linear_oauth_surfaces``); ``ctx`` is accepted purely so
+    existing callers keep working without churn.
+    """
     from neura.config import get_settings
 
     return get_settings().LINEAR_API_KEY

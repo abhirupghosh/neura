@@ -65,7 +65,6 @@ import type {
   LinearWorkflowState,
   LinearIssue,
   LinearBoardResponse,
-  LinearOAuthStatus,
   SlackOAuthStatus,
   GitHubAppInstallation,
   OrgBrainEntity,
@@ -1044,28 +1043,6 @@ export async function listGitHubRepos(opts?: {
 }
 
 // ---------- Linear ----------
-
-export async function getLinearOAuthStatus(): Promise<LinearOAuthStatus> {
-  return apiFetch<LinearOAuthStatus>("/api/linear/oauth/status");
-}
-
-export async function getLinearOAuthUrl(
-  returnTo?: string
-): Promise<{ authorize_url: string }> {
-  const qs = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
-  return apiFetch<{ authorize_url: string }>(`/api/linear/oauth/authorize${qs}`);
-}
-
-export async function disconnectLinear(): Promise<void> {
-  const res = await fetch(
-    `${API_BASE}${proxyPath("/api/linear/oauth/disconnect")}`,
-    { method: "DELETE", headers: { "Content-Type": "application/json" } }
-  );
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
 
 export async function getLinearTeams(): Promise<LinearTeam[]> {
   return apiFetch<LinearTeam[]>("/api/linear/teams");

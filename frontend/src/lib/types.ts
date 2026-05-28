@@ -604,12 +604,6 @@ export interface LinearBoardResponse {
   syncing: boolean;
 }
 
-export interface LinearOAuthStatus {
-  connected: boolean;
-  linear_user_id: string;
-  expires_at: string | null;
-}
-
 // ---------- GitHub PRs (project-scoped, cached locally) ----------
 
 export type GitHubPRState = "open" | "closed" | "merged";

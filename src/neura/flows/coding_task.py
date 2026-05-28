@@ -253,22 +253,12 @@ class CodingTaskFlow(FlowDefinition):
                 memory_context = memory.to_prompt_context()
                 prompt = f"{prompt}\n\n## Project Context\n{memory_context}"
 
-            # Resolve the triggering user's Linear token for MCP injection
+            # Per-user Linear OAuth was retired (migration
+            # ``046_drop_linear_oauth_surfaces``); the spawned agent's
+            # Linear MCP authenticates with the org-wide ``LINEAR_API_KEY``
+            # resolved from the MCP config env, so no per-request token is
+            # injected here.
             linear_token: str | None = None
-            slack_user_id = event.payload.get("user", "")
-            if slack_user_id:
-                try:
-                    from neura.auth.resolve_user import resolve_neura_user_id
-
-                    neura_user_id = await resolve_neura_user_id(
-                        slack_user_id=slack_user_id,
-                        user_slack_tokens_repo=context.get("user_slack_tokens_repo"),
-                    )
-                    token_mgr = context.get("linear_token_manager")
-                    if neura_user_id and token_mgr:
-                        linear_token = await token_mgr.get_valid_token(neura_user_id)
-                except Exception:
-                    pass  # Fall back to workspace/env token
 
             agent_result = None
             if lifecycle:

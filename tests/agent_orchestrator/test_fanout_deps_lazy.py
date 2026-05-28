@@ -15,6 +15,12 @@ test Postgres via ``pytestmark = requires_pg``. The lazy-deps lookup
 doesn't touch SQL, so we let these tests run in every CI matrix —
 including ones without a Postgres service — so the regression bites
 loudly the moment someone reintroduces the eager snapshot.
+
+Per-user Linear OAuth was retired (migration
+``046_drop_linear_oauth_surfaces``); the Linear mirror now reads the
+org-wide ``LINEAR_API_KEY`` from settings inside ``linear_writer``, so
+:class:`FanoutDeps` only carries the Slack-mirror deps plus the
+``user_identity_link_repo`` used for assignee-email lookups.
 """
 
 from __future__ import annotations
@@ -37,24 +43,21 @@ def _restore_module_state(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_deps_resolve_from_ctx_when_attached_before_registration() -> None:
     """Happy path: ctx attached BEFORE registration → deps resolve."""
     sentinel_slack = object()
-    sentinel_token_repo = object()
-    sentinel_config_repo = object()
     sentinel_issue_repo = object()
+    sentinel_identity_repo = object()
 
     app = FastAPI()
     app.state.ctx = SimpleNamespace(
         slack_client=sentinel_slack,
-        user_linear_tokens_repo=sentinel_token_repo,
-        linear_oauth_config_repo=sentinel_config_repo,
         linear_issue_repo=sentinel_issue_repo,
+        user_identity_link_repo=sentinel_identity_repo,
     )
     orchestrator_mcp.register_agent_orchestrator_mcp(app)
 
     deps = orchestrator_mcp._get_fanout_deps()
     assert deps.slack_client is sentinel_slack
-    assert deps.user_linear_tokens_repo is sentinel_token_repo
-    assert deps.linear_oauth_config_repo is sentinel_config_repo
     assert deps.linear_issue_repo is sentinel_issue_repo
+    assert deps.user_identity_link_repo is sentinel_identity_repo
 
 
 def test_deps_resolve_lazily_when_ctx_attached_after_registration() -> None:
@@ -77,30 +80,26 @@ def test_deps_resolve_lazily_when_ctx_attached_after_registration() -> None:
     # — its primary DB write succeeds; only the fan-out is degraded.
     pre_deps = orchestrator_mcp._get_fanout_deps()
     assert pre_deps.slack_client is None
-    assert pre_deps.user_linear_tokens_repo is None
-    assert pre_deps.linear_oauth_config_repo is None
     assert pre_deps.linear_issue_repo is None
+    assert pre_deps.user_identity_link_repo is None
 
     # Now attach ctx — exactly mirroring the pre-NEURA-617 main.py order
     # where ctx landed after registration.
     sentinel_slack = object()
-    sentinel_token_repo = object()
-    sentinel_config_repo = object()
     sentinel_issue_repo = object()
+    sentinel_identity_repo = object()
     app.state.ctx = SimpleNamespace(
         slack_client=sentinel_slack,
-        user_linear_tokens_repo=sentinel_token_repo,
-        linear_oauth_config_repo=sentinel_config_repo,
         linear_issue_repo=sentinel_issue_repo,
+        user_identity_link_repo=sentinel_identity_repo,
     )
 
     # The next read must surface the real deps. This is the assertion
     # that fails if anyone reintroduces the eager snapshot.
     post_deps = orchestrator_mcp._get_fanout_deps()
     assert post_deps.slack_client is sentinel_slack
-    assert post_deps.user_linear_tokens_repo is sentinel_token_repo
-    assert post_deps.linear_oauth_config_repo is sentinel_config_repo
     assert post_deps.linear_issue_repo is sentinel_issue_repo
+    assert post_deps.user_identity_link_repo is sentinel_identity_repo
 
 
 def test_override_wins_over_lazy_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -110,9 +109,8 @@ def test_override_wins_over_lazy_lookup(monkeypatch: pytest.MonkeyPatch) -> None
     app = FastAPI()
     app.state.ctx = SimpleNamespace(
         slack_client=ctx_slack,
-        user_linear_tokens_repo=object(),
-        linear_oauth_config_repo=object(),
         linear_issue_repo=object(),
+        user_identity_link_repo=object(),
     )
     orchestrator_mcp.register_agent_orchestrator_mcp(app)
 
@@ -130,9 +128,8 @@ def test_deps_collapse_to_empty_when_no_app_registered() -> None:
     """Outside of a registered app, the lazy lookup returns an empty FanoutDeps."""
     deps = orchestrator_mcp._get_fanout_deps()
     assert deps.slack_client is None
-    assert deps.user_linear_tokens_repo is None
-    assert deps.linear_oauth_config_repo is None
     assert deps.linear_issue_repo is None
+    assert deps.user_identity_link_repo is None
 
 
 def test_register_stashes_app_reference() -> None:
@@ -148,9 +145,8 @@ def test_ctx_swap_at_runtime_reflects_in_next_lookup() -> None:
     first_slack = object()
     app.state.ctx = SimpleNamespace(
         slack_client=first_slack,
-        user_linear_tokens_repo=None,
-        linear_oauth_config_repo=None,
         linear_issue_repo=None,
+        user_identity_link_repo=None,
     )
     orchestrator_mcp.register_agent_orchestrator_mcp(app)
 
@@ -160,8 +156,7 @@ def test_ctx_swap_at_runtime_reflects_in_next_lookup() -> None:
     second_slack = object()
     app.state.ctx = SimpleNamespace(
         slack_client=second_slack,
-        user_linear_tokens_repo=None,
-        linear_oauth_config_repo=None,
         linear_issue_repo=None,
+        user_identity_link_repo=None,
     )
     assert orchestrator_mcp._get_fanout_deps().slack_client is second_slack
