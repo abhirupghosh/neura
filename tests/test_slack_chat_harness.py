@@ -12,9 +12,11 @@ from neura.slack.thread_store import configure_user_map
 
 
 class FakeSlackClient:
-    def __init__(self) -> None:
+    def __init__(self, thread_replies: list[dict[str, Any]] | None = None) -> None:
         self.posts: list[dict[str, Any]] = []
         self.updates: list[dict[str, Any]] = []
+        self.thread_replies = thread_replies or []
+        self.thread_reply_calls = 0
 
     async def post_message(self, **kwargs: Any) -> dict[str, Any]:
         self.posts.append(kwargs)
@@ -26,6 +28,12 @@ class FakeSlackClient:
 
     async def get_channel_name(self, channel: str) -> str:
         return f"name-{channel}"
+
+    async def get_thread_replies(
+        self, channel: str, thread_ts: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        self.thread_reply_calls += 1
+        return list(self.thread_replies)
 
 
 class FakeConversationRepo:
@@ -193,3 +201,166 @@ async def test_slack_chat_harness_uses_slack_default_model_when_no_prefs(
 
     assert result.success is True
     assert captured["model"] == SLACK_DEFAULT_CHAT_MODEL
+
+
+def _stub_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_stream_completion(**kwargs: Any):
+        yield MessageCreatedEvent(message_id="temp")
+        yield MessageDeltaEvent(message_id="temp", delta="answer")
+        yield DoneEvent(message_id="temp", model=kwargs["model"])
+
+    async def fake_summary(_: str) -> tuple[str, None]:
+        return "Slack Title", None
+
+    monkeypatch.setattr(chat_agent, "stream_completion", fake_stream_completion)
+    monkeypatch.setattr(chat_agent, "summarize_title_with_usage", fake_summary)
+    configure_user_map({"U1": "agent@abhirupghosh.com"})
+
+
+@pytest.mark.asyncio
+async def test_backfill_inserts_prior_human_messages_before_agent_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_agent(monkeypatch)
+    slack = FakeSlackClient(
+        thread_replies=[
+            {"user": "U2", "text": "earlier human msg", "ts": "100.001", "bot_id": None},
+            {"user": "U3", "text": "another human msg", "ts": "100.002", "bot_id": None},
+            {"user": "U1", "text": "What does Neura know?", "ts": "123.456", "bot_id": None},
+        ]
+    )
+    conversations = FakeConversationRepo()
+
+    await SlackChatHarness(
+        slack_client=slack,
+        conversation_repo=conversations,
+        user_repo=FakeUserRepoNoPrefs(),
+    ).run(
+        {
+            "channel": "C1",
+            "user": "U1",
+            "text": "What does Neura know?",
+            "ts": "123.456",
+        }
+    )
+
+    user_msgs = [m for m in conversations.messages if m["role"] == "user"]
+    contents = [m["content"] for m in user_msgs]
+    # Backfilled prior human messages come before the triggering message.
+    assert contents == ["earlier human msg", "another human msg", "What does Neura know?"]
+    backfilled_ts = [m["slack_message_ts"] for m in user_msgs[:2]]
+    assert backfilled_ts == ["100.001", "100.002"]
+
+
+@pytest.mark.asyncio
+async def test_backfill_skips_current_triggering_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_agent(monkeypatch)
+    slack = FakeSlackClient(
+        thread_replies=[
+            {"user": "U1", "text": "What does Neura know?", "ts": "123.456", "bot_id": None},
+        ]
+    )
+    conversations = FakeConversationRepo()
+
+    await SlackChatHarness(
+        slack_client=slack,
+        conversation_repo=conversations,
+        user_repo=FakeUserRepoNoPrefs(),
+    ).run(
+        {
+            "channel": "C1",
+            "user": "U1",
+            "text": "What does Neura know?",
+            "ts": "123.456",
+        }
+    )
+
+    # Only one user row: the one the agent appends. The reply with the same ts
+    # is not double-backfilled.
+    user_ts = [m.get("slack_message_ts") for m in conversations.messages if m["role"] == "user"]
+    assert user_ts.count("123.456") <= 1
+
+
+@pytest.mark.asyncio
+async def test_backfill_skips_bot_authored_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_agent(monkeypatch)
+    slack = FakeSlackClient(
+        thread_replies=[
+            {"user": "U2", "text": "human says hi", "ts": "100.001", "bot_id": None},
+            {"user": "B1", "text": "neura prior reply", "ts": "100.002", "bot_id": "BMSG"},
+            {"user": "BOTUSER", "text": "neura by user id", "ts": "100.003", "bot_id": None},
+        ]
+    )
+    conversations = FakeConversationRepo()
+
+    await SlackChatHarness(
+        slack_client=slack,
+        conversation_repo=conversations,
+        user_repo=FakeUserRepoNoPrefs(),
+    ).run(
+        {
+            "channel": "C1",
+            "user": "U1",
+            "text": "hello",
+            "ts": "123.456",
+            "bot_user_id": "BOTUSER",
+        }
+    )
+
+    user_contents = [m["content"] for m in conversations.messages if m["role"] == "user"]
+    assert "human says hi" in user_contents
+    assert "neura prior reply" not in user_contents
+    assert "neura by user id" not in user_contents
+
+
+@pytest.mark.asyncio
+async def test_backfill_is_idempotent_across_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_agent(monkeypatch)
+    replies = [
+        {"user": "U2", "text": "earlier human msg", "ts": "100.001", "bot_id": None},
+    ]
+    conversations = FakeConversationRepo()
+    payload = {"channel": "C1", "user": "U1", "text": "hi", "ts": "123.456"}
+
+    harness = SlackChatHarness(
+        slack_client=FakeSlackClient(thread_replies=replies),
+        conversation_repo=conversations,
+        user_repo=FakeUserRepoNoPrefs(),
+    )
+    await harness.run(payload)
+    # Second mention in same thread: reply 100.001 already persisted.
+    harness2 = SlackChatHarness(
+        slack_client=FakeSlackClient(thread_replies=replies),
+        conversation_repo=conversations,
+        user_repo=FakeUserRepoNoPrefs(),
+    )
+    await harness2.run({**payload, "ts": "123.999"})
+
+    backfilled = [m for m in conversations.messages if m.get("slack_message_ts") == "100.001"]
+    assert len(backfilled) == 1
+
+
+@pytest.mark.asyncio
+async def test_run_completes_when_no_thread_replies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_agent(monkeypatch)
+    slack = FakeSlackClient(thread_replies=[])
+    conversations = FakeConversationRepo()
+
+    result = await SlackChatHarness(
+        slack_client=slack,
+        conversation_repo=conversations,
+        user_repo=FakeUserRepoNoPrefs(),
+    ).run({"channel": "C1", "user": "U1", "text": "ping", "ts": "123.456"})
+
+    assert result.success is True
+    # Only the agent-appended user message exists; no backfill rows.
+    user_msgs = [m for m in conversations.messages if m["role"] == "user"]
+    assert len(user_msgs) == 1
