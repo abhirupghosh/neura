@@ -11,6 +11,7 @@ import structlog
 
 from neura.config import get_settings
 from neura.notion import NotionClient, build_notion_tools
+from neura.parallel import ParallelClient, build_parallel_tools
 
 log = structlog.get_logger(__name__)
 
@@ -50,6 +51,10 @@ NOTION_LLM_TOOL_NAMES = {
     "notion_get_database",
     "notion_query_database",
 }
+# Parallel.ai web search is served by the native client in neura/parallel,
+# not by any MCP subprocess. Surfaced whenever the org-wide
+# PARALLEL_API_KEY is configured. Kept here for documentation only.
+PARALLEL_LLM_TOOL_NAMES = {"web_search"}
 DESIGN_SYSTEM_TOOLS = {
     "search_components",
     "get_component",
@@ -166,6 +171,9 @@ class MCPToolsetSelector:
         # Notion is served natively (no MCP subprocess) — surfaced whenever the
         # org-wide NOTION_TOKEN is configured, independent of MCP state.
         selected.extend(await self._select_global_notion_tools())
+        # Parallel web search is likewise native and org-wide — surfaced
+        # whenever PARALLEL_API_KEY is configured.
+        selected.extend(self._select_global_parallel_tools())
         if self._mcp_manager is None or not hasattr(self._mcp_manager, "list_servers"):
             return selected
         for server_name in self._mcp_manager.list_servers():
@@ -276,6 +284,25 @@ class MCPToolsetSelector:
     async def _select_global_notion_tools(self) -> list[ToolDescriptor]:
         token = self._resolve_notion_token()
         return self._build_notion_tool_descriptors(token)
+
+    def _select_global_parallel_tools(self) -> list[ToolDescriptor]:
+        api_key = get_settings().PARALLEL_API_KEY or ""
+        if not api_key:
+            return []
+        try:
+            client = ParallelClient(api_key)
+        except ValueError:
+            return []
+        return [
+            ToolDescriptor(
+                name=tool["name"],
+                description=tool["description"],
+                parameters=tool["parameters"],
+                invoke=tool["invoke"],
+                server_name="parallel",
+            )
+            for tool in build_parallel_tools(client)
+        ]
 
     async def _select_github_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
         repo_full_name = config.get("repo_full_name") or config.get("repo") or ""
