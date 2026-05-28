@@ -1,14 +1,13 @@
-"""Tests for the Slack Mention flow (streaming agent version)."""
+"""Tests for the Slack Mention flow (OpenRouter ChatAgent delegation)."""
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from neura.agents.base import AgentResult
-from neura.flows.base import NormalizedEvent
+from neura.flows.base import FlowResult, NormalizedEvent
 from neura.flows.slack_mention import SlackMentionFlow
 
 
@@ -72,56 +71,43 @@ class TestSlackMentionFlowExecute:
             },
         )
 
-    @pytest.fixture
-    def mock_slack_client(self) -> AsyncMock:
-        client = AsyncMock()
-        client.post_message.return_value = {"ok": True, "ts": "1234.5678"}
-        client.update_message.return_value = {"ok": True}
-        return client
-
-    @pytest.fixture
-    def mock_lifecycle(self) -> AsyncMock:
-        lifecycle = AsyncMock()
-        lifecycle.spawn_streaming.return_value = (
-            "agent-123",
-            AgentResult(
-                output="Hello! I'm Neura.",
-                exit_code=0,
-                duration_seconds=1.5,
-                backend="claude-agent-sdk",
-            ),
-        )
-        return lifecycle
-
-    async def test_execute_with_streaming_agent(
+    async def test_execute_delegates_to_chat_harness(
         self,
         flow: SlackMentionFlow,
         mention_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
-        mock_lifecycle: AsyncMock,
-        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        captured: dict[str, Any] = {}
+        sentinel = FlowResult(success=True, output="answered", duration_seconds=0.1)
+
+        class FakeHarness:
+            def __init__(self, **kwargs: Any) -> None:
+                captured["init"] = kwargs
+
+            async def run(self, payload: dict[str, Any]) -> FlowResult:
+                captured["payload"] = payload
+                return sentinel
+
+        monkeypatch.setattr("neura.slack.chat_harness.SlackChatHarness", FakeHarness)
+
         context = {
-            "slack_client": mock_slack_client,
-            "lifecycle_manager": mock_lifecycle,
-            "work_dir": str(tmp_path),
+            "slack_client": AsyncMock(),
+            "conversation_repo": AsyncMock(),
+            "user_repo": AsyncMock(),
         }
         result = await flow.execute(mention_event, context)
 
-        assert result.success is True
-        assert result.output == "Hello! I'm Neura."
-        mock_lifecycle.spawn_streaming.assert_called_once()
-        call_args = mock_lifecycle.spawn_streaming.call_args
-        assert call_args[0][0] == "neura"  # agent_name
-        assert call_args[0][1] == "hello Neura"  # prompt = event text
+        assert result is sentinel
+        assert captured["payload"] == mention_event.payload
+        assert captured["init"]["slack_client"] is context["slack_client"]
+        assert captured["init"]["conversation_repo"] is context["conversation_repo"]
 
-    async def test_execute_without_lifecycle_manager(
+    async def test_execute_without_conversation_repo(
         self,
         flow: SlackMentionFlow,
         mention_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
     ) -> None:
-        context = {"slack_client": mock_slack_client}
+        context = {"slack_client": AsyncMock()}
         result = await flow.execute(mention_event, context)
 
         assert result.success is False
@@ -131,50 +117,12 @@ class TestSlackMentionFlowExecute:
         self,
         flow: SlackMentionFlow,
         mention_event: NormalizedEvent,
-        mock_lifecycle: AsyncMock,
     ) -> None:
-        context = {"lifecycle_manager": mock_lifecycle}
+        context = {"conversation_repo": AsyncMock()}
         result = await flow.execute(mention_event, context)
 
         assert result.success is False
-
-    async def test_execute_agent_failure(
-        self,
-        flow: SlackMentionFlow,
-        mention_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
-        tmp_path: Path,
-    ) -> None:
-        lifecycle = AsyncMock()
-        lifecycle.spawn_streaming.side_effect = RuntimeError("agent crashed")
-
-        context = {
-            "slack_client": mock_slack_client,
-            "lifecycle_manager": lifecycle,
-            "work_dir": str(tmp_path),
-        }
-        result = await flow.execute(mention_event, context)
-
-        assert result.success is False
-        assert "agent crashed" in (result.error or "")
 
     async def test_flow_properties(self, flow: SlackMentionFlow) -> None:
         assert flow.name == "slack-mention"
         assert "Slack" in flow.description
-
-    async def test_execute_creates_work_dir(
-        self,
-        flow: SlackMentionFlow,
-        mention_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
-        mock_lifecycle: AsyncMock,
-        tmp_path: Path,
-    ) -> None:
-        work_dir = tmp_path / "nonexistent"
-        context = {
-            "slack_client": mock_slack_client,
-            "lifecycle_manager": mock_lifecycle,
-            "work_dir": str(work_dir),
-        }
-        await flow.execute(mention_event, context)
-        assert work_dir.exists()

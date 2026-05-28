@@ -110,7 +110,6 @@ def test_lifespan_invokes_drained_startup_handlers_in_order() -> None:
         "_disconnect_db_pool",
         "_close_design_system_pool",
         "_close_agent_workbench_pool_handler",
-        "_shutdown_openrouter_proxy",
         "_shutdown_github_client",
     ],
 )

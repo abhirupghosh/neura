@@ -26,9 +26,9 @@ uv run ruff format src tests           # Auto-format
 
 ```
 src/neura/              # Main package (src-layout)
-  agents/               # Agent backends (Claude SDK, CLI, Codex) + OpenRouter proxy
+  agents/               # OpenRouter chat agent (chat_agent, openrouter_chat) + tool schemas
   server/               # FastAPI app, webhook adapters (GitHub, Linear, Slack), middleware
-  flows/                # Event-driven workflows (PR review, coding tasks, Slack mentions)
+  flows/                # Event-driven workflows (Slack mentions, merge cleanup)
   slack/                # Slack client, Block Kit renderer, markdown converter
   mcp/                  # MCP server configs, transport, health checks
   tools/                # Tool registry, executor, budget tracking
@@ -38,7 +38,6 @@ src/neura/              # Main package (src-layout)
   git/                  # Git repo + worktree management
   github/               # GitHub API client, PR tracker, comment formatting
   browser/              # Browser testing (provider, executor, crypto)
-  orchestrator/         # PRD-to-PR pipeline (prd_runner subprocess manager)
   config.py             # Pydantic Settings (reads from .env)
   main.py               # FastAPI app factory, entry point
 tests/                  # Pytest suite (1200+ tests)
@@ -184,7 +183,6 @@ All agents in this repo (including subagents spawned via the Task tool) operate 
 | `/check-pr-loop [PR#]` | Poll Greptile review 4x at 15-min intervals, auto-fix addressable comments |
 | `/update-linear <ID> <status> <notes>` | Update Linear ticket status and add implementation notes |
 | `/log-bug [summary]` | Log a bug fix to Linear (ticket comment) + local journal for agent learning |
-| `/run-prd <prd-file>` | Autonomous PRD-to-PR: parse PRD, create Linear board, implement, PR, review loop |
 
 ### Active Hooks
 
@@ -236,7 +234,6 @@ All agents use `permissionMode: bypassPermissions` (sandboxed environment) and p
 | Greptile review monitoring | `greptile-monitor` | Scoped to Greptile MCP + file editing for fixes |
 | Internal code review before PR | `pre-pr-reviewer` | Read-only analysis with full context |
 | Log a bug fix | Parent agent via `/log-bug` | Needs current session context |
-| Autonomous PRD-to-PR pipeline | `scripts/run-prd.sh` | Worktree + Claude subprocess with stream-json tracking |
 
 **MCP access rule**: If a subagent specifies a `tools:` list without MCP entries, it CANNOT access MCP servers. The parent silently falls back to running those calls itself. To grant MCP access, either omit `tools:` entirely (inherits all), use wildcards (`mcp__linear__*`), or list tools explicitly.
 
@@ -303,7 +300,7 @@ Bugs are logged on **Linear** (as comments on the active ticket) and cached loca
 
 ### For Orchestrator / Long-Running Agents
 
-Workflow enforcement is handled by Claude Code hooks and slash commands configured in `.claude/`. On session start, the `session-start-context` hook automatically loads the current git branch, uncommitted file count, recent commits, open PR info, and the active Linear ticket ID extracted from the branch name. During work, a `PreToolUse` hook blocks any file edits on `main` or `develop` (agents must create feature branches), a `PostToolUse` hook runs `ruff check` on every edited Python file and blocks on lint errors, and a `post-bash-commit-reminder` hook nudges agents to commit when 5+ files have been uncommitted for 20+ minutes. When stopping, a prompt-based `Stop` hook evaluates whether all phases were committed, tests were run, a PR was created (if the feature is complete), and Linear tickets were updated — blocking the stop if anything is missing. Agents have access to six slash commands: `/implement <NEURA-XXX>` for end-to-end Linear-ticket-to-PR workflows, `/commit-phase <description>` for atomic phase commits with lint and test gates, `/push-pr <NEURA-XXX>` for pre-flight-checked PR creation with Linear integration, `/check-pr-loop` for automated Greptile review monitoring across up to 4 cycles at 15-minute intervals, `/update-linear <ID> <status> <notes>` for ticket status updates, `/log-bug [summary]` for documenting fixes with root cause, lesson learned, and reviewer attribution on Linear, and `/run-prd <prd-file>` for autonomous PRD-to-PR pipelines that parse a PRD, create Linear tickets, implement in an isolated worktree, create a PR, and monitor Greptile review. A `pre-pr-reviewer` agent is available for internal code review before PR creation, scoring changes on correctness, security, testing, code quality, and architecture. The `neura-dev-workflow` skill encodes the golden rules: never commit to main/develop, one commit per logical phase, tests and lint must pass before any PR, Linear tickets are always kept current, and Greptile must score >= 4/5 before requesting human review. Every bug fix must be logged via `/log-bug` to Linear and the local journal so agents learn from past mistakes over time.
+Workflow enforcement is handled by Claude Code hooks and slash commands configured in `.claude/`. On session start, the `session-start-context` hook automatically loads the current git branch, uncommitted file count, recent commits, open PR info, and the active Linear ticket ID extracted from the branch name. During work, a `PreToolUse` hook blocks any file edits on `main` or `develop` (agents must create feature branches), a `PostToolUse` hook runs `ruff check` on every edited Python file and blocks on lint errors, and a `post-bash-commit-reminder` hook nudges agents to commit when 5+ files have been uncommitted for 20+ minutes. When stopping, a prompt-based `Stop` hook evaluates whether all phases were committed, tests were run, a PR was created (if the feature is complete), and Linear tickets were updated — blocking the stop if anything is missing. Agents have access to five slash commands: `/implement <NEURA-XXX>` for end-to-end Linear-ticket-to-PR workflows, `/commit-phase <description>` for atomic phase commits with lint and test gates, `/push-pr <NEURA-XXX>` for pre-flight-checked PR creation with Linear integration, `/check-pr-loop` for automated Greptile review monitoring across up to 4 cycles at 15-minute intervals, `/update-linear <ID> <status> <notes>` for ticket status updates, and `/log-bug [summary]` for documenting fixes with root cause, lesson learned, and reviewer attribution on Linear. A `pre-pr-reviewer` agent is available for internal code review before PR creation, scoring changes on correctness, security, testing, code quality, and architecture. The `neura-dev-workflow` skill encodes the golden rules: never commit to main/develop, one commit per logical phase, tests and lint must pass before any PR, Linear tickets are always kept current, and Greptile must score >= 4/5 before requesting human review. Every bug fix must be logged via `/log-bug` to Linear and the local journal so agents learn from past mistakes over time.
 
 ## Design system surface — cross-stack at-a-glance (0.3.0)
 

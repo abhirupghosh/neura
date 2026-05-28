@@ -223,8 +223,6 @@ def create_app() -> FastAPI:
 
         flow_context: dict = {
             "slack_client": ctx.slack_client,
-            "lifecycle_manager": ctx.lifecycle_manager,
-            "work_dir": str(settings.WORK_DIR),
             "conversation_repo": ctx.conversation_repo,
             "project_integration_repo": ctx.project_integration_repo,
             "artifact_repo": ctx.artifact_repo,
@@ -442,12 +440,6 @@ def create_app() -> FastAPI:
     @application.on_event("shutdown")
     async def _close_agent_orchestrator_pool_handler() -> None:
         await close_agent_orchestrator_pool()
-
-    @application.on_event("shutdown")
-    async def _shutdown_openrouter_proxy() -> None:
-        from neura.agents.claude_agent_sdk_backend import ClaudeAgentSDKBackend
-
-        await ClaudeAgentSDKBackend.shutdown_proxy()
 
     @application.on_event("shutdown")
     async def _shutdown_github_client() -> None:

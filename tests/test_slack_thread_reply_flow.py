@@ -1,14 +1,13 @@
-"""Tests for the Slack Thread Reply flow."""
+"""Tests for the Slack Thread Reply flow (OpenRouter ChatAgent delegation)."""
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from neura.agents.base import AgentResult
-from neura.flows.base import NormalizedEvent
+from neura.flows.base import FlowResult, NormalizedEvent
 from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 
 
@@ -73,109 +72,47 @@ class TestSlackThreadReplyFlowExecute:
             },
         )
 
-    @pytest.fixture
-    def mock_slack_client(self) -> AsyncMock:
-        client = AsyncMock()
-        client.post_message.return_value = {"ok": True, "ts": "1234.5678"}
-        client.update_message.return_value = {"ok": True}
-        return client
-
-    @pytest.fixture
-    def mock_lifecycle(self) -> AsyncMock:
-        lifecycle = AsyncMock()
-        lifecycle.spawn_streaming.return_value = (
-            "agent-456",
-            AgentResult(
-                output="Here is my follow-up answer.",
-                exit_code=0,
-                duration_seconds=1.2,
-                backend="claude-agent-sdk",
-            ),
-        )
-        return lifecycle
-
-    async def test_execute_with_streaming_agent(
+    async def test_execute_delegates_to_chat_harness(
         self,
         flow: SlackThreadReplyFlow,
         thread_reply_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
-        mock_lifecycle: AsyncMock,
-        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        captured: dict[str, Any] = {}
+        sentinel = FlowResult(success=True, output="answered", duration_seconds=0.1)
+
+        class FakeHarness:
+            def __init__(self, **kwargs: Any) -> None:
+                captured["init"] = kwargs
+
+            async def run(self, payload: dict[str, Any]) -> FlowResult:
+                captured["payload"] = payload
+                return sentinel
+
+        monkeypatch.setattr("neura.slack.chat_harness.SlackChatHarness", FakeHarness)
+
         context = {
-            "slack_client": mock_slack_client,
-            "lifecycle_manager": mock_lifecycle,
-            "work_dir": str(tmp_path),
+            "slack_client": AsyncMock(),
+            "conversation_repo": AsyncMock(),
+            "user_repo": AsyncMock(),
         }
         result = await flow.execute(thread_reply_event, context)
 
-        assert result.success is True
-        assert result.output == "Here is my follow-up answer."
-        mock_lifecycle.spawn_streaming.assert_called_once()
-        call_args = mock_lifecycle.spawn_streaming.call_args
-        assert call_args[0][0] == "neura"
-        assert call_args[0][1] == "follow-up question"
+        assert result is sentinel
+        assert captured["payload"] == thread_reply_event.payload
+        assert captured["init"]["conversation_repo"] is context["conversation_repo"]
 
-    async def test_execute_without_lifecycle_manager(
+    async def test_execute_without_conversation_repo(
         self,
         flow: SlackThreadReplyFlow,
         thread_reply_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
     ) -> None:
-        context = {"slack_client": mock_slack_client}
+        context = {"slack_client": AsyncMock()}
         result = await flow.execute(thread_reply_event, context)
 
         assert result.success is False
         assert "not available" in (result.error or "")
 
-    async def test_execute_without_slack_client(
-        self,
-        flow: SlackThreadReplyFlow,
-        thread_reply_event: NormalizedEvent,
-        mock_lifecycle: AsyncMock,
-    ) -> None:
-        context = {"lifecycle_manager": mock_lifecycle}
-        result = await flow.execute(thread_reply_event, context)
-
-        assert result.success is False
-
-    async def test_execute_agent_failure(
-        self,
-        flow: SlackThreadReplyFlow,
-        thread_reply_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
-        tmp_path: Path,
-    ) -> None:
-        lifecycle = AsyncMock()
-        lifecycle.spawn_streaming.side_effect = RuntimeError("agent crashed")
-
-        context = {
-            "slack_client": mock_slack_client,
-            "lifecycle_manager": lifecycle,
-            "work_dir": str(tmp_path),
-        }
-        result = await flow.execute(thread_reply_event, context)
-
-        assert result.success is False
-        assert "agent crashed" in (result.error or "")
-
     async def test_flow_properties(self, flow: SlackThreadReplyFlow) -> None:
         assert flow.name == "slack-thread-reply"
-        assert "thread" in flow.description.lower()
-
-    async def test_execute_creates_work_dir(
-        self,
-        flow: SlackThreadReplyFlow,
-        thread_reply_event: NormalizedEvent,
-        mock_slack_client: AsyncMock,
-        mock_lifecycle: AsyncMock,
-        tmp_path: Path,
-    ) -> None:
-        work_dir = tmp_path / "nonexistent"
-        context = {
-            "slack_client": mock_slack_client,
-            "lifecycle_manager": mock_lifecycle,
-            "work_dir": str(work_dir),
-        }
-        await flow.execute(thread_reply_event, context)
-        assert work_dir.exists()
+        assert "Slack" in flow.description

@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from unittest.mock import patch
-
 import pytest
 
-from neura.agents.lifecycle import AgentLifecycleManager
-from neura.agents.registry import AgentRegistry
 from neura.bootstrap import AppContext, create_app_context
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
@@ -47,33 +42,10 @@ def settings_no_slack(monkeypatch: pytest.MonkeyPatch) -> Settings:
     return Settings(_env_file=None)
 
 
-@pytest.fixture(autouse=True)
-def _reset_registry():
-    AgentRegistry.reset()
-    yield
-    AgentRegistry.reset()
-
-
 class TestCreateAppContext:
     def test_returns_app_context(self, settings: Settings) -> None:
         ctx = create_app_context(settings)
         assert isinstance(ctx, AppContext)
-
-    def test_agent_registry_loaded(self, settings: Settings) -> None:
-        ctx = create_app_context(settings)
-        assert isinstance(ctx.agent_registry, AgentRegistry)
-        agents = ctx.agent_registry.list_agents()
-        assert len(agents) > 0
-
-    def test_lifecycle_manager_created(
-        self,
-        settings: Settings,
-    ) -> None:
-        ctx = create_app_context(settings)
-        assert isinstance(
-            ctx.lifecycle_manager,
-            AgentLifecycleManager,
-        )
 
     def test_slack_client_created_when_configured(
         self,
@@ -99,15 +71,15 @@ class TestCreateAppContext:
         names = [f.name for f in flows]
         assert "slack-mention" in names
 
-    def test_flow_registry_has_phase4_flows(
+    def test_flow_registry_has_expected_flows(
         self,
         settings: Settings,
     ) -> None:
         ctx = create_app_context(settings)
         flows = ctx.flow_registry.list_flows()
         names = [f.name for f in flows]
-        assert "coding-task" in names
-        assert "review-response" in names
+        assert "slack-mention" in names
+        assert "slack-thread-reply" in names
         assert "merge-cleanup" in names
 
     def test_event_router_created(
@@ -133,28 +105,6 @@ class TestCreateAppContext:
         assert ctx.meeting_proxy_service is ctx.meeting_intelligence_service
         assert ctx.cron_orchestration_service is ctx.meeting_intelligence_service
         assert ctx.e2e_seed_service is ctx.meeting_intelligence_service
-
-    def test_neura_agent_registered(
-        self,
-        settings: Settings,
-    ) -> None:
-        ctx = create_app_context(settings)
-        neura_def = ctx.agent_registry.get("neura")
-        assert neura_def.backend == "claude-agent-sdk"
-        assert isinstance(neura_def.model, str)
-        assert len(neura_def.model) > 0
-
-    def test_handles_missing_agents_dir(
-        self,
-        settings: Settings,
-    ) -> None:
-        with patch(
-            "neura.bootstrap._AGENTS_DIR",
-            Path("/nonexistent/dir"),
-        ):
-            ctx = create_app_context(settings)
-            assert isinstance(ctx, AppContext)
-            assert len(ctx.agent_registry.list_agents()) == 0
 
     def test_app_context_db_fields_default_none(
         self,

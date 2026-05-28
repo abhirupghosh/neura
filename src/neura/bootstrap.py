@@ -8,13 +8,9 @@ from typing import Any
 
 import structlog
 
-from neura.agents.lifecycle import AgentLifecycleManager
-from neura.agents.registry import AgentRegistry
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
-from neura.flows.coding_task import CodingTaskFlow
 from neura.flows.merge_cleanup import MergeCleanupFlow
-from neura.flows.review_response import ReviewResponseFlow
 from neura.flows.slack_mention import SlackMentionFlow
 from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 from neura.github.pr_tracker import PRTracker
@@ -25,11 +21,10 @@ from neura.slack.client import SlackClient
 
 logger = structlog.get_logger(__name__)
 
-# Default path to agent YAML definitions (relative to project root).
+# Resolve the project root for locating mcp_servers/ definitions.
 # When installed as editable, __file__ is under src/neura/ so 3 parents up = project root.
 # When installed as a wheel (Docker), __file__ is under site-packages/ — fall back to cwd.
 _SRC_ROOT = Path(__file__).resolve().parent.parent.parent
-_AGENTS_DIR = _SRC_ROOT / "agents" if (_SRC_ROOT / "agents").is_dir() else Path.cwd() / "agents"
 _MCP_SERVERS_DIR = (
     _SRC_ROOT / "mcp_servers"
     if (_SRC_ROOT / "mcp_servers").is_dir()
@@ -51,8 +46,6 @@ _CHAT_MCP_SERVER_NAMES = {
 class AppContext:
     """Container for all wired application services."""
 
-    agent_registry: AgentRegistry
-    lifecycle_manager: AgentLifecycleManager
     flow_registry: FlowRegistry
     event_router: EventRouter
     slack_client: SlackClient | None
@@ -82,9 +75,6 @@ class AppContext:
 
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
-
-    # CLI Agent Orchestrator (NEURA-348+)
-    orchestrator: Any | None = None
 
     # Queue
     queue_manager: Any | None = None
@@ -136,33 +126,12 @@ class AppContext:
 def create_app_context(settings: Settings) -> AppContext:
     """Build and wire all application components.
 
-    1. Load agent definitions from agents/ YAML files
-    2. Create AgentLifecycleManager
-    3. Create SlackClient (if configured)
-    4. Register flows
-    5. Create EventRouter
-    6. Optionally create DB pool and repositories
+    1. Create SlackClient (if configured)
+    2. Register flows
+    3. Create EventRouter
+    4. Optionally create DB pool and repositories
     """
-    # 1. Agent registry
-    AgentRegistry.reset()
-    registry = AgentRegistry()
-    agents_dir = _AGENTS_DIR
-    if agents_dir.is_dir():
-        registry.load_from_directory(agents_dir)
-        logger.info(
-            "bootstrap.agents_loaded",
-            count=len(registry.list_agents()),
-        )
-    else:
-        logger.warning(
-            "bootstrap.agents_dir_missing",
-            path=str(agents_dir),
-        )
-
-    # 2. Lifecycle manager
-    lifecycle = AgentLifecycleManager(registry=registry)
-
-    # 3. Slack client
+    # 1. Slack client
     slack_client: SlackClient | None = None
     if settings.SLACK_BOT_TOKEN:
         slack_client = SlackClient(token=settings.SLACK_BOT_TOKEN)
@@ -197,18 +166,6 @@ def create_app_context(settings: Settings) -> AppContext:
     flow_registry.register(SlackMentionFlow())
     flow_registry.register(SlackThreadReplyFlow())
     flow_registry.register(
-        CodingTaskFlow(
-            github_client=github_client,
-            slack_client=slack_client,
-        ),
-    )
-    flow_registry.register(
-        ReviewResponseFlow(
-            github_client=github_client,
-            slack_client=slack_client,
-        ),
-    )
-    flow_registry.register(
         MergeCleanupFlow(
             github_client=github_client,
             slack_client=slack_client,
@@ -222,31 +179,7 @@ def create_app_context(settings: Settings) -> AppContext:
     # 7. Event router
     event_router = EventRouter(registry=flow_registry)
 
-    # 8. CLI Agent Orchestrator (NEURA-348+)
-    orchestrator = None
-    if settings.BARE_CLONE_PATH.exists():
-        from neura.agents.cli.orchestrator import AgentOrchestrator
-        from neura.agents.cli.process_manager import ProcessManager
-        from neura.git.worktree import WorktreeManager
-
-        wt_manager = WorktreeManager(
-            bare_path=settings.BARE_CLONE_PATH,
-            worktrees_path=settings.WORKTREES_PATH,
-        )
-        pm = ProcessManager()
-        orchestrator = AgentOrchestrator(
-            worktree_manager=wt_manager,
-            process_manager=pm,
-        )
-        logger.info("bootstrap.orchestrator_ready")
-    else:
-        logger.warning(
-            "bootstrap.orchestrator_skipped",
-            reason="BARE_CLONE_PATH does not exist",
-            path=str(settings.BARE_CLONE_PATH),
-        )
-
-    # 9. Queue manager
+    # 8. Queue manager
     from neura.queue.manager import QueueManager
 
     queue_manager = QueueManager()
@@ -463,8 +396,6 @@ def create_app_context(settings: Settings) -> AppContext:
 
     logger.info("bootstrap.complete")
     return AppContext(
-        agent_registry=registry,
-        lifecycle_manager=lifecycle,
         flow_registry=flow_registry,
         event_router=event_router,
         slack_client=slack_client,
@@ -472,7 +403,6 @@ def create_app_context(settings: Settings) -> AppContext:
         github_client=github_client,
         mcp_manager=mcp_manager,
         mcp_configs=mcp_configs,
-        orchestrator=orchestrator,
         queue_manager=queue_manager,
         db_pool=db_pool,
         browser_test_repo=browser_test_repo,

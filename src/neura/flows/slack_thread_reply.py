@@ -1,8 +1,7 @@
-"""Slack Thread Reply flow — handles replies in threads where Neura participated."""
+"""Slack Thread Reply flow — answers thread replies via the OpenRouter ChatAgent."""
 
 from __future__ import annotations
 
-import contextlib
 import time
 from typing import Any
 
@@ -12,10 +11,6 @@ from neura.events.normalized import NormalizedEvent
 from neura.flows.base import FlowDefinition, FlowResult
 
 logger = structlog.get_logger(__name__)
-
-# Default agent and working directory
-_DEFAULT_AGENT = "neura"
-_DEFAULT_WORK_DIR = "/tmp/neura-work"
 
 
 class SlackThreadReplyFlow(FlowDefinition):
@@ -38,148 +33,38 @@ class SlackThreadReplyFlow(FlowDefinition):
         )
 
     async def execute(self, event: NormalizedEvent, context: dict[str, Any]) -> FlowResult:
-        """Execute the thread reply flow with streaming agent output."""
-        from pathlib import Path
-
-        from neura.slack.renderer import SlackMessageRenderer
-
+        """Delegate the thread reply to the OpenRouter-backed Slack chat harness."""
         start = time.monotonic()
         payload = event.payload
-        text = payload.get("text", "")
         channel = payload.get("channel", "")
-        slack_user_id = payload.get("user", "")
-        ts = payload.get("ts", "")
-        thread_ts = payload.get("thread_ts") or ts
 
         logger.info(
             "slack_thread_reply.start",
             channel=channel,
-            text=text[:100],
-            thread_ts=thread_ts,
+            text=payload.get("text", "")[:100],
+            thread_ts=payload.get("thread_ts") or payload.get("ts", ""),
         )
 
         slack_client = context.get("slack_client")
-        lifecycle_manager = context.get("lifecycle_manager")
         conversation_repo = context.get("conversation_repo")
 
-        if slack_client and conversation_repo:
-            from neura.slack.chat_harness import SlackChatHarness
-
-            return await SlackChatHarness(
-                slack_client=slack_client,
-                conversation_repo=conversation_repo,
-                project_integration_repo=context.get("project_integration_repo"),
-                artifact_repo=context.get("artifact_repo"),
-                mcp_manager=context.get("mcp_manager"),
-                llm_usage_repo=context.get("llm_usage_repo"),
-                graph_grounding_service=context.get("graph_grounding_service"),
-                user_repo=context.get("user_repo"),
-            ).run(payload)
-
-        # Fallback: if no lifecycle manager, post a simple message
-        if not lifecycle_manager or not slack_client:
-            elapsed = time.monotonic() - start
-            if slack_client:
-                try:
-                    await slack_client.post_message(
-                        channel=channel,
-                        text="Agent system not available. Please try again later.",
-                        thread_ts=thread_ts,
-                    )
-                except Exception as exc:
-                    logger.error("slack_thread_reply.fallback_failed", error=str(exc))
+        if not (slack_client and conversation_repo):
             return FlowResult(
                 success=False,
                 output="",
-                duration_seconds=elapsed,
-                error="Lifecycle manager or Slack client not available",
+                duration_seconds=time.monotonic() - start,
+                error="Slack client or conversation repository not available",
             )
 
-        # Resolve human-readable channel name for persistence
-        channel_name = await slack_client.get_channel_name(channel)
+        from neura.slack.chat_harness import SlackChatHarness
 
-        # Create renderer for streaming output
-        renderer = SlackMessageRenderer(
+        return await SlackChatHarness(
             slack_client=slack_client,
-            channel=channel,
-            thread_ts=thread_ts,
-        )
-
-        work_dir = Path(context.get("work_dir", _DEFAULT_WORK_DIR))
-        work_dir.mkdir(parents=True, exist_ok=True)
-
-        # Resolve Slack user to Neura email once (used in both success/error paths)
-        neura_email = None
-        try:
-            from neura.slack.thread_store import resolve_slack_user
-
-            neura_email = await resolve_slack_user(slack_user_id)
-        except Exception:
-            pass
-
-        try:
-            agent_id, result = await lifecycle_manager.spawn_streaming(
-                _DEFAULT_AGENT, text, work_dir, renderer
-            )
-
-            elapsed = time.monotonic() - start
-            logger.info(
-                "slack_thread_reply.complete",
-                agent_id=agent_id,
-                duration=elapsed,
-                success=result.success,
-            )
-
-            # Persist interaction to thread store
-            try:
-                from neura.slack.thread_store import record_interaction
-
-                record_interaction(
-                    thread_ts=thread_ts,
-                    channel_id=channel,
-                    channel_name=channel_name,
-                    slack_user_id=slack_user_id,
-                    user_text=text,
-                    neura_response=result.output,
-                    success=result.success,
-                    neura_user_email=neura_email,
-                )
-            except Exception as persist_exc:
-                logger.error("slack_thread_reply.persist_failed", error=str(persist_exc))
-
-            return FlowResult(
-                success=result.success,
-                output=result.output,
-                duration_seconds=elapsed,
-                error=result.error,
-            )
-
-        except Exception as exc:
-            elapsed = time.monotonic() - start
-            logger.error("slack_thread_reply.agent_failed", error=str(exc))
-            with contextlib.suppress(Exception):
-                await renderer.on_error(f"Agent error: {exc}")
-
-            # Persist failed interaction to thread store
-            try:
-                from neura.slack.thread_store import record_interaction
-
-                record_interaction(
-                    thread_ts=thread_ts,
-                    channel_id=channel,
-                    channel_name=channel_name,
-                    slack_user_id=slack_user_id,
-                    user_text=text,
-                    neura_response=str(exc),
-                    success=False,
-                    neura_user_email=neura_email,
-                )
-            except Exception as persist_exc:
-                logger.error("slack_thread_reply.persist_failed", error=str(persist_exc))
-
-            return FlowResult(
-                success=False,
-                output="",
-                duration_seconds=elapsed,
-                error=str(exc),
-            )
+            conversation_repo=conversation_repo,
+            project_integration_repo=context.get("project_integration_repo"),
+            artifact_repo=context.get("artifact_repo"),
+            mcp_manager=context.get("mcp_manager"),
+            llm_usage_repo=context.get("llm_usage_repo"),
+            graph_grounding_service=context.get("graph_grounding_service"),
+            user_repo=context.get("user_repo"),
+        ).run(payload)
