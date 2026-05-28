@@ -125,6 +125,21 @@ _AUTH_REALM = "neura-agent-orchestrator"
 _CAP_READ = "read:agent_orchestrator"
 _CAP_WRITE = "write:agent_orchestrator"
 
+
+def _deprecated(new_tool_name: str) -> str:
+    """Return the standard deprecation prefix tagging each legacy tool description.
+
+    Every tool in this server now leads with this prefix so MCP clients
+    that introspect the server see the move to the consolidated
+    ``/mcp/agent-workbench/<new_tool_name>`` surface (NEURA-XXX).
+    """
+    return (
+        f"[DEPRECATED -> /mcp/agent-workbench/{new_tool_name}] "
+        f"This tool will be removed once telemetry shows no live traffic "
+        f"(targeting ~4 weeks after the consolidated server ships). "
+    )
+
+
 _MAX_LIMIT = 200
 _DEFAULT_PROGRESS_LIMIT = 20
 _DEFAULT_RECENT_LEARNINGS = 5
@@ -681,7 +696,7 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="claim_ticket",
         description=(
-            "Atomically claim a Linear ticket. On success returns "
+            _deprecated("claim_ticket") + "Atomically claim a Linear ticket. On success returns "
             "``{claim_token, claimed_at, expires_in_seconds}``. On "
             "conflict returns ``error.code=claim:conflict`` with the "
             "existing claim's metadata so callers can decide to back "
@@ -748,7 +763,7 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="release_ticket",
         description=(
-            "Soft-release a claim. The caller must own the claim — "
+            _deprecated("release_ticket") + "Soft-release a claim. The caller must own the claim — "
             "another user's claim returns ``error.code=claim:not_owner``. "
             "Re-releasing an already-released claim is a no-op and "
             "returns ``released_at=null``."
@@ -816,7 +831,7 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="heartbeat",
         description=(
-            "Touch ``last_heartbeat_at = now()`` on the active claim. "
+            _deprecated("heartbeat") + "Touch ``last_heartbeat_at = now()`` on the active claim. "
             "Released claims return ``error.code=claim:released`` so the "
             "caller can re-claim. Call at least every "
             "``ttl_seconds / 3`` to avoid the reaper."
@@ -872,7 +887,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="post_progress",
         description=(
-            "Append a structured progress update to a Linear ticket. "
+            _deprecated("record_progress")
+            + "Append a structured progress update to a Linear ticket. "
             "``claim_token`` is optional but, when provided, must match "
             "an active claim on the same ticket. Returns "
             "``{progress_id, created_at}``. NEU-3 only writes to the DB; "
@@ -976,7 +992,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="get_ticket_context",
         description=(
-            "One-shot bundle for a Linear ticket: active claim (or null), "
+            _deprecated("get_context")
+            + "One-shot bundle for a Linear ticket: active claim (or null), "
             "linked repos, recent progress events, open-question count, "
             "and the most recent learnings. Suitable as a SessionStart "
             "payload for follow-on agent sessions on the same ticket."
@@ -1025,7 +1042,7 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="record_ticket_learning",
         description=(
-            "Persist a ticket-scoped learning. ``kind`` ∈ "
+            _deprecated("record_learning") + "Persist a ticket-scoped learning. ``kind`` ∈ "
             "{root_cause, pattern, surprise, gotcha, decision, "
             "reference}. ``severity`` ∈ {info, warn, blocker}. The row "
             "is indexed by tsvector (title weight A, body weight B) for "
@@ -1072,7 +1089,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="search_ticket_learnings",
         description=(
-            "Search ticket-scoped learnings. With ``query`` set, results "
+            _deprecated("search_learnings")
+            + "Search ticket-scoped learnings. With ``query`` set, results "
             "are ranked by Postgres ``ts_rank_cd`` and the response "
             "carries ``ranked_by='ts_rank'``. Without a query the "
             "response is a recency scan with ``ranked_by='recency'``. "
@@ -1111,7 +1129,7 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="link_repo",
         description=(
-            "Idempotently link a repository to a Linear ticket. "
+            _deprecated("link") + "Idempotently link a repository to a Linear ticket. "
             "Re-running with the same ``(linear_issue_id, "
             "repo_full_name)`` is a no-op and returns the existing row's "
             "``added_at``."
@@ -1150,7 +1168,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="list_repos",
         description=(
-            "List every repository linked to a Linear ticket, in the order they were added."
+            _deprecated("uv run neura workbench list-repos (CLI)")
+            + "List every repository linked to a Linear ticket, in the order they were added."
         ),
         annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
     )
@@ -1168,7 +1187,7 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="ask_user_question",
         description=(
-            "Synchronous, indefinite-blocking call that posts a Slack "
+            _deprecated("ask_user") + "Synchronous, indefinite-blocking call that posts a Slack "
             "prompt to the Linear assignee and waits for the human's "
             "answer. Connection is kept alive by an MCP progress "
             "notification every MCP_KEEPALIVE_INTERVAL_SECONDS "
@@ -1274,7 +1293,8 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="wait_for_answer",
         description=(
-            "Bounded-wait companion to ``ask_user_question``. Re-binds "
+            _deprecated("wait_for_answer")
+            + "Bounded-wait companion to ``ask_user_question``. Re-binds "
             "to an existing ``question_id`` and either returns the "
             "cached answer immediately (idempotent), waits up to "
             "``max_wait_seconds`` for a fresh answer (with keep-alive "
