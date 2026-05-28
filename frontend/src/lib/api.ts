@@ -66,12 +66,8 @@ import type {
   LinearIssue,
   LinearBoardResponse,
   LinearOAuthStatus,
-  LinearAdminConfig,
   SlackOAuthStatus,
-  SlackAdminConfig,
-  GitHubAppAdminConfig,
   GitHubAppInstallation,
-  DevinConnectionStatus,
   OrgBrainEntity,
   PrCompanion,
   AdminPurgeExecuteResponse,
@@ -1071,22 +1067,6 @@ export async function disconnectLinear(): Promise<void> {
   }
 }
 
-export async function getLinearAdminConfig(): Promise<LinearAdminConfig> {
-  return apiFetch<LinearAdminConfig>("/api/linear/admin/config");
-}
-
-export async function saveLinearAdminConfig(data: {
-  client_id: string;
-  client_secret: string;
-  redirect_uri?: string;
-  webhook_secret?: string;
-}): Promise<LinearAdminConfig> {
-  return apiFetch<LinearAdminConfig>("/api/linear/admin/config", {
-    method: "PUT",
-    body: JSON.stringify(data),
-  });
-}
-
 export async function getLinearTeams(): Promise<LinearTeam[]> {
   return apiFetch<LinearTeam[]>("/api/linear/teams");
 }
@@ -1211,48 +1191,11 @@ export async function disconnectSlack(): Promise<void> {
   }
 }
 
-export async function getSlackAdminConfig(): Promise<SlackAdminConfig> {
-  return apiFetch<SlackAdminConfig>("/api/slack/admin/config");
-}
-
-export async function saveSlackAdminConfig(data: {
-  client_id: string;
-  client_secret: string;
-  signing_secret?: string;
-  redirect_uri?: string;
-  bot_scopes?: string;
-  user_scopes?: string;
-}): Promise<SlackAdminConfig> {
-  return apiFetch<SlackAdminConfig>("/api/slack/admin/config", {
-    method: "PUT",
-    body: JSON.stringify(data),
-  });
-}
-
 export async function getSlackChannels(): Promise<SlackChannel[]> {
   return apiFetch<SlackChannel[]>("/api/slack/channels");
 }
 
 // ---------- GitHub App ----------
-
-export async function getGitHubAppAdminConfig(): Promise<GitHubAppAdminConfig> {
-  return apiFetch<GitHubAppAdminConfig>("/api/github-app/admin/config");
-}
-
-export async function createGitHubAppManifest(body: {
-  name: string;
-  url: string;
-  redirect_url: string;
-  hook_url?: string;
-}): Promise<{ manifest: Record<string, unknown>; state: string }> {
-  return apiFetch<{ manifest: Record<string, unknown>; state: string }>(
-    "/api/github-app/admin/manifest",
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
-  );
-}
 
 export async function getGitHubAppInstallUrl(): Promise<{ install_url: string }> {
   return apiFetch<{ install_url: string }>("/api/github-app/install");
@@ -1312,21 +1255,3 @@ export async function getGitHubAppRepoContents(
   );
 }
 
-// ---------- Devin ----------
-
-export async function getDevinStatus(): Promise<DevinConnectionStatus> {
-  return apiFetch<DevinConnectionStatus>("/api/devin/status");
-}
-
-export async function connectDevin(apiKey: string): Promise<{ status: string; devin_org_id: string; devin_principal_name: string }> {
-  return apiFetch<{ status: string; devin_org_id: string; devin_principal_name: string }>("/api/devin/connect", {
-    method: "POST",
-    body: JSON.stringify({ api_key: apiKey }),
-  });
-}
-
-export async function disconnectDevin(): Promise<void> {
-  await apiFetch<Record<string, never>>("/api/devin/disconnect", {
-    method: "DELETE",
-  });
-}

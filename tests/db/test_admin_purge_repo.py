@@ -306,8 +306,6 @@ async def test_record_redaction_applies_all_effects_in_one_transaction() -> None
     assert token_tables == {
         "user_slack_tokens",
         "user_linear_tokens",
-        "user_devin_tokens",
-        "user_chatgpt_tokens",
         "user_github_installations",
     }
 

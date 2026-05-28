@@ -119,12 +119,6 @@ class AppContext:
     slack_oauth_config_repo: Any | None = None
     user_slack_tokens_repo: Any | None = None
 
-    # Devin Integration
-    user_devin_tokens_repo: Any | None = None
-
-    # Codex / ChatGPT Integration
-    user_chatgpt_tokens_repo: Any | None = None
-
     # GitHub App Integration (NEURA-485)
     github_app_config_repo: Any | None = None
     github_app_installations_repo: Any | None = None
@@ -329,8 +323,6 @@ def create_app_context(settings: Settings) -> AppContext:
     meeting_preferences_repo = None
     slack_oauth_config_repo = None
     user_slack_tokens_repo = None
-    user_devin_tokens_repo = None
-    user_chatgpt_tokens_repo = None
     github_app_config_repo = None
     github_app_installations_repo = None
     user_github_installations_repo = None
@@ -378,12 +370,6 @@ def create_app_context(settings: Settings) -> AppContext:
                 SlackOAuthConfigRepository,
             )
             from neura.db.repositories.tasks import TaskRepository
-            from neura.db.repositories.user_chatgpt_tokens_repo import (
-                UserChatGPTTokensRepository,
-            )
-            from neura.db.repositories.user_devin_tokens_repo import (
-                UserDevinTokensRepository,
-            )
             from neura.db.repositories.user_github_installations_repo import (
                 UserGithubInstallationsRepo,
             )
@@ -431,12 +417,6 @@ def create_app_context(settings: Settings) -> AppContext:
             # Slack OAuth repos
             slack_oauth_config_repo = SlackOAuthConfigRepository(db_pool)
             user_slack_tokens_repo = UserSlackTokensRepository(db_pool)
-
-            # Devin integration repo
-            user_devin_tokens_repo = UserDevinTokensRepository(db_pool)
-
-            # Codex / ChatGPT integration repo
-            user_chatgpt_tokens_repo = UserChatGPTTokensRepository(db_pool)
 
             # GitHub App repos (NEURA-485)
             github_app_config_repo = GitHubAppConfigRepo(db_pool)
@@ -562,8 +542,6 @@ def create_app_context(settings: Settings) -> AppContext:
         e2e_seed_service=meeting_intelligence_service,
         slack_oauth_config_repo=slack_oauth_config_repo,
         user_slack_tokens_repo=user_slack_tokens_repo,
-        user_devin_tokens_repo=user_devin_tokens_repo,
-        user_chatgpt_tokens_repo=user_chatgpt_tokens_repo,
         github_app_config_repo=github_app_config_repo,
         github_app_installations_repo=github_app_installations_repo,
         user_github_installations_repo=user_github_installations_repo,

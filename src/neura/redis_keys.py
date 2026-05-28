@@ -194,11 +194,6 @@ def github_app_install_state(state: str) -> str:
     return _prefix(f"github:app:install:state:{state}")
 
 
-def codex_oauth_state(state: str) -> str:
-    """Key for Codex/ChatGPT OAuth CSRF state token (TTL 10 min)."""
-    return _prefix(f"codex:oauth:state:{state}")
-
-
 def codex_token_refresh_response(user_id: str) -> str:
     """Key for Codex token refresh response (BLPOP with 10s timeout)."""
     return _prefix(f"codex:refresh:resp:{user_id}")

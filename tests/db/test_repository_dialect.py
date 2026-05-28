@@ -22,8 +22,6 @@ from neura.db.repositories.linear_team_repo import LinearTeamRepository
 from neura.db.repositories.linear_workflow_state_repo import LinearWorkflowStateRepository
 from neura.db.repositories.project_member_repo import ProjectMemberRepository
 from neura.db.repositories.slack_oauth_config_repo import SlackOAuthConfigRepository
-from neura.db.repositories.user_chatgpt_tokens_repo import UserChatGPTTokensRepository
-from neura.db.repositories.user_devin_tokens_repo import UserDevinTokensRepository
 from neura.db.repositories.user_github_installations_repo import UserGithubInstallationsRepo
 from neura.db.repositories.user_linear_tokens_repo import UserLinearTokensRepository
 from neura.db.repositories.user_slack_tokens_repo import UserSlackTokensRepository
@@ -93,19 +91,6 @@ class TestUpsertDialectMatrix:
         repo = LinearIssueRepository(pool)  # type: ignore[arg-type]
         await repo.upsert(issue_id="i1", title="t", state_id="s1")
         _assert_dialect_idiom(pool.last[0], dialect)
-
-    async def test_user_devin_tokens_repo(self, pool: CapturePool, dialect: str) -> None:
-        repo = UserDevinTokensRepository(pool)  # type: ignore[arg-type]
-        await repo.upsert(user_id="u1", api_key="k")
-        _assert_dialect_idiom(pool.last[0], dialect)
-
-    async def test_user_chatgpt_tokens_repo(self, pool: CapturePool, dialect: str) -> None:
-        repo = UserChatGPTTokensRepository(pool)  # type: ignore[arg-type]
-        await repo.upsert(user_id="u1", id_token="i", access_token="a")
-        # upsert() runs the upsert then a get_by_user readback; assert both
-        # forms by scanning all captured queries for the upsert.
-        upsert_query = next(q for q, _ in pool.queries if "INSERT INTO" in q)
-        _assert_dialect_idiom(upsert_query, dialect)
 
     async def test_user_linear_tokens_repo(self, pool: CapturePool, dialect: str) -> None:
         repo = UserLinearTokensRepository(pool)  # type: ignore[arg-type]

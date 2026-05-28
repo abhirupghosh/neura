@@ -610,13 +610,6 @@ export interface LinearOAuthStatus {
   expires_at: string | null;
 }
 
-export interface LinearAdminConfig {
-  client_id: string;
-  redirect_uri: string;
-  webhook_secret_configured: boolean;
-  configured: boolean;
-}
-
 // ---------- GitHub PRs (project-scoped, cached locally) ----------
 
 export type GitHubPRState = "open" | "closed" | "merged";
@@ -714,23 +707,6 @@ export interface SlackOAuthStatus {
   slack_team_name: string;
 }
 
-export interface SlackAdminConfig {
-  client_id: string;
-  redirect_uri: string;
-  signing_secret_configured: boolean;
-  bot_scopes: string;
-  user_scopes: string;
-  configured: boolean;
-}
-
-export interface GitHubAppAdminConfig {
-  configured: boolean;
-  app_id: string;
-  app_name: string;
-  app_slug: string;
-  client_id: string;
-}
-
 export interface GitHubAppInstallation {
   id: string;
   user_id: string;
@@ -756,13 +732,6 @@ export interface GitHubContent {
   download_url: string | null;
   content?: string | null;
   encoding?: string | null;
-}
-
-export interface DevinConnectionStatus {
-  connected: boolean;
-  devin_org_id: string;
-  devin_principal_name: string;
-  devin_principal_type?: string;
 }
 
 export interface SlackChannel {

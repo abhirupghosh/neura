@@ -25,8 +25,6 @@ from neura.server.api_artifacts import artifact_router
 from neura.server.api_automations import automations_router, automations_tick_router
 from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
-from neura.server.api_codex_oauth import codex_oauth_router
-from neura.server.api_devin import devin_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
@@ -106,8 +104,6 @@ def create_app() -> FastAPI:
     application.include_router(linear_public_router)
     application.include_router(slack_oauth_router)
     application.include_router(slack_oauth_public_router)
-    application.include_router(codex_oauth_router)
-    application.include_router(devin_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
     # Automations primitive (project 014) — routers always registered

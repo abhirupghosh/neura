@@ -31,7 +31,6 @@ from neura.agents.providers.base import (
 from neura.errors import CodexAuthError, CodexTokenRefreshTimeoutError, ProviderError
 
 if TYPE_CHECKING:
-    from neura.codex.token_manager import ChatGPTTokenManager
     from neura.codex.token_refresh import TokenRefreshBroker
 
 logger = structlog.get_logger(__name__)
@@ -65,11 +64,18 @@ class CodexProvider(CodingAgentProvider):
     def __init__(
         self,
         *,
-        token_manager: ChatGPTTokenManager | None = None,
+        token_manager: Any = None,
         refresh_broker: TokenRefreshBroker | None = None,
         api_key: str = "",
         model: str = "codex-mini-latest",
     ) -> None:
+        # ChatGPT per-user token persistence was dropped along with the
+        # ``user_chatgpt_tokens`` table; the legacy ``ChatGPTTokenManager``
+        # class is gone. ``token_manager`` remains as an injection point for
+        # tests and any future runtime that wants to feed the provider a
+        # token source with ``get_tokens(user_id)`` / ``store_tokens(...)``
+        # interfaces, but is ``None`` in normal operation -- which means
+        # ``_authenticate`` falls through to API-key mode.
         self._token_manager = token_manager
         self._refresh_broker = refresh_broker
         self._api_key = api_key or os.environ.get("CODEX_API_KEY", "")

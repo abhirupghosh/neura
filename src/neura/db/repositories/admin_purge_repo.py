@@ -16,8 +16,6 @@ from neura.db.tenant_context import set_owner_user_context, set_tenant_context, 
 _TOKEN_TABLES = (
     "user_slack_tokens",
     "user_linear_tokens",
-    "user_devin_tokens",
-    "user_chatgpt_tokens",
     "user_github_installations",
 )
 
@@ -1189,12 +1187,10 @@ class AdminPurgeRepository(BaseRepository):
             SELECT (
                 (SELECT COUNT(*) FROM user_slack_tokens WHERE user_id = %s)
                 + (SELECT COUNT(*) FROM user_linear_tokens WHERE user_id = %s)
-                + (SELECT COUNT(*) FROM user_devin_tokens WHERE user_id = %s)
-                + (SELECT COUNT(*) FROM user_chatgpt_tokens WHERE user_id = %s)
                 + (SELECT COUNT(*) FROM user_github_installations WHERE user_id = %s)
             ) AS count
             """,
-            (user_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id),
         )
         if not rows:
             return 0
