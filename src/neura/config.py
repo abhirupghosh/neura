@@ -232,6 +232,12 @@ class Settings(BaseSettings):
     # ``postgres.railway.internal``. Default is False — production and any
     # env with a reachable Postgres must NOT set this.
     NEURA_SKIP_DB_LIFESPAN: bool = False
+    # Bounded retry for the API's startup DB-pool connect. Absorbs the Railway
+    # preview boot race (per-PR Postgres private DNS not up yet) and transient
+    # deploy blips; after the window it still raises so real outages surface.
+    # ~10 x 3s ≈ 30s, comfortably inside the 60s healthcheck timeout.
+    DB_CONNECT_MAX_ATTEMPTS: int = 10
+    DB_CONNECT_RETRY_DELAY_SECONDS: float = 3.0
 
     # Codex / ChatGPT subscription
     CODEX_API_KEY: str = ""

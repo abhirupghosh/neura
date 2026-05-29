@@ -308,6 +308,10 @@ def create_app_context(settings: Settings) -> AppContext:
                 db=settings.POSTGRES_DATABASE,
                 dialect="postgres",
                 ssl=settings.postgres_ssl_mode,
+                # Ride out the Railway preview boot race (per-PR Postgres DNS
+                # not up yet → socket.gaierror); bounded so real outages fail.
+                connect_max_attempts=settings.DB_CONNECT_MAX_ATTEMPTS,
+                connect_retry_delay=settings.DB_CONNECT_RETRY_DELAY_SECONDS,
             )
             browser_test_repo = BrowserTestRepository(db_pool)
             browser_test_run_repo = BrowserTestRunRepository(db_pool)

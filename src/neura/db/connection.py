@@ -9,6 +9,7 @@ asyncpg's ``executemany`` does not expose an affected-row count.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -45,6 +46,8 @@ class DatabasePool:
         maxsize: int = 10,
         dialect: str = "postgres",
         ssl: str | None = None,
+        connect_max_attempts: int = 1,
+        connect_retry_delay: float = 3.0,
     ) -> None:
         if dialect != "postgres":
             raise ValueError("DatabasePool only supports dialect='postgres'")
@@ -62,6 +65,13 @@ class DatabasePool:
         # arg entirely (asyncpg default = no SSL). Required for Railway and
         # most managed Postgres providers.
         self._ssl = ssl
+        # Bounded startup retry. Default 1 = no retry (unchanged for tests +
+        # the worker, which tolerates a missing DB on its own). The API opts
+        # into a higher count so it rides out the Railway preview boot race
+        # where ``postgres.railway.internal`` isn't resolvable until the
+        # per-PR Postgres finishes provisioning (socket.gaierror at connect).
+        self._connect_max_attempts = max(1, connect_max_attempts)
+        self._connect_retry_delay = connect_retry_delay
         self._pool: asyncpg.Pool | None = None
 
     @property
@@ -73,9 +83,43 @@ class DatabasePool:
         return self._pool
 
     async def connect(self) -> None:
-        """Create the Postgres connection pool."""
-        self._pool = await self._create_pool_postgres()
-        logger.info("db.pool_connected", dialect=self._dialect, host=self._host, db=self._db)
+        """Create the Postgres connection pool, with a bounded startup retry.
+
+        Connection-time failures (``socket.gaierror`` / OSError when the DB
+        host isn't resolvable yet, or asyncpg connection errors while Postgres
+        is still starting) are retried up to ``connect_max_attempts`` times,
+        ``connect_retry_delay`` seconds apart, then re-raised. Defaults to a
+        single attempt (no behavior change); the API raises the count so a
+        fresh Railway preview can wait for its per-PR Postgres to come up.
+        """
+        last_exc: Exception | None = None
+        for attempt in range(1, self._connect_max_attempts + 1):
+            try:
+                self._pool = await self._create_pool_postgres()
+                logger.info(
+                    "db.pool_connected",
+                    dialect=self._dialect,
+                    host=self._host,
+                    db=self._db,
+                    attempt=attempt,
+                )
+                return
+            except (OSError, asyncpg.PostgresError) as exc:
+                # OSError covers socket.gaierror (DNS not up yet) + conn refused.
+                last_exc = exc
+                if attempt >= self._connect_max_attempts:
+                    break
+                logger.warning(
+                    "db.pool_connect_retry",
+                    host=self._host,
+                    attempt=attempt,
+                    max_attempts=self._connect_max_attempts,
+                    retry_in_s=self._connect_retry_delay,
+                    error=str(exc),
+                )
+                await asyncio.sleep(self._connect_retry_delay)
+        assert last_exc is not None  # loop always sets it before break
+        raise last_exc
 
     async def _create_pool_postgres(self) -> asyncpg.Pool:
         kwargs: dict[str, Any] = {
