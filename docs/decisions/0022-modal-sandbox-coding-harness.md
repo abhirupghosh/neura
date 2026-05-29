@@ -85,6 +85,20 @@ The decision: **what do we adopt, and where does the control plane live?**
    tickets, but always halts at In Review for a human merge. The
    orchestrator already auto-releases the claim on terminal Linear state.
 
+8. **Codex credentials are per-user (Codex is multi-tenant; the GitHub App
+   stays shared).** Each session carries an `actor_user_id`; it runs on
+   that employee's own ChatGPT/Codex subscription, dissolving the
+   single-account quota wall P0 hit. Employees register via the
+   **`neura codex connect`** CLI (reads local `~/.codex/auth.json`); tokens
+   are stored in `user_codex_auth`, encrypted at rest with an AES-256-GCM
+   key held in Infisical (ciphertext in Postgres — not one Infisical secret
+   per user), never logged, decryption scoped to dispatch, with consent +
+   one-call revoke and audited access. The **git/SCM** side remains the
+   single shared GitHub App ([ADR-0016](0016-github-app-auth-model.md)) —
+   so the trust boundary is: shared repo access, per-user model spend +
+   PR attribution. The sandbox supervisor also bootstraps
+   `abhirupghosh/agent-skills` so every runtime sees org skills/conventions.
+
 ## Consequences
 
 **Positive**

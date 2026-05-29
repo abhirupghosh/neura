@@ -128,8 +128,10 @@ broker.
   gated at In Review.)
 - **No Sentry / generic-webhook triggers in v1.** Deferred; the
   trigger-condition engine arrives with cron in P3.
-- **No multi-tenant isolation.** Single-tenant trust model — all Neura
-  repos, one shared GitHub App. ([ADR-0016](../../decisions/0016-github-app-auth-model.md))
+- **No multi-tenant *repo* isolation.** Git access is single-tenant — all
+  Neura repos, one shared GitHub App ([ADR-0016](../../decisions/0016-github-app-auth-model.md)).
+  *Codex model credentials, however, are per-user* (see §Per-user Codex
+  credentials): shared repo access, per-user model spend + PR attribution.
 
 ## Locked design decisions (from /plan conversation)
 
@@ -145,6 +147,8 @@ broker.
 | Live view | **Full WebSocket** streaming of sandbox events into the frontend (P4) | This spec §Scope |
 | v1 triggers | Linear assign/@mention + Slack @mention/DM + cron | This spec §Scope |
 | Repo scope | Shared GitHub App across Neura repos; **P1 on `neura`** | [ADR-0016](../../decisions/0016-github-app-auth-model.md) |
+| Codex credentials | **Per-user**: each employee registers their own ChatGPT/Codex auth via the **`neura codex connect`** CLI (reads local `~/.codex/auth.json`, uploads via API). Sessions run on the **actor's** subscription + usage limit. Encrypted at rest (AES-256-GCM, Infisical-held key). Promoted into **P2**. | This spec §Per-user Codex credentials, [ADR-0022](../../decisions/0022-modal-sandbox-coding-harness.md) §8 |
+| Sandbox bootstrap | Supervisor clones the **target repo** *and* `abhirupghosh/agent-skills`, runs its setup, and drops the actor's Codex auth into `CODEX_HOME` — so Codex / OpenCode / Pi / Claude all see org skills + conventions. **P2**. | This spec §Per-user Codex credentials |
 
 ## User value
 
@@ -169,14 +173,51 @@ cron (014) ─────┘                     │                           
                             Postgres: code_session, code_session_event            → Linear → In Review
 ```
 
+## Per-user Codex credentials & sandbox bootstrap (P2)
+
+P0 surfaced that a single ChatGPT plan's Codex quota cannot sustain an always-on /
+cron harness. Resolution: **every employee registers their own Codex auth, and each
+session runs on the *actor's* subscription** — dissolving the shared-account quota
+wall and giving natural fan-out. This is also how Open-Inspect models credentials
+(per-user tokens, attributed work).
+
+**Actor model.** Every `code_session` carries an `actor_user_id` — whoever triggered
+it (Linear assignee/mentioner, Slack author, automation owner). Dispatch resolves
+actor → their encrypted Codex auth → broker injects it into the sandbox. Commits/PRs
+are attributed to the actor (their GitHub identity).
+
+**Registration — `neura codex connect`.** A CLI subcommand reads the local
+`~/.codex/auth.json` (produced by a one-time browser `codex login`), validates
+`auth_mode == "chatgpt"`, and uploads the `tokens` block to Neura over the
+authenticated API. `neura codex status` / `neura codex disconnect` for visibility +
+revocation.
+
+**Storage & security.** New `user_codex_auth(user_id, auth_json_encrypted,
+account_id, last_refresh, updated_at, revoked_at)`. Tokens encrypted at rest with a
+dedicated **AES-256-GCM** key held in Infisical (the *key* is the Infisical secret;
+the ciphertext lives in Postgres — we do **not** store one Infisical secret per user).
+Non-negotiables: never logged, redacted in transit, decryption scoped to the dispatch
+path, explicit consent on connect + one-call revoke, access audited. Refresh-token
+write-back uses Open-Inspect's concurrency guard so parallel sessions don't clobber a
+rotated token.
+
+**agent-skills bootstrap.** A headless sandbox has no Claude/Codex SessionStart hook,
+so the supervisor's setup step explicitly clones `abhirupghosh/agent-skills` and runs
+its setup alongside the target repo, then drops the actor's auth into `CODEX_HOME`.
+Because `agent-skills` symlinks into both `~/.codex/AGENTS.md` and `~/.claude/`, one
+bootstrap covers Codex / OpenCode / Pi / Claude uniformly. The target repo's own
+`.claude/` / `CLAUDE.md` still wins.
+
 ## Scope
 
 | Layer | What lands | Source paths |
 |---|---|---|
-| Data | `code_session` (id, trigger_source, linear_issue_id, repo, branch, runtime, status, sandbox_id, snapshot_id, claim_token, model_config, cost_usd, created/started/finished) + `code_session_event` (id, session_id, seq, type, payload jsonb, ts); Alembic migration | `src/neura/db/models/code_session.py`, `src/neura/db/repositories/code_session_repo.py`, `src/neura/db/migrations/versions/0NN_code_session.py` |
+| Data | `code_session` (id, **actor_user_id**, trigger_source, linear_issue_id, repo, branch, runtime, status, sandbox_id, snapshot_id, claim_token, model_config, cost_usd, created/started/finished) + `code_session_event` (id, session_id, seq, type, payload jsonb, ts); `user_codex_auth` added in P2; Alembic migration | `src/neura/db/models/code_session.py`, `src/neura/db/repositories/code_session_repo.py`, `src/neura/db/migrations/versions/0NN_code_session.py` |
 | Backend — provider abstraction | `SandboxProvider` ABC + `ModalSandboxProvider` (port of Open-Inspect `control-plane/src/sandbox/provider.ts` + `modal-provider.ts`); `AgentRuntimeProvider` (Codex / OpenCode / Pi) selectable per task | `src/neura/sandbox/providers/base.py`, `src/neura/sandbox/providers/modal.py`, `src/neura/sandbox/runtimes/` |
 | Backend — sandbox runtime | Port of `packages/sandbox-runtime`: PID-1 supervisor (clone via brokered git creds → `setup.sh`/`start.sh` → launch runtime), `bridge` streaming events to Neura over WS, agent tools (git, progress, spawn-task) | `src/neura/sandbox/runtime/entrypoint.py`, `src/neura/sandbox/runtime/bridge.py`, `src/neura/sandbox/runtime/tools/` |
-| Backend — Codex auth broker | Token-refresh endpoint holding ChatGPT-account OAuth (encrypted at rest in Postgres/Infisical), brokering short-lived access to the sandbox; pattern from `openai-token-refresh-service.ts` pointed at Codex CLI native auth | `src/neura/sandbox/auth/codex_oauth.py`, `src/neura/server/routes/sandbox_auth.py` |
+| Backend — Codex auth broker (P2: per-user) | Token-refresh endpoint + **per-user** `user_codex_auth` store (AES-256-GCM, Infisical-held key); resolves a session's `actor_user_id` → decrypted ChatGPT-account auth, brokers it to the sandbox, writes back rotated tokens (concurrency-guarded); pattern from `openai-token-refresh-service.ts` | `src/neura/sandbox/auth/codex_oauth.py`, `src/neura/db/models/user_codex_auth.py`, `src/neura/server/routes/sandbox_auth.py` |
+| CLI — credential registration (P2) | `neura codex connect` (reads/validates local `~/.codex/auth.json`, uploads `tokens`), `neura codex status`, `neura codex disconnect` | `src/neura/cli.py` (subcommands), `src/neura/server/routes/codex_credentials.py` |
+| Sandbox bootstrap (P2) | Supervisor step: clone target repo **and** `agent-skills` + run its setup; drop actor auth into `CODEX_HOME` so all runtimes see org skills | `src/neura/sandbox/runtime/entrypoint.py` (bootstrap step) |
 | Backend — dispatch | `CodingSessionFlow` (FlowDefinition: matches Linear `Issue` assign/@mention and Slack `app_mention`/DM with a coding intent) → `enqueue process_coding_session`; arq job boots the sandbox, persists `code_session`, supervises lifecycle | `src/neura/flows/coding_session.py`, `src/neura/queue/jobs/coding_session.py` |
 | Backend — orchestrator client | The job/sandbox calls the canonical MCP (`claim_ticket → heartbeat → record_progress → release`) as a client; **no orchestrator code changes** | (consumes `src/neura/agent_orchestrator/` / `/mcp/agent-workbench`) |
 | Backend — cron (P3) | A coding-session `AutomationKind` on the Project 014 primitive; trigger-condition concepts (auto-pause after N failures, dedup via trigger_key, run history) where 014 doesn't already cover them | `src/neura/automations/kinds/coding_session.py` |
@@ -191,7 +232,7 @@ cron (014) ─────┘                     │                           
 |---|---|---|
 | **P0 Spike** | [NEURA-637](https://linear.app/platform/issue/NEURA-637) | Codex CLI + ChatGPT-account login runs headless in a Modal sandbox: clone → edit → push. Documents token persistence/refresh seam. De-risks the chief unknown. |
 | **P1 Vertical slice** | [NEURA-638](https://linear.app/platform/issue/NEURA-638) | Linear assign → arq dispatch → Modal sandbox → Codex codes → claims ticket via orchestrator MCP → opens PR → Linear In Review. One repo, progress-only. **Zero orchestrator changes.** |
-| **P2 Runtime matrix** | [NEURA-639](https://linear.app/platform/issue/NEURA-639) | OpenCode + Pi imaged; `AgentRuntimeProvider` selectable; Neura in-process flows Codex-capable. |
+| **P2 Runtime matrix + per-user credentials** | [NEURA-639](https://linear.app/platform/issue/NEURA-639) | OpenCode + Pi imaged; `AgentRuntimeProvider` selectable; Neura in-process flows Codex-capable. **Plus:** per-user encrypted Codex store + `neura codex connect` CLI + actor→token resolution + agent-skills sandbox bootstrap (solves the P0 quota wall — each session runs on the actor's plan). |
 | **P3 Triggers + scheduler** | [NEURA-640](https://linear.app/platform/issue/NEURA-640) | Slack @mention/DM dispatch; cron coding tasks on the 014 primitive with auto-pause + run history. |
 | **P4 Live WS view** | [NEURA-641](https://linear.app/platform/issue/NEURA-641) | Port the WS hub; frontend session view streams sandbox events in real time. |
 | **P5 Autonomy + fan-out** | [NEURA-642](https://linear.app/platform/issue/NEURA-642) | Auto-create tickets from triggers; multi-repo via shared GitHub App; snapshots/warm-pools; sub-task spawning. |
@@ -255,6 +296,7 @@ Reuses [ADR-0016](../../decisions/0016-github-app-auth-model.md) (GitHub App aut
 - [ ] **P0** done: Codex CLI (ChatGPT OAuth) edits + pushes from a Modal sandbox; token-refresh seam documented; spike report reviewed.
 - [ ] **P1** done: assigning the agent on a `neura` Linear issue yields a PR + In-Review transition + progress comments, with a test asserting **zero orchestrator changes**.
 - [ ] Codex coding runs on the **ChatGPT subscription** (no per-token API key) in the default path.
+- [ ] **Per-user auth (P2):** `neura codex connect` registers an employee's Codex auth (encrypted); a session triggered by that user runs on *their* subscription/limit and attributes the PR to them; `disconnect` revokes. agent-skills bootstrap present in the sandbox for all runtimes.
 - [ ] Cron and Slack triggers dispatch sandbox sessions (P3).
 - [ ] Live WS view renders an in-flight session (P4).
 - [ ] Auto-created tickets work end-to-end to In Review on the correct repo across ≥2 Neura repos (P5).
