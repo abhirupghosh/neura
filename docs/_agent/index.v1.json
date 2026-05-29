@@ -3740,7 +3740,7 @@
       "doc_kind": "reference",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 0
+        "stored_chunks": 1
       },
       "excerpt": "Coding Harness A background coding agent hosted in Neura (SAI 636). A trigger \u2014 a Linear issue assigned to / labelled for the agent, a Slack mention, or a cron \u2014 dispatches an arq job that runs a coding agent inside a Modal sandbox . The sandbox claims its Linear ticket through the existing agent orchestrator MCP as a client (the orchestrator itself is never modified), writes code, opens a PR, and moves the ticket to",
       "last_reviewed_at": "2026-05-29",
@@ -12524,8 +12524,8 @@
     },
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
-    "status": "missing_or_stale",
-    "stored_rows": 207
+    "status": "ready",
+    "stored_rows": 208
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

@@ -1,11 +1,5 @@
 {
-  "embedding_failures": [
-    {
-      "chunk_id": "docs.architecture.coding-harness::0000",
-      "code": "missing_embedding",
-      "message": "No stored embedding row exists for this chunk."
-    }
-  ],
+  "embedding_failures": [],
   "review_inputs": [
     {
       "content_hash": "5b7ef02f19017ba93f654743d4020a9827ff23a6d24ad40e3aed09c83a8726ef",
@@ -944,7 +938,7 @@
       "doc_id": "docs.architecture.coding-harness",
       "embedding_coverage": {
         "expected_chunks": 1,
-        "stored_chunks": 0
+        "stored_chunks": 1
       },
       "last_reviewed_at": "2026-05-29",
       "metadata_quality": {
