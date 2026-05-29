@@ -174,7 +174,8 @@
       "doc_ids": [
         "decisions.0019-automation-run-is-a-chat",
         "decisions.0020-hybrid-automation-recipe-storage",
-        "projects.014-automations"
+        "projects.014-automations",
+        "projects.016-neura-todo-layer"
       ],
       "id": "4156db8371632cef",
       "question": "What should I read before changing automations?"
@@ -504,6 +505,7 @@
         "projects.003-design-system",
         "projects.004-mobile-first",
         "projects.014-automations",
+        "projects.016-neura-todo-layer",
         "runbooks.agent-e2e-testing",
         "runbooks.mobile-e2e-execution"
       ],
@@ -647,6 +649,7 @@
         "integrations.neura-mcp-claude-md-snippet",
         "projects.002-agent-workbench",
         "projects.003-design-system",
+        "projects.016-neura-todo-layer",
         "reference.mcp.consumed-agent-memory",
         "reference.mcp.consumed-codex",
         "reference.mcp.consumed-design-system",
@@ -954,7 +957,8 @@
         "architecture.agent-orchestration",
         "decisions.0007-langfuse-observability-and-chat-feedback",
         "decisions.0015-slack-socket-mode-opt-in",
-        "projects.007-streaming"
+        "projects.007-streaming",
+        "projects.016-neura-todo-layer"
       ],
       "id": "3adecb80e18e6256",
       "question": "What should I read before changing slack?"
@@ -1002,6 +1006,13 @@
       ],
       "id": "9526c14adb9f33a4",
       "question": "What should I read before changing tenant-isolation?"
+    },
+    {
+      "doc_ids": [
+        "projects.016-neura-todo-layer"
+      ],
+      "id": "9701b377929c2ed3",
+      "question": "What should I read before changing todos?"
     },
     {
       "doc_ids": [
@@ -2031,6 +2042,13 @@
       ],
       "id": "6270b16f82861486",
       "question": "Explain 014 \u2014 Automations Primitive."
+    },
+    {
+      "doc_ids": [
+        "projects.016-neura-todo-layer"
+      ],
+      "id": "eea824bb8b7e02c8",
+      "question": "Explain 016 \u2014 Neura To-Do Layer."
     },
     {
       "doc_ids": [

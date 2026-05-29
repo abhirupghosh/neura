@@ -2240,6 +2240,29 @@
       "review_due_at": "2026-06-26"
     },
     {
+      "content_hash": "e53c4852859c9b103a295d93f2e8333529f8fab6220c6dfc36b31eb3296f331e",
+      "doc_id": "projects.016-neura-todo-layer",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-29",
+      "metadata_quality": {
+        "inferred_from": [
+          "office-hours design doc 2026-05-29 (abhirup, feat/todo-lists)",
+          "rebase impact analysis onto PR 240 / project 014 automations"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "governed_by"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-28"
+    },
+    {
       "content_hash": "6cfb4538c05754e943f41882c5578d0a0f2d57bd30c6aed1d92425f959ed9508",
       "doc_id": "projects.router",
       "embedding_coverage": {

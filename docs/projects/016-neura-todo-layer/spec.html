@@ -1,0 +1,90 @@
+<!---
+doc_id: projects.016-neura-todo-layer
+title: "016 — Neura To-Do Layer"
+section: projects
+type: spec
+doc_kind: project_spec
+status: exploring
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-29'
+last_updated: '2026-05-29'
+last_reviewed_at: '2026-05-29'
+review_due_at: '2026-06-28'
+review_cadence: 30d
+human_summary: Per-user to-do layer in Neura that captures commitments from Slack @mention threads (and manual entry), models each as an event-sourced commitment (todos projection + append-only todo_events log + todo_sources + todo_priority_factors + todo_links), confirms over Slack, and surfaces a daily brief. The brief rides the existing Automations primitive (project 014) as a TodoDailyBrief kind, delivered both in-app (run-is-a-chat, reply-to-act) and as a Slack DM with action buttons. Evolves toward an organizational PA. v1 wedge is the founder as user zero.
+machine_summary: "To-do data model: todos(id, owner_user_id FK users, title, notes, status(suggested|active|snoozed|done|dismissed CHECK), due_at, due_is_inferred, defer_until, priority_score, confidence, parent_todo_id, project_id, created_at, updated_at, completed_at, completed_by); todo_events(id, todo_id, seq, kind, actor(user|neura|system), actor_user_id, payload jsonb, occurred_at) append-only source-of-truth; todo_sources(id, todo_id, source_type(slack|notion|linear|manual|gmail|calendar), source_ref, raw_excerpt owner-scoped, captured_via, captured_at) many-per-todo for multi-source merge; todo_priority_factors(id, todo_id, factor_type, value, weight, observed_at) recomputable urgency x importance, deadline computed at read time; todo_links(id, todo_id, relation, target_type, target_ref) commitment graph; todo_tags/todo_tag_links/todo_projects deferred. v1 migration 051 ships 4 tables. Capture: Slack @mention event flow (neura/flows) -> conversations.replies -> OpenRouter chat agent structured extraction -> todos(status=suggested) + todo_events(inferred) + todo_sources(slack), confirm-everything loop via Block Kit /slack/interactivity. Identity: user_identity_links (migration 042, provider=slack) resolves Slack user -> Neura user. Brief: TodoDailyBrief AutomationKind (project 014) scope=user (or org+fan_out via user_identity_links), block_types todo_open_list/todo_overdue/todo_captured_today; delivered in-app chat (run=chat, NL reply-to-act with to-do MCP tool grants) + Slack DM with Done/Snooze/Open buttons. Models follow house style (Literal+CHECK not ENUM, stringified UUID, JSONB->dict, Decimal). Hybrid table+log, NOT full CQRS."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- todos
+- automations
+- slack
+- mcp
+- frontend
+related_docs:
+  implements: []
+  depends_on:
+  - projects.014-automations
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.002-agent-workbench
+  - projects.015-background-coding-harness
+disclosure_group: overview
+source_paths:
+  md: docs/projects/016-neura-todo-layer/spec.md
+  html: docs/projects/016-neura-todo-layer/spec.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - office-hours design doc 2026-05-29 (abhirup, feat/todo-lists)
+  - rebase impact analysis onto PR 240 / project 014 automations
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - governed_by
+changelog:
+- date: '2026-05-29'
+  author: office-hours + rebase-impact
+  change_type: created
+  summary: Authored from the approved /office-hours design after rebasing feat/todo-lists onto PR 240; folds the Automations primitive (014) in as the brief/scheduling substrate.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 16
+summary: Per-user to-do layer — event-sourced commitment schema, Slack @mention capture, confirm-everything loop, brief delivered via the Automations primitive (in-app run-is-a-chat + Slack DM). Wedge is the founder as user zero. Evolves toward an org PA.
+--->
+<article>
+  <h1>016 — Neura To-Do Layer</h1>
+  <p><strong>Companion Markdown:</strong> <a href="spec.md">spec.md</a> (source of truth). This HTML pair mirrors the spec's logical metadata for the docs index.</p>
+  <section aria-labelledby="page-summary">
+    <h2 id="page-summary">Summary</h2>
+    <p>Per-user to-do layer in Neura. Captures commitments from Slack @mention threads (and manual entry), models each as an event-sourced commitment (a <code>todos</code> projection over an append-only <code>todo_events</code> log, plus <code>todo_sources</code>, <code>todo_priority_factors</code>, and a <code>todo_links</code> graph), confirms ambiguous ones over Slack, and resurfaces open items in a daily brief.</p>
+    <p>The brief rides the existing Automations primitive (project 014) as a <code>TodoDailyBrief</code> kind, delivered both in-app (run-is-a-chat, reply-to-act) and as a Slack DM with Done / Snooze / Open buttons. The wedge is the founder as user zero; the model is seated to grow into an organizational PA without schema rewrites.</p>
+  </section>
+  <section aria-labelledby="page-shape">
+    <h2 id="page-shape">Shape</h2>
+    <ul>
+      <li><strong>Wedge:</strong> infer to-dos from Slack @mention threads + confirm-everything loop.</li>
+      <li><strong>Schema "aha":</strong> hybrid table + append-only log (not CQRS), mirroring the in-tree <code>code_session</code> + <code>code_session_events</code> precedent. v1 migration 051 ships four tables.</li>
+      <li><strong>Reuses:</strong> Automations primitive (014) for scheduling, delivery, fan-out; <code>user_identity_links</code> for Slack identity; hosted MCP for write tools.</li>
+      <li><strong>Validation:</strong> user zero checks/acts on the list daily for 7 consecutive days before scope grows.</li>
+    </ul>
+  </section>
+  <section aria-labelledby="page-changelog">
+    <h2 id="page-changelog">Changelog</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Author</th><th>Kind</th><th>Summary</th><th>Content changed</th><th>Reviewers</th></tr></thead>
+      <tbody><tr><td>2026-05-29</td><td>office-hours + rebase-impact</td><td>created</td><td>Authored from the approved /office-hours design after rebasing onto PR 240; folds the Automations primitive (014) in as the brief/scheduling substrate.</td><td>true</td><td></td></tr></tbody>
+    </table>
+  </section>
+</article>

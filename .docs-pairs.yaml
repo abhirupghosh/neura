@@ -1487,3 +1487,12 @@ pairs:
   section: architecture
   title: Coding Harness
   summary: Coding Harness.
+- md_path: docs/projects/016-neura-todo-layer/spec.md
+  html_path: docs/projects/016-neura-todo-layer/spec.html
+  section: projects
+  title: "016 — Neura To-Do Layer"
+  order: 16
+  summary: "Per-user to-do layer — event-sourced commitment schema, Slack @mention\
+    \ capture, confirm-everything loop, brief delivered via the Automations primitive\
+    \ (in-app run-is-a-chat + Slack DM). Wedge is the founder as user zero. Evolves\
+    \ toward an org PA."
