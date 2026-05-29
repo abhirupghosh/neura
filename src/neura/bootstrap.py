@@ -10,6 +10,7 @@ import structlog
 
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
+from neura.flows.coding_session import CodingSessionFlow
 from neura.flows.merge_cleanup import MergeCleanupFlow
 from neura.flows.slack_mention import SlackMentionFlow
 from neura.flows.slack_thread_reply import SlackThreadReplyFlow
@@ -112,6 +113,9 @@ class AppContext:
     automation_repo: Any | None = None
     automation_run_repo: Any | None = None
 
+    # Background coding harness (project 015 / NEURA-636, P1)
+    code_session_repo: Any | None = None
+
     # User identity links (project 014, Phase 4a — NEURA-615)
     user_identity_link_repo: Any | None = None
 
@@ -171,6 +175,10 @@ def create_app_context(settings: Settings) -> AppContext:
             slack_client=slack_client,
         ),
     )
+    # Background coding harness dispatch (project 015 / NEURA-636, P1).
+    # Gated at match time by ``settings.CODING_HARNESS_ENABLED`` (default OFF),
+    # so registering it unconditionally is safe — a bare deploy never matches.
+    flow_registry.register(CodingSessionFlow(settings=settings))
     logger.info(
         "bootstrap.flows_registered",
         count=len(flow_registry.list_flows()),
@@ -248,6 +256,7 @@ def create_app_context(settings: Settings) -> AppContext:
     user_github_installations_repo = None
     automation_repo = None
     automation_run_repo = None
+    code_session_repo = None
     user_identity_link_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
@@ -299,6 +308,10 @@ def create_app_context(settings: Settings) -> AppContext:
                 db=settings.POSTGRES_DATABASE,
                 dialect="postgres",
                 ssl=settings.postgres_ssl_mode,
+                # Ride out the Railway preview boot race (per-PR Postgres DNS
+                # not up yet → socket.gaierror); bounded so real outages fail.
+                connect_max_attempts=settings.DB_CONNECT_MAX_ATTEMPTS,
+                connect_retry_delay=settings.DB_CONNECT_RETRY_DELAY_SECONDS,
             )
             browser_test_repo = BrowserTestRepository(db_pool)
             browser_test_run_repo = BrowserTestRunRepository(db_pool)
@@ -333,6 +346,14 @@ def create_app_context(settings: Settings) -> AppContext:
 
             automation_repo = AutomationRepository(db_pool)
             automation_run_repo = AutomationRunRepository(db_pool)
+
+            # Background coding harness (project 015 / NEURA-636, P1) —
+            # wired unconditionally so the Linear dispatch path can reach
+            # it; the CodingSessionFlow gate (CODING_HARNESS_ENABLED)
+            # decides whether anything is ever created.
+            from neura.db.repositories.code_session_repo import CodeSessionRepository
+
+            code_session_repo = CodeSessionRepository(db_pool)
 
             # User identity links (project 014, Phase 4a — NEURA-615).
             # Backs the Notion identity link flow used by the Phase 4b
@@ -432,6 +453,7 @@ def create_app_context(settings: Settings) -> AppContext:
         user_github_installations_repo=user_github_installations_repo,
         automation_repo=automation_repo,
         automation_run_repo=automation_run_repo,
+        code_session_repo=code_session_repo,
         user_identity_link_repo=user_identity_link_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,

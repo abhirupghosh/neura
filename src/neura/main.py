@@ -259,13 +259,14 @@ def create_app() -> FastAPI:
 
     @application.on_event("startup")
     async def _connect_db_pool() -> None:
-        # NEURA-562: Railway PR-preview envs inherit ``DATABASE_URL`` from
-        # production (``postgres.railway.internal:5432``) but don't run their
-        # own Postgres service, so ``asyncpg.create_pool`` raises
-        # ``socket.gaierror`` here and the whole lifespan crashes before
-        # ``/health`` can answer. Setting ``NEURA_SKIP_DB_LIFESPAN=1`` in the
-        # preview env skips the connect; DB-touching routes degrade
-        # gracefully via their own ``db_pool is None`` guards.
+        # Railway PR-preview envs DO get a per-PR Postgres (via ``${{ Postgres.* }}``
+        # reference vars), but it provisions in parallel with neura-api — so at
+        # boot ``postgres.railway.internal`` often isn't resolvable yet and
+        # ``asyncpg.create_pool`` raises ``socket.gaierror``. ``connect()`` now
+        # retries with backoff (``DB_CONNECT_MAX_ATTEMPTS``) to ride out that
+        # race. ``NEURA_SKIP_DB_LIFESPAN=1`` remains the hard fallback (skip the
+        # connect entirely); DB-touching routes then degrade via their own
+        # ``db_pool is None`` guards.
         if settings.NEURA_SKIP_DB_LIFESPAN:
             logger.warning(
                 "lifespan.db_skipped",

@@ -331,8 +331,79 @@ async def linear_webhook(
             processor = LinearWebhookProcessor(issue_repo=issue_repo)
             background_tasks.add_task(processor.process, payload)
 
-    # TODO: enqueue event for async processing via arq job queue
+    # Route the issue event through the flow system so an assigned /
+    # labelled Linear issue can dispatch a background coding session
+    # (project 015 / NEURA-636, P1). Gated by CODING_HARNESS_ENABLED (default
+    # OFF) and by a verified HMAC signature — mirrors the cache-update
+    # gating above. The flow's own ``matches()`` re-checks the flag, the
+    # source/event_type/action, and the assignee/label trigger, so this is
+    # a no-op unless every condition lines up.
+    if settings.CODING_HARNESS_ENABLED and hmac_verified:
+        background_tasks.add_task(
+            _dispatch_linear_flow,
+            ctx=getattr(request.app.state, "ctx", None),
+            event=event,
+        )
+
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
+
+
+async def _dispatch_linear_flow(ctx: Any | None, event: NormalizedEvent) -> None:
+    """Route a parsed Linear ``NormalizedEvent`` through the flow system.
+
+    Mirrors ``main._on_slack_event``: resolve a matching flow via the app
+    context's ``event_router`` and, if one matches, execute it with a
+    ``flow_context`` carrying the services the flow needs. The only flow that
+    matches Linear issue events today is ``CodingSessionFlow``, which requires
+    ``code_session_repo`` + ``queue_manager``.
+
+    Defensive: silently no-ops when the context, router, or required repo is
+    missing so a misconfigured deploy degrades to "did nothing" rather than a
+    500 on the (already-returned) webhook response.
+    """
+    if ctx is None:
+        logger.warning("linear.flow_dispatch_skipped reason=ctx_unavailable")
+        return
+    event_router = getattr(ctx, "event_router", None)
+    if event_router is None:
+        logger.warning("linear.flow_dispatch_skipped reason=router_unavailable")
+        return
+
+    flow = event_router.route(event)
+    if flow is None:
+        logger.info(
+            "linear.no_matching_flow event_type=%s action=%s",
+            event.event_type,
+            event.action,
+        )
+        return
+
+    code_session_repo = getattr(ctx, "code_session_repo", None)
+    queue_manager = getattr(ctx, "queue_manager", None)
+    if code_session_repo is None or queue_manager is None:
+        logger.warning(
+            "linear.flow_dispatch_skipped reason=dependencies_unavailable flow=%s",
+            flow.name,
+        )
+        return
+
+    flow_context: dict[str, Any] = {
+        "code_session_repo": code_session_repo,
+        "queue_manager": queue_manager,
+    }
+
+    try:
+        result = await flow.execute(event, flow_context)
+    except Exception:
+        logger.warning("linear.flow_execute_failed flow=%s", flow.name, exc_info=True)
+        return
+
+    logger.info(
+        "linear.flow_executed flow=%s success=%s duration=%s",
+        flow.name,
+        result.success,
+        result.duration_seconds,
+    )
 
 
 @router.post("/teams", response_model=None)

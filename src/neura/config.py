@@ -232,10 +232,54 @@ class Settings(BaseSettings):
     # ``postgres.railway.internal``. Default is False — production and any
     # env with a reachable Postgres must NOT set this.
     NEURA_SKIP_DB_LIFESPAN: bool = False
+    # Bounded retry for the API's startup DB-pool connect. Absorbs the Railway
+    # preview boot race (per-PR Postgres private DNS not up yet) and transient
+    # deploy blips; after the window it still raises so real outages surface.
+    # ~10 x 3s ≈ 30s, comfortably inside the 60s healthcheck timeout.
+    DB_CONNECT_MAX_ATTEMPTS: int = 10
+    DB_CONNECT_RETRY_DELAY_SECONDS: float = 3.0
 
     # Codex / ChatGPT subscription
     CODEX_API_KEY: str = ""
     CODEX_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting ChatGPT JWTs
+
+    # Background coding harness — Modal sandbox (project 015 / NEURA-636).
+    # MODAL_TOKEN_ID / MODAL_TOKEN_SECRET authenticate the Modal client; the
+    # ModalSandboxProvider reads them lazily so this package imports without
+    # Modal creds present (tests import it freely).
+    MODAL_TOKEN_ID: str = ""
+    MODAL_TOKEN_SECRET: str = ""
+    MODAL_SANDBOX_APP_NAME: str = "neura-coding-harness"
+    CODEX_CLI_VERSION: str = "0.135.0"  # codex CLI npm version baked into the image
+    SANDBOX_RUN_TIMEOUT_SECONDS: int = 900
+
+    # Sandbox → orchestrator MCP client (a NEW client of the unchanged
+    # agent-orchestrator MCP). Base URL of the Neura host that mounts the MCP
+    # ASGI sub-app; the OrchestratorClient appends the canonical mount path.
+    # Bearer falls back to API_AUTH_TOKEN (shared read token); per-user tokens
+    # are required for the write tools (claim/heartbeat/progress/release).
+    ORCHESTRATOR_MCP_BASE_URL: str = "https://api.neura.abhirupghosh.com"
+    ORCHESTRATOR_MCP_TOKEN: str = ""
+
+    @property
+    def orchestrator_mcp_token(self) -> str:
+        """Bearer for the orchestrator MCP, falling back to the shared API token."""
+        return self.ORCHESTRATOR_MCP_TOKEN or self.API_AUTH_TOKEN
+
+    # CodingSessionFlow trigger gate (project 015 / NEURA-636, P1 DISPATCH).
+    # CODING_HARNESS_ENABLED is the master switch for the dispatch path.
+    # A Linear Issue event triggers a coding session when it is *assigned to*
+    # the configured agent identity (CODING_AGENT_LINEAR_USER_ID — the agent's
+    # Linear user id, matched against the issue assignee) OR carries the
+    # explicit trigger label (CODING_AGENT_TRIGGER_LABEL). Conservative by
+    # design: with neither configured the flow never matches, so a bare deploy
+    # cannot spuriously fire sandboxes.
+    CODING_HARNESS_ENABLED: bool = False
+    CODING_AGENT_LINEAR_USER_ID: str = ""
+    CODING_AGENT_TRIGGER_LABEL: str = "neura-code"
+    # Repo coding sessions target when the Linear event carries no repo hint.
+    # P1 is single-repo on neura (spec §Phased delivery / Repo scope).
+    CODING_HARNESS_DEFAULT_REPO: str = "abhirupghosh/neura"
 
     # Devin
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys

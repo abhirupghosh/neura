@@ -34,7 +34,8 @@ src/neura/              # Main package (src-layout)
   tools/                # Tool registry, executor, budget tracking
   skills/               # Skill discovery, loading, execution
   memory/               # Chat/repo/user memory stores
-  db/                   # SQLAlchemy models, Alembic migrations, repositories
+  sandbox/              # Background coding harness: Modal provider, runtimes, orchestrator MCP client (NEURA-636)
+  db/                   # asyncpg pool, dataclass row-mirror models, raw-SQL repositories, Alembic migrations
   git/                  # Git repo + worktree management
   github/               # GitHub API client, PR tracker, comment formatting
   browser/              # Browser testing (provider, executor, crypto)
@@ -43,6 +44,17 @@ src/neura/              # Main package (src-layout)
 tests/                  # Pytest suite (1200+ tests)
 mcp_servers/            # YAML configs for MCP servers (Linear, Greptile, Sentry, GitHub)
 ```
+
+> **DB layer is NOT SQLAlchemy ORM.** `db/models/` are plain `@dataclass` row-mirrors (enum-like fields are `typing.Literal`; DB enforces via `TEXT` + `CHECK`, not native PG enums). `db/repositories/` are raw-SQL subclasses of `BaseRepository` (`%s` placeholders, `_encode`/`_decode` helpers, `RETURNING`). Model `automation.py` / `automation_repo.py` are the canonical pattern. Do not introduce `Mapped`/`mapped_column`.
+
+## Background Coding Harness (`src/neura/sandbox/`, NEURA-636)
+
+A background coding agent: a trigger (Linear assign/@mention, Slack, cron) dispatches an arq job that runs a coding agent in a **Modal** sandbox, which **claims its Linear ticket through the existing `agent-orchestrator` MCP** (the sandbox is a *client* — the orchestrator is never modified), opens a PR, and moves the ticket to **In Review** (a human merges & closes). Patterns adopted from [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents) (Open-Inspect); Cloudflare/D1 deliberately **not** brought in — Neura's FastAPI + Postgres + arq/Redis are the control plane.
+
+- **Default runtime: Codex CLI** authed by a **ChatGPT-account OAuth** (`~/.codex/auth.json`, `auth_mode="chatgpt"`, `tokens.{access_token,refresh_token,account_id}`); `codex exec --json` is headless + streams the event log. OpenCode + [Pi](https://github.com/earendil-works/pi) are P2 alternates. **Per-user auth** (P2): each employee registers via `neura codex connect`; sessions run on the actor's own subscription/limit.
+- **Key files:** `sandbox/providers/base.py` (`SandboxProvider` ABC, `SandboxConfig`/`SandboxRunResult`), `sandbox/providers/modal.py` (**imports `modal` lazily** so the module loads without creds — keeps it test-mockable), `sandbox/orchestrator_client.py` (async httpx MCP client; canonical tool names isolated in module constants so the NEURA-619 `/mcp/agent-workbench` rename is a one-line change), `flows/coding_session.py`, `queue/jobs/coding_session.py`, `db/.../code_session*` + migration `050`.
+- **Off by default:** the whole path is gated behind `settings.CODING_HARNESS_ENABLED` (False). Cron coding rides the Project 014 Automations primitive, not a new scheduler.
+- **Docs:** spec [`docs/projects/015-background-coding-harness/spec.md`](docs/projects/015-background-coding-harness/spec.md), ADR [`docs/decisions/0022-modal-sandbox-coding-harness.md`](docs/decisions/0022-modal-sandbox-coding-harness.md), P0 spike findings [`docs/projects/015-background-coding-harness/p0-spike-findings.md`](docs/projects/015-background-coding-harness/p0-spike-findings.md). Modal auth: `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET` in Infisical.
 
 ## CI/CD
 

@@ -414,6 +414,7 @@
         "decisions.0006-paired-md-html-docs",
         "decisions.0012-three-layer-docs-schema-rule",
         "decisions.router",
+        "docs.architecture.coding-harness",
         "docs.claude",
         "docs.index",
         "encyclopedia.db.router",
@@ -1449,6 +1450,13 @@
       ],
       "id": "cc54c14499db8451",
       "question": "Explain Decisions \u2014 ADRs."
+    },
+    {
+      "doc_ids": [
+        "docs.architecture.coding-harness"
+      ],
+      "id": "dbb17da99ab6ea50",
+      "question": "Explain Coding Harness."
     },
     {
       "doc_ids": [

@@ -506,7 +506,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "df4500ab8ca25ca076fc6f9d2ca377d895709988e5ad6fc15976b968797da361",
+      "content_hash": "443f57016bf41e18083da09ed413f811e41f6c7064b66c84b592f2134c611842",
       "doc_id": "architecture.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -932,6 +932,29 @@
         "state": "human_reviewed"
       },
       "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "1c69f866fae8c3759d0229bac24144da153dff8af1bcfb7f2bd171092b87b85a",
+      "doc_id": "docs.architecture.coding-harness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-29",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "neura docs new"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-28"
     },
     {
       "content_hash": "4b34d6e1f6cf16e6db5e54b7503e1f64380bf3e3da66901c04c85ea267ae9862",

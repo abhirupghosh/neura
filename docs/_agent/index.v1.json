@@ -2096,7 +2096,7 @@
       "chunk_hashes": [
         "b0966440ddb789985525610aa45fdc3229e932442ef35c0c39e3430aec8752b9"
       ],
-      "content_hash": "df4500ab8ca25ca076fc6f9d2ca377d895709988e5ad6fc15976b968797da361",
+      "content_hash": "443f57016bf41e18083da09ed413f811e41f6c7064b66c84b592f2134c611842",
       "disclosure_group": "reference",
       "doc_id": "architecture.router",
       "doc_kind": "encyclopedia_index",
@@ -3723,6 +3723,68 @@
       ],
       "title": "Decisions \u2014 ADRs",
       "type": "index"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/docs.architecture.coding-harness.jsonl",
+      "chunk_hashes": [
+        "1111de775214e488f5ab90acdbf03308112a2dec2f2f5e1fc065811535508943"
+      ],
+      "content_hash": "1c69f866fae8c3759d0229bac24144da153dff8af1bcfb7f2bd171092b87b85a",
+      "disclosure_group": "reference",
+      "doc_id": "docs.architecture.coding-harness",
+      "doc_kind": "reference",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Coding Harness A background coding agent hosted in Neura (SAI 636). A trigger \u2014 a Linear issue assigned to / labelled for the agent, a Slack mention, or a cron \u2014 dispatches an arq job that runs a coding agent inside a Modal sandbox . The sandbox claims its Linear ticket through the existing agent orchestrator MCP as a client (the orchestrator itself is never modified), writes code, opens a PR, and moves the ticket to",
+      "last_reviewed_at": "2026-05-29",
+      "last_updated": "2026-05-29",
+      "machine_summary": "Components: flows/coding_session.CodingSessionFlow (matches linear issue assigned/labelled, default-off) -> queue/jobs/coding_session.process_coding_session (arq) -> sandbox/providers/modal.ModalSandboxProvider (modal imported lazily; runs codex exec --json) + sandbox/orchestrator_client.OrchestratorClient (httpx MCP client to /mcp/agent-orchestrator; tool names isolated for the NEURA-619 rename). State in code_sessions + code_session_events (dataclass row-mirrors + raw-SQL CodeSessionRepository, migration 050). Lifecycle: pending -> dispatched(claim_token) -> running(record_progress) -> in_review(pr_url)+release, or failed. Orchestrator never modified (sandbox is a client). Codex auth model: ~/.codex/auth.json auth_mode=chatgpt tokens.{access_token,refresh_token,account_id}; per-user store is P2 via neura codex connect. Governed by ADR 0022.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "neura docs new"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-28",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/coding-harness.html",
+        "md": "docs/architecture/coding-harness.md"
+      },
+      "status": "draft",
+      "systems": [
+        "docs-governance"
+      ],
+      "title": "Coding Harness",
+      "type": "reference"
     },
     {
       "audiences": [
@@ -12463,7 +12525,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 207
+    "stored_rows": 208
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

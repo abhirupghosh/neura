@@ -47,6 +47,44 @@ class TestDatabasePoolConnect:
         """Pool is None before connect() is called."""
         assert pool.pool is None
 
+    async def test_default_single_attempt_does_not_retry(self, pool: DatabasePool) -> None:
+        """Default pool (max_attempts=1) raises immediately, no sleep."""
+        with (
+            patch("neura.db.connection.asyncpg.create_pool", new_callable=AsyncMock) as mock_cp,
+            patch("neura.db.connection.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
+        ):
+            mock_cp.side_effect = OSError("[Errno -2] Name or service not known")
+            with pytest.raises(OSError):
+                await pool.connect()
+            assert mock_cp.await_count == 1
+            mock_sleep.assert_not_awaited()
+
+    async def test_connect_retries_then_succeeds(self) -> None:
+        """A bounded-retry pool rides out transient gaierror at boot."""
+        pool = DatabasePool(host="postgres.railway.internal", connect_max_attempts=3)
+        fake_pool = MagicMock()
+        with (
+            patch("neura.db.connection.asyncpg.create_pool", new_callable=AsyncMock) as mock_cp,
+            patch("neura.db.connection.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
+        ):
+            mock_cp.side_effect = [OSError("gaierror"), OSError("gaierror"), fake_pool]
+            await pool.connect()
+            assert pool.pool is fake_pool
+            assert mock_cp.await_count == 3
+            assert mock_sleep.await_count == 2  # slept between the 3 attempts
+
+    async def test_connect_raises_after_exhausting_attempts(self) -> None:
+        """After max_attempts the last error is re-raised (real outage)."""
+        pool = DatabasePool(connect_max_attempts=2)
+        with (
+            patch("neura.db.connection.asyncpg.create_pool", new_callable=AsyncMock) as mock_cp,
+            patch("neura.db.connection.asyncio.sleep", new_callable=AsyncMock),
+        ):
+            mock_cp.side_effect = OSError("down")
+            with pytest.raises(OSError):
+                await pool.connect()
+            assert mock_cp.await_count == 2
+
 
 class TestDatabasePoolDisconnect:
     async def test_disconnect_closes_pool(self, pool: DatabasePool) -> None:

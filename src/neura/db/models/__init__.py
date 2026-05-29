@@ -8,6 +8,13 @@ from neura.db.models.automation import (
     AutomationScope,
     AutomationStatus,
 )
+from neura.db.models.code_session import (
+    CodeSession,
+    CodeSessionEvent,
+    CodeSessionRuntime,
+    CodeSessionStatus,
+    CodeSessionTriggerSource,
+)
 from neura.db.models.conversation import (
     Conversation,
     ConversationMessage,
@@ -22,6 +29,11 @@ __all__ = [
     "AutomationRun",
     "AutomationScope",
     "AutomationStatus",
+    "CodeSession",
+    "CodeSessionEvent",
+    "CodeSessionRuntime",
+    "CodeSessionStatus",
+    "CodeSessionTriggerSource",
     "Conversation",
     "ConversationMessage",
     "ConversationMessageFeedback",
