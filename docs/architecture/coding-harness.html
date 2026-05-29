@@ -1,0 +1,162 @@
+<!---
+doc_id: docs.architecture.coding-harness
+title: Coding Harness
+section: architecture
+type: reference
+doc_kind: reference
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-05-29'
+last_updated: '2026-05-29'
+last_reviewed_at: '2026-05-29'
+review_due_at: '2026-06-28'
+review_cadence: 30d
+human_summary: Background coding harness architecture — a trigger (Linear assign, Slack, cron) dispatches an arq job that runs a coding agent (Codex CLI by default, authed by a ChatGPT-account OAuth) in a Modal sandbox; the sandbox claims its Linear ticket through the existing agent-orchestrator MCP as a client, opens a PR, and moves the ticket to In Review for a human merge. Cloudflare/D1 deliberately not adopted — Neura's FastAPI + Postgres + arq/Redis are the control plane. Whole path is default-off behind CODING_HARNESS_ENABLED.
+machine_summary: "Components: flows/coding_session.CodingSessionFlow (matches linear issue assigned/labelled, default-off) -> queue/jobs/coding_session.process_coding_session (arq) -> sandbox/providers/modal.ModalSandboxProvider (modal imported lazily; runs codex exec --json) + sandbox/orchestrator_client.OrchestratorClient (httpx MCP client to /mcp/agent-orchestrator; tool names isolated for the NEURA-619 rename). State in code_sessions + code_session_events (dataclass row-mirrors + raw-SQL CodeSessionRepository, migration 050). Lifecycle: pending -> dispatched(claim_token) -> running(record_progress) -> in_review(pr_url)+release, or failed. Orchestrator never modified (sandbox is a client). Codex auth model: ~/.codex/auth.json auth_mode=chatgpt tokens.{access_token,refresh_token,account_id}; per-user store is P2 via neura codex connect. Governed by ADR 0022."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- docs-governance
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: reference
+source_paths:
+  md: docs/architecture/coding-harness.md
+  html: docs/architecture/coding-harness.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - neura docs new
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+changelog:
+- date: '2026-05-29'
+  author: neura-docs-cli
+  change_type: created
+  summary: Created paired Markdown and HTML documentation scaffold.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-29'
+  author: plan-build-session
+  change_type: updated
+  summary: Filled the body — components, data flow, lifecycle, failure modes — for the P1 background coding harness (NEURA-636).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 999
+summary: Background coding harness — Modal sandboxes running Codex CLI (ChatGPT-account auth), dispatched off Neura's webhook ingest, claiming tickets via the unchanged orchestrator MCP, opening PRs that stop at In Review.
+--->
+<article>
+  <h1>Coding Harness</h1>
+  <p>A background coding agent hosted in Neura (NEURA-636). A <strong>trigger</strong> — a Linear
+    issue assigned to / labelled for the agent, a Slack mention, or a cron — dispatches an
+    <strong>arq job</strong> that runs a coding agent inside a <strong>Modal sandbox</strong>. The
+    sandbox <strong>claims its Linear ticket through the existing <code>agent-orchestrator</code> MCP
+    as a client</strong> (the orchestrator itself is never modified), writes code, opens a PR, and
+    moves the ticket to <strong>In Review</strong> — a human merges and closes. Patterns are adopted
+    from <a href="https://github.com/ColeMurray/background-agents">ColeMurray/background-agents</a>
+    (Open-Inspect); Cloudflare/D1 were deliberately <strong>not</strong> brought in — Neura's
+    FastAPI + Postgres + arq/Redis play the control-plane role. The entire path is <strong>off by
+    default</strong> behind <code>settings.CODING_HARNESS_ENABLED</code>.</p>
+  <p>Governed by <a href="../decisions/0022-modal-sandbox-coding-harness.html">ADR 0022</a>; planned
+    in <a href="../projects/015-background-coding-harness/spec.html">project 015</a>.</p>
+
+  <section aria-labelledby="components">
+    <h2 id="components">Components</h2>
+    <table>
+      <thead><tr><th>Component</th><th>Responsibility</th><th>Source</th></tr></thead>
+      <tbody>
+        <tr><td><code>CodingSessionFlow</code></td><td>FlowDefinition matching a Linear <code>issue</code> event assigned to <code>CODING_AGENT_LINEAR_USER_ID</code> or carrying <code>CODING_AGENT_TRIGGER_LABEL</code>; creates a pending session and enqueues the job.</td><td><code>src/neura/flows/coding_session.py</code></td></tr>
+        <tr><td><code>process_coding_session</code></td><td>arq job driving one session through its lifecycle behind the provider + client seams.</td><td><code>src/neura/queue/jobs/coding_session.py</code></td></tr>
+        <tr><td><code>SandboxProvider</code> / <code>SandboxConfig</code> / <code>SandboxRunResult</code></td><td>Provider contract; <code>run_session</code> returns events that mirror <code>codex exec --json</code>.</td><td><code>src/neura/sandbox/providers/base.py</code></td></tr>
+        <tr><td><code>ModalSandboxProvider</code></td><td>Runs the validated P0 recipe (Node 22 + pinned <code>@openai/codex</code>, inject ChatGPT <code>auth.json</code>, <code>codex exec --json</code>). Imports <code>modal</code> lazily so the module loads without creds and stays test-mockable.</td><td><code>src/neura/sandbox/providers/modal.py</code></td></tr>
+        <tr><td><code>OrchestratorClient</code></td><td>Async httpx MCP client to <code>/mcp/agent-orchestrator</code> (<code>claim_ticket</code>/<code>heartbeat</code>/<code>record_progress</code>→<code>post_progress</code>/<code>release</code>). Canonical tool names isolated in module constants so the NEURA-619 <code>/mcp/agent-workbench</code> rename is a one-line change.</td><td><code>src/neura/sandbox/orchestrator_client.py</code></td></tr>
+        <tr><td><code>code_sessions</code> / <code>code_session_events</code></td><td>Session state + append-only event log. Dataclass row-mirrors + raw-SQL <code>CodeSessionRepository</code> (the automations pattern — not SQLAlchemy ORM); enums are <code>TEXT</code>+<code>CHECK</code>.</td><td>migration <code>050_code_session.py</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-labelledby="data-flow">
+    <h2 id="data-flow">Data flow</h2>
+    <pre><code>trigger (Linear assign | Slack | cron)
+   -&gt; webhook adapter / scheduler  (existing ingest, HMAC-verified)
+   -&gt; EventRouter.route -&gt; CodingSessionFlow.matches/execute   (default-off)
+   -&gt; arq: process_coding_session
+        -&gt; OrchestratorClient.claim_ticket          (claim via existing MCP)
+        -&gt; ModalSandboxProvider.run_session          (codex exec --json in the sandbox)
+        -&gt; OrchestratorClient.record_progress        (mirrors to Linear/Slack)
+        -&gt; open PR -&gt; set status=in_review -&gt; release
+   -&gt; human merges PR &amp; closes the Linear issue</code></pre>
+  </section>
+
+  <section aria-labelledby="lifecycle">
+    <h2 id="lifecycle">Lifecycle (<code>code_sessions.status</code>)</h2>
+    <p><code>pending</code> → <code>dispatched</code> (claim_token stored) → <code>running</code>
+      (started_at, first progress) → <code>in_review</code> (branch + pr_url, claim released with
+      reason <code>in_review</code>) — or <code>failed</code> (error captured, claim released with
+      reason <code>failed</code>). The orchestrator's reaper also auto-releases a claim on heartbeat
+      timeout or terminal Linear state, so a crashed session never wedges a ticket.</p>
+  </section>
+
+  <section aria-labelledby="failure-modes">
+    <h2 id="failure-modes">Failure modes</h2>
+    <ul>
+      <li><strong>Codex usage limit / auth</strong> — <code>codex exec</code> returns a usage-limit
+        error when the ChatGPT account is throttled (observed in the P0 spike). Per-user auth (P2,
+        <code>neura codex connect</code>) spreads load across employees' own subscriptions.</li>
+      <li><strong>Sandbox infra error</strong> — <code>ModalSandboxProvider</code> returns
+        <code>SandboxRunResult(ok=False, …)</code> rather than raising; the job sets
+        <code>status=failed</code> and records progress.</li>
+      <li><strong>Orchestrator unreachable</strong> — <code>OrchestratorClient</code> raises
+        <code>OrchestratorClientError</code>; progress/release calls are best-effort and swallow
+        exceptions so a mirror failure never aborts the coding work.</li>
+      <li><strong>Claim conflict</strong> — another agent already owns the ticket;
+        <code>claim_ticket</code> raises with <code>code="claim:conflict"</code> and the job backs off.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="status">
+    <h2 id="status">Status (2026-05-29)</h2>
+    <p>P0 spike proved Codex + ChatGPT-account auth headless in Modal
+      (<a href="../projects/015-background-coding-harness/p0-spike-findings.html">findings</a>). P1
+      plumbing (this doc's components) is built, tested, and default-off. Activation wiring (routing
+      Linear webhook events into the flow system) and the live, quota-gated end-to-end run are the
+      remaining P1 steps; OpenCode/Pi runtimes and per-user Codex credentials land in P2.</p>
+  </section>
+
+  <section aria-labelledby="references">
+    <h2 id="references">References</h2>
+    <ul>
+      <li>ADR: <a href="../decisions/0022-modal-sandbox-coding-harness.html">0022 — Modal data plane + orchestrator-as-control-plane</a></li>
+      <li>Project: <a href="../projects/015-background-coding-harness/spec.html">015 — Background Coding Harness</a></li>
+      <li>Related architecture: <a href="agent-orchestration.html">agent-orchestration</a>, <a href="flow-runner.html">flow-runner</a>, <a href="agent-backends.html">agent-backends</a>, <a href="webhook-fanout.html">webhook-fanout</a></li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="page-changelog">
+    <h2 id="page-changelog">Changelog</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Author</th><th>Kind</th><th>Summary</th><th>Content changed</th><th>Reviewers</th></tr></thead>
+      <tbody>
+        <tr><td>2026-05-29</td><td>neura-docs-cli</td><td>created</td><td>Created paired Markdown and HTML documentation scaffold.</td><td>true</td><td></td></tr>
+        <tr><td>2026-05-29</td><td>plan-build-session</td><td>updated</td><td>Filled the body — components, data flow, lifecycle, failure modes — for the P1 background coding harness (NEURA-636).</td><td>true</td><td></td></tr>
+      </tbody>
+    </table>
+  </section>
+</article>

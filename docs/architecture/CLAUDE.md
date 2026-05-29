@@ -67,6 +67,7 @@ changelog:
 | [request-lifecycle.md](request-lifecycle.md) | Trace an HTTP request from edge to response. | current |
 | [agent-backends.md](agent-backends.md) | Understand the Claude SDK / CLI / Codex / OpenRouter dispatch. | current |
 | [agent-orchestration.md](agent-orchestration.md) | Understand the agent-orchestrator MCP + kanban substrate (project 013). | current |
+| [coding-harness.md](coding-harness.md) | Understand the background coding harness — Modal sandboxes, Codex CLI (ChatGPT auth), dispatch flow + arq job, orchestrator MCP client (project 015 / NEURA-636). | draft |
 | [flow-runner.md](flow-runner.md) | Trace event-driven flow dispatch and execution. | current |
 | [mcp-transport.md](mcp-transport.md) | Understand FastMCP mounts, bearer auth, hosted vs consumed servers. | current |
 | [observability.md](observability.md) | Trace Langfuse + redaction + chat-feedback wiring. | current |

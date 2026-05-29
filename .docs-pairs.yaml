@@ -293,15 +293,19 @@ pairs:
 - md_path: docs/decisions/0019-automation-run-is-a-chat.md
   html_path: docs/decisions/0019-automation-run-is-a-chat.html
   section: decisions
-  title: "0019. Automation Run = Chat"
+  title: 0019. Automation Run = Chat
   order: 19
-  summary: Architecture decision \u2014 every AutomationRun is backed by a Chat row; tool calls and brief are real chat messages; follow-ups reuse the existing chat agent with inherited context.
+  summary: Architecture decision \u2014 every AutomationRun is backed by a Chat row;
+    tool calls and brief are real chat messages; follow-ups reuse the existing chat
+    agent with inherited context.
 - md_path: docs/decisions/0020-hybrid-automation-recipe-storage.md
   html_path: docs/decisions/0020-hybrid-automation-recipe-storage.html
   section: decisions
-  title: "0020. Hybrid Automation Recipe Storage"
+  title: 0020. Hybrid Automation Recipe Storage
   order: 20
-  summary: Architecture decision \u2014 automation recipes are hybrid (kinds in code, instances in DB). Operators tweak schedule/model/inputs from the UI; engineers add new kinds via typed PR.
+  summary: Architecture decision \u2014 automation recipes are hybrid (kinds in code,
+    instances in DB). Operators tweak schedule/model/inputs from the UI; engineers
+    add new kinds via typed PR.
 - md_path: docs/decisions/CLAUDE.md
   html_path: docs/decisions/CLAUDE.html
   section: decisions
@@ -1474,6 +1478,12 @@ pairs:
 - md_path: docs/projects/014-automations/spec.md
   html_path: docs/projects/014-automations/spec.html
   section: projects
-  title: "014 — Automations Primitive"
+  title: "014 \u2014 Automations Primitive"
   order: 14
-  summary: Automations primitive — hybrid AutomationKind code-and-config, Railway-cron tick, Redis-worker execution, run-is-a-chat persistence, extensible brief blocks.
+  summary: "Automations primitive \u2014 hybrid AutomationKind code-and-config, Railway-cron\
+    \ tick, Redis-worker execution, run-is-a-chat persistence, extensible brief blocks."
+- md_path: docs/architecture/coding-harness.md
+  html_path: docs/architecture/coding-harness.html
+  section: architecture
+  title: Coding Harness
+  summary: Coding Harness.

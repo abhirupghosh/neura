@@ -4239,6 +4239,15 @@
       "title": "Decisions \u2014 ADRs"
     },
     {
+      "doc_id": "docs.architecture.coding-harness",
+      "section": "architecture",
+      "source_paths": {
+        "html": "docs/architecture/coding-harness.html",
+        "md": "docs/architecture/coding-harness.md"
+      },
+      "title": "Coding Harness"
+    },
+    {
       "doc_id": "docs.claude",
       "section": "docs",
       "source_paths": {
