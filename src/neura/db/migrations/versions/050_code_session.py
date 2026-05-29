@@ -134,13 +134,11 @@ def upgrade() -> None:
             name="ck_code_sessions_status",
         ),
     )
-    op.create_foreign_key(
-        "fk_code_sessions_actor_user",
-        "code_sessions",
-        "users",
-        ["actor_user_id"],
-        ["id"],
-    )
+    # NOTE: actor_user_id holds the *trigger identity*, which in P1 is an
+    # EXTERNAL id (Linear assignee UUID, Slack user id, …), NOT a Neura
+    # users.id. So there is intentionally no FK to users here — a FK would
+    # reject every Linear-triggered insert. Mapping the external identity to a
+    # Neura user (for per-user Codex spend / attribution) is P2 work (NEURA-639).
     op.create_index(
         "ix_code_sessions_actor",
         "code_sessions",
@@ -229,9 +227,4 @@ def downgrade() -> None:
     op.execute("DROP INDEX IF EXISTS ix_code_sessions_linear_issue")
     op.drop_index("ix_code_sessions_status", table_name="code_sessions")
     op.drop_index("ix_code_sessions_actor", table_name="code_sessions")
-    op.drop_constraint(
-        "fk_code_sessions_actor_user",
-        "code_sessions",
-        type_="foreignkey",
-    )
     op.drop_table("code_sessions")

@@ -171,8 +171,18 @@ class OrchestratorClient:
         if not isinstance(result, dict):
             return {"value": result}
         if result.get("isError"):
+            # Preserve a structured business code (e.g. ``claim:conflict``) so the
+            # caller can branch on it instead of treating every tool error alike.
+            code = "tool_error"
+            structured = result.get("structuredContent")
+            if isinstance(structured, dict):
+                err = structured.get("error")
+                if isinstance(err, dict) and err.get("code"):
+                    code = str(err["code"])
+                elif structured.get("code"):
+                    code = str(structured["code"])
             message = _first_text(result) or f"{tool_name} returned isError"
-            raise OrchestratorClientError(message, code="tool_error")
+            raise OrchestratorClientError(message, code=code)
         structured = result.get("structuredContent")
         if isinstance(structured, dict):
             return structured

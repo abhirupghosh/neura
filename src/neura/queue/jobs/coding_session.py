@@ -34,6 +34,10 @@ from neura.config import get_settings
 
 logger = structlog.get_logger(__name__)
 
+# Re-entry guard: a session already in one of these states must not be
+# re-processed if the job is retried (e.g. arq retry after a worker crash).
+_TERMINAL_STATUSES = frozenset({"in_review", "failed", "released"})
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -132,6 +136,17 @@ async def process_coding_session(
         logger.warning("coding_session.worker.not_found", code_session_id=code_session_id)
         return {"status": "not_found", "code_session_id": code_session_id}
 
+    # Re-entry guard: never re-run a session that already reached a terminal
+    # state (defends against an arq retry re-dispatching finished work).
+    existing_status = session.get("status")
+    if existing_status in _TERMINAL_STATUSES:
+        logger.info(
+            "coding_session.worker.already_terminal",
+            code_session_id=code_session_id,
+            status=existing_status,
+        )
+        return {"status": str(existing_status), "code_session_id": code_session_id, "noop": True}
+
     linear_issue_id: str | None = session.get("linear_issue_id")
     actor_user_id: str = session.get("actor_user_id", "")
     repo_full_name: str = session.get("repo_full_name", "")
@@ -155,8 +170,35 @@ async def process_coding_session(
     # 1) Claim the ticket (only when there is a ticket to claim).
     # ------------------------------------------------------------------
     if linear_issue_id and claim_token is None:
+        from neura.sandbox import OrchestratorClientError
+
+        # The reaper releases a claim after heartbeat silence and this job does
+        # not heartbeat mid-run, so size the TTL to comfortably outlast the
+        # sandbox run (reaper threshold is ~ttl/3 per the orchestrator contract).
+        claim_ttl = max(1800, settings.SANDBOX_RUN_TIMEOUT_SECONDS * 3 + 300)
         try:
-            claim_token = await orchestrator.claim_ticket(linear_issue_id)
+            claim_token = await orchestrator.claim_ticket(linear_issue_id, ttl_seconds=claim_ttl)
+        except OrchestratorClientError as exc:
+            if exc.code == "claim:conflict" or "conflict" in str(exc).lower():
+                # Another agent already owns the ticket — back off, do not fail.
+                logger.info(
+                    "coding_session.worker.claim_conflict",
+                    code_session_id=code_session_id,
+                    linear_issue_id=linear_issue_id,
+                )
+                await repo.append_event(
+                    code_session_id, "session.claim_conflict", {"linear_issue_id": linear_issue_id}
+                )
+                await repo.set_status(code_session_id, "released", finished_at=_utcnow())
+                return {"status": "claim_conflict", "code_session_id": code_session_id}
+            return await _fail(
+                repo,
+                orchestrator,
+                code_session_id,
+                claim_token=None,
+                linear_issue_id=linear_issue_id,
+                error={"stage": "claim", "message": str(exc)},
+            )
         except Exception as exc:
             return await _fail(
                 repo,

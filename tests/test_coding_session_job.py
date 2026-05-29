@@ -26,7 +26,7 @@ import pytest
 from neura.config import Settings, get_settings
 from neura.queue.jobs import coding_session as job_module
 from neura.queue.jobs import process_coding_session
-from neura.sandbox import SandboxRunResult
+from neura.sandbox import OrchestratorClientError, SandboxRunResult
 
 
 async def _run(ctx: dict[str, Any], session_id: str = "cs-abcdef12") -> dict[str, Any]:
@@ -167,8 +167,11 @@ class TestHappyPath:
 
         await _run(_ctx(repo, orch, provider))
 
-        # Claim happened exactly once, before progress/release.
-        orch.claim_ticket.assert_awaited_once_with("NEU-1")
+        # Claim happened exactly once, before progress/release (TTL sized off
+        # the sandbox timeout so the reaper can't release mid-run).
+        orch.claim_ticket.assert_awaited_once()
+        assert orch.claim_ticket.await_args.args[0] == "NEU-1"
+        assert orch.claim_ticket.await_args.kwargs["ttl_seconds"] > 900
         assert orch.record_progress.await_count == 2  # started + PR-opened
         orch.release.assert_awaited_once()
         # Release reason reflects the terminal state.
@@ -222,6 +225,25 @@ class TestFailurePaths:
         # Never ran the sandbox after a failed claim.
         provider.run_session.assert_not_awaited()
         assert [s for s, _ in repo.status_calls] == ["failed"]
+
+    async def test_claim_conflict_backs_off_without_failing(self) -> None:
+        # A genuine claim:conflict (another agent owns the ticket) is NOT a
+        # failure — the job backs off, releases the session, and does not run.
+        repo = FakeCodeSessionRepo(_session_row())
+        orch = _orchestrator()
+        orch.claim_ticket = AsyncMock(
+            side_effect=OrchestratorClientError("already claimed", code="claim:conflict")
+        )
+        provider = _provider(SandboxRunResult(ok=True, branch="b", events=[]))
+
+        out = await _run(_ctx(repo, orch, provider))
+
+        assert out["status"] == "claim_conflict"
+        provider.run_session.assert_not_awaited()
+        # Marked terminal (released), not failed; no spurious failure recorded.
+        assert [s for s, _ in repo.status_calls] == ["released"]
+        assert "session.claim_conflict" in [t for t, _ in repo.events]
+        orch.release.assert_not_awaited()
 
     async def test_provider_raise_treated_as_hard_failure(self) -> None:
         repo = FakeCodeSessionRepo(_session_row())

@@ -99,6 +99,8 @@ class TestExecute:
     def repo(self) -> AsyncMock:
         repo = AsyncMock()
         repo.create_session = AsyncMock(return_value={"id": "cs-123"})
+        # No prior session for the issue → dedup does not short-circuit.
+        repo.get_by_linear_issue = AsyncMock(return_value=None)
         return repo
 
     @pytest.fixture
@@ -156,12 +158,38 @@ class TestExecute:
     async def test_execute_fails_when_create_returns_no_id(self, queue: AsyncMock) -> None:
         repo = AsyncMock()
         repo.create_session = AsyncMock(return_value={})
+        repo.get_by_linear_issue = AsyncMock(return_value=None)
         flow = CodingSessionFlow(settings=_settings())
         event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
         result = await flow.execute(event, {"code_session_repo": repo, "queue_manager": queue})
         assert result.success is False
         assert "no id" in (result.error or "")
         queue.enqueue_job.assert_not_awaited()
+
+    async def test_execute_dedupes_when_active_session_exists(
+        self, repo: AsyncMock, queue: AsyncMock
+    ) -> None:
+        # An in-flight session for the same issue → skip re-dispatch entirely.
+        repo.get_by_linear_issue = AsyncMock(return_value={"id": "cs-old", "status": "running"})
+        flow = CodingSessionFlow(settings=_settings())
+        event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
+        result = await flow.execute(event, {"code_session_repo": repo, "queue_manager": queue})
+        assert result.success is True
+        assert "skipping re-dispatch" in result.output
+        repo.create_session.assert_not_awaited()
+        queue.enqueue_job.assert_not_awaited()
+
+    async def test_execute_redispatches_when_prior_session_terminal(
+        self, repo: AsyncMock, queue: AsyncMock
+    ) -> None:
+        # A released/failed prior session must NOT block a fresh dispatch.
+        repo.get_by_linear_issue = AsyncMock(return_value={"id": "cs-old", "status": "released"})
+        flow = CodingSessionFlow(settings=_settings())
+        event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
+        result = await flow.execute(event, {"code_session_repo": repo, "queue_manager": queue})
+        assert result.success is True
+        repo.create_session.assert_awaited_once()
+        queue.enqueue_job.assert_awaited_once()
 
 
 class TestProperties:

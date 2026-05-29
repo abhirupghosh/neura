@@ -69,6 +69,7 @@ def _issue_event(action: str = "update", **payload: Any) -> NormalizedEvent:
 def repo() -> AsyncMock:
     repo = AsyncMock()
     repo.create_session = AsyncMock(return_value={"id": "cs-123"})
+    repo.get_by_linear_issue = AsyncMock(return_value=None)  # no in-flight session
     return repo
 
 

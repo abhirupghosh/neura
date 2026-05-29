@@ -150,6 +150,27 @@ class CodingSessionFlow(FlowDefinition):
             repo=repo_full_name,
         )
 
+        # Dedup: a Linear issue emits a webhook on every edit while it stays
+        # assigned/labelled. Don't spawn a second session (and a doomed
+        # claim-conflict job) while one is already in flight for this issue.
+        if linear_issue_id:
+            existing = await code_session_repo.get_by_linear_issue(linear_issue_id)
+            if existing and existing.get("status") not in ("failed", "released"):
+                logger.info(
+                    "coding_session.dispatch.deduped",
+                    linear_issue_id=linear_issue_id,
+                    existing_id=existing.get("id"),
+                    status=existing.get("status"),
+                )
+                return FlowResult(
+                    success=True,
+                    output=(
+                        f"Coding session already active for {linear_issue_id} "
+                        f"(status={existing.get('status')}) — skipping re-dispatch"
+                    ),
+                    duration_seconds=time.monotonic() - start,
+                )
+
         try:
             session = await code_session_repo.create_session(
                 actor_user_id=actor_user_id,

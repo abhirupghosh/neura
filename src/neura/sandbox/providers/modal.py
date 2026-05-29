@@ -102,7 +102,7 @@ def run_codex_in_sandbox(
     if clone.returncode != 0:
         return {
             "ok": False,
-            "error": f"clone failed: {clone.stderr[-2000:]}",
+            "error": f"clone failed: {_redact(clone.stderr[-2000:], github_token)}",
             "events": [],
             "last_message": "",
             "diff_stat": "",
@@ -161,7 +161,8 @@ def run_codex_in_sandbox(
 
     pr_url: str | None = None
     if runtime_ok and github_token:
-        pr_url = _push_branch(workdir, branch, prompt)
+        repo_full_name = repo_url.removeprefix("https://github.com/").removesuffix(".git")
+        pr_url = _push_branch(workdir, branch, prompt, repo_full_name, github_token)
 
     return {
         "ok": runtime_ok,
@@ -173,34 +174,74 @@ def run_codex_in_sandbox(
     }
 
 
-def _push_branch(workdir: str, branch: str, prompt: str) -> str | None:
-    """Commit the working tree onto ``branch`` and push to ``origin``.
+def _redact(text: str, token: str | None) -> str:
+    """Strip an auth token from command output before it is logged/persisted."""
+    if token and text:
+        return text.replace(token, "***")
+    return text
 
-    Returns None when nothing was committed or the push failed — the provider
-    treats a missing PR URL as "no PR opened", not a hard error. PR *creation*
-    (gh/API) lands with the dispatch path; here we only ensure the branch is
-    pushed so a PR can be opened against it.
+
+def _push_branch(
+    workdir: str,
+    branch: str,
+    prompt: str,
+    repo_full_name: str,
+    token: str | None = None,
+) -> str | None:
+    """Commit the working tree onto ``branch``, push to ``origin``, return a PR URL.
+
+    Returns the GitHub "open a PR" URL on a successful push, or None when there
+    was nothing to commit (no code change) or a git step failed — the provider
+    treats a missing URL as "no PR", not a hard error. ``checkout -B`` makes
+    re-dispatch idempotent; an empty-diff commit is a normal no-op, not a failure.
     """
     commit_msg = f"chore: background coding session\n\n{prompt[:500]}"
-    cmds = [
+    # config + branch are prerequisites; a failure here is a real error.
+    for c in (
         ["git", "-C", workdir, "config", "user.name", "neura-coding-harness[bot]"],
         ["git", "-C", workdir, "config", "user.email", "agent@abhirupghosh.com"],
-        ["git", "-C", workdir, "checkout", "-b", branch],
+        ["git", "-C", workdir, "checkout", "-B", branch],
         ["git", "-C", workdir, "add", "-A"],
-        ["git", "-C", workdir, "commit", "-m", commit_msg],
-        ["git", "-C", workdir, "push", "origin", branch],
-    ]
-    for c in cmds:
+    ):
         r = subprocess.run(c, capture_output=True, text=True)
         if r.returncode != 0:
             log.warning(
                 "sandbox.push_step_failed",
                 cmd=" ".join(shlex.quote(x) for x in c),
                 rc=r.returncode,
-                stderr=r.stderr[-500:],
+                stderr=_redact(r.stderr[-500:], token),
             )
             return None
-    return None
+
+    commit = subprocess.run(
+        ["git", "-C", workdir, "commit", "-m", commit_msg], capture_output=True, text=True
+    )
+    if commit.returncode != 0:
+        blob = f"{commit.stdout}\n{commit.stderr}".lower()
+        if "nothing to commit" in blob or "no changes added" in blob:
+            log.info("sandbox.push_skipped_no_changes", branch=branch)
+            return None  # the agent made no change — correctly, no PR
+        log.warning(
+            "sandbox.commit_failed",
+            rc=commit.returncode,
+            stderr=_redact(commit.stderr[-500:], token),
+        )
+        return None
+
+    push = subprocess.run(
+        ["git", "-C", workdir, "push", "--set-upstream", "origin", branch],
+        capture_output=True,
+        text=True,
+    )
+    if push.returncode != 0:
+        log.warning(
+            "sandbox.push_failed",
+            rc=push.returncode,
+            stderr=_redact(push.stderr[-500:], token),
+        )
+        return None
+    # Branch is on origin — return the URL that opens a PR for it.
+    return f"https://github.com/{repo_full_name}/pull/new/{branch}"
 
 
 class ModalSandboxProvider(SandboxProvider):
