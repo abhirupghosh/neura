@@ -16,6 +16,7 @@ from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
+from neura.queue.jobs.coding_session import process_coding_session
 from neura.redis_keys import _prefix
 from neura.router.router import EventRouter
 
@@ -210,6 +211,7 @@ class WorkerSettings:
         process_ingest_events,
         execute_browser_test,
         process_automation_run,
+        process_coding_session,
     ]
     queue_name = _get_queue_name()
     redis_settings = _LazyRedisSettings()

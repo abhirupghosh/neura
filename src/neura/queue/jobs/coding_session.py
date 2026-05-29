@@ -1,0 +1,299 @@
+"""``process_coding_session`` — arq job driving one background coding session.
+
+Project 015 (Background Coding Harness), P1 DISPATCH (NEURA-636 / NEURA-638).
+
+Enqueued by :class:`neura.flows.coding_session.CodingSessionFlow` with a single
+``code_session_id``. The job owns the session lifecycle behind two seams — the
+orchestrator MCP client and the sandbox provider — so it is fully unit-testable
+with mocks and performs **no real Modal call** in the default path (the real
+``ModalSandboxProvider`` imports ``modal`` lazily inside ``run_session``).
+
+Lifecycle (status transitions are persisted on the ``code_sessions`` row and
+mirrored to the ticket via orchestrator ``post_progress``):
+
+1. Load the session; bail with a structured no-op if the DB pool / row is absent.
+2. ``claim_ticket(linear_issue_id)`` → persist ``claim_token``, ``status=dispatched``.
+3. ``status=running`` + ``started_at`` + ``post_progress('started')``.
+4. ``run_session(config)`` on the provider.
+5. On success: append events, persist ``branch`` / ``pr_url``, ``post_progress(PR
+   link)``, ``status=in_review``, ``release(claim_token, 'in_review')``.
+6. On failure: persist ``error``, ``status=failed``, ``post_progress`` + ``release``.
+
+See spec §Scope (dispatch + orchestrator-client rows) and ADR-0022 §3 — the
+orchestrator MCP is consumed as a client and never modified.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+import structlog
+
+from neura.config import get_settings
+
+logger = structlog.get_logger(__name__)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _resolve_repo(ctx: dict[str, Any]) -> Any | None:
+    """Return a :class:`CodeSessionRepository`, building one from ``db_pool``."""
+    repo = ctx.get("code_session_repo")
+    if repo is not None:
+        return repo
+    db_pool = ctx.get("db_pool")
+    if db_pool is None:
+        return None
+    from neura.db.repositories.code_session_repo import CodeSessionRepository
+
+    repo = CodeSessionRepository(db_pool)
+    ctx["code_session_repo"] = repo
+    return repo
+
+
+def _resolve_orchestrator(ctx: dict[str, Any]) -> Any:
+    """Return an orchestrator MCP client (injected for tests, else default)."""
+    client = ctx.get("orchestrator_client")
+    if client is not None:
+        return client
+    from neura.sandbox import OrchestratorClient
+
+    return OrchestratorClient()
+
+
+def _resolve_provider(ctx: dict[str, Any]) -> Any:
+    """Return a sandbox provider (injected for tests, else the Modal default).
+
+    The default :class:`ModalSandboxProvider` imports ``modal`` lazily inside
+    ``run_session`` — constructing it here triggers no real Modal call.
+    """
+    provider = ctx.get("sandbox_provider")
+    if provider is not None:
+        return provider
+    from neura.sandbox import ModalSandboxProvider
+
+    return ModalSandboxProvider()
+
+
+async def _safe_progress(
+    orchestrator: Any,
+    claim_token: str | None,
+    linear_issue_id: str | None,
+    summary: str,
+    *,
+    details: str | None = None,
+    evidence_refs: list[dict[str, Any]] | None = None,
+) -> None:
+    """Post progress, swallowing errors so a reporting blip never fails the job."""
+    if not claim_token or not linear_issue_id:
+        return
+    try:
+        await orchestrator.record_progress(
+            claim_token,
+            linear_issue_id,
+            summary,
+            details=details,
+            evidence_refs=evidence_refs,
+        )
+    except Exception as exc:
+        logger.warning("coding_session.progress_failed", summary=summary, error=str(exc))
+
+
+async def _safe_release(orchestrator: Any, claim_token: str | None, reason: str) -> None:
+    """Release the claim, swallowing errors (release is idempotent server-side)."""
+    if not claim_token:
+        return
+    try:
+        await orchestrator.release(claim_token, reason)
+    except Exception as exc:
+        logger.warning("coding_session.release_failed", reason=reason, error=str(exc))
+
+
+async def process_coding_session(
+    ctx: dict[str, Any],
+    *,
+    code_session_id: str,
+) -> dict[str, Any]:
+    """Drive one ``code_sessions`` row through claim → sandbox → PR → In Review."""
+    settings = get_settings()
+    if not settings.CODING_HARNESS_ENABLED:  # pragma: no cover - feature flag
+        return {"status": "disabled", "code_session_id": code_session_id}
+
+    repo = _resolve_repo(ctx)
+    if repo is None:
+        logger.warning("coding_session.worker.db_pool_missing", code_session_id=code_session_id)
+        return {"status": "unavailable", "reason": "db_pool_missing"}
+
+    session = await repo.get(code_session_id)
+    if session is None:
+        logger.warning("coding_session.worker.not_found", code_session_id=code_session_id)
+        return {"status": "not_found", "code_session_id": code_session_id}
+
+    linear_issue_id: str | None = session.get("linear_issue_id")
+    actor_user_id: str = session.get("actor_user_id", "")
+    repo_full_name: str = session.get("repo_full_name", "")
+    branch: str | None = session.get("branch")
+    runtime: str = session.get("runtime") or "codex"
+    model_config = session.get("model_config") or {}
+    prompt = str(model_config.get("prompt") or "Work the assigned Linear issue.")
+
+    orchestrator = _resolve_orchestrator(ctx)
+    provider = _resolve_provider(ctx)
+    claim_token: str | None = session.get("claim_token")
+
+    # P1 TODO: actor credentials. github_token + codex_auth_json are None in P1
+    # (or supplied by a test double via ctx). P2 wires the per-user encrypted
+    # Codex auth store + GitHub App token resolution keyed on ``actor_user_id``
+    # (spec §Per-user Codex credentials / §Scope Codex-auth-broker row).
+    github_token: str | None = ctx.get("github_token")
+    codex_auth_json: str | None = ctx.get("codex_auth_json")
+
+    # ------------------------------------------------------------------
+    # 1) Claim the ticket (only when there is a ticket to claim).
+    # ------------------------------------------------------------------
+    if linear_issue_id and claim_token is None:
+        try:
+            claim_token = await orchestrator.claim_ticket(linear_issue_id)
+        except Exception as exc:
+            return await _fail(
+                repo,
+                orchestrator,
+                code_session_id,
+                claim_token=None,
+                linear_issue_id=linear_issue_id,
+                error={"stage": "claim", "message": str(exc)},
+            )
+        await repo.set_status(code_session_id, "dispatched", claim_token=claim_token)
+
+    # ------------------------------------------------------------------
+    # 2) Mark running + announce start.
+    # ------------------------------------------------------------------
+    await repo.set_status(code_session_id, "running", started_at=_utcnow())
+    await repo.append_event(code_session_id, "session.running", {"runtime": runtime})
+    await _safe_progress(
+        orchestrator,
+        claim_token,
+        linear_issue_id,
+        "Coding session started",
+        details=f"runtime={runtime} repo={repo_full_name}",
+    )
+
+    # ------------------------------------------------------------------
+    # 3) Run the sandbox behind the provider seam.
+    # ------------------------------------------------------------------
+    from neura.sandbox import SandboxConfig
+
+    config = SandboxConfig(
+        repo_full_name=repo_full_name,
+        branch=branch or f"neura/code-session-{code_session_id[:8]}",
+        runtime=runtime if runtime in ("codex", "opencode", "pi") else "codex",
+        actor_user_id=actor_user_id,
+        prompt=prompt,
+        github_token=github_token,
+        codex_auth_json=codex_auth_json,
+    )
+
+    try:
+        result = await provider.run_session(config)
+    except Exception as exc:
+        # The provider contract says run_session must not raise for runtime
+        # failures, only for infra errors — treat a raise as a hard failure.
+        return await _fail(
+            repo,
+            orchestrator,
+            code_session_id,
+            claim_token=claim_token,
+            linear_issue_id=linear_issue_id,
+            error={"stage": "sandbox", "message": str(exc)},
+        )
+
+    # ------------------------------------------------------------------
+    # 4) Persist the event stream from the run.
+    # ------------------------------------------------------------------
+    for sandbox_event in result.events:
+        event_type = str(sandbox_event.get("type", "sandbox.event"))
+        await repo.append_event(code_session_id, event_type, sandbox_event)
+
+    # ------------------------------------------------------------------
+    # 5) Terminal transition.
+    # ------------------------------------------------------------------
+    if not result.ok:
+        return await _fail(
+            repo,
+            orchestrator,
+            code_session_id,
+            claim_token=claim_token,
+            linear_issue_id=linear_issue_id,
+            error={"stage": "runtime", "message": result.error or "sandbox run failed"},
+            cost_usd=result.cost_usd,
+        )
+
+    fields: dict[str, Any] = {
+        "branch": result.branch,
+        "pr_url": result.pr_url,
+        "finished_at": _utcnow(),
+    }
+    if result.cost_usd is not None:
+        fields["cost_usd"] = result.cost_usd
+    await repo.set_status(code_session_id, "in_review", **fields)
+    await repo.append_event(
+        code_session_id,
+        "session.in_review",
+        {"pr_url": result.pr_url, "branch": result.branch},
+    )
+
+    pr_summary = f"PR opened: {result.pr_url}" if result.pr_url else "Changes pushed"
+    evidence_refs = [{"type": "pr", "url": result.pr_url}] if result.pr_url else None
+    await _safe_progress(
+        orchestrator,
+        claim_token,
+        linear_issue_id,
+        pr_summary,
+        details=result.last_message or result.diff_stat or None,
+        evidence_refs=evidence_refs,
+    )
+    await _safe_release(orchestrator, claim_token, "in_review")
+
+    logger.info(
+        "coding_session.worker.complete",
+        code_session_id=code_session_id,
+        pr_url=result.pr_url,
+        branch=result.branch,
+    )
+    return {
+        "status": "in_review",
+        "code_session_id": code_session_id,
+        "pr_url": result.pr_url,
+        "branch": result.branch,
+    }
+
+
+async def _fail(
+    repo: Any,
+    orchestrator: Any,
+    code_session_id: str,
+    *,
+    claim_token: str | None,
+    linear_issue_id: str | None,
+    error: dict[str, Any],
+    cost_usd: float | None = None,
+) -> dict[str, Any]:
+    """Persist ``status=failed`` + error, announce, release the claim."""
+    fields: dict[str, Any] = {"error": error, "finished_at": _utcnow()}
+    if cost_usd is not None:
+        fields["cost_usd"] = cost_usd
+    await repo.set_status(code_session_id, "failed", **fields)
+    await repo.append_event(code_session_id, "session.failed", error)
+    await _safe_progress(
+        orchestrator,
+        claim_token,
+        linear_issue_id,
+        "Coding session failed",
+        details=f"{error.get('stage', 'unknown')}: {error.get('message', '')}",
+    )
+    await _safe_release(orchestrator, claim_token, "failed")
+    logger.warning("coding_session.worker.failed", code_session_id=code_session_id, error=error)
+    return {"status": "failed", "code_session_id": code_session_id, "error": error}
