@@ -93,56 +93,91 @@ def _extract_cwd_and_branch(payload: dict[str, Any]) -> tuple[str | None, str | 
     return (cwd_str, branch_str)
 
 
-# Match a lone UTF-16 surrogate JSON escape — either:
-#   * a high surrogate (\uD800-\uDBFF) NOT followed by a low one, or
-#   * a low surrogate (\uDC00-\uDFFF) NOT preceded by a high one.
-# Both forms make Postgres' jsonb reject with InvalidTextRepresentation.
-#
-# Astral characters (e.g. emoji 😀 = U+1F600) round-trip through
-# ``json.dumps`` as a paired ``😀`` surrogate pair — those
-# must survive untouched, which is why both branches are guarded:
-# negative lookahead on the high-surrogate branch, negative lookbehind
-# on the low-surrogate branch. Python's ``re`` accepts fixed-width
-# lookbehinds; both guards here are 6 chars.
-_LONE_SURROGATE_RE = re.compile(
-    r"\\u[dD][89aAbB][0-9a-fA-F]{2}(?!\\u[dD][c-fC-F][0-9a-fA-F]{2})"
-    r"|(?<!\\u[dD][89aAbB][0-9a-fA-F]{2})\\u[dD][c-fC-F][0-9a-fA-F]{2}"
-)
+# Quick-reject check used by ``_sanitize_for_jsonb`` to skip the
+# expensive per-char walk on strings that don't contain any code point
+# in the UTF-16 surrogate range (\uD800-\uDFFF). NUL fast-path is a
+# plain ``"\x00" in s`` test inline.
+_HAS_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _sanitize_for_jsonb(value: Any) -> Any:
+    """Recursively strip jsonb-incompatible code points from string values.
+
+    Postgres's ``jsonb`` rejects two categories of input that
+    daemon-side payloads occasionally carry:
+
+    1. **U+0000 (NUL)** — Postgres' text storage layer uses NUL to
+       terminate the C string, so jsonb can't store it. NEURA-653.
+    2. **Lone UTF-16 surrogates** — half of a pair without its mate.
+       Postgres ``jsonb`` rejects these as
+       ``InvalidTextRepresentationError`` (NEURA-654).
+
+    Both categories appear in real Claude / Codex transcripts: shell
+    ``tool_result`` rows pick up NUL from binary stdout, hook stderr
+    round-trips broken bytes from a parent process. None of it carries
+    semantic meaning in this domain, so stripping the offending code
+    points is safe.
+
+    Pre-fix (NEURA-653 / NEURA-654 first iteration) we did this as a
+    post-``json.dumps`` regex replace of ``\\u0000`` and lone surrogate
+    JSON escape sequences. That regex had collateral damage (NEURA-658):
+    when an assistant message contained the literal 6-char text
+    ``\\u0000`` (e.g. when discussing this very bug in chat), the
+    replace destroyed it and produced ``"\\"`` — an invalid JSON
+    escape that 500'd the whole batch.
+
+    Doing the sanitization on the dict BEFORE ``json.dumps`` sidesteps
+    the ambiguity: we only see / strip the actual Unicode code points
+    we care about, never their JSON-encoded textual representation.
+    Idempotent on clean payloads; passthrough for non-string values.
+    """
+    if isinstance(value, str):
+        if "\x00" not in value and not _HAS_SURROGATE_RE.search(value):
+            return value
+        out_chars: list[str] = []
+        i = 0
+        n = len(value)
+        while i < n:
+            ch = value[i]
+            cp = ord(ch)
+            if cp == 0x00:
+                # Drop NUL outright.
+                i += 1
+                continue
+            if 0xD800 <= cp <= 0xDBFF:
+                # High surrogate. Keep only if a low surrogate follows
+                # (= valid astral character represented via surrogate pair).
+                if i + 1 < n and 0xDC00 <= ord(value[i + 1]) <= 0xDFFF:
+                    out_chars.append(ch)
+                    out_chars.append(value[i + 1])
+                    i += 2
+                    continue
+                # Lone high — drop.
+                i += 1
+                continue
+            if 0xDC00 <= cp <= 0xDFFF:
+                # Lone low (any paired-low was already consumed above).
+                i += 1
+                continue
+            out_chars.append(ch)
+            i += 1
+        return "".join(out_chars)
+    if isinstance(value, dict):
+        return {k: _sanitize_for_jsonb(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_for_jsonb(item) for item in value]
+    return value
 
 
 def _payload_for_jsonb(payload: dict[str, Any]) -> str:
     """Render ``payload`` for the ``payload jsonb`` column.
 
-    Postgres's ``jsonb`` type rejects two categories of input that
-    daemon-side payloads occasionally carry:
-
-    1. **U+0000 (NUL)** — Postgres' text storage layer uses NUL to
-       terminate the C string, so jsonb can't store it. NEURA-653.
-
-    2. **Lone UTF-16 surrogates** — half of a surrogate pair without
-       its mate. ``\\uD8xx``-``\\uDBxx`` (high) NOT followed by
-       ``\\uDCxx``-``\\uDFxx`` (low), or any low surrogate without a
-       preceding high. asyncpg surfaces this as
-       ``InvalidTextRepresentationError: invalid input syntax for
-       type json`` and 500's the whole batch (NEURA-654).
-
-    Where these come from: shell ``tool_result`` payloads ingesting
-    binary stdout, hook stderr round-tripping the broken bytes of a
-    parent process, partial UTF-16 sequences from a Windows-y child
-    that leaked into the daemon's read. None of it has semantic
-    meaning in our transcript domain — stripping the offending
-    escape sequence is safe.
-
-    We rewrite the JSON-encoded string AFTER ``json.dumps``: NUL
-    chars always escape to the 6-byte literal ``\\u0000``, so a
-    literal-string replace lands the same outcome as walking the
-    parsed dict. Lone surrogates are matched with a regex that
-    deliberately spares paired surrogates (e.g. emoji like 😀 =
-    ``\\uD83D\\uDE00``) so we don't mangle valid astral characters.
-    Both transforms are idempotent on clean payloads.
+    Pre-encode sanitization via :func:`_sanitize_for_jsonb`; see that
+    docstring for the failure modes (NEURA-653 NUL, NEURA-654 lone
+    surrogates, NEURA-658 collateral damage from the regex-on-encoded-
+    string approach).
     """
-    encoded = json.dumps(payload).replace("\\u0000", "")
-    return _LONE_SURROGATE_RE.sub("", encoded)
+    return json.dumps(_sanitize_for_jsonb(payload))
 
 
 # ---------------------------------------------------------------------------

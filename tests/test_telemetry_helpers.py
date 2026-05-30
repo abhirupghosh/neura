@@ -10,22 +10,16 @@ from __future__ import annotations
 
 import json
 
-from neura.db.repositories.telemetry_repo import _payload_for_jsonb
+from neura.db.repositories.telemetry_repo import (
+    _payload_for_jsonb,
+    _sanitize_for_jsonb,
+)
 
 
-class TestPayloadForJSONB:
-    """NEURA-653 regression: Postgres ``jsonb`` rejects U+0000.
+class TestPayloadForJSONBNULBytes:
+    """NEURA-653: Postgres ``jsonb`` rejects U+0000."""
 
-    Daemon-side payloads occasionally carry a NUL char (binary stdout
-    from a shell ``tool_result``, stray NUL in hook stderr, etc.). The
-    pre-fix repository called ``json.dumps(ev.payload)`` straight, so
-    ``json.dumps`` escaped NUL to ``\\u0000`` and asyncpg surfaced an
-    ``UntranslatableCharacterError`` that 500'd the whole batch of
-    otherwise-clean events. The fix strips the JSON-encoded escape
-    before the INSERT.
-    """
-
-    def test_strips_nul_byte_escape_at_top_level(self) -> None:
+    def test_strips_nul_byte_at_top_level(self) -> None:
         payload = {"stdout": "before\x00after"}
         rendered = _payload_for_jsonb(payload)
         assert "\\u0000" not in rendered
@@ -43,8 +37,6 @@ class TestPayloadForJSONB:
         assert json.loads(rendered) == payload
 
     def test_preserves_non_nul_unicode(self) -> None:
-        # Only U+0000 is stripped — other unicode escape sequences and
-        # raw non-ASCII chars must round-trip unchanged.
         payload = {"text": "café é 中"}
         rendered = _payload_for_jsonb(payload)
         assert json.loads(rendered) == payload
@@ -57,71 +49,107 @@ class TestPayloadForJSONB:
 
 
 class TestPayloadForJSONBLoneSurrogates:
-    """NEURA-654 regression: Postgres ``jsonb`` rejects lone UTF-16 surrogates
-    (``\\uD8xx``-``\\uDBxx`` not paired with ``\\uDCxx``-``\\uDFxx``, or
-    any low surrogate without a preceding high). asyncpg surfaces this
-    as ``InvalidTextRepresentationError`` — observed on real traffic
-    at 06:23 UTC on 2026-05-30 after NEURA-653 had already shipped.
+    """NEURA-654: Postgres ``jsonb`` rejects lone UTF-16 surrogates.
+
+    The sanitizer walks the dict at the Unicode code-point level, so we
+    feed real Python ``str`` objects containing lone surrogate code
+    points. ``chr(0xD800)`` is legal in Python ``str`` even though it
+    isn't valid UTF-16 on its own.
     """
 
-    def _strip_via_payload_for_jsonb(self, raw_json: str) -> str:
-        """Bypass json.dumps' surrogate-pair encoding so we can feed
-        the helper a JSON string with a lone surrogate escape directly.
-        ``json.dumps`` won't produce a lone surrogate from a Python
-        string (Python uses paired surrogates internally), so testing
-        the regex needs a direct injection at the JSON-string layer.
-
-        We simulate the post-``json.dumps`` step by running the regex
-        in isolation — same operation the helper applies after dumping.
-        """
-        from neura.db.repositories.telemetry_repo import _LONE_SURROGATE_RE
-
-        return _LONE_SURROGATE_RE.sub("", raw_json)
-
     def test_strips_lone_high_surrogate(self) -> None:
-        # \uD800 is a high surrogate, NOT followed by a low surrogate.
-        raw = r'{"text": "before\uD800after"}'
-        out = self._strip_via_payload_for_jsonb(raw)
-        assert "\\uD800" not in out
-        assert "\\uD800" not in out.lower()  # case-insensitive guard
-        assert out == r'{"text": "beforeafter"}'
+        payload = {"text": "before" + chr(0xD800) + "after"}
+        rendered = _payload_for_jsonb(payload)
+        assert json.loads(rendered) == {"text": "beforeafter"}
 
     def test_strips_lone_low_surrogate(self) -> None:
-        # \uDC00 is a low surrogate, NOT preceded by a high surrogate.
-        raw = r'{"text": "before\uDC00after"}'
-        out = self._strip_via_payload_for_jsonb(raw)
-        assert "\\uDC00" not in out
-        assert out == r'{"text": "beforeafter"}'
+        payload = {"text": "before" + chr(0xDC00) + "after"}
+        rendered = _payload_for_jsonb(payload)
+        assert json.loads(rendered) == {"text": "beforeafter"}
 
     def test_preserves_valid_surrogate_pair(self) -> None:
-        # 😀 = U+1F600 = high \uD83D + low \uDE00. Must NOT be stripped.
-        raw = r'{"text": "smile 😀 here"}'
-        out = self._strip_via_payload_for_jsonb(raw)
-        assert out == raw  # untouched
-
-    def test_strips_lone_high_then_preserves_pair_in_same_string(self) -> None:
-        # Stress: a lone high followed by a valid pair. Only the lone
-        # one disappears; the pair survives.
-        raw = r'{"text": "broken \uD83D done 😀 done"}'
-        out = self._strip_via_payload_for_jsonb(raw)
-        assert out == r'{"text": "broken  done 😀 done"}'
-
-    def test_full_helper_round_trips_clean_payload(self) -> None:
-        # End-to-end through _payload_for_jsonb on a normal dict —
-        # the regex must be a no-op for clean input.
-        payload = {"text": "café 😀 中 hello", "n": 42}
+        # 😀 = U+1F600 = paired (\uD83D, \uDE00) when round-tripped
+        # through UTF-16. As a Python char it's a single code point,
+        # which is the format the sanitizer receives.
+        payload = {"text": "smile 😀 here"}
         rendered = _payload_for_jsonb(payload)
         assert json.loads(rendered) == payload
 
-    def test_full_helper_handles_both_nul_and_surrogate(self) -> None:
-        # Build a JSON string that contains BOTH a NUL escape AND a lone
-        # surrogate escape via direct injection (json.dumps won't emit
-        # a lone surrogate from a Python str). We simulate the
-        # post-dumps state by manually constructing the encoded form
-        # and running the helper's transforms.
-        from neura.db.repositories.telemetry_repo import _LONE_SURROGATE_RE
+    def test_strips_lone_high_then_preserves_pair_in_same_string(self) -> None:
+        payload = {"text": "broken " + chr(0xD83D) + " done 😀 done"}
+        rendered = _payload_for_jsonb(payload)
+        assert json.loads(rendered) == {"text": "broken  done 😀 done"}
 
-        encoded = '{"a": "x\\u0000y\\uD800z"}'
-        cleaned = encoded.replace("\\u0000", "")
-        cleaned = _LONE_SURROGATE_RE.sub("", cleaned)
-        assert cleaned == '{"a": "xyz"}'
+    def test_combined_nul_and_lone_surrogate(self) -> None:
+        payload = {"a": "x\x00y" + chr(0xD800) + "z"}
+        rendered = _payload_for_jsonb(payload)
+        assert json.loads(rendered) == {"a": "xyz"}
+
+
+class TestPayloadForJSONBLiteralEscapeSurvives:
+    """NEURA-658 regression — the bug that took us this long to find.
+
+    The pre-fix sanitizer ran AFTER ``json.dumps`` and did a literal
+    ``replace("\\u0000", "")`` on the encoded string. That destroyed any
+    assistant message whose ACTUAL TEXT (not its Unicode value) contained
+    the 6-char sequence ``\\u0000`` — exactly what happens when we
+    discuss this bug in chat. The encoded JSON became ``"\\\\"`` (a
+    string with a bare backslash), which is an invalid JSON escape, and
+    the whole batch 500'd.
+
+    The pre-encode walk doesn't have this problem because it only sees
+    real Unicode code points, never their JSON-encoded literal
+    representation. Lock the property down.
+    """
+
+    def test_assistant_text_containing_nul_escape_literal_survives(self) -> None:
+        # 6 chars: backslash, u, 0, 0, 0, 0 — what someone TYPES when
+        # they mean the literal escape sequence.
+        payload = {"role": "assistant", "text": r"the literal \u0000 escape"}
+        rendered = _payload_for_jsonb(payload)
+        decoded = json.loads(rendered)
+        assert decoded == payload
+        # No NUL char snuck in either.
+        assert "\x00" not in decoded["text"]
+
+    def test_assistant_text_containing_surrogate_escape_literal_survives(self) -> None:
+        payload = {"role": "assistant", "text": r"the literal \uD800 escape"}
+        rendered = _payload_for_jsonb(payload)
+        assert json.loads(rendered) == payload
+
+    def test_mixed_real_and_literal_nul(self) -> None:
+        # One field has a REAL NUL char (must be stripped); another has
+        # the 6-char text ``\u0000`` (must survive).
+        payload = {
+            "stdout": "before\x00after",
+            "doc": r"the literal escape \u0000 is six chars",
+        }
+        rendered = _payload_for_jsonb(payload)
+        decoded = json.loads(rendered)
+        assert decoded == {
+            "stdout": "beforeafter",
+            "doc": r"the literal escape \u0000 is six chars",
+        }
+
+
+class TestSanitizeForJSONBDataShape:
+    """Cover the recursion + non-string passthrough paths directly."""
+
+    def test_passes_int_float_bool_none_through(self) -> None:
+        for value in [42, 3.14, True, False, None]:
+            assert _sanitize_for_jsonb(value) == value
+
+    def test_recurses_into_nested_lists(self) -> None:
+        payload = ["clean", "dirty\x00here", ["nested\x00", 1]]
+        assert _sanitize_for_jsonb(payload) == ["clean", "dirtyhere", ["nested", 1]]
+
+    def test_recurses_into_nested_dicts(self) -> None:
+        payload = {"a": {"b": {"c": "x\x00y"}}}
+        assert _sanitize_for_jsonb(payload) == {"a": {"b": {"c": "xy"}}}
+
+    def test_idempotent_on_clean_dict(self) -> None:
+        payload = {"a": [1, "x", {"b": "y"}]}
+        once = _sanitize_for_jsonb(payload)
+        twice = _sanitize_for_jsonb(once)
+        assert once == payload
+        assert twice == payload
