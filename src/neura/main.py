@@ -43,6 +43,7 @@ from neura.server.middleware import (
     RateLimitMiddleware,
     TenantContextMiddleware,
 )
+from neura.todo.todo_mcp import register_todo_mcp
 from neura.workbench.workbench_mcp import register_agent_workbench_mcp
 
 # Load .env into os.environ so that MCP config resolvers (which use
@@ -202,6 +203,14 @@ def create_app() -> FastAPI:
     # agent_workbench.link tables (Alembic 044_workbench_consolidation).
     # See docs/decisions/0021-agent-workbench-mcp-consolidation.md.
     register_agent_workbench_mcp(application)
+
+    # To-do MCP server — owner-scoped commitment write surface (project
+    # 016). Mounted at /mcp/todo with the same shared bearer-auth gate.
+    # Unlike the workbench/orchestrator servers it opens no pool of its
+    # own: the to-do tables live in the main app database, so each tool
+    # reuses ``app.state.ctx.db_pool`` at call time. These tools double as
+    # the brief reply-to-act grants (spec §Brief = Automation).
+    register_todo_mcp(application)
 
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the
