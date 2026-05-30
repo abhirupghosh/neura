@@ -103,6 +103,21 @@ class RunContext(BaseModel):
     state: KVStore
     trace: AutomationTraceHandle
     fan_out_context: dict[str, Any] | None = None
+    # The Neura user the run's brief belongs to — the *resolved* owner
+    # (fan-out child → the per-person ``user_id``; leaf run → the
+    # automation owner or the org-service user). Kinds that read
+    # owner-scoped data (e.g. the to-do layer) gate every query on this.
+    # Optional + ``None`` default so it is purely additive: existing
+    # kinds that never touch owner-scoped storage ignore it.
+    owner_user_id: str | None = None
+    # The shared ``DatabasePool`` the runner is already using for its own
+    # repositories. Threaded through (additively, ``None`` default) so a
+    # kind that reads from Postgres — like ``TodoDailyBrief`` — can build
+    # its repository without standing up a second pool. Typed ``Any`` to
+    # avoid a hard import of the DB layer into this runtime-types module
+    # (``arbitrary_types_allowed`` already covers the chat/state/trace
+    # handles the same way).
+    db_pool: Any | None = None
 
 
 # ---------------------------------------------------------------------------
