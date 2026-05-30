@@ -35,6 +35,7 @@ from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_repos import repos_router
 from neura.server.api_slack import slack_router
+from neura.server.api_todos import register_todos_api
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
 from neura.server.middleware import (
@@ -43,6 +44,7 @@ from neura.server.middleware import (
     RateLimitMiddleware,
     TenantContextMiddleware,
 )
+from neura.todo.todo_mcp import register_todo_mcp
 from neura.workbench.workbench_mcp import register_agent_workbench_mcp
 
 # Load .env into os.environ so that MCP config resolvers (which use
@@ -122,6 +124,7 @@ def create_app() -> FastAPI:
     application.include_router(agent_orchestrator_router)
     application.include_router(design_system_router)
     register_api_me(application)
+    register_todos_api(application)
 
     # Static mount for prototype-shotgun assets. Wrapped in try/except so
     # a missing directory at startup (clean CI checkout, fresh deploy
@@ -203,6 +206,14 @@ def create_app() -> FastAPI:
     # See docs/decisions/0021-agent-workbench-mcp-consolidation.md.
     register_agent_workbench_mcp(application)
 
+    # To-do MCP server — owner-scoped commitment write surface (project
+    # 016). Mounted at /mcp/todo with the same shared bearer-auth gate.
+    # Unlike the workbench/orchestrator servers it opens no pool of its
+    # own: the to-do tables live in the main app database, so each tool
+    # reuses ``app.state.ctx.db_pool`` at call time. These tools double as
+    # the brief reply-to-act grants (spec §Brief = Automation).
+    register_todo_mcp(application)
+
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the
     # DB pool is connected and workspace tokens have been loaded.
@@ -230,6 +241,9 @@ def create_app() -> FastAPI:
             "llm_usage_repo": ctx.llm_usage_repo,
             "graph_grounding_service": ctx.graph_grounding_service,
             "user_repo": ctx.user_repo,
+            # Project 016 — to-do capture branch (gated by TODO_CAPTURE_ENABLED).
+            "todo_repo": ctx.todo_repo,
+            "user_identity_link_repo": ctx.user_identity_link_repo,
         }
 
         result = await flow.execute(event, flow_context)
@@ -320,6 +334,13 @@ def create_app() -> FastAPI:
         from neura.server.slack_interactivity import register_slack_interactivity
 
         register_slack_interactivity(application, signing_secret)
+
+        # Project 016: mount the to-do confirm-loop interactivity webhook
+        # (``/slack/interactivity``) under the same signing secret. Receives
+        # the Add / Edit due / Dismiss Block Kit callbacks from capture DMs.
+        from neura.server.todo_confirm import register_todo_confirm
+
+        register_todo_confirm(application, signing_secret)
 
         if app_token:
             await start_socket_mode(bolt, app_token)

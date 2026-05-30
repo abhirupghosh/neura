@@ -2719,6 +2719,36 @@
       "type": "related_to"
     },
     {
+      "from": "projects.016-neura-todo-layer",
+      "target_state": "known",
+      "to": "projects.014-automations",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.016-neura-todo-layer",
+      "target_state": "known",
+      "to": "decisions.0019-automation-run-is-a-chat",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.016-neura-todo-layer",
+      "target_state": "known",
+      "to": "projects.002-agent-workbench",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.016-neura-todo-layer",
+      "target_state": "known",
+      "to": "projects.014-automations",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.016-neura-todo-layer",
+      "target_state": "external_or_missing",
+      "to": "projects.015-background-coding-harness",
+      "type": "related_to"
+    },
+    {
       "from": "projects.router",
       "target_state": "known",
       "to": "decisions.0006-paired-md-html-docs",
@@ -4984,6 +5014,15 @@
         "md": "docs/projects/014-automations/spec.md"
       },
       "title": "014 \u2014 Automations Primitive"
+    },
+    {
+      "doc_id": "projects.016-neura-todo-layer",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/016-neura-todo-layer/spec.html",
+        "md": "docs/projects/016-neura-todo-layer/spec.md"
+      },
+      "title": "016 \u2014 Neura To-Do Layer"
     },
     {
       "doc_id": "projects.router",

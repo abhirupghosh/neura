@@ -571,6 +571,17 @@ class AutomationRunner:
             state=state if self._redis is not None else _NoopKVStore(),
             trace=trace,
             fan_out_context=fan_out_context,
+            # Hand the kind the *resolved* owner (fan-out child → the
+            # per-person user; leaf run → the automation owner / org
+            # service user) plus the runner's own DB pool, so an
+            # owner-scoped kind (e.g. ``TodoDailyBrief``) reads through
+            # the same pool without standing up a second one.
+            owner_user_id=owner_user_id,
+            # Reuse the runner's own DB pool (every real repository wraps one
+            # as ``_db``). ``getattr`` keeps the runner tolerant of test
+            # fakes that don't carry a pool — an owner-scoped kind simply
+            # degrades to its no-pool path in that case.
+            db_pool=getattr(self._conversations, "_db", None),
         )
 
         # Drive the kind. The kind is responsible for streaming tool

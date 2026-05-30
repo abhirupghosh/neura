@@ -12,6 +12,7 @@ import {
   FolderGit2,
   Kanban,
   LayoutDashboard,
+  ListChecks,
   ListTodo,
   LogOut,
   Menu,
@@ -45,6 +46,7 @@ const PROJECT_NAV_ITEMS = [
 
 const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
+  { href: "/todos", label: "To-dos", icon: ListChecks },
   { href: "/board", label: "Boards", icon: Kanban },
   { href: "/repos", label: "Repositories", icon: FolderGit2 },
   { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },

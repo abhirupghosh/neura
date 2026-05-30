@@ -114,7 +114,17 @@ export function Brief({
   return (
     <div className="flex flex-col gap-3" data-testid="brief">
       {envelope.brief.blocks.map((block, index) => (
-        <div key={index} data-block-type={block.type}>
+        // Rule 5: split & stagger — each brief block is a semantic chunk that
+        // fades up ~90ms after the previous one (capped at 6) rather than the
+        // whole brief popping in as one container. feel-fade-in-up is a finite
+        // keyframe with `both` fill, so delayed blocks hold at opacity:0 until
+        // their turn instead of flashing.
+        <div
+          key={index}
+          data-block-type={block.type}
+          className="feel-fade-in-up"
+          style={{ animationDelay: `${Math.min(index, 6) * 90}ms` }}
+        >
           {renderBlock(resolvedKind, resolvedVersion, block)}
         </div>
       ))}

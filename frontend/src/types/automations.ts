@@ -271,6 +271,56 @@ export interface AuthorTallyBlock extends BriefBlockBase {
 }
 
 // ---------------------------------------------------------------------------
+// TodoDailyBrief — block schemas (kind="todo_daily_brief", version=1)
+//
+// Mirrors the Pydantic blocks in
+// ``src/neura/automations/kinds/todo_daily_brief.py``. The summary card plus
+// three list blocks (open / overdue / captured-today) render as reply-to-act
+// cards: each item carries a 1-based ``ordinal`` the user references in a
+// natural-language follow-up ("done #1, snooze #2 to Friday"), which the chat
+// agent executes against the owner-scoped to-do MCP write tools.
+// ---------------------------------------------------------------------------
+
+/** One to-do row inside a TodoDailyBrief list block. */
+export interface TodoBriefItem {
+  ordinal: number;
+  todo_id: string;
+  title: string;
+  status: string;
+  due_at: string | null;
+  due_is_inferred: boolean;
+  priority_score: number | null;
+  captured_at: string | null;
+}
+
+export interface TodoBriefSummaryBlock extends BriefBlockBase {
+  type: "todo_daily_brief.summary";
+  headline: string;
+  open_count: number;
+  overdue_count: number;
+  captured_today_count: number;
+  window_hours: number;
+}
+
+export interface TodoOpenListBlock extends BriefBlockBase {
+  type: "todo_daily_brief.todo_open_list";
+  items: TodoBriefItem[];
+  truncated: boolean;
+}
+
+export interface TodoOverdueBlock extends BriefBlockBase {
+  type: "todo_daily_brief.todo_overdue";
+  items: TodoBriefItem[];
+  truncated: boolean;
+}
+
+export interface TodoCapturedTodayBlock extends BriefBlockBase {
+  type: "todo_daily_brief.todo_captured_today";
+  items: TodoBriefItem[];
+  truncated: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // System fallback block (kind-agnostic; the runner emits this when the
 // brief fails strike-2 validation per spec §Open-questions item 8)
 // ---------------------------------------------------------------------------

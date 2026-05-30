@@ -727,3 +727,51 @@ export interface SlackChannel {
   is_private: boolean;
   num_members: number;
 }
+
+// ---------------------------------------------------------------------------
+// To-do layer (project 016) — mirrors src/neura/server/api_todos.py response
+// models. The web list reads the owner's open commitments (with due dates +
+// source backlinks) and drives the create / complete / snooze / set-due /
+// dismiss mutations. All requests are owner-scoped server-side.
+// ---------------------------------------------------------------------------
+
+export type TodoStatus =
+  | "suggested"
+  | "active"
+  | "snoozed"
+  | "done"
+  | "dismissed";
+
+/** One provenance row — the deep-link backlink the list renders as a pill. */
+export interface TodoSource {
+  id: string;
+  source_type: string;
+  /** Deep link back to the origin (e.g. a Slack permalink), nullable. */
+  source_ref: string | null;
+  raw_excerpt: string | null;
+  captured_via: string | null;
+  captured_at: string;
+}
+
+export interface Todo {
+  id: string;
+  title: string;
+  notes: string | null;
+  status: TodoStatus;
+  due_at: string | null;
+  due_is_inferred: boolean;
+  defer_until: string | null;
+  /** Read-time fold over priority factors; null when the item has none. */
+  priority_score: number | null;
+  confidence: number | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  sources: TodoSource[];
+}
+
+export interface TodoCreatePayload {
+  title: string;
+  notes?: string | null;
+  due_at?: string | null;
+}

@@ -116,6 +116,9 @@ class AppContext:
     # Background coding harness (project 015 / NEURA-636, P1)
     code_session_repo: Any | None = None
 
+    # To-do layer (project 016) — Slack @mention capture + brief
+    todo_repo: Any | None = None
+
     # User identity links (project 014, Phase 4a — NEURA-615)
     user_identity_link_repo: Any | None = None
 
@@ -257,6 +260,7 @@ def create_app_context(settings: Settings) -> AppContext:
     automation_repo = None
     automation_run_repo = None
     code_session_repo = None
+    todo_repo = None
     user_identity_link_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
@@ -364,6 +368,12 @@ def create_app_context(settings: Settings) -> AppContext:
 
             user_identity_link_repo = UserIdentityLinkRepository(db_pool)
 
+            # To-do layer (project 016) — backs the Slack @mention capture
+            # branch (suggested to-dos) and the future daily-brief automation.
+            from neura.db.repositories.todo_repo import TodoRepository
+
+            todo_repo = TodoRepository(db_pool)
+
             # GitHub PR cache (github-repo-view)
             from neura.db.repositories.github_pr_comment_repo import (
                 GitHubPRCommentRepository,
@@ -454,6 +464,7 @@ def create_app_context(settings: Settings) -> AppContext:
         automation_repo=automation_repo,
         automation_run_repo=automation_run_repo,
         code_session_repo=code_session_repo,
+        todo_repo=todo_repo,
         user_identity_link_repo=user_identity_link_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,
