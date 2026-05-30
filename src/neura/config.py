@@ -144,6 +144,15 @@ class Settings(BaseSettings):
     chat_max_tool_calls: int = Field(default=25)
     chat_title_model: str = Field(default="openai/gpt-5.4-nano")
 
+    # To-do capture (project 016). The Slack @mention capture branch is a
+    # *Slack event flow*, gated OFF by default: with TODO_CAPTURE_ENABLED unset
+    # a mention only answers (no extraction, no DB writes). TODO_CAPTURE_TRIGGER
+    # is the keyword that must appear in the mention text for capture to fire —
+    # so an ordinary @Neura question never spawns suggested to-dos.
+    TODO_CAPTURE_ENABLED: bool = False
+    TODO_CAPTURE_TRIGGER: str = "capture"
+    TODO_CAPTURE_MODEL: str = "openai/gpt-oss-120b:nitro"
+
     # Linear
     LINEAR_API_KEY: str = ""
     LINEAR_TEAM_ID: str = ""

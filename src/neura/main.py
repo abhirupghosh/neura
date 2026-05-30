@@ -230,6 +230,9 @@ def create_app() -> FastAPI:
             "llm_usage_repo": ctx.llm_usage_repo,
             "graph_grounding_service": ctx.graph_grounding_service,
             "user_repo": ctx.user_repo,
+            # Project 016 — to-do capture branch (gated by TODO_CAPTURE_ENABLED).
+            "todo_repo": ctx.todo_repo,
+            "user_identity_link_repo": ctx.user_identity_link_repo,
         }
 
         result = await flow.execute(event, flow_context)
