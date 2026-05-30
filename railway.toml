@@ -6,6 +6,14 @@ builder = "dockerfile"
 
 [deploy]
 healthcheckPath = "/health"
-healthcheckTimeout = 60
+# 300s (5 min) accommodates a cold-start preview env where the entrypoint
+# runs `alembic upgrade head` against an empty DB and applies all 50+
+# migrations from scratch before uvicorn starts. The entrypoint's
+# `timeout 180` on alembic gives the upgrade its own ceiling; the
+# healthcheck must outlast that plus a few seconds for uvicorn's worker
+# spawn and the first `/health` response. The previous 60s value made
+# the first deploy of every fresh preview env fail (build OK, /health
+# never reachable in time) — see NEURA-644 PR #242.
+healthcheckTimeout = 300
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 5

@@ -1,0 +1,402 @@
+"""Tests for the bearer-authed ``/api/telemetry/*`` routes (NEURA-644).
+
+Mirrors the AsyncMock-backed FastAPI ``TestClient`` pattern used in
+``tests/test_automations_routes.py``: override the auth + rate-limit
+dependencies, stamp ``request.state.user`` via middleware, hang
+mocked repos off ``app.state.ctx``. The repo SQL itself is covered by
+``tests/test_telemetry_repo.py``.
+
+Coverage:
+
+* :class:`TestAuth` — unauthenticated paths return 401.
+* :class:`TestRegisterDevice` — round-trips DeviceResponse.
+* :class:`TestUploadEvents` — UPSERTs one session per
+  ``(tool, external_session_id)`` in the batch, stamps internal session
+  ids onto events, returns ``{accepted, deduped, sessions}``.
+* :class:`TestListSessions` — cursor round-trip, tool filter, has-more
+  detection.
+* :class:`TestListSessionEvents` — 404 on unowned, after_seq pagination,
+  next_after_seq populated when there's more.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from neura.config import get_settings
+from neura.db.repositories.telemetry_repo import BatchResult
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_telemetry import telemetry_router
+
+
+@dataclass
+class _U:
+    id: str = "user-1"
+    role: str = "viewer"
+    is_active: bool = True
+
+
+# Sentinel so callers can pass ``user=None`` to mean "no middleware stamp"
+# while the default ``user=_UNSET`` still resolves to a fresh ``_U()``.
+_UNSET: Any = object()
+
+
+def _client(
+    *,
+    devices: object | None = None,
+    sessions: object | None = None,
+    events: object | None = None,
+    user: _U | None | Any = _UNSET,
+    auth: bool = True,
+) -> TestClient:
+    if user is _UNSET:
+        user = _U()
+    app = FastAPI()
+    app.include_router(telemetry_router)
+    if auth:
+        app.dependency_overrides[api_auth_dependency] = lambda: "test"
+        app.dependency_overrides[rate_limit_dependency] = lambda: None
+
+    class UserMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            if user is not None:
+                request.state.user = user
+            return await call_next(request)
+
+    app.add_middleware(UserMiddleware)
+    app.state.ctx = SimpleNamespace(
+        telemetry_device_repo=devices,
+        telemetry_session_repo=sessions,
+        telemetry_event_repo=events,
+    )
+    return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _settings_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "ci-test-secret")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+
+class TestAuth:
+    def test_missing_user_state_returns_401(self) -> None:
+        """Shared-token requests without a proxy-signed user header → 401."""
+        client = _client(
+            devices=AsyncMock(),
+            sessions=AsyncMock(),
+            events=AsyncMock(),
+            user=None,  # no middleware stamp
+        )
+        r = client.post(
+            "/api/telemetry/devices/register",
+            json={"hostname": "my-mbp.local"},
+        )
+        assert r.status_code == 401
+        assert "per-user identity" in r.json()["detail"].lower()
+
+
+# ---------------------------------------------------------------------------
+# /devices/register
+# ---------------------------------------------------------------------------
+
+
+class TestRegisterDevice:
+    def test_round_trips_response(self) -> None:
+        now = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        devices = AsyncMock()
+        devices.register.return_value = {
+            "id": "dev-uuid-1",
+            "user_id": "user-1",
+            "hostname": "my-mbp.local",
+            "os": "darwin",
+            "daemon_version": "0.1.0",
+            "first_seen_at": now,
+            "last_seen_at": now,
+        }
+        client = _client(devices=devices)
+        r = client.post(
+            "/api/telemetry/devices/register",
+            json={"hostname": "my-mbp.local", "os": "darwin", "daemon_version": "0.1.0"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["device_id"] == "dev-uuid-1"
+        assert body["hostname"] == "my-mbp.local"
+        assert body["os"] == "darwin"
+        devices.register.assert_awaited_once_with(
+            user_id="user-1",
+            hostname="my-mbp.local",
+            os="darwin",
+            daemon_version="0.1.0",
+        )
+
+    def test_503_when_devices_repo_missing(self) -> None:
+        client = _client(devices=None)
+        r = client.post(
+            "/api/telemetry/devices/register",
+            json={"hostname": "my-mbp.local"},
+        )
+        assert r.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# /events (batch upload)
+# ---------------------------------------------------------------------------
+
+
+def _ev(
+    ext_id: str,
+    key: str,
+    *,
+    tool: str = "claude",
+    type: str = "user_message",  # noqa: A002
+    offset_min: int = 0,
+    payload: dict | None = None,
+) -> dict:
+    occurred = datetime(2026, 5, 29, 10, 0, tzinfo=UTC) + timedelta(minutes=offset_min)
+    return {
+        "external_session_id": ext_id,
+        "tool": tool,
+        "type": type,
+        "occurred_at": occurred.isoformat(),
+        "idempotency_key": key + "-" + "0" * (32 - len(key) - 1),
+        "payload": payload or {},
+    }
+
+
+class TestUploadEvents:
+    def test_groups_by_external_session_and_returns_mapping(self) -> None:
+        sessions = AsyncMock()
+        events = AsyncMock()
+
+        # The route calls .upsert once per distinct (tool, external_session_id).
+        # Stub it to return predictable internal IDs.
+        session_returns = {
+            "sess-A": {
+                "id": "internal-A",
+                "user_id": "user-1",
+                "tool": "claude",
+                "external_session_id": "sess-A",
+            },
+            "sess-B": {
+                "id": "internal-B",
+                "user_id": "user-1",
+                "tool": "claude",
+                "external_session_id": "sess-B",
+            },
+        }
+        sessions.upsert.side_effect = lambda **kw: session_returns[kw["external_session_id"]]
+        events.insert_batch.return_value = BatchResult(accepted=3, deduped=1)
+
+        client = _client(sessions=sessions, events=events)
+        body_events = [
+            _ev("sess-A", "kA0"),
+            _ev("sess-A", "kA1", offset_min=1),
+            _ev("sess-B", "kB0"),
+            _ev("sess-A", "kA0"),  # dupe of first
+        ]
+        r = client.post("/api/telemetry/events", json={"events": body_events})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body == {
+            "accepted": 3,
+            "deduped": 1,
+            "sessions": {"sess-A": "internal-A", "sess-B": "internal-B"},
+        }
+        # Two distinct sessions in batch → two upsert calls.
+        assert sessions.upsert.await_count == 2
+        # Single events.insert_batch with all 4 EventInput rows.
+        events.insert_batch.assert_awaited_once()
+        batch_arg = events.insert_batch.await_args.args[0]
+        assert len(batch_arg) == 4
+        # Each EventInput stamped with the *internal* session id (not the external).
+        internal_ids = {ev.session_id for ev in batch_arg}
+        assert internal_ids == {"internal-A", "internal-B"}
+
+    def test_ignores_device_id_owned_by_other_user(self) -> None:
+        devices = AsyncMock()
+        devices.get.return_value = {"id": "dev-x", "user_id": "user-2"}
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "claude",
+            "external_session_id": "sess-A",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+
+        client = _client(devices=devices, sessions=sessions, events=events)
+        r = client.post(
+            "/api/telemetry/events",
+            json={"device_id": "dev-x", "events": [_ev("sess-A", "k0")]},
+        )
+        assert r.status_code == 200
+        # The session upsert should have been called with device_id=None
+        # (the supplied device belongs to another user, so the route
+        # quietly drops it rather than 403-ing the batch).
+        call_kwargs = sessions.upsert.await_args.kwargs
+        assert call_kwargs["device_id"] is None
+
+    def test_rejects_too_few_events(self) -> None:
+        client = _client(sessions=AsyncMock(), events=AsyncMock())
+        r = client.post("/api/telemetry/events", json={"events": []})
+        assert r.status_code == 422  # Pydantic min_length=1
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions
+# ---------------------------------------------------------------------------
+
+
+def _session_row(
+    *,
+    id: str,  # noqa: A002
+    last_event_at: datetime | None,
+    tool: str = "claude",
+    ext_id: str = "ext",
+) -> dict:
+    return {
+        "id": id,
+        "user_id": "user-1",
+        "device_id": None,
+        "tool": tool,
+        "external_session_id": ext_id,
+        "started_at": last_event_at,
+        "last_event_at": last_event_at,
+        "cwd": None,
+        "repo_owner": None,
+        "repo_name": None,
+        "branch": None,
+        "base_commit": None,
+        "created_at": last_event_at or datetime(2026, 5, 29, tzinfo=UTC),
+    }
+
+
+class TestListSessions:
+    def test_returns_sessions_and_no_cursor_when_under_limit(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.return_value = [
+            _session_row(id="s1", last_event_at=t0),
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions?limit=10")
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["sessions"]) == 1
+        assert body["next_cursor"] is None
+        # Repo asked for limit+1 (over-fetch one to detect more).
+        assert sessions.list_for_user.await_args.kwargs["limit"] == 11
+
+    def test_emits_next_cursor_when_over_fetch_returns_more(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        # Page size 2, repo returns 3 (limit+1) → has-more.
+        sessions.list_for_user.return_value = [
+            _session_row(id=f"s{i}", last_event_at=t0 - timedelta(minutes=i)) for i in range(3)
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions?limit=2")
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["sessions"]) == 2
+        assert body["next_cursor"] is not None
+
+        # Round-trip the cursor: pass it back to get the next page.
+        r2 = client.get(f"/api/telemetry/sessions?limit=2&cursor={body['next_cursor']}")
+        assert r2.status_code == 200
+        # The route should have decoded the cursor and passed it through.
+        last_call_kwargs = sessions.list_for_user.await_args.kwargs
+        assert last_call_kwargs["before_id"] == "s1"
+        assert last_call_kwargs["before_last_event_at"] is not None
+
+    def test_rejects_malformed_cursor(self) -> None:
+        client = _client(sessions=AsyncMock())
+        r = client.get("/api/telemetry/sessions?cursor=not-base64!!!")
+        assert r.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions/{id}/events
+# ---------------------------------------------------------------------------
+
+
+class TestListSessionEvents:
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        client = _client(sessions=sessions, events=AsyncMock())
+        r = client.get("/api/telemetry/sessions/other-uuid/events")
+        assert r.status_code == 404
+
+    def test_returns_events_with_no_more(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": "user_message",
+                "payload": {"text": "hi"},
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+        ]
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=10")
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["events"]) == 1
+        assert body["events"][0]["seq"] == 0
+        assert body["events"][0]["payload"] == {"text": "hi"}
+        assert body["next_after_seq"] is None
+
+    def test_next_after_seq_populated_when_over_fetch_returns_more(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        # limit=2 → repo returns 3.
+        events.list_for_session.return_value = [
+            {
+                "id": f"evt-{i}",
+                "session_id": "s1",
+                "seq": i,
+                "idempotency_key": f"k{i}",
+                "type": "user_message",
+                "payload": {},
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+            for i in range(3)
+        ]
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=2")
+        body = r.json()
+        assert len(body["events"]) == 2
+        assert body["next_after_seq"] == 1

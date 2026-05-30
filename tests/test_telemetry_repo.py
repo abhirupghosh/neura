@@ -1,0 +1,678 @@
+"""Integration tests for the telemetry repositories (NEURA-644).
+
+Exercises the real SQL against a live Postgres, mirroring the
+``tests/test_code_session_repo.py`` DSN-resolution + inline-bootstrap
+pattern so the suite stays independent of the Alembic toolchain. The
+schema DDL mirrors migration ``052_telemetry_ingestion.py``.
+
+Opt in by exporting any of ``TELEMETRY_TEST_DATABASE_URL`` /
+``CODE_SESSION_TEST_DATABASE_URL`` / ``AGENT_ORCHESTRATOR_TEST_DATABASE_URL``
+/ ``AGENT_WORKBENCH_TEST_DATABASE_URL`` / ``AGENT_WORKBENCH_DATABASE_URL`` /
+``DESIGN_SYSTEM_DATABASE_URL``; otherwise every test in this module skips.
+
+Coverage:
+
+* :class:`TelemetryDeviceRepository`:
+  - First ``register`` inserts; second ``register`` for the same
+    ``(user_id, hostname)`` UPSERTs — refreshes ``last_seen_at`` and
+    fills in previously-null ``os`` / ``daemon_version``.
+* :class:`TelemetrySessionRepository`:
+  - First ``upsert`` inserts a row; second ``upsert`` for the same
+    ``(user_id, tool, external_session_id)`` advances ``last_event_at``
+    via ``GREATEST`` but preserves the original ``started_at``.
+  - ``list_for_user`` filters by tool, paginates via the
+    ``(last_event_at, id)`` keyset cursor.
+* :class:`TelemetryEventRepository`:
+  - ``insert_batch`` assigns contiguous 0-based ``seq`` per session and
+    returns ``(accepted, deduped)``.
+  - Re-uploading the same ``idempotency_key`` returns ``deduped`` count.
+  - Two sessions get independent ``seq`` sequences.
+  - ``list_for_session`` returns events in ``seq ASC`` order with
+    keyset pagination via ``after_seq``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+
+import asyncpg
+import pytest
+import pytest_asyncio
+
+from neura.db.repositories.telemetry_repo import (
+    EventInput,
+    TelemetryDeviceRepository,
+    TelemetryEventRepository,
+    TelemetrySessionRepository,
+    _decode_event_row,
+)
+
+
+def _resolve_test_dsn() -> str | None:
+    for key in (
+        "TELEMETRY_TEST_DATABASE_URL",
+        "CODE_SESSION_TEST_DATABASE_URL",
+        "AGENT_ORCHESTRATOR_TEST_DATABASE_URL",
+        "AGENT_WORKBENCH_TEST_DATABASE_URL",
+        "AGENT_WORKBENCH_DATABASE_URL",
+        "DESIGN_SYSTEM_DATABASE_URL",
+    ):
+        v = os.environ.get(key)
+        if v:
+            return v
+    return None
+
+
+_DSN = _resolve_test_dsn()
+
+pytestmark = pytest.mark.skipif(
+    _DSN is None,
+    reason=(
+        "telemetry repo integration tests require a Postgres DSN. Set "
+        "TELEMETRY_TEST_DATABASE_URL (or CODE_SESSION_TEST_DATABASE_URL / "
+        "AGENT_ORCHESTRATOR_TEST_DATABASE_URL / AGENT_WORKBENCH_TEST_DATABASE_URL / "
+        "AGENT_WORKBENCH_DATABASE_URL / DESIGN_SYSTEM_DATABASE_URL) to opt in."
+    ),
+)
+
+
+# Schema bootstrap kept inline so the fixture does not depend on Alembic.
+# Mirrors the DDL emitted by migration 052_telemetry_ingestion.py. A
+# dedicated users-stub table backs the FK so the test is self-contained.
+_BOOTSTRAP_SQL = """
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE TABLE IF NOT EXISTS public.telemetry_test_users (
+    id VARCHAR(36) PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS public.telemetry_devices (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         VARCHAR(36) NOT NULL
+        REFERENCES public.telemetry_test_users(id) ON DELETE CASCADE,
+    hostname        TEXT NOT NULL,
+    os              TEXT,
+    daemon_version  TEXT,
+    first_seen_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_telemetry_devices_user_hostname UNIQUE (user_id, hostname)
+);
+CREATE INDEX IF NOT EXISTS ix_telemetry_devices_user
+    ON public.telemetry_devices (user_id);
+
+CREATE TABLE IF NOT EXISTS public.telemetry_sessions (
+    id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id               VARCHAR(36) NOT NULL
+        REFERENCES public.telemetry_test_users(id) ON DELETE CASCADE,
+    device_id             UUID
+        REFERENCES public.telemetry_devices(id) ON DELETE SET NULL,
+    tool                  TEXT NOT NULL,
+    external_session_id   TEXT NOT NULL,
+    started_at            TIMESTAMPTZ,
+    last_event_at         TIMESTAMPTZ,
+    cwd                   TEXT,
+    repo_owner            TEXT,
+    repo_name             TEXT,
+    branch                TEXT,
+    base_commit           TEXT,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_telemetry_sessions_tool CHECK (tool IN ('claude', 'codex')),
+    CONSTRAINT uq_telemetry_sessions_user_tool_external
+        UNIQUE (user_id, tool, external_session_id)
+);
+CREATE INDEX IF NOT EXISTS ix_telemetry_sessions_user_last_event
+    ON public.telemetry_sessions (user_id, last_event_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.telemetry_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id      UUID NOT NULL
+        REFERENCES public.telemetry_sessions(id) ON DELETE CASCADE,
+    seq             INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    type            TEXT NOT NULL,
+    payload         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    occurred_at     TIMESTAMPTZ NOT NULL,
+    ingested_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_telemetry_events_type CHECK (type IN (
+        'user_message', 'assistant_message', 'system_message',
+        'tool_call', 'tool_result', 'subagent_spawn',
+        'permission_mode_change', 'plan_update', 'interruption',
+        'agent_question', 'hook_event', 'tool_denial'
+    )),
+    CONSTRAINT uq_telemetry_events_seq UNIQUE (session_id, seq),
+    CONSTRAINT uq_telemetry_events_idempotency UNIQUE (idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS ix_telemetry_events_session_seq
+    ON public.telemetry_events (session_id, seq);
+"""
+
+
+_TABLES = (
+    "public.telemetry_events",
+    "public.telemetry_sessions",
+    "public.telemetry_devices",
+    "public.telemetry_test_users",
+)
+
+_SCHEMA_INSTALLED = False
+
+
+async def _register_codecs(conn: asyncpg.Connection) -> None:
+    """Match the production pool's JSON codec registration."""
+    await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+    await conn.set_type_codec("json", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+
+
+class _DatabasePoolAdapter:
+    """Minimal ``DatabasePool`` facade over a raw asyncpg pool.
+
+    Mirrors the adapter in ``tests/test_code_session_repo.py``.
+    """
+
+    dialect = "postgres"
+
+    def __init__(self, raw_pool: asyncpg.Pool) -> None:
+        self._raw = raw_pool
+
+    @property
+    def pool(self) -> asyncpg.Pool:
+        return self._raw
+
+    async def execute(self, query: str, args: tuple = ()) -> list[dict]:
+        from neura.db.connection import translate_placeholders
+
+        pg_query = translate_placeholders(query, len(args))
+        async with self._raw.acquire() as conn:
+            rows = await conn.fetch(pg_query, *args)
+            return [dict(r) for r in rows]
+
+
+@pytest_asyncio.fixture()
+async def pool() -> AsyncIterator[asyncpg.Pool]:
+    """A pooled connection to the test database, freshly truncated."""
+    global _SCHEMA_INSTALLED
+    assert _DSN is not None
+    pg_pool = await asyncpg.create_pool(dsn=_DSN, min_size=1, max_size=4, init=_register_codecs)
+    try:
+        if not _SCHEMA_INSTALLED:
+            async with pg_pool.acquire() as conn:
+                await conn.execute(_BOOTSTRAP_SQL)
+            _SCHEMA_INSTALLED = True
+        async with pg_pool.acquire() as conn:
+            await conn.execute("TRUNCATE " + ", ".join(_TABLES) + " RESTART IDENTITY CASCADE")
+        yield pg_pool
+    finally:
+        try:
+            async with pg_pool.acquire() as conn:
+                await conn.execute("TRUNCATE " + ", ".join(_TABLES) + " RESTART IDENTITY CASCADE")
+        finally:
+            await pg_pool.close()
+
+
+@pytest_asyncio.fixture()
+async def repos(
+    pool: asyncpg.Pool,
+) -> tuple[
+    TelemetryDeviceRepository,
+    TelemetrySessionRepository,
+    TelemetryEventRepository,
+]:
+    adapter = _DatabasePoolAdapter(pool)
+    return (
+        TelemetryDeviceRepository(adapter),  # type: ignore[arg-type]
+        TelemetrySessionRepository(adapter),  # type: ignore[arg-type]
+        TelemetryEventRepository(adapter),  # type: ignore[arg-type]
+    )
+
+
+async def _seed_user(pool: asyncpg.Pool) -> str:
+    """Insert a stub user row to satisfy the FK; return its id."""
+    user_id = uuid.uuid4().hex[:32]
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO public.telemetry_test_users (id) VALUES ($1)", user_id)
+    return user_id
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers (no DB)
+# ---------------------------------------------------------------------------
+
+
+class TestDecodeHelpers:
+    def test_decode_event_row_parses_payload_string(self) -> None:
+        decoded = _decode_event_row({"payload": json.dumps({"k": 1}), "seq": 0})
+        assert decoded["payload"] == {"k": 1}
+
+    def test_decode_event_row_passes_dict_through(self) -> None:
+        decoded = _decode_event_row({"payload": {"k": 1}, "seq": 0})
+        assert decoded["payload"] == {"k": 1}
+
+    def test_decode_event_row_tolerates_invalid_json(self) -> None:
+        decoded = _decode_event_row({"payload": "{not-json", "seq": 0})
+        assert decoded["payload"] == "{not-json"  # left as-is
+
+
+# ---------------------------------------------------------------------------
+# Devices
+# ---------------------------------------------------------------------------
+
+
+class TestDeviceRegister:
+    async def test_first_register_inserts(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        devices, _sessions, _events = repos
+        user_id = await _seed_user(pool)
+        row = await devices.register(
+            user_id=user_id,
+            hostname="my-mbp.local",
+            os="darwin",
+            daemon_version="0.1.0",
+        )
+        assert uuid.UUID(str(row["id"]))
+        assert row["user_id"] == user_id
+        assert row["hostname"] == "my-mbp.local"
+        assert row["os"] == "darwin"
+        assert row["daemon_version"] == "0.1.0"
+        assert row["first_seen_at"] is not None
+        assert row["last_seen_at"] is not None
+
+    async def test_second_register_heartbeats_and_fills_nulls(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        devices, _sessions, _events = repos
+        user_id = await _seed_user(pool)
+        # First call with only hostname — os / daemon_version left null.
+        first = await devices.register(user_id=user_id, hostname="my-mbp.local")
+        assert first["os"] is None
+        assert first["daemon_version"] is None
+
+        # Second call from a daemon that now knows its version.
+        second = await devices.register(
+            user_id=user_id,
+            hostname="my-mbp.local",
+            os="darwin",
+            daemon_version="0.2.0",
+        )
+        # Same row (UPSERT, not new insert).
+        assert second["id"] == first["id"]
+        assert second["first_seen_at"] == first["first_seen_at"]
+        assert second["last_seen_at"] >= first["last_seen_at"]
+        # Null fields backfilled.
+        assert second["os"] == "darwin"
+        assert second["daemon_version"] == "0.2.0"
+
+    async def test_get_for_user_returns_only_matching_pair(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        devices, _sessions, _events = repos
+        u1 = await _seed_user(pool)
+        u2 = await _seed_user(pool)
+        await devices.register(user_id=u1, hostname="h1")
+        await devices.register(user_id=u2, hostname="h1")
+        row = await devices.get_for_user(user_id=u1, hostname="h1")
+        assert row is not None
+        assert row["user_id"] == u1
+
+
+# ---------------------------------------------------------------------------
+# Sessions
+# ---------------------------------------------------------------------------
+
+
+class TestSessionUpsert:
+    async def test_first_upsert_inserts_row(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        row = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="sess-abc",
+            started_at=t0,
+            last_event_at=t0,
+        )
+        assert uuid.UUID(str(row["id"]))
+        assert row["tool"] == "claude"
+        assert row["external_session_id"] == "sess-abc"
+        assert row["started_at"] == t0
+        assert row["last_event_at"] == t0
+
+    async def test_second_upsert_advances_last_event_at_via_greatest(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(minutes=5)
+        first = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="sess-abc",
+            started_at=t0,
+            last_event_at=t0,
+        )
+        second = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="sess-abc",
+            # New started_at would be ignored (COALESCE keeps original).
+            started_at=t1,
+            last_event_at=t1,
+        )
+        assert second["id"] == first["id"]
+        assert second["started_at"] == t0  # original preserved
+        assert second["last_event_at"] == t1  # GREATEST advanced
+
+    async def test_out_of_order_last_event_at_does_not_regress(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t1 = datetime(2026, 5, 29, 10, 5, tzinfo=UTC)
+        t0 = t1 - timedelta(minutes=5)
+        await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="s", last_event_at=t1
+        )
+        second = await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="s", last_event_at=t0
+        )
+        assert second["last_event_at"] == t1
+
+    async def test_get_for_user_returns_none_for_other_owner(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        u1 = await _seed_user(pool)
+        u2 = await _seed_user(pool)
+        row = await sessions.upsert(user_id=u1, tool="claude", external_session_id="s")
+        assert await sessions.get_for_user(session_id=str(row["id"]), user_id=u2) is None
+        assert await sessions.get_for_user(session_id=str(row["id"]), user_id=u1) is not None
+
+
+class TestSessionListAndPaginate:
+    async def test_list_filters_by_tool(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="c1", last_event_at=t0
+        )
+        await sessions.upsert(
+            user_id=user_id, tool="codex", external_session_id="x1", last_event_at=t0
+        )
+        claude_rows = await sessions.list_for_user(user_id=user_id, tool="claude")
+        assert len(claude_rows) == 1
+        assert claude_rows[0]["tool"] == "claude"
+
+    async def test_list_paginates_via_keyset_cursor(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        base = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        for i in range(5):
+            await sessions.upsert(
+                user_id=user_id,
+                tool="claude",
+                external_session_id=f"s{i}",
+                last_event_at=base + timedelta(minutes=i),
+            )
+        # First page of 2 — newest first.
+        page1 = await sessions.list_for_user(user_id=user_id, limit=2)
+        assert len(page1) == 2
+        assert page1[0]["external_session_id"] == "s4"
+        assert page1[1]["external_session_id"] == "s3"
+
+        # Second page using the last row as cursor.
+        page2 = await sessions.list_for_user(
+            user_id=user_id,
+            limit=2,
+            before_last_event_at=page1[-1]["last_event_at"],
+            before_id=str(page1[-1]["id"]),
+        )
+        assert len(page2) == 2
+        assert page2[0]["external_session_id"] == "s2"
+        assert page2[1]["external_session_id"] == "s1"
+
+
+# ---------------------------------------------------------------------------
+# Events
+# ---------------------------------------------------------------------------
+
+
+def _ev(
+    session_id: str,
+    key: str,
+    *,
+    type: str = "user_message",  # noqa: A002 - mirrors column name
+    occurred_at: datetime | None = None,
+    payload: dict | None = None,
+) -> EventInput:
+    return EventInput(
+        session_id=session_id,
+        type=type,
+        payload=payload or {},
+        occurred_at=occurred_at or datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+        idempotency_key=key,
+    )
+
+
+class TestEventBatchInsert:
+    async def test_empty_batch_returns_zero(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, _sessions, events_repo = repos
+        result = await events_repo.insert_batch([])
+        assert result.accepted == 0
+        assert result.deduped == 0
+
+    async def test_assigns_contiguous_seq(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        result = await events_repo.insert_batch([_ev(sid, "k0"), _ev(sid, "k1"), _ev(sid, "k2")])
+        assert result.accepted == 3
+        assert result.deduped == 0
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert [r["seq"] for r in rows] == [0, 1, 2]
+        assert [r["idempotency_key"] for r in rows] == ["k0", "k1", "k2"]
+
+    async def test_replay_dedupes_on_idempotency_key(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch([_ev(sid, "k0"), _ev(sid, "k1")])
+        # Second batch overlaps the first two and adds two new.
+        result = await events_repo.insert_batch(
+            [_ev(sid, "k0"), _ev(sid, "k1"), _ev(sid, "k2"), _ev(sid, "k3")]
+        )
+        assert result.accepted == 2
+        assert result.deduped == 2
+        # seq stays contiguous across batches.
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert [r["seq"] for r in rows] == [0, 1, 2, 3]
+
+    async def test_per_session_seq_independence(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        s1 = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        s2 = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s2")
+        sid1, sid2 = str(s1["id"]), str(s2["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(sid1, "a0"),
+                _ev(sid2, "b0"),
+                _ev(sid1, "a1"),
+                _ev(sid2, "b1"),
+            ]
+        )
+        rows1 = await events_repo.list_for_session(session_id=sid1)
+        rows2 = await events_repo.list_for_session(session_id=sid2)
+        assert [r["seq"] for r in rows1] == [0, 1]
+        assert [r["seq"] for r in rows2] == [0, 1]
+        assert [r["idempotency_key"] for r in rows1] == ["a0", "a1"]
+        assert [r["idempotency_key"] for r in rows2] == ["b0", "b1"]
+
+    async def test_missing_session_marks_batch_deduped(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, _sessions, events_repo = repos
+        nonexistent = str(uuid.uuid4())
+        result = await events_repo.insert_batch([_ev(nonexistent, "k0"), _ev(nonexistent, "k1")])
+        assert result.accepted == 0
+        assert result.deduped == 2
+
+    async def test_payload_round_trips(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        payload = {"tool": "Edit", "params": {"file": "x.py"}, "nested": {"a": [1, 2]}}
+        await events_repo.insert_batch([_ev(sid, "k0", type="tool_call", payload=payload)])
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert rows[0]["payload"] == payload
+
+
+class TestEventListPagination:
+    async def test_after_seq_skips_already_seen(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch([_ev(sid, f"k{i}") for i in range(5)])
+        rest = await events_repo.list_for_session(session_id=sid, after_seq=1)
+        assert [r["seq"] for r in rest] == [2, 3, 4]
+
+    async def test_limit_truncates(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch([_ev(sid, f"k{i}") for i in range(5)])
+        page = await events_repo.list_for_session(session_id=sid, limit=2)
+        assert [r["seq"] for r in page] == [0, 1]

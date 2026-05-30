@@ -121,6 +121,11 @@ class AppContext:
     # To-do layer (project 016) — Slack @mention capture + brief
     todo_repo: Any | None = None
 
+    # Laptop-telemetry ingestion (NEURA-644)
+    telemetry_device_repo: Any | None = None
+    telemetry_session_repo: Any | None = None
+    telemetry_event_repo: Any | None = None
+
     # User identity links (project 014, Phase 4a — NEURA-615)
     user_identity_link_repo: Any | None = None
 
@@ -262,6 +267,9 @@ def create_app_context(settings: Settings) -> AppContext:
     automation_repo = None
     automation_run_repo = None
     code_session_repo = None
+    telemetry_device_repo = None
+    telemetry_event_repo = None
+    telemetry_session_repo = None
     todo_repo = None
     user_codex_auth_repo = None
     user_identity_link_repo = None
@@ -371,6 +379,22 @@ def create_app_context(settings: Settings) -> AppContext:
 
             user_codex_auth_repo = UserCodexAuthRepository(db_pool)
 
+            # Laptop-telemetry ingestion (NEURA-644). Backs the
+            # ``/api/telemetry/*`` routes that ingest parsed Claude Code
+            # + Codex events from the ``code-telemetry`` daemon. Wired
+            # unconditionally so the routes can return 503 (not 500)
+            # when the DB pool is healthy but the repo somehow failed
+            # to build.
+            from neura.db.repositories.telemetry_repo import (
+                TelemetryDeviceRepository,
+                TelemetryEventRepository,
+                TelemetrySessionRepository,
+            )
+
+            telemetry_device_repo = TelemetryDeviceRepository(db_pool)
+            telemetry_session_repo = TelemetrySessionRepository(db_pool)
+            telemetry_event_repo = TelemetryEventRepository(db_pool)
+
             # User identity links (project 014, Phase 4a — NEURA-615).
             # Backs the Notion identity link flow used by the Phase 4b
             # fan-out resolver.
@@ -476,6 +500,9 @@ def create_app_context(settings: Settings) -> AppContext:
         automation_repo=automation_repo,
         automation_run_repo=automation_run_repo,
         code_session_repo=code_session_repo,
+        telemetry_device_repo=telemetry_device_repo,
+        telemetry_event_repo=telemetry_event_repo,
+        telemetry_session_repo=telemetry_session_repo,
         todo_repo=todo_repo,
         user_codex_auth_repo=user_codex_auth_repo,
         user_identity_link_repo=user_identity_link_repo,

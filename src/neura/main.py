@@ -36,6 +36,7 @@ from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_repos import repos_router
 from neura.server.api_slack import slack_router
+from neura.server.api_telemetry import telemetry_router
 from neura.server.api_todos import register_todos_api
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
@@ -114,6 +115,10 @@ def create_app() -> FastAPI:
     # so a 503 surfaces when AUTOMATIONS_ENABLED is False.
     application.include_router(automations_tick_router)
     application.include_router(automations_router)
+    # Laptop-telemetry ingestion (NEURA-644). Bearer-auth surface that
+    # backs the code-telemetry daemon's POST batches and the future
+    # /transcripts UI's read paths.
+    application.include_router(telemetry_router)
     # User identity links (project 014, Phase 4a — NEURA-615). Bearer-auth
     # surface that backs the Notion identity-link UI; the fan-out
     # resolver landing in Phase 4b consumes the rows this writes.

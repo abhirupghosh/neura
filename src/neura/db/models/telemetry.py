@@ -1,0 +1,110 @@
+"""Telemetry-ingestion model dataclasses (NEURA-644).
+
+Mirrors the row shape of the ``telemetry_devices`` / ``telemetry_sessions``
+/ ``telemetry_events`` tables added by migration ``052_telemetry_ingestion``.
+
+Dataclass conventions follow :mod:`neura.db.models.automation` and
+:mod:`neura.db.models.code_session`:
+
+* IDs are stringified UUIDs (codebase convention — the DB stores real
+  ``UUID`` columns).
+* JSONB columns surface as ``dict[str, Any]`` after the repo decode step.
+* Enum-like fields use :class:`typing.Literal` mirrors of the DB-side
+  ``CHECK`` constraints.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
+
+TelemetryTool = Literal["claude", "codex"]
+
+TelemetryEventType = Literal[
+    "user_message",
+    "assistant_message",
+    "system_message",
+    "tool_call",
+    "tool_result",
+    "subagent_spawn",
+    "permission_mode_change",
+    "plan_update",
+    "interruption",
+    "agent_question",
+    "hook_event",
+    "tool_denial",
+]
+
+
+@dataclass
+class TelemetryDevice:
+    """One row in ``telemetry_devices`` — a (user, hostname) binding.
+
+    Devices are mutable bindings. A user who swaps MBPs registers a new
+    device row and keeps shipping; sessions previously stamped with the
+    old ``device_id`` stay attributed via ``user_id``.
+    """
+
+    id: str
+    user_id: str
+    hostname: str
+    os: str | None
+    daemon_version: str | None
+    first_seen_at: datetime
+    last_seen_at: datetime
+
+
+@dataclass
+class TelemetrySession:
+    """One row in ``telemetry_sessions`` — a Claude/Codex JSONL session.
+
+    ``external_session_id`` is the session UUID surfaced by the tool
+    itself (Claude Code's session uuid, Codex's session_meta id). The
+    table's ``UNIQUE(user_id, tool, external_session_id)`` constraint
+    lets the daemon retry registration / replay from byte-0 after a
+    fresh install without creating duplicates.
+
+    ``cwd`` + repo metadata are populated by the daemon's cwd-resolver
+    enrichment (followup ticket); they stay ``None`` for sessions
+    registered before enrichment lands.
+    """
+
+    id: str
+    user_id: str
+    device_id: str | None
+    tool: TelemetryTool
+    external_session_id: str
+    started_at: datetime | None
+    last_event_at: datetime | None
+    cwd: str | None
+    repo_owner: str | None
+    repo_name: str | None
+    branch: str | None
+    base_commit: str | None
+    created_at: datetime
+
+
+@dataclass
+class TelemetryEvent:
+    """One row in ``telemetry_events`` — a parsed Claude/Codex event.
+
+    ``seq`` is a monotonic 0-based counter scoped to ``session_id``,
+    assigned inside a transaction by the repository.
+
+    ``idempotency_key`` is a daemon-side SHA-256 over
+    ``(external_session_id, type, occurred_at_rfc3339, intrinsic_id)``
+    where ``intrinsic_id`` is Claude's event uuid or Codex's equivalent.
+    The server-side ``UNIQUE`` constraint is the dedup backstop; batch
+    upload uses ``ON CONFLICT DO NOTHING`` so 5-minute polls that
+    re-ship overlapping windows return cleanly.
+    """
+
+    id: str
+    session_id: str
+    seq: int
+    idempotency_key: str
+    type: TelemetryEventType
+    payload: dict[str, Any]
+    occurred_at: datetime
+    ingested_at: datetime
