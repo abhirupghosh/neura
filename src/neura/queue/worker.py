@@ -110,6 +110,42 @@ async def process_automation_run(ctx: dict[str, Any], *, run_id: str) -> dict[st
     }
 
 
+async def process_todo_suggestion_sweep(
+    ctx: dict[str, Any],
+    *,
+    older_than_days: int = 7,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Auto-dismiss ``suggested`` to-dos with no response past the TTL.
+
+    Project 016 §Capture flow step 6: a ``suggested`` to-do that gets no
+    confirm / edit / dismiss within ``older_than_days`` (default 7) is
+    auto-dismissed as ``todo_events(dismissed, actor='system')``. This is the
+    sweep the existing worker/cron path invokes — it builds NO new scheduler;
+    Railway-cron (or the automations tick) enqueues this job on whatever cadence
+    is configured, and :meth:`TodoRepository.sweep_stale_suggestions` does the
+    owner-agnostic scan + per-row atomic dismiss.
+
+    A missing ``db_pool`` (legacy non-DB worker) is a structured no-op.
+    """
+    from datetime import timedelta
+
+    db_pool = ctx.get("db_pool")
+    if db_pool is None:
+        logger.warning("todo.sweep.db_pool_missing")
+        return {"status": "unavailable", "reason": "db_pool_missing"}
+
+    from neura.db.repositories.todo_repo import TodoRepository
+
+    repo = TodoRepository(db_pool)
+    dismissed = await repo.sweep_stale_suggestions(
+        older_than=timedelta(days=older_than_days),
+        limit=limit,
+    )
+    logger.info("todo.sweep.done dismissed=%d", len(dismissed))
+    return {"status": "swept", "dismissed": len(dismissed)}
+
+
 async def process_ingest_events(
     ctx: dict[str, Any],
     *,
@@ -212,6 +248,7 @@ class WorkerSettings:
         execute_browser_test,
         process_automation_run,
         process_coding_session,
+        process_todo_suggestion_sweep,
     ]
     queue_name = _get_queue_name()
     redis_settings = _LazyRedisSettings()

@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -308,6 +308,36 @@ class TodoRepository(BaseRepository):
             actor_user_id=actor_user_id,
         )
 
+    async def edit_due(
+        self,
+        todo_id: str,
+        *,
+        owner_user_id: str,
+        actor_user_id: str,
+        due_at: datetime,
+    ) -> dict | None:
+        """Set a to-do's due date (``edited`` event), leaving status untouched.
+
+        Confirm-loop "Edit due" action (spec §Capture flow step 6): the owner
+        gives the suggestion a concrete deadline. This is deliberately NOT a
+        confirm — ``edited`` carries no entry in ``_STATUS_FROM_KIND`` so the
+        projection ``status`` is left as-is (a ``suggested`` row that gets a
+        due date stays ``suggested`` until separately confirmed). ``due_at`` is
+        marked authoritative (``due_is_inferred=False``) because the owner
+        supplied it. The ``edited`` event payload records the new value for the
+        replayable audit trail.
+        """
+        return await self.apply_event(
+            todo_id,
+            owner_user_id=owner_user_id,
+            kind="edited",
+            actor="user",
+            actor_user_id=actor_user_id,
+            due_at=due_at,
+            due_is_inferred=False,
+            payload={"due_at": due_at.isoformat()},
+        )
+
     async def snooze(
         self,
         todo_id: str,
@@ -368,6 +398,115 @@ class TodoRepository(BaseRepository):
             actor=actor,
             actor_user_id=actor_user_id,
         )
+
+    # ------------------------------------------------------------------
+    # System sweep: 7-day auto-dismiss of unconfirmed suggestions
+    # ------------------------------------------------------------------
+
+    async def sweep_stale_suggestions(
+        self,
+        *,
+        older_than: timedelta = timedelta(days=7),
+        now: datetime | None = None,
+        limit: int = 500,
+    ) -> list[str]:
+        """Auto-dismiss ``suggested`` to-dos with no response past ``older_than``.
+
+        Spec §Capture flow step 6: a ``suggested`` row with no response in 7
+        days auto-dismisses as ``todo_events(dismissed, actor='system')``. This
+        is the system bookkeeping sweep the existing worker/cron path calls — it
+        is **owner-agnostic** (it scans every owner's stale suggestions) but each
+        individual dismiss still runs through the SAME atomic event+projection
+        path as a user action, stamped with that row's own ``owner_user_id`` and
+        ``actor='system'`` / ``actor_user_id=NULL``.
+
+        "No response" = the row never left ``suggested`` (so a confirm / edit /
+        dismiss already moved it out of scope) AND its genesis is older than the
+        cutoff. Staleness is measured against ``created_at`` (the projection's
+        capture instant), which equals the genesis ``inferred`` event's
+        ``occurred_at`` since both default to ``CURRENT_TIMESTAMP`` in the same
+        creating transaction.
+
+        Each dismiss runs in its own transaction with a ``FOR UPDATE`` re-check
+        of the ``suggested`` status under the lock, so a confirm landing
+        concurrently with the sweep wins the race (the row is no longer
+        ``suggested`` and is skipped). Returns the ids actually dismissed.
+        """
+        when = now if now is not None else _now()
+        cutoff = when - older_than
+        # Candidate scan is unscoped by owner (system sweep) but only ever
+        # touches ``suggested`` rows; the per-row dismiss re-asserts status
+        # under a lock so nothing else can have moved it in the meantime.
+        candidates = await self._execute(
+            f"SELECT id, owner_user_id FROM {self.TABLE} "
+            "WHERE status = 'suggested' AND created_at <= %s "
+            "ORDER BY created_at ASC LIMIT %s",
+            (cutoff, limit),
+        )
+        dismissed: list[str] = []
+        for row in candidates:
+            todo_id = row["id"]
+            owner_user_id = row["owner_user_id"]
+            if await self._dismiss_if_still_suggested(
+                todo_id,
+                owner_user_id=owner_user_id,
+                occurred_at=when,
+            ):
+                dismissed.append(str(todo_id))
+        return dismissed
+
+    async def _dismiss_if_still_suggested(
+        self,
+        todo_id: str,
+        *,
+        owner_user_id: str,
+        occurred_at: datetime,
+    ) -> bool:
+        """Atomically dismiss a row IFF it is still ``suggested`` under a lock.
+
+        The status re-check happens inside the same transaction (and under the
+        same ``FOR UPDATE`` lock) as the event insert + projection update, so a
+        user confirm/edit/dismiss that lands first leaves the row non-``suggested``
+        and this is a no-op (returns ``False``). The dismiss is stamped
+        ``actor='system'`` / ``actor_user_id=NULL`` and derives ``completed_at``
+        / ``completed_by`` exactly like :meth:`apply_event`'s terminal path.
+        """
+        async with self._transaction() as (_conn, cur):
+            await cur.execute(
+                f"SELECT status FROM {self.TABLE} "
+                "WHERE id = %s AND owner_user_id = %s AND status = 'suggested' FOR UPDATE",
+                (todo_id, owner_user_id),
+            )
+            if await cur.fetchone() is None:
+                return False
+            await cur.execute(
+                f"SELECT COALESCE(MAX(seq) + 1, 0) AS next_seq "
+                f"FROM {self.EVENTS_TABLE} WHERE todo_id = %s",
+                (todo_id,),
+            )
+            seq_row = await cur.fetchone()
+            seq = int(seq_row["next_seq"]) if seq_row else 0
+            await cur.execute(
+                f"INSERT INTO {self.EVENTS_TABLE} "
+                "(todo_id, seq, kind, actor, actor_user_id, payload, occurred_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    todo_id,
+                    seq,
+                    "dismissed",
+                    "system",
+                    None,
+                    json.dumps({"reason": "stale_suggestion_ttl"}),
+                    occurred_at,
+                ),
+            )
+            await cur.execute(
+                f"UPDATE {self.TABLE} SET status = 'dismissed', "
+                "completed_at = %s, completed_by = %s, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s AND owner_user_id = %s",
+                (occurred_at, None, todo_id, owner_user_id),
+            )
+        return True
 
     # ------------------------------------------------------------------
     # Factors / sources (additive child rows)

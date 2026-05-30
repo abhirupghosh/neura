@@ -324,6 +324,13 @@ def create_app() -> FastAPI:
 
         register_slack_interactivity(application, signing_secret)
 
+        # Project 016: mount the to-do confirm-loop interactivity webhook
+        # (``/slack/interactivity``) under the same signing secret. Receives
+        # the Add / Edit due / Dismiss Block Kit callbacks from capture DMs.
+        from neura.server.todo_confirm import register_todo_confirm
+
+        register_todo_confirm(application, signing_secret)
+
         if app_token:
             await start_socket_mode(bolt, app_token)
             logger.info("slack.enabled", mode="socket+http")
