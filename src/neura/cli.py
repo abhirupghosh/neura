@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+from neura.codex.cli import register_codex_parser, run_codex_command
 from neura.docs_cli import register_docs_parser, run_docs_command
 from neura.eval.brainbench import EvalThresholds, evaluate_cases, load_qrels, misses_thresholds
 
@@ -40,6 +41,7 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     register_docs_parser(subparsers)
+    register_codex_parser(subparsers)
     args = parser.parse_args(argv)
 
     if args.command == "eval":
@@ -47,6 +49,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(exit_code)
     if args.command == "docs":
         raise SystemExit(run_docs_command(args))
+    if args.command == "codex":
+        raise SystemExit(run_codex_command(args))
 
 
 async def _run_eval(args: argparse.Namespace) -> int:

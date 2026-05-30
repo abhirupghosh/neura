@@ -25,6 +25,7 @@ from neura.server.api_artifacts import artifact_router
 from neura.server.api_automations import automations_router, automations_tick_router
 from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
+from neura.server.api_codex_credentials import codex_credentials_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
@@ -100,6 +101,7 @@ def create_app() -> FastAPI:
     application.include_router(artifact_router)
     application.include_router(file_router)
     application.include_router(chat_router)
+    application.include_router(codex_credentials_router)
     application.include_router(browser_test_router)
     application.include_router(auth_router)
     application.include_router(linear_router)

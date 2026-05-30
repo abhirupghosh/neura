@@ -115,6 +115,8 @@ class AppContext:
 
     # Background coding harness (project 015 / NEURA-636, P1)
     code_session_repo: Any | None = None
+    # Per-user Codex credential store (project 015 / NEURA-639, P2)
+    user_codex_auth_repo: Any | None = None
 
     # To-do layer (project 016) — Slack @mention capture + brief
     todo_repo: Any | None = None
@@ -261,6 +263,7 @@ def create_app_context(settings: Settings) -> AppContext:
     automation_run_repo = None
     code_session_repo = None
     todo_repo = None
+    user_codex_auth_repo = None
     user_identity_link_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
@@ -358,6 +361,15 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.code_session_repo import CodeSessionRepository
 
             code_session_repo = CodeSessionRepository(db_pool)
+
+            # Per-user Codex credential store (project 015 / NEURA-639, P2).
+            # Backs `neura codex connect` + actor→token resolution on the
+            # coding-session dispatch path.
+            from neura.db.repositories.user_codex_auth_repo import (
+                UserCodexAuthRepository,
+            )
+
+            user_codex_auth_repo = UserCodexAuthRepository(db_pool)
 
             # User identity links (project 014, Phase 4a — NEURA-615).
             # Backs the Notion identity link flow used by the Phase 4b
@@ -465,6 +477,7 @@ def create_app_context(settings: Settings) -> AppContext:
         automation_run_repo=automation_run_repo,
         code_session_repo=code_session_repo,
         todo_repo=todo_repo,
+        user_codex_auth_repo=user_codex_auth_repo,
         user_identity_link_repo=user_identity_link_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,

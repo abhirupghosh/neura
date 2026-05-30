@@ -58,6 +58,53 @@ def _resolve_repo(ctx: dict[str, Any]) -> Any | None:
     return repo
 
 
+def _resolve_codex_auth_repo(ctx: dict[str, Any]) -> Any | None:
+    """Return a :class:`UserCodexAuthRepository`, building one from ``db_pool``."""
+    repo = ctx.get("user_codex_auth_repo")
+    if repo is not None:
+        return repo
+    db_pool = ctx.get("db_pool")
+    if db_pool is None:
+        return None
+    from neura.db.repositories.user_codex_auth_repo import UserCodexAuthRepository
+
+    repo = UserCodexAuthRepository(db_pool)
+    ctx["user_codex_auth_repo"] = repo
+    return repo
+
+
+async def _resolve_codex_auth(ctx: dict[str, Any], actor_user_id: str) -> str | None:
+    """Resolve the actor's stored Codex auth.json to plaintext (P2 / NEURA-639).
+
+    Resolution order:
+
+    1. An explicit ``ctx['codex_auth_json']`` (test double / manual override)
+       always wins — preserves the P1 contract.
+    2. Otherwise, decrypt the actor's per-user credential from the
+       ``user_codex_auth`` store (spec §Per-user Codex credentials). Returns
+       ``None`` when the actor has no connected credential — the caller then
+       runs without injected auth (the sandbox falls back to whatever the
+       image carries), exactly as in P1.
+
+    Decryption is confined to :func:`neura.codex.auth_store.resolve_auth_json`;
+    this function never logs the resolved blob.
+    """
+    explicit = ctx.get("codex_auth_json")
+    if explicit:
+        return explicit
+    if not actor_user_id:
+        return None
+    repo = _resolve_codex_auth_repo(ctx)
+    if repo is None:
+        return None
+    from neura.codex import auth_store
+
+    auth_json = await auth_store.resolve_auth_json(repo, actor_user_id)
+    if auth_json is None:
+        logger.info("coding_session.worker.no_codex_auth", actor_user_id=actor_user_id)
+    return auth_json
+
+
 def _resolve_orchestrator(ctx: dict[str, Any]) -> Any:
     """Return an orchestrator MCP client (injected for tests, else default)."""
     client = ctx.get("orchestrator_client")
@@ -159,12 +206,13 @@ async def process_coding_session(
     provider = _resolve_provider(ctx)
     claim_token: str | None = session.get("claim_token")
 
-    # P1 TODO: actor credentials. github_token + codex_auth_json are None in P1
-    # (or supplied by a test double via ctx). P2 wires the per-user encrypted
-    # Codex auth store + GitHub App token resolution keyed on ``actor_user_id``
-    # (spec §Per-user Codex credentials / §Scope Codex-auth-broker row).
+    # Actor credentials. The per-user Codex auth store (P2 / NEURA-639) is now
+    # wired: ``_resolve_codex_auth`` decrypts the actor's connected
+    # credential keyed on ``actor_user_id`` (or honors an explicit ctx
+    # override for tests). ``github_token`` resolution (GitHub App, keyed on
+    # the same actor) remains P1-style (ctx override) until that broker lands.
     github_token: str | None = ctx.get("github_token")
-    codex_auth_json: str | None = ctx.get("codex_auth_json")
+    codex_auth_json: str | None = await _resolve_codex_auth(ctx, actor_user_id)
 
     # ------------------------------------------------------------------
     # 1) Claim the ticket (only when there is a ticket to claim).
