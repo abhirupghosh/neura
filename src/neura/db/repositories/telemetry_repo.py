@@ -57,6 +57,27 @@ def _decode_event_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _payload_for_jsonb(payload: dict[str, Any]) -> str:
+    """Render ``payload`` for the ``payload jsonb`` column.
+
+    Postgres's ``jsonb`` type cannot store U+0000 (NUL) — it shares the
+    text storage layer where NUL terminates the C string. asyncpg
+    surfaces this as ``UntranslatableCharacterError: unsupported Unicode
+    escape sequence`` and 500's the whole batch (NEURA-653).
+
+    Daemon-side payloads occasionally include NUL: shell ``tool_result``
+    rows pick it up from binary stdout, and some hook stderr lines round-
+    trip a stray NUL from a parent process. NUL has no semantic meaning
+    in our transcript domain, so we strip the JSON-encoded escape before
+    writing. One bad event must not blackhole 700 good ones.
+
+    Stripping the textual escape (``\\u0000``) is enough: ``json.dumps``
+    always escapes NUL chars to that 6-byte sequence, so the resulting
+    JSON is free of both raw NUL and its JSON literal.
+    """
+    return json.dumps(payload).replace("\\u0000", "")
+
+
 # ---------------------------------------------------------------------------
 # Devices
 # ---------------------------------------------------------------------------
@@ -331,7 +352,7 @@ class TelemetryEventRepository(BaseRepository):
                         next_seq + offset,
                         ev.idempotency_key,
                         ev.type,
-                        json.dumps(ev.payload),
+                        _payload_for_jsonb(ev.payload),
                         ev.occurred_at,
                     ]
                 )
