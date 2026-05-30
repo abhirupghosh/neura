@@ -10,3 +10,4 @@
  * top-level ``registerBlock`` calls fire on import.
  */
 import "./github_ship_brief";
+import "./todo_daily_brief";

@@ -76,6 +76,8 @@ import type {
   MeetingBriefPreferenceMutationResponse,
   MeetingPayload,
   SlackChannel,
+  Todo,
+  TodoCreatePayload,
 } from "./types";
 
 // ---------- Tasks ----------
@@ -1240,5 +1242,56 @@ export async function getGitHubAppRepoContents(
   return apiFetch<GitHubContent[] | GitHubContent>(
     `/api/github-app/repos/${owner}/${repo}/contents/${path}${query}`
   );
+}
+
+// ---------- To-dos (project 016) ----------
+// All routes are owner-scoped server-side; the caller identity is the
+// proxy-forwarded user, so no owner id is sent from the browser.
+
+export async function listTodos(opts?: {
+  status?: string;
+  includeTerminal?: boolean;
+}): Promise<Todo[]> {
+  const qs = new URLSearchParams();
+  if (opts?.status) qs.set("status", opts.status);
+  if (opts?.includeTerminal) qs.set("include_terminal", "true");
+  const query = qs.toString() ? `?${qs}` : "";
+  return apiFetch<Todo[]>(`/api/todos${query}`);
+}
+
+export async function createTodo(data: TodoCreatePayload): Promise<Todo> {
+  return apiFetch<Todo>("/api/todos", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function getTodo(todoId: string): Promise<Todo> {
+  return apiFetch<Todo>(`/api/todos/${todoId}`);
+}
+
+export async function completeTodo(todoId: string): Promise<Todo> {
+  return apiFetch<Todo>(`/api/todos/${todoId}/complete`, { method: "POST" });
+}
+
+export async function snoozeTodo(
+  todoId: string,
+  deferUntil: string
+): Promise<Todo> {
+  return apiFetch<Todo>(`/api/todos/${todoId}/snooze`, {
+    method: "POST",
+    body: JSON.stringify({ defer_until: deferUntil }),
+  });
+}
+
+export async function setTodoDue(todoId: string, dueAt: string): Promise<Todo> {
+  return apiFetch<Todo>(`/api/todos/${todoId}/due`, {
+    method: "POST",
+    body: JSON.stringify({ due_at: dueAt }),
+  });
+}
+
+export async function dismissTodo(todoId: string): Promise<Todo> {
+  return apiFetch<Todo>(`/api/todos/${todoId}/dismiss`, { method: "POST" });
 }
 

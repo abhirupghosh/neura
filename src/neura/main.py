@@ -35,6 +35,7 @@ from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_repos import repos_router
 from neura.server.api_slack import slack_router
+from neura.server.api_todos import register_todos_api
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
 from neura.server.middleware import (
@@ -123,6 +124,7 @@ def create_app() -> FastAPI:
     application.include_router(agent_orchestrator_router)
     application.include_router(design_system_router)
     register_api_me(application)
+    register_todos_api(application)
 
     # Static mount for prototype-shotgun assets. Wrapped in try/except so
     # a missing directory at startup (clean CI checkout, fresh deploy
