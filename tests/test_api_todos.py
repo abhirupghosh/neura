@@ -106,18 +106,12 @@ class FakeTodoRepo:
                 continue
             if status is not None and row["status"] != status:
                 continue
-            if (
-                status is None
-                and not include_terminal
-                and row["status"] in ("done", "dismissed")
-            ):
+            if status is None and not include_terminal and row["status"] in ("done", "dismissed"):
                 continue
             out.append(dict(row))
         return out
 
-    async def list_sources(
-        self, todo_id: str, *, owner_user_id: str
-    ) -> list[dict[str, Any]]:
+    async def list_sources(self, todo_id: str, *, owner_user_id: str) -> list[dict[str, Any]]:
         row = self.todos.get(todo_id)
         if row is None or row["owner_user_id"] != owner_user_id:
             return []
@@ -143,14 +137,10 @@ class FakeTodoRepo:
         return await self._mutate(todo_id, owner_user_id, status="dismissed")
 
     async def snooze(self, todo_id: str, *, owner_user_id: str, actor_user_id, defer_until):
-        return await self._mutate(
-            todo_id, owner_user_id, status="snoozed", defer_until=defer_until
-        )
+        return await self._mutate(todo_id, owner_user_id, status="snoozed", defer_until=defer_until)
 
     async def edit_due(self, todo_id: str, *, owner_user_id: str, actor_user_id, due_at):
-        return await self._mutate(
-            todo_id, owner_user_id, due_at=due_at, due_is_inferred=False
-        )
+        return await self._mutate(todo_id, owner_user_id, due_at=due_at, due_is_inferred=False)
 
 
 class UserMiddleware(BaseHTTPMiddleware):
@@ -223,9 +213,7 @@ def test_get_foreign_todo_returns_404() -> None:
     # u2 cannot read u1's row — 404, not a leak.
     assert c2.get(f"/api/todos/{created['id']}").status_code == 404
     # And cannot mutate it either.
-    assert (
-        c2.post(f"/api/todos/{created['id']}/complete").status_code == 404
-    )
+    assert c2.post(f"/api/todos/{created['id']}/complete").status_code == 404
 
 
 def test_complete_snooze_due_dismiss() -> None:

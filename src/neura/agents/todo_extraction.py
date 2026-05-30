@@ -48,7 +48,7 @@ _SYSTEM_PROMPT = (
     "from). Respond with ONLY a JSON object of the form "
     '{"items": [{"title": str, "owner_hint": str|null, "due_hint": str|null, '
     '"confidence": number, "source_excerpt": str}]}. '
-    "If there are no commitments, return {\"items\": []}. Do not invent owners."
+    'If there are no commitments, return {"items": []}. Do not invent owners.'
 )
 
 
