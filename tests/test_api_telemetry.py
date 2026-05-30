@@ -400,3 +400,104 @@ class TestListSessionEvents:
         body = r.json()
         assert len(body["events"]) == 2
         assert body["next_after_seq"] == 1
+
+
+# ---------------------------------------------------------------------------
+# repo_key filter on GET /sessions (NEURA-656)
+# ---------------------------------------------------------------------------
+
+
+class TestSessionsRepoKeyFilter:
+    def test_repo_key_filter_passes_through_repo_name(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions?repo_key=neura&limit=5")
+        assert r.status_code == 200
+        kwargs = sessions.list_for_user.await_args.kwargs
+        assert kwargs["repo_name"] == "neura"
+        assert kwargs["repo_name_is_null"] is False
+
+    def test_repo_key_none_sentinel_filters_for_null(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions?repo_key=__none__&limit=5")
+        assert r.status_code == 200
+        kwargs = sessions.list_for_user.await_args.kwargs
+        assert kwargs["repo_name"] is None
+        assert kwargs["repo_name_is_null"] is True
+
+    def test_omitted_repo_key_does_not_filter(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions?limit=5")
+        assert r.status_code == 200
+        kwargs = sessions.list_for_user.await_args.kwargs
+        assert kwargs["repo_name"] is None
+        assert kwargs["repo_name_is_null"] is False
+
+
+# ---------------------------------------------------------------------------
+# GET /repos (NEURA-656)
+# ---------------------------------------------------------------------------
+
+
+class TestListRepos:
+    def test_returns_repos_sorted_by_recency(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 12,
+                "last_event_at": t0,
+                "tools": ["claude", "codex"],
+            },
+            {
+                "repo_key": "code-telemetry",
+                "session_count": 3,
+                "last_event_at": t0 - timedelta(hours=2),
+                "tools": ["codex"],
+            },
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        body = r.json()
+        assert [repo["repo_key"] for repo in body["repos"]] == [
+            "neura",
+            "code-telemetry",
+        ]
+        assert body["repos"][0]["session_count"] == 12
+        assert body["repos"][0]["tools"] == ["claude", "codex"]
+        sessions.list_repos_for_user.assert_awaited_once_with(user_id="user-1")
+
+    def test_empty_repos_when_no_sessions(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = []
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        assert r.json() == {"repos": []}
+
+    def test_requires_per_user_identity(self) -> None:
+        client = _client(sessions=AsyncMock(), user=None)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 401
+
+    def test_tolerates_null_tools_array(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "lonely-repo",
+                "session_count": 1,
+                "last_event_at": None,
+                "tools": None,  # asyncpg can surface NULL for ARRAY_AGG over empty groups
+            }
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        assert r.json()["repos"][0]["tools"] == []

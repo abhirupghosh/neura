@@ -34,6 +34,7 @@ from datetime import datetime
 from typing import Any
 
 from neura.db.repositories.base import BaseRepository
+from neura.telemetry.repo_derivation import derive_repo_from_cwd
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -56,6 +57,40 @@ def _decode_event_row(row: dict[str, Any]) -> dict[str, Any]:
         with contextlib.suppress(json.JSONDecodeError):
             out["payload"] = json.loads(out["payload"])
     return out
+
+
+def _extract_cwd_and_branch(payload: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Extract ``(cwd, gitBranch)`` from a parsed Claude/Codex event payload.
+
+    The two tools nest the same field in slightly different places:
+
+    * Claude Code's JSONL emits ``{cwd, gitBranch, ...}`` at the top of
+      every event payload.
+    * Codex CLI's JSONL wraps the inner shape: ``{type, timestamp,
+      payload: {type, cwd, ...}}``. The daemon preserves the outer
+      envelope, so on this side ``payload.payload.cwd`` is where the
+      working directory lives.
+
+    Be tolerant: if one shape yields a ``cwd`` and the other doesn't,
+    take whatever's non-empty. Branch information only comes from
+    Claude's ``gitBranch`` field — Codex does not surface it in MVP.
+    Returns ``(None, None)`` for any payload that doesn't carry a ``cwd``.
+    """
+    if not isinstance(payload, dict):
+        return (None, None)
+    # Claude Code shape: cwd + gitBranch at the top level.
+    cwd = payload.get("cwd")
+    git_branch = payload.get("gitBranch")
+    if not cwd:
+        # Codex CLI shape: nested ``payload.cwd``.
+        nested = payload.get("payload")
+        if isinstance(nested, dict):
+            cwd = nested.get("cwd")
+            if not git_branch:
+                git_branch = nested.get("gitBranch")
+    cwd_str = cwd if isinstance(cwd, str) and cwd else None
+    branch_str = git_branch if isinstance(git_branch, str) and git_branch else None
+    return (cwd_str, branch_str)
 
 
 # Match a lone UTF-16 surrogate JSON escape — either:
@@ -226,6 +261,8 @@ class TelemetrySessionRepository(BaseRepository):
         *,
         user_id: str,
         tool: str | None = None,
+        repo_name: str | None = None,
+        repo_name_is_null: bool = False,
         before_last_event_at: datetime | None = None,
         before_id: str | None = None,
         limit: int = 50,
@@ -239,12 +276,24 @@ class TelemetrySessionRepository(BaseRepository):
 
         Sessions with no events yet (``last_event_at IS NULL``) sort
         last; the cursor predicate is paired so they paginate stably.
+
+        ``repo_name`` and ``repo_name_is_null`` are mutually exclusive
+        filters added in NEURA-656 to back the ``/repos`` grouping UI:
+
+        * ``repo_name="neura"`` → only sessions in that repo.
+        * ``repo_name_is_null=True`` → only sessions where the cwd-based
+          derivation couldn't recover a repo (the "unsorted" bucket).
         """
         clauses = ["user_id = %s"]
         args: list[Any] = [user_id]
         if tool is not None:
             clauses.append("tool = %s")
             args.append(tool)
+        if repo_name_is_null:
+            clauses.append("repo_name IS NULL")
+        elif repo_name is not None:
+            clauses.append("repo_name = %s")
+            args.append(repo_name)
         if before_last_event_at is not None and before_id is not None:
             # Keyset: rows strictly older than the cursor.
             clauses.append("(last_event_at, id) < (%s, %s)")
@@ -258,6 +307,34 @@ class TelemetrySessionRepository(BaseRepository):
             tuple(args),
         )
         return [_decode_session_row(r) for r in rows]
+
+    async def list_repos_for_user(self, *, user_id: str) -> list[dict]:
+        """Return a per-repo rollup of the user's sessions (NEURA-656).
+
+        One row per non-null ``repo_name`` with the session count, most
+        recent ``last_event_at``, and the distinct set of tools observed
+        in that repo. Sorted by recency (``last_event_at DESC``). No
+        pagination — repos per user are bounded by how many distinct
+        projects an employee touches and aren't expected to exceed
+        single-digit hundreds; if that ever changes, a cursor here is a
+        follow-up.
+
+        Sessions with ``repo_name IS NULL`` are intentionally excluded
+        from this rollup. They surface in the sessions list endpoint
+        via the ``repo_key=__none__`` sentinel.
+        """
+        rows = await self._execute(
+            f"SELECT repo_name AS repo_key, "
+            "       COUNT(*)::int AS session_count, "
+            "       MAX(last_event_at) AS last_event_at, "
+            "       ARRAY_AGG(DISTINCT tool) AS tools "
+            f"FROM {self.TABLE} "
+            "WHERE user_id = %s AND repo_name IS NOT NULL "
+            "GROUP BY repo_name "
+            "ORDER BY MAX(last_event_at) DESC NULLS LAST",
+            (user_id,),
+        )
+        return [dict(r) for r in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -397,7 +474,63 @@ class TelemetryEventRepository(BaseRepository):
             )
             accepted_now = cur.rowcount
             race_deduped = len(new_events) - accepted_now
+
+            # 5. Enrich the parent session with cwd / repo_name / branch
+            #    derived from the first event in this batch that carries
+            #    a ``cwd`` (NEURA-656). ``COALESCE`` on every column means
+            #    we never overwrite an existing non-NULL value, so this
+            #    is safe to call on every batch without checking the row
+            #    state first. All-NULL inputs no-op.
+            self._enrich_session_metadata_from_events(events)
+            cwd_value, branch_value = self._first_cwd_and_branch(events)
+            if cwd_value is not None:
+                repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
+                # Prefer Claude-supplied gitBranch over the worktree-name
+                # derived from the path: gitBranch is HEAD-truth, the
+                # path-derived branch is a worktree-folder convention.
+                effective_branch = branch_value or derived_branch
+                await cur.execute(
+                    "UPDATE telemetry_sessions SET "
+                    "  cwd = COALESCE(cwd, %s), "
+                    "  repo_name = COALESCE(repo_name, %s), "
+                    "  branch = COALESCE(branch, %s) "
+                    "WHERE id = %s",
+                    (cwd_value, repo_name, effective_branch, session_id),
+                )
+
             return (accepted_now, deduped + race_deduped)
+
+    @staticmethod
+    def _first_cwd_and_branch(events: list[EventInput]) -> tuple[str | None, str | None]:
+        """Return the first ``(cwd, gitBranch)`` pair found across ``events``.
+
+        Walks the batch in order; the first event whose payload carries
+        a non-empty ``cwd`` wins. ``gitBranch`` is sourced independently
+        — an event without ``cwd`` can still contribute a branch hint if
+        a later event supplies the ``cwd``.
+        """
+        cwd: str | None = None
+        branch: str | None = None
+        for ev in events:
+            event_cwd, event_branch = _extract_cwd_and_branch(ev.payload)
+            if cwd is None and event_cwd:
+                cwd = event_cwd
+            if branch is None and event_branch:
+                branch = event_branch
+            if cwd is not None and branch is not None:
+                break
+        return (cwd, branch)
+
+    @staticmethod
+    def _enrich_session_metadata_from_events(events: list[EventInput]) -> None:
+        """Placeholder hook for downstream enrichment (no-op today).
+
+        Kept as a separate method so future extractors (base_commit,
+        repo_owner from git remote, etc.) can plug in without churning
+        the batch-insert critical path. Reserves the seam noted in
+        NEURA-656 for adding ``repo_owner`` once the daemon emits it.
+        """
+        return None
 
     async def list_for_session(
         self,

@@ -139,6 +139,26 @@ class EventListResponse(BaseModel):
     next_after_seq: int | None
 
 
+class RepoSummary(BaseModel):
+    """One repo's rollup as returned by ``GET /api/telemetry/repos`` (NEURA-656)."""
+
+    repo_key: str
+    session_count: int
+    last_event_at: datetime | None
+    tools: list[str]
+
+
+class RepoListResponse(BaseModel):
+    repos: list[RepoSummary]
+
+
+# Sentinel ``repo_key`` value clients pass to ``GET /api/telemetry/sessions``
+# to request the "no recoverable repo" bucket (rows with ``repo_name IS NULL``).
+# Chosen to be a string that can never collide with a real repo name — repos
+# under ``~/code/`` are unix-filename-safe so no real key starts with ``__``.
+REPO_KEY_NONE_SENTINEL = "__none__"
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -375,6 +395,14 @@ async def upload_events(
 async def list_sessions(
     request: Request,
     tool: str | None = Query(default=None),
+    repo_key: str | None = Query(
+        default=None,
+        description=(
+            "Filter sessions to a single repo (matches ``telemetry_sessions.repo_name``). "
+            f"Pass ``{REPO_KEY_NONE_SENTINEL}`` to fetch only sessions whose cwd-derived "
+            "repo is unknown (NULL)."
+        ),
+    ),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=MAX_SESSIONS_LIMIT),
 ) -> SessionListResponse:
@@ -386,9 +414,21 @@ async def list_sessions(
     if cursor:
         before_lea, before_id = _decode_cursor(cursor)
 
+    # ``repo_key=__none__`` is the documented sentinel for the "no
+    # recoverable repo" bucket. Any other non-empty value is matched
+    # literally against the ``repo_name`` column.
+    repo_name_filter: str | None = None
+    repo_name_is_null = False
+    if repo_key == REPO_KEY_NONE_SENTINEL:
+        repo_name_is_null = True
+    elif repo_key:
+        repo_name_filter = repo_key
+
     rows = await sessions_repo.list_for_user(
         user_id=user_id,
         tool=tool,
+        repo_name=repo_name_filter,
+        repo_name_is_null=repo_name_is_null,
         before_last_event_at=before_lea,
         before_id=before_id,
         # Over-fetch one to know whether there's a next page.
@@ -408,6 +448,40 @@ async def list_sessions(
     return SessionListResponse(
         sessions=[_row_to_session(r) for r in page],
         next_cursor=next_cursor,
+    )
+
+
+@telemetry_router.get(
+    "/repos",
+    response_model=RepoListResponse,
+    summary="List repos the authenticated user has telemetry sessions in (NEURA-656).",
+)
+async def list_repos(request: Request) -> RepoListResponse:
+    """Per-repo rollup of the authenticated user's sessions.
+
+    Backs the ``/transcripts`` UI's "group by repo" view. Each row is a
+    distinct ``repo_name`` value derived server-side from the daemon's
+    per-event ``cwd`` (see :mod:`neura.telemetry.repo_derivation`),
+    annotated with the session count, the most recent activity
+    timestamp, and the distinct set of tools observed in that repo.
+
+    Sessions whose repo couldn't be derived (``repo_name IS NULL``) are
+    excluded from this rollup — they remain reachable from the
+    ``/sessions?repo_key=__none__`` filter on the list endpoint.
+    """
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    rows = await sessions_repo.list_repos_for_user(user_id=user_id)
+    return RepoListResponse(
+        repos=[
+            RepoSummary(
+                repo_key=row["repo_key"],
+                session_count=int(row["session_count"]),
+                last_event_at=row.get("last_event_at"),
+                tools=list(row.get("tools") or []),
+            )
+            for row in rows
+        ]
     )
 
 
