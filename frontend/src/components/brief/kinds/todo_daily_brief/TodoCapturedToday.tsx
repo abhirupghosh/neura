@@ -19,7 +19,7 @@ export function TodoCapturedToday({ block }: { block: TodoCapturedTodayBlock }) 
   return (
     <section
       data-testid="todo-captured-today"
-      className="rounded-lg border bg-card p-4 shadow-sm"
+      className="rounded-xl border bg-card p-4 shadow-sm"
     >
       <header className="flex items-center justify-between">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">

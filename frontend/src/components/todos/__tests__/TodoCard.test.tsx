@@ -191,4 +191,73 @@ describe("TodoCard", () => {
     clickButton("Dismiss");
     expect(onDismiss).toHaveBeenCalledWith(todo);
   });
+
+  it("carries the polish utilities (mount entrance + interruptible lift)", async () => {
+    await mount(
+      <TodoCard
+        todo={makeTodo()}
+        onComplete={noop}
+        onSnooze={noop}
+        onDismiss={noop}
+      />
+    );
+    const card = container.querySelector('[data-testid="todo-card"]')!;
+    // Rule 5/4: finite mount keyframe + named-property hover transition.
+    expect(card.className).toContain("feel-fade-in-up");
+    expect(card.className).toContain("feel-lift");
+    // Rule 16: the icon controls extend to a 40x40 touch target.
+    const complete = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label") === "Complete"
+    )!;
+    expect(complete.className).toContain("feel-hit");
+  });
+
+  it("staggers the mount entrance when given an enterIndex (rule 5)", async () => {
+    await mount(
+      <TodoCard
+        todo={makeTodo()}
+        enterIndex={3}
+        onComplete={noop}
+        onSnooze={noop}
+        onDismiss={noop}
+      />
+    );
+    const card = container.querySelector(
+      '[data-testid="todo-card"]'
+    ) as HTMLElement;
+    // 3 * 70ms cascade delay rides the feel-fade-in-up keyframe.
+    expect(card.style.animationDelay).toBe("210ms");
+  });
+
+  it("caps the stagger delay so long lists don't crawl (rule 5)", async () => {
+    await mount(
+      <TodoCard
+        todo={makeTodo()}
+        enterIndex={50}
+        onComplete={noop}
+        onSnooze={noop}
+        onDismiss={noop}
+      />
+    );
+    const card = container.querySelector(
+      '[data-testid="todo-card"]'
+    ) as HTMLElement;
+    // Capped at index 8 => 560ms regardless of how far down the list.
+    expect(card.style.animationDelay).toBe("560ms");
+  });
+
+  it("omits the entrance delay when used standalone", async () => {
+    await mount(
+      <TodoCard
+        todo={makeTodo()}
+        onComplete={noop}
+        onSnooze={noop}
+        onDismiss={noop}
+      />
+    );
+    const card = container.querySelector(
+      '[data-testid="todo-card"]'
+    ) as HTMLElement;
+    expect(card.style.animationDelay).toBe("");
+  });
 });

@@ -39,11 +39,16 @@ export function TodoItemRow({
         #{item.ordinal}
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-sm leading-snug text-foreground">{item.title}</p>
+        {/* Rule 10: text-pretty avoids a single-word orphan on the wrapped
+            to-do title. */}
+        <p className="feel-pretty text-sm leading-snug text-foreground">
+          {item.title}
+        </p>
         {due && (
           <p
             className={cn(
-              "mt-0.5 flex items-center gap-1 text-xs",
+              // Rule 9: tabular-nums keeps the due date from reflowing the row.
+              "feel-tabular mt-0.5 flex items-center gap-1 text-xs",
               overdue ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"
             )}
           >

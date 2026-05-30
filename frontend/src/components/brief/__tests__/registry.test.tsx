@@ -182,4 +182,34 @@ describe("Brief registry", () => {
       container.querySelector('[data-testid="brief-fallback-block"]')
     ).toBeNull();
   });
+
+  it("staggers block entrances by ~90ms per block (rule 5)", async () => {
+    const blocks: ShipSummaryBlock[] = [0, 1, 2].map((i) => ({
+      type: "github_ship_brief.ship_summary",
+      headline: `block ${i}`,
+      window_hours: 24,
+      pr_count: i,
+      repo_count: 1,
+      contributor_count: 1,
+    }));
+    await mount(<Brief envelope={makeEnvelope(blocks)} />);
+    const wrappers = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        '[data-testid="brief"] > [data-block-type]'
+      )
+    );
+    expect(wrappers).toHaveLength(3);
+    // Each wrapper rides the finite feel-fade-in-up keyframe with a
+    // cascading delay so the brief assembles chunk-by-chunk.
+    expect(wrappers.map((w) => w.className)).toEqual([
+      "feel-fade-in-up",
+      "feel-fade-in-up",
+      "feel-fade-in-up",
+    ]);
+    expect(wrappers.map((w) => w.style.animationDelay)).toEqual([
+      "0ms",
+      "90ms",
+      "180ms",
+    ]);
+  });
 });

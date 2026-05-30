@@ -16,12 +16,14 @@ export function TodoBriefSummary({ block }: { block: TodoBriefSummaryBlock }) {
   return (
     <article
       data-testid="todo-brief-summary"
-      className="rounded-lg border bg-card p-5 shadow-sm"
+      className="rounded-xl border bg-card p-5 shadow-sm"
     >
+      {/* Rule 10: headline is balanced (h2 inherits text-balance from base) so a
+          two-line "3 open, 1 overdue" doesn't leave an orphan word. */}
       <h2 className="text-lg font-semibold leading-tight text-foreground">
         {block.headline}
       </h2>
-      <p className="mt-1 text-xs text-muted-foreground">
+      <p className="feel-tabular mt-1 text-xs text-muted-foreground">
         Captured window: last {block.window_hours}h
       </p>
       <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-foreground">

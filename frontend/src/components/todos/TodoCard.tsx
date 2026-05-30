@@ -49,24 +49,40 @@ export function TodoCard({
   onSnooze,
   onDismiss,
   busy = false,
+  enterIndex,
 }: {
   todo: Todo;
   onComplete: (todo: Todo) => void;
   onSnooze: (todo: Todo) => void;
   onDismiss: (todo: Todo) => void;
   busy?: boolean;
+  /**
+   * Position in a list, used to stagger the mount entrance (rule 5). When
+   * omitted the card enters immediately — correct for standalone use.
+   */
+  enterIndex?: number;
 }) {
   const [showActions, setShowActions] = useState(false);
   const overdue = isOverdue(todo);
+  // Cap the stagger so a long list doesn't visibly crawl; ~70ms reads as a
+  // deliberate cascade rather than a slideshow.
+  const enterDelay =
+    enterIndex != null ? `${Math.min(enterIndex, 8) * 70}ms` : undefined;
 
   return (
     <article
       data-testid="todo-card"
       data-status={todo.status}
       className={cn(
-        "group rounded-lg border bg-card p-4 shadow-sm transition-colors",
+        // Rule 5/4: a finite entrance keyframe (feel-fade-in-up) on mount only;
+        // hover/press depth is a named CSS transition (feel-lift), never a
+        // keyframe — so it interrupts cleanly mid-flight.
+        // Rule 3: feel-lift layers a brighter shadow on hover for depth on top
+        // of the resting border rather than thickening the border.
+        "group feel-lift feel-fade-in-up rounded-xl border bg-card p-4 shadow-sm",
         overdue && "ring-1 ring-destructive/30"
       )}
+      style={enterDelay ? { animationDelay: enterDelay } : undefined}
     >
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
@@ -83,7 +99,9 @@ export function TodoCard({
           </div>
 
           {todo.notes && (
-            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+            // Rule 10: text-pretty (feel-pretty) avoids a single-word orphan on
+            // the last line of free-text notes.
+            <p className="feel-pretty mt-1 text-sm leading-relaxed text-muted-foreground">
               {todo.notes}
             </p>
           )}
@@ -92,7 +110,9 @@ export function TodoCard({
             {todo.due_at && (
               <span
                 className={cn(
-                  "flex items-center gap-1",
+                  // Rule 9: tabular-nums so the date digits don't reflow the row
+                  // as they change across todos.
+                  "feel-tabular flex items-center gap-1",
                   overdue && "text-rose-600 dark:text-rose-400"
                 )}
               >
@@ -105,7 +125,7 @@ export function TodoCard({
               </span>
             )}
             {todo.status === "snoozed" && todo.defer_until && (
-              <span className="flex items-center gap-1">
+              <span className="feel-tabular flex items-center gap-1">
                 <AlarmClock className="h-3 w-3" aria-hidden />
                 snoozed until {formatDue(todo.defer_until)}
               </span>
@@ -126,7 +146,7 @@ export function TodoCard({
                     target="_blank"
                     rel="noopener noreferrer"
                     title={source.raw_excerpt ?? undefined}
-                    className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground [transition-property:color,transform] [transition-duration:150ms,120ms] [transition-timing-function:ease-out,cubic-bezier(0.2,0,0,1)] hover:text-foreground active:scale-[0.96]"
                   >
                     <ExternalLink className="h-3 w-3" aria-hidden />
                     {source.source_type}
@@ -146,11 +166,15 @@ export function TodoCard({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             type="button"
             variant="ghost"
             size="icon"
+            // Rule 16: visual box stays 36px; feel-hit extends the touch target
+            // to 40x40 via a transparent pseudo-element. gap-1.5 keeps the two
+            // expanded targets from colliding.
+            className="feel-hit"
             disabled={busy}
             aria-label="Complete"
             title="Mark done"
@@ -162,7 +186,9 @@ export function TodoCard({
             type="button"
             variant="ghost"
             size="icon"
+            className="feel-hit"
             aria-label="More actions"
+            aria-expanded={showActions}
             onClick={() => setShowActions((v) => !v)}
           >
             <MoreHorizontal className="h-4 w-4" />
@@ -171,7 +197,10 @@ export function TodoCard({
       </div>
 
       {showActions && (
-        <div className="mt-3 flex flex-wrap gap-2 border-t pt-3">
+        // Rule 5/6: the secondary-action row enters as one semantic chunk with
+        // a small fixed translateY (feel-fade-in-up = 4px), never a full-height
+        // collapse animation.
+        <div className="feel-fade-in-up mt-3 flex flex-wrap gap-2 border-t pt-3">
           <Button
             type="button"
             variant="outline"

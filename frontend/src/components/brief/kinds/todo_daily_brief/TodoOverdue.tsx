@@ -20,7 +20,7 @@ export function TodoOverdue({ block }: { block: TodoOverdueBlock }) {
   return (
     <section
       data-testid="todo-overdue"
-      className="rounded-lg border bg-card p-4 shadow-sm ring-1 ring-destructive/30"
+      className="rounded-xl border bg-card p-4 shadow-sm ring-1 ring-destructive/30"
     >
       <header className="flex items-center justify-between">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">

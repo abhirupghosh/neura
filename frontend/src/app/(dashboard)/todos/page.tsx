@@ -190,10 +190,16 @@ export default function TodosPage() {
 
       {todos && todos.length > 0 && (
         <ul className="flex flex-col gap-3">
-          {todos.map((todo) => (
+          {todos.map((todo, index) => (
             <li key={todo.id}>
               <TodoCard
                 todo={todo}
+                // Rule 5: split & stagger — each card is its own semantic chunk
+                // and enters ~70ms after the previous (capped at 8 so a long
+                // list doesn't crawl). The card applies this as its own
+                // animation-delay so the delay rides the same feel-fade-in-up
+                // keyframe; `both` fill-mode holds opacity:0 until it elapses.
+                enterIndex={index}
                 busy={busyId === todo.id}
                 onComplete={(t) => runAction(t, completeTodo)}
                 onSnooze={(t) =>

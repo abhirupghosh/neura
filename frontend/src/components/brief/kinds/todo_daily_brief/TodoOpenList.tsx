@@ -17,7 +17,7 @@ export function TodoOpenList({ block }: { block: TodoOpenListBlock }) {
   return (
     <section
       data-testid="todo-open-list"
-      className="rounded-lg border bg-card p-4 shadow-sm"
+      className="rounded-xl border bg-card p-4 shadow-sm"
     >
       <header className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-foreground">Open</h3>

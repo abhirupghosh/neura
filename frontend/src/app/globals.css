@@ -343,6 +343,26 @@
     transform: scale(0.96);
   }
 
+  /* Rule 16 — minimum 40x40 hit area. For controls whose *visual* box is
+   * intentionally smaller than 40px (icon buttons, small chips), extend the
+   * touch target with a centered, absolutely-positioned pseudo-element rather
+   * than inflating the painted box. The element must be `relative`; the
+   * pseudo is non-painting (transparent) so it never overlaps a neighbour's
+   * visuals — only its hit region. Keep controls >= ~8px apart so the 40px
+   * targets don't collide. */
+  .feel-hit {
+    position: relative;
+  }
+  .feel-hit::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 40px;
+    height: 40px;
+    transform: translate(-50%, -50%);
+  }
+
   /* Subtle 1px outline on raster images (avatars, thumbnails) so they
    * read as deliberate surfaces against busy backgrounds rather than
    * floating pixels. Uses box-shadow inset to avoid affecting layout. */
