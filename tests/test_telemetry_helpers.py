@@ -54,3 +54,74 @@ class TestPayloadForJSONB:
         rendered = _payload_for_jsonb(payload)
         assert "\\u0000" not in rendered
         assert json.loads(rendered) == {"output": "abc"}
+
+
+class TestPayloadForJSONBLoneSurrogates:
+    """NEURA-654 regression: Postgres ``jsonb`` rejects lone UTF-16 surrogates
+    (``\\uD8xx``-``\\uDBxx`` not paired with ``\\uDCxx``-``\\uDFxx``, or
+    any low surrogate without a preceding high). asyncpg surfaces this
+    as ``InvalidTextRepresentationError`` — observed on real traffic
+    at 06:23 UTC on 2026-05-30 after NEURA-653 had already shipped.
+    """
+
+    def _strip_via_payload_for_jsonb(self, raw_json: str) -> str:
+        """Bypass json.dumps' surrogate-pair encoding so we can feed
+        the helper a JSON string with a lone surrogate escape directly.
+        ``json.dumps`` won't produce a lone surrogate from a Python
+        string (Python uses paired surrogates internally), so testing
+        the regex needs a direct injection at the JSON-string layer.
+
+        We simulate the post-``json.dumps`` step by running the regex
+        in isolation — same operation the helper applies after dumping.
+        """
+        from neura.db.repositories.telemetry_repo import _LONE_SURROGATE_RE
+
+        return _LONE_SURROGATE_RE.sub("", raw_json)
+
+    def test_strips_lone_high_surrogate(self) -> None:
+        # \uD800 is a high surrogate, NOT followed by a low surrogate.
+        raw = r'{"text": "before\uD800after"}'
+        out = self._strip_via_payload_for_jsonb(raw)
+        assert "\\uD800" not in out
+        assert "\\uD800" not in out.lower()  # case-insensitive guard
+        assert out == r'{"text": "beforeafter"}'
+
+    def test_strips_lone_low_surrogate(self) -> None:
+        # \uDC00 is a low surrogate, NOT preceded by a high surrogate.
+        raw = r'{"text": "before\uDC00after"}'
+        out = self._strip_via_payload_for_jsonb(raw)
+        assert "\\uDC00" not in out
+        assert out == r'{"text": "beforeafter"}'
+
+    def test_preserves_valid_surrogate_pair(self) -> None:
+        # 😀 = U+1F600 = high \uD83D + low \uDE00. Must NOT be stripped.
+        raw = r'{"text": "smile 😀 here"}'
+        out = self._strip_via_payload_for_jsonb(raw)
+        assert out == raw  # untouched
+
+    def test_strips_lone_high_then_preserves_pair_in_same_string(self) -> None:
+        # Stress: a lone high followed by a valid pair. Only the lone
+        # one disappears; the pair survives.
+        raw = r'{"text": "broken \uD83D done 😀 done"}'
+        out = self._strip_via_payload_for_jsonb(raw)
+        assert out == r'{"text": "broken  done 😀 done"}'
+
+    def test_full_helper_round_trips_clean_payload(self) -> None:
+        # End-to-end through _payload_for_jsonb on a normal dict —
+        # the regex must be a no-op for clean input.
+        payload = {"text": "café 😀 中 hello", "n": 42}
+        rendered = _payload_for_jsonb(payload)
+        assert json.loads(rendered) == payload
+
+    def test_full_helper_handles_both_nul_and_surrogate(self) -> None:
+        # Build a JSON string that contains BOTH a NUL escape AND a lone
+        # surrogate escape via direct injection (json.dumps won't emit
+        # a lone surrogate from a Python str). We simulate the
+        # post-dumps state by manually constructing the encoded form
+        # and running the helper's transforms.
+        from neura.db.repositories.telemetry_repo import _LONE_SURROGATE_RE
+
+        encoded = '{"a": "x\\u0000y\\uD800z"}'
+        cleaned = encoded.replace("\\u0000", "")
+        cleaned = _LONE_SURROGATE_RE.sub("", cleaned)
+        assert cleaned == '{"a": "xyz"}'

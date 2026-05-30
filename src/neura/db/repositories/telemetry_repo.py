@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -57,25 +58,56 @@ def _decode_event_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Match a lone UTF-16 surrogate JSON escape — either:
+#   * a high surrogate (\uD800-\uDBFF) NOT followed by a low one, or
+#   * a low surrogate (\uDC00-\uDFFF) NOT preceded by a high one.
+# Both forms make Postgres' jsonb reject with InvalidTextRepresentation.
+#
+# Astral characters (e.g. emoji 😀 = U+1F600) round-trip through
+# ``json.dumps`` as a paired ``😀`` surrogate pair — those
+# must survive untouched, which is why both branches are guarded:
+# negative lookahead on the high-surrogate branch, negative lookbehind
+# on the low-surrogate branch. Python's ``re`` accepts fixed-width
+# lookbehinds; both guards here are 6 chars.
+_LONE_SURROGATE_RE = re.compile(
+    r"\\u[dD][89aAbB][0-9a-fA-F]{2}(?!\\u[dD][c-fC-F][0-9a-fA-F]{2})"
+    r"|(?<!\\u[dD][89aAbB][0-9a-fA-F]{2})\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+)
+
+
 def _payload_for_jsonb(payload: dict[str, Any]) -> str:
     """Render ``payload`` for the ``payload jsonb`` column.
 
-    Postgres's ``jsonb`` type cannot store U+0000 (NUL) — it shares the
-    text storage layer where NUL terminates the C string. asyncpg
-    surfaces this as ``UntranslatableCharacterError: unsupported Unicode
-    escape sequence`` and 500's the whole batch (NEURA-653).
+    Postgres's ``jsonb`` type rejects two categories of input that
+    daemon-side payloads occasionally carry:
 
-    Daemon-side payloads occasionally include NUL: shell ``tool_result``
-    rows pick it up from binary stdout, and some hook stderr lines round-
-    trip a stray NUL from a parent process. NUL has no semantic meaning
-    in our transcript domain, so we strip the JSON-encoded escape before
-    writing. One bad event must not blackhole 700 good ones.
+    1. **U+0000 (NUL)** — Postgres' text storage layer uses NUL to
+       terminate the C string, so jsonb can't store it. NEURA-653.
 
-    Stripping the textual escape (``\\u0000``) is enough: ``json.dumps``
-    always escapes NUL chars to that 6-byte sequence, so the resulting
-    JSON is free of both raw NUL and its JSON literal.
+    2. **Lone UTF-16 surrogates** — half of a surrogate pair without
+       its mate. ``\\uD8xx``-``\\uDBxx`` (high) NOT followed by
+       ``\\uDCxx``-``\\uDFxx`` (low), or any low surrogate without a
+       preceding high. asyncpg surfaces this as
+       ``InvalidTextRepresentationError: invalid input syntax for
+       type json`` and 500's the whole batch (NEURA-654).
+
+    Where these come from: shell ``tool_result`` payloads ingesting
+    binary stdout, hook stderr round-tripping the broken bytes of a
+    parent process, partial UTF-16 sequences from a Windows-y child
+    that leaked into the daemon's read. None of it has semantic
+    meaning in our transcript domain — stripping the offending
+    escape sequence is safe.
+
+    We rewrite the JSON-encoded string AFTER ``json.dumps``: NUL
+    chars always escape to the 6-byte literal ``\\u0000``, so a
+    literal-string replace lands the same outcome as walking the
+    parsed dict. Lone surrogates are matched with a regex that
+    deliberately spares paired surrogates (e.g. emoji like 😀 =
+    ``\\uD83D\\uDE00``) so we don't mangle valid astral characters.
+    Both transforms are idempotent on clean payloads.
     """
-    return json.dumps(payload).replace("\\u0000", "")
+    encoded = json.dumps(payload).replace("\\u0000", "")
+    return _LONE_SURROGATE_RE.sub("", encoded)
 
 
 # ---------------------------------------------------------------------------
