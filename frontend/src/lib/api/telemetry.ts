@@ -75,6 +75,28 @@ export interface EventListResponse {
   next_after_seq: number | null;
 }
 
+/**
+ * One row in the repo-grouping landing view (NEURA-657).
+ *
+ * Backend (NEURA-656) groups the caller's telemetry sessions by a derived
+ * `repo_key` (typically `owner/name`, or the cwd basename when the daemon
+ * couldn't identify a repo). The sentinel `"__none__"` collects sessions
+ * with no repo attribution at all.
+ */
+export interface TelemetryRepo {
+  repo_key: string;
+  session_count: number;
+  last_event_at: string | null;
+  tools: TelemetryTool[];
+}
+
+export interface TelemetryReposResponse {
+  repos: TelemetryRepo[];
+}
+
+/** Sentinel `repo_key` for sessions where the server couldn't identify a repo. */
+export const UNATTRIBUTED_REPO_KEY = "__none__";
+
 // ---------------------------------------------------------------------------
 // Fetcher
 // ---------------------------------------------------------------------------
@@ -116,6 +138,11 @@ export interface UseTelemetrySessionsOptions {
   tool?: TelemetryTool;
   cursor?: string;
   limit?: number;
+  /**
+   * Filter sessions to a single derived repo (NEURA-657). Pass the sentinel
+   * {@link UNATTRIBUTED_REPO_KEY} to fetch sessions with no repo attribution.
+   */
+  repoKey?: string;
 }
 
 /**
@@ -126,15 +153,32 @@ export interface UseTelemetrySessionsOptions {
  * `next_cursor`. This keeps the hook itself dumb and cacheable.
  */
 export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
-  const { tool, cursor, limit = 50 } = opts;
+  const { tool, cursor, limit = 50, repoKey } = opts;
   const qs = new URLSearchParams();
   if (tool) qs.set("tool", tool);
   if (cursor) qs.set("cursor", cursor);
+  if (repoKey) qs.set("repo_key", repoKey);
   qs.set("limit", String(limit));
   const path = `/api/proxy/telemetry/sessions?${qs.toString()}`;
   return useSWR<SessionListResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     refreshInterval: 15000,
+  });
+}
+
+/**
+ * Fetch the repo-grouping landing view (NEURA-657). Returns one entry per
+ * derived `repo_key` for the caller, sorted by `last_event_at DESC`.
+ *
+ * If the backend hasn't deployed the endpoint yet, SWR's `error` will
+ * carry `{ status: 404 }` and callers should render a "rolling out"
+ * state rather than crashing.
+ */
+export function useTelemetryRepos() {
+  const path = "/api/proxy/telemetry/repos";
+  return useSWR<TelemetryReposResponse, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    refreshInterval: 30000,
   });
 }
 
