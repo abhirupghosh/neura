@@ -12,11 +12,19 @@ parse or DB touch — an unsigned / mis-signed / stale-timestamp request is
 rejected with 401 and never reaches the dispatch. The endpoint is mounted only
 when ``SLACK_SIGNING_SECRET`` is set, so an unverifiable handler can't exist.
 
-Each confirmed action folds into the event-sourced commitment model in ONE
-transaction via :class:`TodoRepository` (which the repo enforces, not this
-layer): **Add** → ``confirmed`` event + projection ``active``; **Edit due** →
-``edited`` event + ``due_at`` set; **Dismiss** → ``dismissed`` event +
-projection ``dismissed``.
+The SAME signed endpoint also receives the **daily-brief** button callbacks
+(:mod:`neura.slack.todo_brief`, spec §"Backend — Slack delivery": "reuse the
+signed callback from the Confirm phase"). Confirm-loop and brief actions carry
+disjoint, namespaced action_ids (``todo_confirm_*`` vs ``todo_brief_*``) so the
+one handler routes both without ambiguity. "Open in Neura" is a URL button and
+never POSTs back.
+
+Each action folds into the event-sourced commitment model in ONE transaction
+via :class:`TodoRepository` (which the repo enforces, not this layer): **Add**
+→ ``confirmed`` event + projection ``active``; **Edit due** → ``edited`` event
++ ``due_at`` set; **Dismiss** → ``dismissed`` event + projection ``dismissed``;
+**Done** → ``completed`` event + projection ``done``; **Snooze** → ``snoozed``
+event + ``defer_until`` one window out.
 
 Owner scoping (privacy premise #5): the clicking Slack user is resolved to a
 Neura ``users`` row, and the repo mutation is gated on that ``owner_user_id``.
@@ -28,7 +36,7 @@ cross-owner write path.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -37,6 +45,12 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from slack_sdk.signature import SignatureVerifier
 
+from neura.slack.todo_brief import (
+    ACTION_DONE,
+    ACTION_SNOOZE,
+    DEFAULT_SNOOZE_HOURS,
+    TODO_BRIEF_ACTION_IDS,
+)
 from neura.slack.todo_confirm import (
     ACTION_CONFIRM,
     ACTION_DISMISS,
@@ -44,6 +58,12 @@ from neura.slack.todo_confirm import (
     EDIT_DUE_CALLBACK_ID,
     TODO_CONFIRM_ACTION_IDS,
 )
+
+# Every callback action this endpoint dispatches: confirm-loop ids + daily-brief
+# ids. Both surfaces share the one signed ``/slack/interactivity`` endpoint
+# (spec §"Backend — Slack delivery": "reuse the signed callback from the Confirm
+# phase"), distinguished only by their disjoint, namespaced action_ids.
+_ALL_BUTTON_ACTION_IDS = TODO_CONFIRM_ACTION_IDS | TODO_BRIEF_ACTION_IDS
 
 logger = structlog.get_logger(__name__)
 
@@ -64,7 +84,7 @@ def _extract_action(payload: dict[str, Any]) -> tuple[str | None, str | None]:
         if not isinstance(action, dict):
             continue
         action_id = action.get("action_id")
-        if action_id in TODO_CONFIRM_ACTION_IDS:
+        if action_id in _ALL_BUTTON_ACTION_IDS:
             value = action.get("value")
             return action_id, value if isinstance(value, str) and value else None
     return None, None
@@ -257,7 +277,28 @@ def _build_router(signing_secret: str) -> APIRouter:
                 due_at=due_at,
             )
             outcome = "edited"
-        else:  # pragma: no cover — guarded by TODO_CONFIRM_ACTION_IDS
+        elif action_id == ACTION_DONE:
+            # Daily-brief "Done" → complete the commitment (``completed`` event
+            # + projection ``done``), owner-gated by the repo.
+            result = await repo.complete(
+                todo_id,
+                owner_user_id=owner_user_id,
+                actor="user",
+                actor_user_id=owner_user_id,
+            )
+            outcome = "completed"
+        elif action_id == ACTION_SNOOZE:
+            # Daily-brief "Snooze" → defer one window (button-only v1; natural-
+            # language "snooze to Friday" stays in-app). ``defer_until`` is
+            # computed server-side, never trusted from the click.
+            result = await repo.snooze(
+                todo_id,
+                owner_user_id=owner_user_id,
+                actor_user_id=owner_user_id,
+                defer_until=datetime.now(UTC) + timedelta(hours=DEFAULT_SNOOZE_HOURS),
+            )
+            outcome = "snoozed"
+        else:  # pragma: no cover — guarded by _ALL_BUTTON_ACTION_IDS
             return Response(status_code=200)
 
         if result is None:

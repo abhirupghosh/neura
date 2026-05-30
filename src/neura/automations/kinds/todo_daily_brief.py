@@ -290,6 +290,54 @@ class TodoDailyBrief(AutomationKind):
         return Brief(blocks=[summary, open_block, overdue_block, captured_block])
 
     # ------------------------------------------------------------------
+    # Slack DM delivery (project 016 §"Backend — Slack delivery")
+    # ------------------------------------------------------------------
+
+    async def deliver_slack_dm(
+        self,
+        *,
+        brief: Brief,
+        slack_client: Any,
+        owner_slack_user_id: str,
+        base_url: str | None = None,
+    ) -> dict[str, Any] | None:
+        """DM the already-built brief to the owner with Done/Snooze/Open buttons.
+
+        Thin adapter over the brief-agnostic Slack renderer
+        (:func:`neura.slack.brief_delivery.deliver_brief_dm`): it supplies the
+        to-do-specific per-item ``item_actions`` hook (Done / Snooze / Open) and
+        a deterministic fallback text, then delegates the Block Kit render + DM.
+
+        The brief passed in is whatever :meth:`run` produced for this owner, so
+        owner-scoping is already enforced upstream (the kind only reads the
+        owner's rows). Slack is read + buttons in v1; the button callbacks land
+        on the shared signed ``/slack/interactivity`` endpoint and dispatch to
+        the owner-gated repo mutations. Returns the Slack API response, or
+        ``None`` when the DM can't be delivered (non-fatal — the in-app brief
+        still ran).
+        """
+        from neura.slack.brief_delivery import deliver_brief_dm
+        from neura.slack.todo_brief import make_item_actions
+
+        fallback = self._slack_fallback_text(brief)
+        return await deliver_brief_dm(
+            slack_client=slack_client,
+            owner_slack_user_id=owner_slack_user_id,
+            brief=brief,
+            fallback_text=fallback,
+            item_actions=make_item_actions(base_url=base_url),
+        )
+
+    @staticmethod
+    def _slack_fallback_text(brief: Brief) -> str:
+        """Notification/preview text for the DM (the summary headline)."""
+        for block in brief.blocks:
+            headline = getattr(block, "headline", None)
+            if isinstance(headline, str) and headline.strip():
+                return headline.strip()
+        return "Your daily to-do brief"
+
+    # ------------------------------------------------------------------
     # Owner / repo resolution (test-overridable, mirrors precedent kinds)
     # ------------------------------------------------------------------
 
