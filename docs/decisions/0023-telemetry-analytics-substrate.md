@@ -1,0 +1,204 @@
+---
+title: "ADR-0023: Telemetry analytics substrate"
+status: accepted
+date: 2026-05-30
+deciders: Abhirup Ghosh
+consulted: Neura engineering
+informed: Neura organization
+linear: NEURA-645, NEURA-646
+supersedes: []
+superseded_by: []
+---
+
+# ADR-0023: Telemetry analytics substrate
+
+## Status
+
+Accepted. Phase 1 (this PR, NEURA-646) lands the cutover plumbing only; Phases 2–7 (NEURA-645 epic) build the derivation pipeline, fact tables, continuous aggregates, and UI on top of the substrate locked in below.
+
+## Context
+
+The `code-telemetry` daemon (github.com/abhirupghosh/code-telemetry) ships parsed Claude Code + Codex CLI events from every employee laptop into Neura via `POST /api/telemetry/events`. Migration `053_telemetry_ingestion` (NEURA-644) landed three ingest tables (`telemetry_devices`, `telemetry_sessions`, `telemetry_events`) on the **main** Neura Postgres. As we move into analytics — per-session signals, agent-level rollups, recurring-bug detection, stuck-loop alerts, GenAI-OTEL compatible fact emission — we needed to decide whether to keep building on the main DB or to split the workload onto purpose-built storage.
+
+This ADR records the locked-in decisions that govern Phase 1 of the substrate (cutover) and frame Phase 2+ (derivation).
+
+## Substrate map — the five primitives
+
+The substrate consists of five primitives, in order of authority:
+
+1. **`telemetry_events`** — the append-only raw event log. Source of truth for everything else. Schema-stable; once a row lands it is never updated. Re-derivation is a function of `(payload, type, session_id, seq, occurred_at)`.
+2. **`telemetry_sessions`** — one row per `(user, tool, external_session_id)`. Tracks cwd / repo / branch (NEURA-656). Mutable in narrow ways: `last_event_at` advances, cwd/repo/branch fill in once. Never deleted.
+3. **`telemetry_devices`** — one row per `(user, hostname)`. Pure binding; lets ops attribute data when a laptop is swapped.
+4. **`fact_*` tables** (Phase 2+) — derived per-session and per-event signals. Recomputable from `telemetry_events` end-to-end. Examples: `fact_session_signals` (turn count, tool-call count, error rate, stuck-loop flag), `fact_tool_calls` (one row per `tool_call` event with extracted tool/args/cost-tokens), `fact_subagent_spawns`.
+5. **Continuous aggregates** (Phase 2+) — Timescale-managed materialized rollups (per-user per-day, per-repo per-week, per-tool per-day). Auto-refreshing; refresh policies are part of the migration tree.
+
+Phases 2–7 build (4) and (5) on top of (1)/(2)/(3). Phase 1 (this PR) only relocates (1)/(2)/(3) onto the substrate where (4) and (5) will live.
+
+## OTEL `gen_ai.*` alignment
+
+The 12 daemon event types map onto the OpenTelemetry GenAI semantic conventions as follows. Where the OTEL convention doesn't yet cover an event class, we keep the daemon name and add the OTEL mapping when a stable spec lands.
+
+| Daemon event type | OTEL `gen_ai.*` mapping | Notes |
+|---|---|---|
+| `user_message` | `gen_ai.user.message` | Body in `payload.text`. |
+| `assistant_message` | `gen_ai.assistant.message` | Body + tool_calls in `payload`. |
+| `system_message` | `gen_ai.system.message` | Includes Claude CLI's "context" injections. |
+| `tool_call` | `gen_ai.tool.call` | `payload.tool_name` + `payload.arguments`. |
+| `tool_result` | `gen_ai.tool.message` | Paired with the preceding `tool_call` via `payload.tool_use_id`. |
+| `subagent_spawn` | `gen_ai.agent.delegate` | Claude Code `Task` tool fan-out. |
+| `permission_mode_change` | (no OTEL mapping) | Daemon-only; tracks `--permission-mode` flips. |
+| `plan_update` | (no OTEL mapping) | Claude plan-mode artifacts. |
+| `interruption` | `gen_ai.session.cancel` | User ESC. |
+| `agent_question` | `gen_ai.assistant.question` | Pre-permission "should I proceed?" prompts. |
+| `hook_event` | (no OTEL mapping) | Claude hook execution. |
+| `tool_denial` | `gen_ai.tool.denied` | Pre-permission "no". |
+
+Phase 2 fact emission will project these onto the OTEL attribute keys (`gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, etc.) so downstream consumers (Sentry tracing, Honeycomb, Langfuse) can ingest the signal directly. The fact tables themselves keep the daemon names so the column contract is independent of OTEL spec churn.
+
+## Decisions
+
+### Decision 1: Dedicated TimescaleDB instance for the substrate
+
+**Decision.** Move the `telemetry_*` tables off the main Neura Postgres onto a dedicated TimescaleDB instance (`neura-telemetry-db.railway.internal:5432`, image `timescale/timescaledb:latest-pg17`). The main app DB keeps every other table.
+
+**Why.**
+
+- Phase 2+ workloads (continuous aggregate refreshes, retention reaper, hypertable compression policies) are background jobs that run inside the DB instance. On a shared DB they would contend with the app's connection budget and OLTP latency profile. On a dedicated DB they fall on capacity nobody else competes for.
+- Timescale's hypertable / continuous-aggregate / compression machinery is the canonical way to do bounded-retention time-series analytics on Postgres. Bringing it onto the main DB would require enabling the extension org-wide; isolating it scopes the blast radius.
+- Neura already speaks one external Postgres via `DESIGN_SYSTEM_DATABASE_URL` + module-scoped pool; we're applying the same pattern (`TELEMETRY_DATABASE_URL` + `neura.db.telemetry_pool`) rather than inventing a new one.
+
+**What we gave up.** Cross-table JOINs to `users` are now logical (no FK). The clean-up path on user-delete becomes an app-level cascade (handled by an admin endpoint), not a DB CASCADE. The substrate-wide GUARANTEE that the `users` row exists is gone — the ingestion layer trusts the per-user API token at write time, and the read layer doesn't expose telemetry for users it can't resolve.
+
+**Alternatives considered.**
+
+- *Same DB, separate schema*: Cleaner from a code-path POV but still contends on the connection pool and shares the WAL with OLTP — defeats the whole point.
+- *Logical replication of `users` into the telemetry DB*: Doubles ops complexity for an edge case the app can already handle.
+- *MongoDB / ClickHouse*: Would force us to maintain two query languages (Postgres for OLTP, Y for analytics) and rewrite every existing ingest path. Timescale stays inside the Postgres dialect we already speak.
+
+### Decision 2: Two Alembic trees, one repo
+
+**Decision.** Keep `src/neura/db/migrations/` (main app) and add `src/neura/db/migrations_telemetry/` (telemetry DB). Each tree has its own `alembic.ini` and its own `alembic_version` row inside its own database.
+
+**Why.**
+
+- The two databases have independent migration histories. Sharing an `alembic_version` row would break the bidirectional contract: a Phase 2 telemetry-DB-only migration would falsely advance the main DB's pointer.
+- The pattern already exists implicitly: `agent_workbench/migrations/` and `agent_orchestrator/migrations/` carry their own SQL. Promoting telemetry to the same shape is the consistent move.
+
+**Day-2 operation.** Production runs both upgrades on deploy:
+
+```bash
+infisical run -- uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head     # main DB
+infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head                    # telemetry DB
+```
+
+Failure of either is independently recoverable.
+
+### Decision 3: Derivation pipeline is synchronous, inside `_insert_session_batch`
+
+**Decision.** Phase 2's per-event `fact_*` writes happen inside the same transaction that ingests the raw event. No background job, no queue, no decoupled worker.
+
+**Why.**
+
+- The derivation function is pure: `(EventInput, SessionRow) → list[FactRow]`. It does not call out to any external service. Cost is bounded (low microseconds per event) and the read amplification is at most 2x (raw row + fact row).
+- Failure semantics are crisp: if the derivation raises, the raw insert rolls back and the daemon's all-or-nothing Push (NEURA-655) replays the batch. There is no "raw landed, fact didn't" partial state to reconcile.
+- Sentry-on-failure: derivation errors emit a `telemetry.fact.derivation_failed` span with the originating event id + type. The raw row still goes in; the fact row is recomputable on-demand via a `derive-facts` admin endpoint (Phase 2 work).
+
+**Alternatives considered.** Async derivation via arq: rejected because the queue adds an ops surface and a debug story without paying for itself at our event volume (~10–100 events/min/active user, ~3 active users today).
+
+### Decision 4: Backfill strategy — derive-facts-on-demand, not a giant batch
+
+**Decision.** Phase 2 fact tables are populated via two paths:
+1. **Forward**, inside `_insert_session_batch` (Decision 3).
+2. **Backfill / re-derive**, via an admin endpoint that walks `telemetry_events ORDER BY ingested_at` chunked and idempotent (`ON CONFLICT (event_id) DO UPDATE`). Useful when fact schema evolves; the endpoint takes a `(since, until)` window.
+
+**Why.** A one-shot batch backfill on cutover day was tempting but unnecessary: the substrate carries the raw events, the derivation function is pure, and we can re-derive any window without coordinating downtime. Phase 1 lands zero fact rows; Phase 2's first migration will backfill the existing 5 prod sessions in a single admin call.
+
+### Decision 5: Stuck-loop detection — ≥3 consecutive identical tool calls per ReAct/LangChain lineage
+
+**Decision.** A session is flagged as stuck-loop in `fact_session_signals.stuck_loop_at` when the per-lineage event stream contains three or more consecutive `tool_call` events with byte-identical `(tool_name, arguments)`. Lineage is defined by the ReAct/LangChain `parent_event_id` chain: subagent calls form their own lineage, the parent's tool stream is its own lineage. Both lineages are evaluated independently.
+
+**Why threshold = 3.** Two identical calls in a row is a normal retry pattern (network hiccup, transient API 5xx). Three is the smallest count where the pattern is statistically rare enough to surface as a signal without drowning the inbox in false positives.
+
+**Why per-lineage.** A subagent that loops doesn't necessarily indicate the parent is stuck. Conflating them would attribute the failure to the wrong agent at rollup time. Splitting by lineage means stuck-loop alerts point at the actual agent that needs intervention.
+
+### Decision 6: Subagent rollup — both parent + virtual via `parent_event_id`
+
+**Decision.** Subagent execution rolls up two ways:
+1. **Parent attribution**: every event spawned under a subagent (`subagent_spawn` event's children) credits the parent session's totals. From the user's POV, the parent agent's "tool calls" count includes everything subagents did under its delegation.
+2. **Virtual subagent rollup**: each `subagent_spawn` event also seeds a virtual session in `fact_subagent_spawns` so we can independently rollup "all Task delegations" or "the `pre-pr-reviewer` subagent's behavior across all parents". Virtual sessions are stitched via `parent_event_id` (the spawn event's id) and never appear in the main sessions list.
+
+**Why both.** UX needs vary. Engineers debugging a stuck pipeline want the parent rollup ("why did my agent take 5 hours"). Platform owners tracking agent quality want the virtual rollup ("`pre-pr-reviewer` has a 12% stuck-loop rate this week"). Storing both is cheap (single boolean column on `fact_session_signals`) and avoids redoing the JOINs at query time.
+
+### Decision 7: No PII redaction in MVP
+
+**Decision.** Phase 1 stores raw event payloads unchanged. No content-class detection, no PII scrubbing, no redaction layer.
+
+**Why.**
+
+- All telemetry data is internal-only (Neura employees). The threat model is "another employee or contractor reads it" — the same threat model as our existing Slack archives, code review history, and Notion. No incremental risk to add.
+- Redaction adds (a) compute cost in the hot path, (b) a categorization spec that needs to be maintained, (c) an irreversible information loss if we mis-classify and the data was actually needed. None of those pay back at our current scale.
+- When we ship telemetry surfaces outside Neura (customer-facing or partner-shared analytics), we'll add redaction as a separate column / view (`payload_redacted jsonb`) populated by a derivation pass, leaving the raw column intact.
+
+**What we gave up.** Inability to share raw telemetry with anyone outside Neura engineering without a manual redaction pass. Acceptable today.
+
+### Decision 8: No cost / latency tracking in Phase 1; tokens-only later
+
+**Decision.** Phase 1 stores no model cost or latency columns. Phase 2's `fact_tool_calls` and `fact_session_signals` carry `input_tokens` / `output_tokens` extracted from the assistant message payload (when present), but no derived dollar cost.
+
+**Why.**
+
+- Cost is a function of `(model, tokens, pricing tier)`. Pricing tiers change without notice; back-computing historic costs would be wrong. Storing only tokens leaves the cost calculation as a presentation-time function we can update centrally.
+- Latency from a daemon-shipped batch is not the same as agent-perceived latency — the daemon batches every ~1 minute, so `ingested_at - occurred_at` is dominated by batch jitter, not by agent wall time. We'd be storing a number that looks measurable but isn't actionable.
+
+**What we gave up.** No instant "this session cost $X" UI. Trade we are happy to make.
+
+### Decision 9: PGDATA inside a sub-directory of the Railway volume mount
+
+**Decision.** The TimescaleDB container is configured with `PGDATA=/var/lib/postgresql/data/pgdata` (a sub-directory of the mount root `/var/lib/postgresql/data`).
+
+**Why.** Railway's persistent volume mount creates `lost+found` at the mount root by default. Postgres's `initdb` refuses to initialize on a non-empty directory:
+
+```
+initdb: error: directory "/var/lib/postgresql/data" exists but is not empty
+It contains a lost+found directory, perhaps due to it being a mount point.
+Using a mount point directly as the data directory is not recommended.
+Create a subdirectory under the mount point.
+```
+
+Setting `PGDATA` to a sub-directory of the mount sidesteps the check. The image's `docker-entrypoint.sh` runs `initdb` against `$PGDATA` if it doesn't already exist, so the first boot after the env-var is set populates the sub-directory cleanly and every subsequent boot finds it ready.
+
+This is the second time we've hit the `lost+found` gotcha on a Railway-backed Postgres (the first was `agent_workbench`'s separate-DB launch in slice-b). Recording it here so future agents land it right the first time.
+
+### Decision 10: Password not rotated at cutover
+
+**Decision.** The `neura_telemetry` role's password stays as-is across the cutover; rotation is deferred.
+
+**Why.** The telemetry DB has an **internal-only** Railway hostname (`*.railway.internal`) and no public exposure. The threat model that justifies a cutover-day rotation (the password was leaked while the DB was reachable from the public internet) doesn't apply. We can rotate later by updating Infisical's `TELEMETRY_DATABASE_URL` + restarting `neura-api`; no special urgency.
+
+## Consequences
+
+### Positive
+
+- Phase 2+ analytics workloads have their own compute / connection budget; OLTP latency on the main DB is unaffected.
+- Timescale features (hypertables, continuous aggregates, compression policies) become first-class without a one-off extension flag on the main DB.
+- The two-Alembic-trees pattern is documented and repeatable for the next external DB (the next one likely being `events_warehouse` if we ever land a long-retention archive).
+
+### Negative
+
+- Cross-DB FKs are gone. `users` cascade-delete is now an app-level cascade.
+- Day-2 deploy runs two `alembic upgrade head` commands instead of one. Operator runbook updated.
+- A second pool to monitor in production dashboards. Acceptable; we already monitor 4 (main + design_system + agent_workbench + agent_orchestrator).
+
+### Mitigations
+
+- The repository layer is unchanged by the cutover (Phase C of this PR is a constructor swap, not a code rewrite). The blast radius of the substrate move ends at `bootstrap.py` and the new `telemetry_pool.py`.
+- `TELEMETRY_DATABASE_URL` unset gracefully degrades to 503 on the `/api/telemetry/*` routes (existing `_*_repo` getters in `api_telemetry`). No new failure mode.
+- The cutover script (`scripts/move_telemetry_to_timescale.py`) is idempotent and dry-run capable; the orchestrator can re-run it without risk.
+
+## Links
+
+- Parent epic: [NEURA-645 — Telemetry analytics substrate](https://linear.app/platform/issue/NEURA-645)
+- This phase: [NEURA-646 — Phase 1: Migrate telemetry_* to Timescale + multi-DB plumbing](https://linear.app/platform/issue/NEURA-646)
+- Prior context: [NEURA-644 — Telemetry ingestion (the original `053_telemetry_ingestion` migration)](https://linear.app/platform/issue/NEURA-644)
+- Daemon: [github.com/abhirupghosh/code-telemetry](https://github.com/abhirupghosh/code-telemetry)
+- ADR-0021 (sibling pattern, separate `agent_workbench` schema on the same instance): `0021-agent-workbench-mcp-consolidation.md`

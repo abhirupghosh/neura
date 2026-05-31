@@ -16,6 +16,14 @@ from neura.agent_orchestrator.pool import close_pool as close_agent_orchestrator
 from neura.agent_workbench.evidence_mcp import register_pr_evidence_mcp
 from neura.agent_workbench.memory_mcp import register_agent_memory_mcp
 from neura.agent_workbench.pool import close_pool as close_agent_workbench_pool
+from neura.db.telemetry_pool import (
+    TelemetryNotConfiguredError,
+    close_telemetry_pool,
+    get_telemetry_pool,
+)
+from neura.db.telemetry_pool import (
+    is_configured as telemetry_is_configured,
+)
 from neura.design_system import router as design_system_router
 from neura.design_system.mcp_server import register_design_system_mcp
 from neura.design_system.pool import close_pool as close_design_system_pool
@@ -298,6 +306,32 @@ def create_app() -> FastAPI:
             await ctx.db_pool.connect()
 
     @application.on_event("startup")
+    async def _connect_telemetry_pool() -> None:
+        # Telemetry lives in its own Timescale instance
+        # (``neura-telemetry-db.railway.internal:5432``); see ADR 0023.
+        # ``NEURA_SKIP_DB_LIFESPAN=1`` short-circuits this exactly like the
+        # main DB pool — preview envs without provisioned telemetry DBs
+        # stay bootable. Missing ``TELEMETRY_DATABASE_URL`` degrades to a
+        # warning rather than a startup failure so a partial deploy (e.g.
+        # the env hasn't been promoted to ``prod`` yet) doesn't take the
+        # whole API down — the ``/api/telemetry/*`` routes 503 instead.
+        if settings.NEURA_SKIP_DB_LIFESPAN:
+            return
+        if not telemetry_is_configured():
+            logger.info(
+                "lifespan.telemetry_db_skipped",
+                reason="TELEMETRY_DATABASE_URL not set",
+            )
+            return
+        try:
+            await get_telemetry_pool()
+        except TelemetryNotConfiguredError:
+            # Belt-and-suspenders: the ``is_configured`` check above
+            # already filtered this, but the pool helper raises on its
+            # own contract too. Keep degrading gracefully.
+            logger.warning("lifespan.telemetry_db_unconfigured")
+
+    @application.on_event("startup")
     async def _start_chat_mcp_servers() -> None:
         if ctx.mcp_manager and ctx.mcp_configs:
             await ctx.mcp_manager.start_all(ctx.mcp_configs)
@@ -461,6 +495,10 @@ def create_app() -> FastAPI:
     @application.on_event("shutdown")
     async def _close_design_system_pool() -> None:
         await close_design_system_pool()
+
+    @application.on_event("shutdown")
+    async def _close_telemetry_pool_handler() -> None:
+        await close_telemetry_pool()
 
     @application.on_event("shutdown")
     async def _close_agent_workbench_pool_handler() -> None:

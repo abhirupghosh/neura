@@ -81,8 +81,12 @@ pytestmark = pytest.mark.skipif(
 
 
 # Schema bootstrap kept inline so the fixture does not depend on Alembic.
-# Mirrors the DDL emitted by migration 052_telemetry_ingestion.py. A
-# dedicated users-stub table backs the FK so the test is self-contained.
+# Mirrors the DDL emitted by ``migrations_telemetry/versions/001_initial.py``
+# (the post-cutover schema where the telemetry DB is a separate Postgres
+# instance and ``user_id`` is a logical reference — no FK to users). The
+# ``telemetry_test_users`` stub remains as a convenience so test helpers
+# can satisfy ``_seed_user`` and assert cleanup semantics, but no FK
+# binds the telemetry tables to it.
 _BOOTSTRAP_SQL = """
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -92,8 +96,7 @@ CREATE TABLE IF NOT EXISTS public.telemetry_test_users (
 
 CREATE TABLE IF NOT EXISTS public.telemetry_devices (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id         VARCHAR(36) NOT NULL
-        REFERENCES public.telemetry_test_users(id) ON DELETE CASCADE,
+    user_id         VARCHAR(36) NOT NULL,
     hostname        TEXT NOT NULL,
     os              TEXT,
     daemon_version  TEXT,
@@ -106,8 +109,7 @@ CREATE INDEX IF NOT EXISTS ix_telemetry_devices_user
 
 CREATE TABLE IF NOT EXISTS public.telemetry_sessions (
     id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id               VARCHAR(36) NOT NULL
-        REFERENCES public.telemetry_test_users(id) ON DELETE CASCADE,
+    user_id               VARCHAR(36) NOT NULL,
     device_id             UUID
         REFERENCES public.telemetry_devices(id) ON DELETE SET NULL,
     tool                  TEXT NOT NULL,

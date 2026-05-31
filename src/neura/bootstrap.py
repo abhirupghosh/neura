@@ -379,21 +379,32 @@ def create_app_context(settings: Settings) -> AppContext:
 
             user_codex_auth_repo = UserCodexAuthRepository(db_pool)
 
-            # Laptop-telemetry ingestion (NEURA-644). Backs the
-            # ``/api/telemetry/*`` routes that ingest parsed Claude Code
-            # + Codex events from the ``code-telemetry`` daemon. Wired
-            # unconditionally so the routes can return 503 (not 500)
-            # when the DB pool is healthy but the repo somehow failed
-            # to build.
+            # Laptop-telemetry ingestion (NEURA-644 ingestion, NEURA-646 cutover).
+            # The telemetry tables live in a separate Timescale instance
+            # so we wire these repos against a dedicated pool, not the
+            # main ``db_pool``. When ``TELEMETRY_DATABASE_URL`` is unset,
+            # ``build_telemetry_pool`` returns ``None`` and the repo
+            # handles stay ``None`` — the routes 503 cleanly via the
+            # existing ``_*_repo`` getters in
+            # :mod:`neura.server.api_telemetry`.
             from neura.db.repositories.telemetry_repo import (
                 TelemetryDeviceRepository,
                 TelemetryEventRepository,
                 TelemetrySessionRepository,
             )
+            from neura.db.telemetry_pool import build_telemetry_pool
 
-            telemetry_device_repo = TelemetryDeviceRepository(db_pool)
-            telemetry_session_repo = TelemetrySessionRepository(db_pool)
-            telemetry_event_repo = TelemetryEventRepository(db_pool)
+            telemetry_db_pool = build_telemetry_pool()
+            if telemetry_db_pool is not None:
+                telemetry_device_repo = TelemetryDeviceRepository(telemetry_db_pool)
+                telemetry_session_repo = TelemetrySessionRepository(telemetry_db_pool)
+                telemetry_event_repo = TelemetryEventRepository(telemetry_db_pool)
+                logger.info("bootstrap.telemetry_repos_wired")
+            else:
+                logger.info(
+                    "bootstrap.telemetry_repos_skipped",
+                    reason="TELEMETRY_DATABASE_URL unset",
+                )
 
             # User identity links (project 014, Phase 4a — NEURA-615).
             # Backs the Notion identity link flow used by the Phase 4b
