@@ -5,7 +5,7 @@ date: 2026-05-30
 deciders: Abhirup Ghosh
 consulted: Neura engineering
 informed: Neura organization
-linear: NEURA-645, NEURA-646, NEURA-647, NEURA-648, NEURA-649
+linear: NEURA-645, NEURA-646, NEURA-647, NEURA-648, NEURA-649, NEURA-651, NEURA-652, NEURA-653
 supersedes: []
 superseded_by: []
 ---
@@ -14,7 +14,7 @@ superseded_by: []
 
 ## Status
 
-Accepted. Phase 1 (this PR, NEURA-646) lands the cutover plumbing only; Phases 2–7 (NEURA-645 epic) build the derivation pipeline, fact tables, continuous aggregates, and UI on top of the substrate locked in below.
+Accepted. All seven phases of the NEURA-645 epic have landed (Phase 7 closed by NEURA-653). The decisions below are the locked-in contract; operational follow-ups (the NEURA-650 cleanup bugs) and future widening (admin override on cross-user reads, server-backed saved presets, Sankey transitions heat-map, PII redaction, cost/latency tracking, agent_context jsonb in 0.4.0) are scoped as separate ADRs or tickets — they do not invalidate this one.
 
 ## Context
 
@@ -445,6 +445,85 @@ dot + white outline) when any of these is true:
   carries the admin-override design; today the backend silently
   honors the query param (team-of-3, see-anyone trust model).
 
+## Phase 7 implementation notes (NEURA-653)
+
+Phase 7 is the observability + documentation pass that closes the
+NEURA-645 epic. It is intentionally small — no schema changes, no
+behaviour changes to the derivation pipeline, no UI changes. The
+substrate established in Phases 1–6 is locked.
+
+### `GET /api/telemetry/health`
+
+A single round-trip substrate freshness probe. Lives in
+`src/neura/server/api_telemetry.py` under the same
+`telemetry_router` (bearer-auth via the shared `API_AUTH_TOKEN`, no
+per-user identity required because the response carries only
+aggregate plumbing metrics — row counts and timestamps, not
+user-scoped rows). Backed by
+`TelemetryAggregateRepository.get_substrate_health`, which fires
+four cheap queries:
+
+1. `count(*)` on the five primitive tables (`telemetry_events`,
+   `telemetry_fact_events`, `telemetry_fact_sessions`,
+   `telemetry_fact_parallelism`, `telemetry_fact_transitions`) —
+   bounded by chunk count on the hypertables.
+2. `now() - max(ingested_at)` on `telemetry_fact_events` — the
+   derivation lag. Healthy < 60s; a value growing past 60s for more
+   than a minute is the signal that
+   `_derive_and_insert_fact_events` is failing per batch.
+3. Trailing-24h count of raw events without a paired fact row by
+   `source_event_id` — the derivation gap. Non-zero is the cue to
+   run `scripts/backfill_fact_events.py` (per Decision 3, the raw
+   insert always wins; derivation is the catch-up path).
+4. `max(bucket)` on each of the five `agg_*_hourly` CAGGs — the
+   refresh-policy freshness. Healthy < 60 min (one schedule_interval
+   behind the current hour).
+
+Walks `_CAGG_SPECS` so a future CAGG addition lands in the JSON
+without a code change. Returns 503 cleanly when
+`TELEMETRY_DATABASE_URL` is unset (same contract as every other
+`/agg/*` route).
+
+### Sentry breadcrumbs — deferred (not Phase 7)
+
+Earlier drafts of Phase 7 called for promoting the
+`telemetry.fact.*` / `telemetry.session_shape.*` structlog warnings
+to `sentry_sdk.capture_exception` breadcrumbs so a paging alert
+triggers without a log-scrape. `sentry_sdk` is not currently a
+dependency of `neura` (no import anywhere in `src/`, no
+entry in `pyproject.toml`). We deliberately did not install it just
+for this. Reasons:
+
+- Adding the SDK ripples beyond the telemetry path — it needs a
+  DSN, an init in `main.py`, a release/environment tagging
+  convention, sampling rates, and a decision about which subsystems
+  to instrument (FastAPI app, arq worker, MCP servers, cron jobs).
+- The structlog warnings already capture the failure mode the
+  Sentry breadcrumb would carry — every signal in the
+  `_derive_and_insert_fact_events` / `_update_session_shape` paths
+  fires with `exc_info=True` and full context fields.
+- The `/health` endpoint plus its lag thresholds give an external
+  uptime monitor (Better Stack, Pingdom) the same alerting surface
+  without an SDK dependency.
+
+We will ship Sentry as a platform-wide ADR when the request shows
+up from a non-telemetry subsystem — until then, structlog +
+`/health` are sufficient.
+
+### Documentation
+
+* `docs/telemetry-analytics.md` — operator runbook (substrate map,
+  add-a-metric / add-a-preset playbook, OTEL alignment, 7
+  operational scars, cutover playbook, observability + Sentry
+  deferral). Pairs with this ADR (architecture) — the runbook
+  records how to operate and extend what these decisions produced.
+* `CLAUDE.md` — Quick Reference now lists the
+  `alembic -c alembic_telemetry.ini upgrade head` command, the
+  Project Structure tree now lists `src/neura/telemetry/`, and the
+  dual-DB callout makes the three-Postgres pattern (main app,
+  design-system, telemetry Timescale) explicit for anyone reading
+  cold.
+
 ## Links
 
 - Parent epic: [NEURA-645 — Telemetry analytics substrate](https://linear.app/platform/issue/NEURA-645)
@@ -453,7 +532,13 @@ dot + white outline) when any of these is true:
 - Phase 3: [NEURA-648 — fact_sessions + SessionShapeService + stuck-loop detection](https://linear.app/platform/issue/NEURA-648)
 - Phase 4: [NEURA-649 — Continuous aggregates + `/api/telemetry/agg/*`](https://linear.app/platform/issue/NEURA-649)
 - Phase 5: [NEURA-651 — fact_parallelism + fact_transitions + endpoints](https://linear.app/platform/issue/NEURA-651)
-- Phase 6: [NEURA-652 — Analytics frontend (this phase)](https://linear.app/platform/issue/NEURA-652)
+- Phase 6: [NEURA-652 — Analytics frontend (composer + presets + Gantt)](https://linear.app/platform/issue/NEURA-652)
+- Phase 7: [NEURA-653 — Observability + docs + epic close](https://linear.app/platform/issue/NEURA-653) **(closes this ADR)**
+- Operator runbook: [`docs/telemetry-analytics.md`](../telemetry-analytics.md)
 - Prior context: [NEURA-644 — Telemetry ingestion (the original `053_telemetry_ingestion` migration)](https://linear.app/platform/issue/NEURA-644)
 - Daemon: [github.com/abhirupghosh/code-telemetry](https://github.com/abhirupghosh/code-telemetry)
 - ADR-0021 (sibling pattern, separate `agent_workbench` schema on the same instance): `0021-agent-workbench-mcp-consolidation.md`
+
+---
+
+*Closed by NEURA-653 (Phase 7) on 2026-05-31. All seven phases of the NEURA-645 epic landed; future widening rides on separate ADRs or tickets.*

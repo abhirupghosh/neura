@@ -10,6 +10,10 @@ infisical run -- uv run uvicorn neura.main:app  # Run app with secrets injected 
 uv run pytest                          # Run tests with coverage
 uv run ruff check src tests            # Lint
 uv run ruff format src tests           # Auto-format
+
+# Two Alembic trees, two databases (ADR-0023). Use the right -c flag.
+infisical run -- uv run alembic upgrade head                            # Main app DB
+infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head   # Telemetry (Timescale) DB
 ```
 
 ## Agent Documentation Retrieval
@@ -35,6 +39,7 @@ src/neura/              # Main package (src-layout)
   skills/               # Skill discovery, loading, execution
   memory/               # Chat/repo/user memory stores
   sandbox/              # Background coding harness: Modal provider, runtimes, orchestrator MCP client (NEURA-636)
+  telemetry/            # Analytics derivation: event projection, session shape, parallelism, transitions (NEURA-645)
   db/                   # asyncpg pool, dataclass row-mirror models, raw-SQL repositories, Alembic migrations
   git/                  # Git repo + worktree management
   github/               # GitHub API client, PR tracker, comment formatting
@@ -46,6 +51,8 @@ mcp_servers/            # YAML configs for MCP servers (Linear, Greptile, Sentry
 ```
 
 > **DB layer is NOT SQLAlchemy ORM.** `db/models/` are plain `@dataclass` row-mirrors (enum-like fields are `typing.Literal`; DB enforces via `TEXT` + `CHECK`, not native PG enums). `db/repositories/` are raw-SQL subclasses of `BaseRepository` (`%s` placeholders, `_encode`/`_decode` helpers, `RETURNING`). Model `automation.py` / `automation_repo.py` are the canonical pattern. Do not introduce `Mapped`/`mapped_column`.
+
+> **Dual-database pattern (ADR-0023).** Neura speaks three Postgres instances: the main app DB (`DATABASE_URL`, all OLTP tables), the design-system DB (`DESIGN_SYSTEM_DATABASE_URL`, read-only consumer of the canonical UI graph), and the telemetry TimescaleDB (`TELEMETRY_DATABASE_URL`, the analytics substrate — five primitives + five continuous aggregates, NEURA-645). Each external DB has its own module-scoped pool (`neura.db.design_system_pool` / `neura.db.telemetry_pool`) and its own Alembic tree (`alembic_telemetry.ini` for the substrate; main app uses `alembic.ini`). `src/neura/telemetry/` carries the projection logic (`derivation/`, `session_shape.py`, `parallelism.py`, `transitions.py`) that feeds the `telemetry_fact_*` tables on the Timescale instance. Operator runbook + cutover playbook: `docs/telemetry-analytics.md`.
 
 ## Background Coding Harness (`src/neura/sandbox/`, NEURA-636)
 

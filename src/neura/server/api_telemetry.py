@@ -214,6 +214,39 @@ class AggregatedTransitionListResponse(BaseModel):
     rows: list[AggregatedTransitionRow]
 
 
+# ---------------------------------------------------------------------------
+# Health response models (NEURA-653)
+# ---------------------------------------------------------------------------
+#
+# ``GET /api/telemetry/health`` returns a flat snapshot of the analytics
+# substrate's freshness. The per-CAGG section is keyed by CAGG name (not
+# by an enum) so a future CAGG addition lands in the JSON without
+# touching the schema. ``lag_minutes`` and ``derivation_lag_seconds``
+# are nullable for the cold-start case where no rows have been derived
+# yet.
+
+
+class TelemetryCaggHealth(BaseModel):
+    """Per-CAGG freshness snapshot."""
+
+    latest_bucket: datetime | None
+    lag_minutes: float | None
+
+
+class TelemetryHealthResponse(BaseModel):
+    """Output of ``GET /api/telemetry/health``."""
+
+    events_count: int
+    fact_events_count: int
+    fact_sessions_count: int
+    fact_parallelism_count: int
+    fact_transitions_count: int
+    derivation_lag_seconds: float | None
+    derivation_gap_count: int
+    last_fact_ingested_at: datetime | None
+    caggs: dict[str, TelemetryCaggHealth]
+
+
 # Sentinel ``repo_key`` value clients pass to ``GET /api/telemetry/sessions``
 # to request the "no recoverable repo" bucket (rows with ``repo_name IS NULL``).
 # Chosen to be a string that can never collide with a real repo name — repos
@@ -1119,4 +1152,72 @@ async def aggregate_transitions(
             )
             for row in rows
         ]
+    )
+
+
+# ---------------------------------------------------------------------------
+# /health — substrate freshness probe (NEURA-653)
+# ---------------------------------------------------------------------------
+#
+# Not user-scoped. Returns row counts, derivation lag, derivation gap,
+# and per-CAGG lag in one round trip. Auth model is the shared
+# ``API_AUTH_TOKEN`` (the router's ``api_auth_dependency`` already
+# accepts that path); no per-user identity is required because the
+# response carries no user-scoped data — only aggregate plumbing
+# metrics. This makes the endpoint reachable from an external uptime
+# monitor authenticated with the shared token alone.
+
+
+@telemetry_router.get(
+    "/health",
+    response_model=TelemetryHealthResponse,
+    summary="Substrate freshness snapshot — row counts, derivation lag, CAGG lag (NEURA-653).",
+)
+async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
+    """Single-shot health probe for the analytics substrate.
+
+    Returns the data an on-call engineer (or an external uptime
+    monitor) needs to answer two questions at a glance:
+
+    1. *Is the derivation pipeline keeping up?* ``derivation_lag_seconds``
+       is ``now() - max(telemetry_fact_events.ingested_at)``. Under
+       healthy load this stays under a few seconds; a value > 60s for
+       longer than a minute is the on-call signal that
+       :meth:`EventRepository._derive_and_insert_fact_events` is
+       failing for every batch (taxonomy load, FK violation, etc.).
+
+    2. *Are the continuous aggregates refreshing?* Each ``caggs.<name>.lag_minutes``
+       is ``now() - max(bucket)``. Timescale's default refresh policy
+       lags the latest bucket by one ``schedule_interval`` (30m in our
+       config), so a healthy value is ~30-60 min for hourly CAGGs. A
+       value monotonically growing past 90 minutes is the signal that
+       a refresh policy has stalled.
+
+    The ``derivation_gap_count`` is the trailing-24h count of raw
+    events that don't yet have a paired fact row. A non-zero value is
+    the cue to run ``scripts/backfill_fact_events.py`` (per ADR-0023
+    Decision 3 — the raw insert always wins; derivation is
+    recomputable).
+
+    Returns 503 when the agg repo isn't wired (``TELEMETRY_DATABASE_URL``
+    unset), mirroring the contract on every other ``/agg/*`` route.
+    """
+    repo = _agg_repo(request)
+    snapshot = await repo.get_substrate_health()
+    return TelemetryHealthResponse(
+        events_count=snapshot["events_count"],
+        fact_events_count=snapshot["fact_events_count"],
+        fact_sessions_count=snapshot["fact_sessions_count"],
+        fact_parallelism_count=snapshot["fact_parallelism_count"],
+        fact_transitions_count=snapshot["fact_transitions_count"],
+        derivation_lag_seconds=snapshot["derivation_lag_seconds"],
+        derivation_gap_count=snapshot["derivation_gap_count"],
+        last_fact_ingested_at=snapshot["last_fact_ingested_at"],
+        caggs={
+            name: TelemetryCaggHealth(
+                latest_bucket=payload["latest_bucket"],
+                lag_minutes=payload["lag_minutes"],
+            )
+            for name, payload in snapshot["caggs"].items()
+        },
     )

@@ -55,6 +55,7 @@ def _client(
     devices: object | None = None,
     sessions: object | None = None,
     events: object | None = None,
+    agg: object | None = None,
     user: _U | None | Any = _UNSET,
     auth: bool = True,
 ) -> TestClient:
@@ -77,6 +78,7 @@ def _client(
         telemetry_device_repo=devices,
         telemetry_session_repo=sessions,
         telemetry_event_repo=events,
+        telemetry_agg_repo=agg,
     )
     return TestClient(app)
 
@@ -501,3 +503,152 @@ class TestListRepos:
         r = client.get("/api/telemetry/repos")
         assert r.status_code == 200
         assert r.json()["repos"][0]["tools"] == []
+
+
+# ---------------------------------------------------------------------------
+# /health (NEURA-653) — substrate freshness probe
+# ---------------------------------------------------------------------------
+
+
+def _health_snapshot(
+    *,
+    events_count: int = 437_000,
+    fact_events_count: int = 436_825,
+    fact_sessions_count: int = 1_356,
+    fact_parallelism_count: int = 19,
+    fact_transitions_count: int = 436_428,
+    derivation_lag_seconds: float | None = 0.0,
+    derivation_gap_count: int = 175,
+    last_fact_ingested_at: datetime | None | Any = _UNSET,
+    caggs: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a substrate-health snapshot dict mirroring the repo contract.
+
+    ``last_fact_ingested_at`` uses the ``_UNSET`` sentinel so callers
+    can explicitly pass ``None`` (cold-start) without the default
+    silently overriding it.
+    """
+    if last_fact_ingested_at is _UNSET:
+        last_fact_ingested_at = datetime(2026, 5, 31, 6, 30, 0, tzinfo=UTC)
+    if caggs is None:
+        caggs = {
+            "agg_sessions_hourly": {
+                "latest_bucket": datetime(2026, 5, 31, 6, 0, 0, tzinfo=UTC),
+                "lag_minutes": 29.8,
+            },
+            "agg_tool_calls_hourly": {
+                "latest_bucket": datetime(2026, 5, 31, 6, 0, 0, tzinfo=UTC),
+                "lag_minutes": 29.8,
+            },
+            "agg_skill_invocations_hourly": {
+                "latest_bucket": datetime(2026, 5, 31, 6, 0, 0, tzinfo=UTC),
+                "lag_minutes": 29.8,
+            },
+            "agg_tokens_hourly": {
+                "latest_bucket": datetime(2026, 5, 31, 6, 0, 0, tzinfo=UTC),
+                "lag_minutes": 29.8,
+            },
+            "agg_failures_hourly": {
+                "latest_bucket": datetime(2026, 5, 31, 6, 0, 0, tzinfo=UTC),
+                "lag_minutes": 29.8,
+            },
+        }
+    return {
+        "events_count": events_count,
+        "fact_events_count": fact_events_count,
+        "fact_sessions_count": fact_sessions_count,
+        "fact_parallelism_count": fact_parallelism_count,
+        "fact_transitions_count": fact_transitions_count,
+        "derivation_lag_seconds": derivation_lag_seconds,
+        "derivation_gap_count": derivation_gap_count,
+        "last_fact_ingested_at": last_fact_ingested_at,
+        "caggs": caggs,
+    }
+
+
+class TestHealth:
+    """``GET /api/telemetry/health`` — substrate freshness snapshot."""
+
+    def test_returns_snapshot(self) -> None:
+        """Happy path: row counts, derivation lag, CAGG lag all round-trip."""
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot()
+        client = _client(agg=agg)
+
+        r = client.get("/api/telemetry/health")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["events_count"] == 437_000
+        assert body["fact_events_count"] == 436_825
+        assert body["fact_sessions_count"] == 1_356
+        assert body["fact_parallelism_count"] == 19
+        assert body["fact_transitions_count"] == 436_428
+        assert body["derivation_lag_seconds"] == 0.0
+        assert body["derivation_gap_count"] == 175
+        assert set(body["caggs"].keys()) == {
+            "agg_sessions_hourly",
+            "agg_tool_calls_hourly",
+            "agg_skill_invocations_hourly",
+            "agg_tokens_hourly",
+            "agg_failures_hourly",
+        }
+        for cagg in body["caggs"].values():
+            assert cagg["latest_bucket"] is not None
+            assert cagg["lag_minutes"] == 29.8
+
+    def test_503_when_agg_repo_unwired(self) -> None:
+        """Cold-start (``TELEMETRY_DATABASE_URL`` unset) → 503 not 500."""
+        client = _client(agg=None)
+        r = client.get("/api/telemetry/health")
+        assert r.status_code == 503
+
+    def test_no_user_required(self) -> None:
+        """Shared-token reachability: no per-user identity needed.
+
+        ``/health`` is an org-wide plumbing probe so it must work with
+        the shared API_AUTH_TOKEN alone (no proxy-signed X-User-Id
+        header). Without this, an external uptime monitor would need
+        per-user credentials it has no business holding.
+        """
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot()
+        client = _client(agg=agg, user=None)
+
+        r = client.get("/api/telemetry/health")
+        assert r.status_code == 200
+
+    def test_tolerates_cold_caggs(self) -> None:
+        """Cold-start: no CAGG rows yet → ``latest_bucket=None``."""
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot(
+            events_count=0,
+            fact_events_count=0,
+            fact_sessions_count=0,
+            fact_parallelism_count=0,
+            fact_transitions_count=0,
+            derivation_lag_seconds=None,
+            derivation_gap_count=0,
+            last_fact_ingested_at=None,
+            caggs={
+                "agg_sessions_hourly": {"latest_bucket": None, "lag_minutes": None},
+                "agg_tool_calls_hourly": {"latest_bucket": None, "lag_minutes": None},
+                "agg_skill_invocations_hourly": {
+                    "latest_bucket": None,
+                    "lag_minutes": None,
+                },
+                "agg_tokens_hourly": {"latest_bucket": None, "lag_minutes": None},
+                "agg_failures_hourly": {"latest_bucket": None, "lag_minutes": None},
+            },
+        )
+        client = _client(agg=agg)
+
+        r = client.get("/api/telemetry/health")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["events_count"] == 0
+        assert body["derivation_lag_seconds"] is None
+        assert body["last_fact_ingested_at"] is None
+        for cagg in body["caggs"].values():
+            assert cagg["latest_bucket"] is None
+            assert cagg["lag_minutes"] is None

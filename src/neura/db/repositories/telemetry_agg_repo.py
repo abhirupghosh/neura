@@ -232,3 +232,118 @@ class TelemetryAggregateRepository(BaseRepository):
 
         rows = await self._execute(sql, tuple(args))
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Phase 7 health snapshot (NEURA-653)
+    # ------------------------------------------------------------------
+
+    async def get_substrate_health(self) -> dict[str, Any]:
+        """Return a single snapshot of the analytics substrate's freshness.
+
+        Backs ``GET /api/telemetry/health``. Reads, in order, against the
+        same Timescale instance the analytics endpoints already hit:
+
+        1. Row counts for the four primitive tables we own
+           (``telemetry_events``, ``telemetry_fact_events``,
+           ``telemetry_fact_sessions``, ``telemetry_fact_parallelism``,
+           ``telemetry_fact_transitions``).
+        2. Derivation lag — ``now() - max(ingested_at)`` on
+           ``telemetry_fact_events``. Drives the alarm "the derivation
+           pipeline has stopped advancing".
+        3. Derivation gap — count of raw ``telemetry_events`` rows that
+           do not yet have a matching ``telemetry_fact_events`` row by
+           ``source_event_id``. A non-zero value is the NEURA-647
+           backfill-script signal.
+        4. Per-CAGG ``latest_bucket`` + lag in minutes. Read straight
+           off the materialised view; if Timescale's continuous-
+           aggregate refresh policy stalls, this lag grows monotonically.
+
+        Returns a flat dict the route handler shapes into the response
+        model. Counts are cast to ``int``; timestamps stay
+        ``datetime``. Missing CAGGs return ``{latest_bucket: None,
+        lag_minutes: None}``.
+
+        Single round-trip-per-query: each statement is cheap (``count(*)``
+        on a hypertable is O(chunks), ``max()`` is O(1) via index, the
+        CAGG ``max()`` is O(1) too). Total wall-time stays sub-second
+        even at hundreds of millions of rows.
+        """
+        # Raw + derived row counts. ``count(*)`` on a Timescale
+        # hypertable uses the chunk catalog so it's bounded by chunk
+        # count, not row count — fine for a /health probe.
+        counts_rows = await self._execute(
+            "SELECT "
+            "  (SELECT count(*) FROM telemetry_events) AS events_count, "
+            "  (SELECT count(*) FROM telemetry_fact_events) AS fact_events_count, "
+            "  (SELECT count(*) FROM telemetry_fact_sessions) "
+            "    AS fact_sessions_count, "
+            "  (SELECT count(*) FROM telemetry_fact_parallelism) "
+            "    AS fact_parallelism_count, "
+            "  (SELECT count(*) FROM telemetry_fact_transitions) "
+            "    AS fact_transitions_count"
+        )
+        counts_row = counts_rows[0] if counts_rows else {}
+
+        # Derivation lag (seconds since the last derived row landed).
+        # ``EXTRACT(EPOCH FROM …)`` returns a numeric; cast to double so
+        # the JSON serializer stays float-clean.
+        lag_rows = await self._execute(
+            "SELECT "
+            "  EXTRACT(EPOCH FROM (now() - max(ingested_at)))::float8 "
+            "    AS derivation_lag_seconds, "
+            "  max(ingested_at) AS last_fact_ingested_at "
+            "FROM telemetry_fact_events"
+        )
+        lag_row = lag_rows[0] if lag_rows else {}
+
+        # Derivation gap — raw rows without a paired fact row by
+        # ``source_event_id``. LEFT JOIN keeps it index-friendly; the
+        # WHERE filter limits the scan to the trailing 24h so a
+        # pathological pre-Phase-2 backlog doesn't dominate the count.
+        # ADR-0023 Decision 3: the raw insert always wins; the backfill
+        # script catches up anything older.
+        gap_rows = await self._execute(
+            "SELECT count(*)::bigint AS derivation_gap_count "
+            "FROM telemetry_events e "
+            "LEFT JOIN telemetry_fact_events f ON f.source_event_id = e.id "
+            "WHERE e.occurred_at >= now() - INTERVAL '24 hours' "
+            "  AND f.source_event_id IS NULL"
+        )
+        gap_row = gap_rows[0] if gap_rows else {}
+
+        # Per-CAGG latest bucket + lag. The route handler walks
+        # ``_CAGG_SPECS`` to build the per-CAGG dict so a future CAGG
+        # addition lands here without a code change.
+        caggs: dict[str, dict[str, Any]] = {}
+        for spec in _CAGG_SPECS.values():
+            cagg_rows = await self._execute(
+                f"SELECT max(bucket) AS latest_bucket, "  # noqa: S608
+                "       EXTRACT(EPOCH FROM (now() - max(bucket)))::float8 / 60.0 "
+                "         AS lag_minutes "
+                f"FROM {spec.name}"
+            )
+            cagg_row = cagg_rows[0] if cagg_rows else {}
+            caggs[spec.name] = {
+                "latest_bucket": cagg_row.get("latest_bucket"),
+                "lag_minutes": (
+                    float(cagg_row["lag_minutes"])
+                    if cagg_row.get("lag_minutes") is not None
+                    else None
+                ),
+            }
+
+        return {
+            "events_count": int(counts_row.get("events_count") or 0),
+            "fact_events_count": int(counts_row.get("fact_events_count") or 0),
+            "fact_sessions_count": int(counts_row.get("fact_sessions_count") or 0),
+            "fact_parallelism_count": int(counts_row.get("fact_parallelism_count") or 0),
+            "fact_transitions_count": int(counts_row.get("fact_transitions_count") or 0),
+            "derivation_lag_seconds": (
+                float(lag_row["derivation_lag_seconds"])
+                if lag_row.get("derivation_lag_seconds") is not None
+                else None
+            ),
+            "last_fact_ingested_at": lag_row.get("last_fact_ingested_at"),
+            "derivation_gap_count": int(gap_row.get("derivation_gap_count") or 0),
+            "caggs": caggs,
+        }
