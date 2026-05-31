@@ -5,7 +5,7 @@ date: 2026-05-30
 deciders: Abhirup Ghosh
 consulted: Neura engineering
 informed: Neura organization
-linear: NEURA-645, NEURA-646
+linear: NEURA-645, NEURA-646, NEURA-647, NEURA-648, NEURA-649
 supersedes: []
 superseded_by: []
 ---
@@ -30,7 +30,7 @@ The substrate consists of five primitives, in order of authority:
 2. **`telemetry_sessions`** — one row per `(user, tool, external_session_id)`. Tracks cwd / repo / branch (NEURA-656). Mutable in narrow ways: `last_event_at` advances, cwd/repo/branch fill in once. Never deleted.
 3. **`telemetry_devices`** — one row per `(user, hostname)`. Pure binding; lets ops attribute data when a laptop is swapped.
 4. **`fact_*` tables** (Phase 2+) — derived per-session and per-event signals. Recomputable from `telemetry_events` end-to-end. Examples: `fact_session_signals` (turn count, tool-call count, error rate, stuck-loop flag), `fact_tool_calls` (one row per `tool_call` event with extracted tool/args/cost-tokens), `fact_subagent_spawns`.
-5. **Continuous aggregates** (Phase 2+) — Timescale-managed materialized rollups (per-user per-day, per-repo per-week, per-tool per-day). Auto-refreshing; refresh policies are part of the migration tree.
+5. **Continuous aggregates** (Phase 4, NEURA-649 — landed) — Timescale-managed materialized rollups bucketed at the hour grain. Auto-refreshing; refresh policies are part of the migration tree. Day / week rollups are computed as a second-pass `time_bucket` over the hour-grained CAGG at query time, not as additional materialized views. See "Phase 4 implementation notes" below for the SQL that landed and the `/api/telemetry/agg/*` contract.
 
 Phases 2–7 build (4) and (5) on top of (1)/(2)/(3). Phase 1 (this PR) only relocates (1)/(2)/(3) onto the substrate where (4) and (5) will live.
 
@@ -175,6 +175,122 @@ This is the second time we've hit the `lost+found` gotcha on a Railway-backed Po
 
 **Why.** The telemetry DB has an **internal-only** Railway hostname (`*.railway.internal`) and no public exposure. The threat model that justifies a cutover-day rotation (the password was leaked while the DB was reachable from the public internet) doesn't apply. We can rotate later by updating Infisical's `TELEMETRY_DATABASE_URL` + restarting `neura-api`; no special urgency.
 
+## Phase 4 implementation notes (NEURA-649)
+
+Migration `005_continuous_aggregates` lands five CAGGs over `telemetry_fact_events`, all bucketed at the hour grain. Day / week rollups are computed as a second-pass `time_bucket` over the hour-grained view at query time — the `/api/telemetry/agg/*` route layer splices a SQL interval literal (`INTERVAL '1 hour'` / `'1 day'` / `'1 week'`) based on the request's `bucket` parameter because `time_bucket` cannot accept a parameterised interval.
+
+### CAGG list
+
+```sql
+CREATE MATERIALIZED VIEW agg_sessions_hourly
+WITH (timescaledb.continuous) AS
+SELECT time_bucket(INTERVAL '1 hour', occurred_at) AS bucket,
+       user_id, repo_name,
+       COUNT(DISTINCT session_id) AS sessions,
+       COUNT(DISTINCT user_id) AS distinct_users
+FROM telemetry_fact_events
+GROUP BY bucket, user_id, repo_name
+WITH NO DATA;
+
+CREATE MATERIALIZED VIEW agg_tool_calls_hourly
+WITH (timescaledb.continuous) AS
+SELECT time_bucket(INTERVAL '1 hour', occurred_at) AS bucket,
+       user_id, repo_name, tool_name_canonical,
+       COUNT(*) FILTER (WHERE tool_name_canonical IS NOT NULL) AS tool_calls,
+       COUNT(*) FILTER (WHERE error_type IS NOT NULL) AS tool_errors
+FROM telemetry_fact_events
+GROUP BY bucket, user_id, repo_name, tool_name_canonical
+WITH NO DATA;
+
+CREATE MATERIALIZED VIEW agg_skill_invocations_hourly
+WITH (timescaledb.continuous) AS
+SELECT time_bucket(INTERVAL '1 hour', occurred_at) AS bucket,
+       user_id, repo_name, skill_name, skill_source,
+       COUNT(*) FILTER (WHERE skill_name IS NOT NULL) AS invocations
+FROM telemetry_fact_events
+GROUP BY bucket, user_id, repo_name, skill_name, skill_source
+WITH NO DATA;
+
+CREATE MATERIALIZED VIEW agg_tokens_hourly
+WITH (timescaledb.continuous) AS
+SELECT time_bucket(INTERVAL '1 hour', occurred_at) AS bucket,
+       user_id, repo_name, gen_ai_request_model,
+       COALESCE(SUM(input_tokens), 0) AS input_tokens,
+       COALESCE(SUM(output_tokens), 0) AS output_tokens,
+       COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+       COALESCE(SUM(cache_create_tokens), 0) AS cache_create_tokens
+FROM telemetry_fact_events
+GROUP BY bucket, user_id, repo_name, gen_ai_request_model
+WITH NO DATA;
+
+CREATE MATERIALIZED VIEW agg_failures_hourly
+WITH (timescaledb.continuous) AS
+SELECT time_bucket(INTERVAL '1 hour', occurred_at) AS bucket,
+       user_id, repo_name,
+       COUNT(*) FILTER (WHERE hook_outcome = 'blocking_error') AS hook_blocks,
+       COUNT(*) FILTER (WHERE event_type = 'tool_denial') AS tool_denials,
+       COUNT(*) FILTER (WHERE event_type = 'interruption') AS interruptions,
+       COUNT(*) FILTER (WHERE error_type = 'tool_error') AS tool_errors
+FROM telemetry_fact_events
+GROUP BY bucket, user_id, repo_name
+WITH NO DATA;
+```
+
+`WHERE` clauses inside a CAGG SELECT are restricted (no subqueries, no non-immutable functions), so per-row filters are expressed as `COUNT(*) FILTER (WHERE ...)` instead of an outer `WHERE`. `COALESCE(SUM(...), 0)` ensures null token columns don't propagate.
+
+### Refresh policies
+
+Each CAGG gets two policies:
+
+1. **Live window** — `start_offset INTERVAL '7 days'`, `end_offset INTERVAL '1 hour'`, `schedule_interval INTERVAL '1 minute'`. Keeps the last 7 days hot; the 1h end-offset stops Timescale from refreshing the current (still-filling) hour bucket.
+2. **Historical backfill** — `start_offset NULL` (all time), `end_offset INTERVAL '7 days'`, `schedule_interval INTERVAL '1 day'`. Catches late-arriving rows older than the live window.
+
+### Backfill at deploy
+
+`CALL refresh_continuous_aggregate(name, NULL, NULL)` cannot run inside Alembic's migration transaction (it commits internally per chunk). The migration creates the CAGGs `WITH NO DATA` and registers policies; the operator (or the orchestrator) runs `infisical run -- uv run python scripts/refresh_telemetry_caggs.py` once after the migration applies. The 1-minute live policy keeps the last 7d hot starting immediately; the script seeds the historical window.
+
+### API contract
+
+Five GET endpoints under `/api/telemetry/agg/*` share a single query-parameter envelope and a single response envelope:
+
+| Endpoint | CAGG | Per-row dimensions | Per-row metrics |
+|---|---|---|---|
+| `/agg/sessions` | `agg_sessions_hourly` | `user_id`, `repo_name` | `sessions`, `distinct_users` |
+| `/agg/tools` | `agg_tool_calls_hourly` | + `tool_name_canonical` | `tool_calls`, `tool_errors` |
+| `/agg/skills` | `agg_skill_invocations_hourly` | + `skill_name`, `skill_source` | `invocations` |
+| `/agg/tokens` | `agg_tokens_hourly` | + `gen_ai_request_model` | `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_create_tokens` |
+| `/agg/failures` | `agg_failures_hourly` | `user_id`, `repo_name` | `hook_blocks`, `tool_denials`, `interruptions`, `tool_errors` |
+
+Query parameters (`AggQuery`, see `src/neura/server/schemas/telemetry_agg.py`):
+
+- `bucket: 'hour' | 'day' | 'week'` (default `'day'`) — output grain, computed via a second-pass `time_bucket` over the hour-grained CAGG.
+- `from` / `to: datetime` — time window. Defaults to the last 7 days. `to <= from` returns 400.
+- `user_id: str | None` — accepted but **silently ignored**; the route always scopes to the authenticated user (per-user identity is required). NEURA-650 will introduce an admin-scoped variant.
+- `repo_name: str | None` — exact-match filter on the CAGG's `repo_name` dimension.
+- `group_by: 'user' | 'repo' | 'tool' | 'skill' | 'model' | 'none' | null` — pivot dimension. `null` preserves every natural dimension; `'none'` collapses every dimension to a single row per bucket. Passing a `group_by` key whose column isn't on the target CAGG returns 422.
+- `limit: int` (default 1000, max 10000).
+
+Response (`AggResponse`):
+
+```jsonc
+{
+  "rows": [
+    {
+      "bucket": "2026-05-29T00:00:00Z",
+      "dimensions": {"user_id": "user-1", "repo_name": "neura"},
+      "metrics": {"sessions": 6, "distinct_users": 1}
+    }
+  ],
+  "bucket": "day",
+  "from": "2026-05-22T00:00:00Z",
+  "to": "2026-05-29T00:00:00Z",
+  "total_buckets": 1,
+  "total_dimensions": 1
+}
+```
+
+`COUNT(DISTINCT user_id)` / `COUNT(DISTINCT session_id)` at the CAGG layer can't be re-aggregated losslessly across hourly buckets — the downstream `SUM(sessions)` returns "active session-hours", not "distinct sessions in the window". The Phase 5 dashboard labels these columns accordingly. If a future requirement needs true distinct counts at the day grain, the path is a second CAGG bucketed at the day grain, not a clever rewrite of this one.
+
 ## Consequences
 
 ### Positive
@@ -198,7 +314,10 @@ This is the second time we've hit the `lost+found` gotcha on a Railway-backed Po
 ## Links
 
 - Parent epic: [NEURA-645 — Telemetry analytics substrate](https://linear.app/platform/issue/NEURA-645)
-- This phase: [NEURA-646 — Phase 1: Migrate telemetry_* to Timescale + multi-DB plumbing](https://linear.app/platform/issue/NEURA-646)
+- Phase 1: [NEURA-646 — Migrate telemetry_* to Timescale + multi-DB plumbing](https://linear.app/platform/issue/NEURA-646)
+- Phase 2: [NEURA-647 — fact_events hypertable + EventDerivationService + backfill](https://linear.app/platform/issue/NEURA-647)
+- Phase 3: [NEURA-648 — fact_sessions + SessionShapeService + stuck-loop detection](https://linear.app/platform/issue/NEURA-648)
+- Phase 4: [NEURA-649 — Continuous aggregates + `/api/telemetry/agg/*`](https://linear.app/platform/issue/NEURA-649)
 - Prior context: [NEURA-644 — Telemetry ingestion (the original `053_telemetry_ingestion` migration)](https://linear.app/platform/issue/NEURA-644)
 - Daemon: [github.com/abhirupghosh/code-telemetry](https://github.com/abhirupghosh/code-telemetry)
 - ADR-0021 (sibling pattern, separate `agent_workbench` schema on the same instance): `0021-agent-workbench-mcp-consolidation.md`

@@ -32,8 +32,8 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -41,6 +41,12 @@ from pydantic import BaseModel, Field
 
 from neura.db.repositories.telemetry_repo import EventInput
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.schemas.telemetry_agg import (
+    AggBucketRow,
+    AggResponse,
+    BucketGrain,
+    GroupByKey,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -186,6 +192,20 @@ def _events_repo(request: Request) -> Any:
     repo = getattr(_ctx(request), "telemetry_event_repo", None)
     if repo is None:
         raise HTTPException(503, "Telemetry events repo not available")
+    return repo
+
+
+def _agg_repo(request: Request) -> Any:
+    """Return the continuous-aggregate repo, or 503 if not wired.
+
+    Mirrors ``_events_repo`` / ``_sessions_repo`` — when
+    ``TELEMETRY_DATABASE_URL`` is unset the bootstrap leaves the slot
+    ``None`` and the route 503s cleanly instead of crashing on a
+    missing attribute.
+    """
+    repo = getattr(_ctx(request), "telemetry_agg_repo", None)
+    if repo is None:
+        raise HTTPException(503, "Telemetry aggregate repo not available")
     return repo
 
 
@@ -521,4 +541,357 @@ async def list_session_events(
     return EventListResponse(
         events=[_row_to_event(r) for r in page],
         next_after_seq=next_after_seq,
+    )
+
+
+# ---------------------------------------------------------------------------
+# /agg/* — continuous-aggregate read endpoints (NEURA-649)
+# ---------------------------------------------------------------------------
+#
+# Five endpoints over the five CAGGs created by migration 005. All share
+# the same query-parameter envelope (bucket / from / to / user_id /
+# repo_name / group_by / limit) — see ``schemas/telemetry_agg.py`` for
+# the model and the dimension/metric column contract per CAGG.
+#
+# Auth model is the same as the other ``/api/telemetry/*`` routes — the
+# user must have a per-user identity (per-user API token directly or a
+# shared-token + proxy-signed ``X-User-Id`` header). Even when the
+# request asks for an org-wide rollup (no explicit ``user_id`` filter),
+# we still scope to ``request.state.user.id`` — there is no cross-user
+# read path in Phase 4. NEURA-650 will introduce an admin-scoped variant
+# if we need cross-team rollups.
+#
+# Default time window: last 7 days. Matches the dashboard's default
+# view and keeps the worst-case row count bounded.
+#
+# kind → CAGG mapping. The route handler maps ``/agg/<kind>`` to the
+# matching ``CaggKind`` literal and passes it through to the repo. The
+# repo enforces the (kind, group_by) compatibility check before
+# building the SQL.
+
+# Default window: last 7 days. Anchored at "now" at request time
+# (computed inside the handler so test clocks can drive it via
+# freezegun).
+_DEFAULT_LOOKBACK = timedelta(days=7)
+
+
+# Per-endpoint Query-parameter type aliases. We bind the FastAPI
+# ``Query(...)`` metadata onto each parameter via ``Annotated`` so
+# Ruff's B008 (function-call-in-default) stays happy on the
+# ``Literal`` / ``datetime`` annotations — the older
+# ``= Query(default=...)`` style works for ``str | None`` / ``int``
+# but trips B008 for non-basic types. Five endpoints share the same
+# six parameters, so naming the aliases once keeps the signatures
+# readable.
+_BucketParam = Annotated[BucketGrain, Query()]
+_FromParam = Annotated[datetime | None, Query(alias="from")]
+_ToParam = Annotated[datetime | None, Query()]
+_UserIdParam = Annotated[str | None, Query()]
+_RepoNameParam = Annotated[str | None, Query()]
+_GroupByParam = Annotated[GroupByKey | None, Query()]
+_LimitParam = Annotated[int, Query(ge=1, le=10000)]
+
+
+def _resolve_window(from_: datetime | None, to: datetime | None) -> tuple[datetime, datetime]:
+    """Resolve the (from, to) window with the default-7d-back rule.
+
+    Edge cases:
+    * Both unset → ``(now - 7d, now)``.
+    * ``to`` unset → ``(from_, now)``.
+    * ``from_`` unset → ``(to - 7d, to)``.
+    * Both set → pass through.
+
+    Raises ``HTTPException(400)`` if the resolved window has
+    ``to <= from_`` — Timescale will happily run an empty-range query
+    but the 400 surfaces the input mistake to the caller.
+    """
+    now = datetime.now(tz=UTC)
+    if from_ is None and to is None:
+        return (now - _DEFAULT_LOOKBACK, now)
+    if to is None:
+        # Use ``from_`` as the lower bound; cap upper at now.
+        assert from_ is not None
+        if from_.tzinfo is None:
+            from_ = from_.replace(tzinfo=UTC)
+        return (from_, now)
+    if from_ is None:
+        if to.tzinfo is None:
+            to = to.replace(tzinfo=UTC)
+        return (to - _DEFAULT_LOOKBACK, to)
+    if from_.tzinfo is None:
+        from_ = from_.replace(tzinfo=UTC)
+    if to.tzinfo is None:
+        to = to.replace(tzinfo=UTC)
+    if to <= from_:
+        raise HTTPException(400, "Query window 'to' must be > 'from'")
+    return (from_, to)
+
+
+def _build_agg_response(
+    *,
+    rows: list[dict[str, Any]],
+    spec_dimensions: tuple[str, ...],
+    spec_metrics: tuple[str, ...],
+    bucket: BucketGrain,
+    from_: datetime,
+    to: datetime,
+    group_by: GroupByKey | None,
+) -> AggResponse:
+    """Project raw CAGG rows onto :class:`AggResponse`.
+
+    Split into dimensions vs. metrics using the repo's per-CAGG spec.
+    When ``group_by=None`` we surface every natural dimension; when
+    ``group_by='<key>'`` we surface only the matching dimension column;
+    when ``group_by='none'`` the row carries no dimensions at all.
+    """
+    if group_by is None:
+        projected_dims = spec_dimensions
+    elif group_by == "none":
+        projected_dims = ()
+    else:
+        # Map the API literal back to the column name. The repo's
+        # ``_GROUP_BY_COLUMN`` table is the canonical mapping; we
+        # inline-mirror it here to avoid coupling the route to the
+        # repo's internal constant.
+        _agg_key_to_col = {
+            "user": "user_id",
+            "repo": "repo_name",
+            "tool": "tool_name_canonical",
+            "skill": "skill_name",
+            "model": "gen_ai_request_model",
+        }
+        projected_dims = (_agg_key_to_col[group_by],)
+
+    out_rows: list[AggBucketRow] = []
+    dim_keys: set[tuple[Any, ...]] = set()
+    for row in rows:
+        dimensions = {k: row.get(k) for k in projected_dims}
+        metrics: dict[str, int | float] = {}
+        for m in spec_metrics:
+            v = row.get(m)
+            # asyncpg returns SUM(bigint) as Decimal in some setups —
+            # coerce to int when round-trippable, else float so the
+            # JSON payload stays numeric instead of stringified.
+            if v is None:
+                metrics[m] = 0
+            elif isinstance(v, int):
+                metrics[m] = v
+            else:
+                try:
+                    metrics[m] = int(v)
+                except (TypeError, ValueError):
+                    metrics[m] = float(v)
+        out_rows.append(
+            AggBucketRow(
+                bucket=row["bucket"],
+                dimensions=dimensions,
+                metrics=metrics,
+            )
+        )
+        dim_keys.add(tuple(sorted(dimensions.items())))
+
+    return AggResponse(
+        rows=out_rows,
+        bucket=bucket,
+        **{"from": from_},
+        to=to,
+        total_buckets=len({r.bucket for r in out_rows}),
+        total_dimensions=len(dim_keys),
+    )
+
+
+async def _handle_agg(
+    *,
+    request: Request,
+    kind: Literal["sessions", "tools", "skills", "tokens", "failures"],
+    bucket: BucketGrain,
+    from_: datetime | None,
+    to: datetime | None,
+    user_id_filter: str | None,
+    repo_name: str | None,
+    group_by: GroupByKey | None,
+    limit: int,
+) -> AggResponse:
+    """Shared handler for every ``/agg/<kind>`` route.
+
+    Pulls the authenticated user_id, resolves the time window, asks the
+    repo for the rows, projects them onto the envelope.
+
+    ``user_id_filter`` is the query-string ``user_id`` parameter — the
+    Phase 4 contract is to silently ignore it (every request is scoped
+    to the authenticated user, which is also how the existing
+    ``/sessions`` / ``/repos`` endpoints behave). The parameter is
+    accepted so the route shape matches the spec; NEURA-650 will turn it
+    into an admin-only override.
+    """
+    auth_user_id = _user_id(request)
+    repo = _agg_repo(request)
+
+    # 422 on a group_by that doesn't match the CAGG's dimension set.
+    if not repo.kind_supports_group_by(kind, group_by):
+        raise HTTPException(
+            422,
+            f"group_by={group_by!r} is not supported for kind={kind!r}",
+        )
+
+    resolved_from, resolved_to = _resolve_window(from_, to)
+    spec = repo.spec(kind)
+    rows = await repo.query(
+        kind=kind,
+        bucket=bucket,
+        from_=resolved_from,
+        to=resolved_to,
+        user_id=auth_user_id,
+        repo_name=repo_name,
+        group_by=group_by,
+        limit=limit,
+    )
+    return _build_agg_response(
+        rows=rows,
+        spec_dimensions=spec.dimensions,
+        spec_metrics=spec.metrics,
+        bucket=bucket,
+        from_=resolved_from,
+        to=resolved_to,
+        group_by=group_by,
+    )
+
+
+@telemetry_router.get(
+    "/agg/sessions",
+    response_model=AggResponse,
+    summary="Continuous-aggregate sessions rollup (NEURA-649).",
+)
+async def agg_sessions(
+    request: Request,
+    bucket: _BucketParam = "day",
+    from_: _FromParam = None,
+    to: _ToParam = None,
+    user_id: _UserIdParam = None,
+    repo_name: _RepoNameParam = None,
+    group_by: _GroupByParam = None,
+    limit: _LimitParam = 1000,
+) -> AggResponse:
+    return await _handle_agg(
+        request=request,
+        kind="sessions",
+        bucket=bucket,
+        from_=from_,
+        to=to,
+        user_id_filter=user_id,
+        repo_name=repo_name,
+        group_by=group_by,
+        limit=limit,
+    )
+
+
+@telemetry_router.get(
+    "/agg/tools",
+    response_model=AggResponse,
+    summary="Continuous-aggregate per-tool rollup (NEURA-649).",
+)
+async def agg_tools(
+    request: Request,
+    bucket: _BucketParam = "day",
+    from_: _FromParam = None,
+    to: _ToParam = None,
+    user_id: _UserIdParam = None,
+    repo_name: _RepoNameParam = None,
+    group_by: _GroupByParam = None,
+    limit: _LimitParam = 1000,
+) -> AggResponse:
+    return await _handle_agg(
+        request=request,
+        kind="tools",
+        bucket=bucket,
+        from_=from_,
+        to=to,
+        user_id_filter=user_id,
+        repo_name=repo_name,
+        group_by=group_by,
+        limit=limit,
+    )
+
+
+@telemetry_router.get(
+    "/agg/skills",
+    response_model=AggResponse,
+    summary="Continuous-aggregate per-skill rollup (NEURA-649).",
+)
+async def agg_skills(
+    request: Request,
+    bucket: _BucketParam = "day",
+    from_: _FromParam = None,
+    to: _ToParam = None,
+    user_id: _UserIdParam = None,
+    repo_name: _RepoNameParam = None,
+    group_by: _GroupByParam = None,
+    limit: _LimitParam = 1000,
+) -> AggResponse:
+    return await _handle_agg(
+        request=request,
+        kind="skills",
+        bucket=bucket,
+        from_=from_,
+        to=to,
+        user_id_filter=user_id,
+        repo_name=repo_name,
+        group_by=group_by,
+        limit=limit,
+    )
+
+
+@telemetry_router.get(
+    "/agg/tokens",
+    response_model=AggResponse,
+    summary="Continuous-aggregate token-spend rollup (NEURA-649).",
+)
+async def agg_tokens(
+    request: Request,
+    bucket: _BucketParam = "day",
+    from_: _FromParam = None,
+    to: _ToParam = None,
+    user_id: _UserIdParam = None,
+    repo_name: _RepoNameParam = None,
+    group_by: _GroupByParam = None,
+    limit: _LimitParam = 1000,
+) -> AggResponse:
+    return await _handle_agg(
+        request=request,
+        kind="tokens",
+        bucket=bucket,
+        from_=from_,
+        to=to,
+        user_id_filter=user_id,
+        repo_name=repo_name,
+        group_by=group_by,
+        limit=limit,
+    )
+
+
+@telemetry_router.get(
+    "/agg/failures",
+    response_model=AggResponse,
+    summary="Continuous-aggregate failures rollup (NEURA-649).",
+)
+async def agg_failures(
+    request: Request,
+    bucket: _BucketParam = "day",
+    from_: _FromParam = None,
+    to: _ToParam = None,
+    user_id: _UserIdParam = None,
+    repo_name: _RepoNameParam = None,
+    group_by: _GroupByParam = None,
+    limit: _LimitParam = 1000,
+) -> AggResponse:
+    return await _handle_agg(
+        request=request,
+        kind="failures",
+        bucket=bucket,
+        from_=from_,
+        to=to,
+        user_id_filter=user_id,
+        repo_name=repo_name,
+        group_by=group_by,
+        limit=limit,
     )
