@@ -317,14 +317,23 @@ const WINDOW_MS: Record<Window, number> = {
  * Always anchored to `new Date()` at call time so a shared link keeps
  * meaning "the last 7 days from when you opened it".
  *
+ * Both timestamps are rounded down to the nearest minute. The
+ * downstream CAGGs are hourly buckets — sub-minute precision adds no
+ * analytical value, but it does cause the SWR cache key to drift on
+ * every render (ms-precision `now()`), which fires a fresh
+ * `/api/telemetry/agg/batch` request per render and overwhelms the
+ * rate limiter (root cause of the 429 storm reported post-NEURA-655).
+ *
  * The `now` arg exists for tests that want to freeze the clock.
  */
 export function resolveWindow(
   window: Window,
   now: Date = new Date(),
 ): { from: string; to: string } {
-  const to = now.toISOString();
-  const from = new Date(now.getTime() - WINDOW_MS[window]).toISOString();
+  const MINUTE_MS = 60_000;
+  const anchor = Math.floor(now.getTime() / MINUTE_MS) * MINUTE_MS;
+  const to = new Date(anchor).toISOString();
+  const from = new Date(anchor - WINDOW_MS[window]).toISOString();
   return { from, to };
 }
 

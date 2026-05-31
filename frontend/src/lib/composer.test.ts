@@ -130,6 +130,22 @@ describe("resolveWindow", () => {
     const toDate = new Date(to);
     expect(toDate.getTime() - fromDate.getTime()).toBe(24 * 60 * 60 * 1000);
   });
+
+  it("rounds `now` down to the nearest minute (NEURA-656)", () => {
+    // Sub-minute drift in `now()` per render was causing fresh SWR
+    // cache keys per render → batch endpoint hammering. Anchoring to
+    // the minute floor keeps the cache key stable for 60s of renders.
+    const a = resolveWindow("7d", new Date("2026-05-31T12:34:01.123Z"));
+    const b = resolveWindow("7d", new Date("2026-05-31T12:34:59.999Z"));
+    expect(a.to).toBe("2026-05-31T12:34:00.000Z");
+    expect(b.to).toBe("2026-05-31T12:34:00.000Z");
+    expect(a.from).toBe(b.from);
+
+    // Crossing a minute boundary moves the anchor forward, as expected.
+    const c = resolveWindow("7d", new Date("2026-05-31T12:35:00.000Z"));
+    expect(c.to).toBe("2026-05-31T12:35:00.000Z");
+    expect(c.to).not.toBe(a.to);
+  });
 });
 
 describe("dimensionToGroupBy", () => {
