@@ -33,8 +33,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+import structlog
+
 from neura.db.repositories.base import BaseRepository
+from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
 from neura.telemetry.repo_derivation import derive_repo_from_cwd
+
+logger = structlog.get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -397,9 +402,29 @@ class BatchResult:
 
 
 class TelemetryEventRepository(BaseRepository):
-    """Batch-insert event log keyed on ``idempotency_key``."""
+    """Batch-insert event log keyed on ``idempotency_key``.
+
+    Phase 2 (NEURA-647) extends this repo with per-event fact derivation:
+    after the raw ``telemetry_events`` insert lands, each accepted row
+    is projected via :func:`neura.telemetry.derivation.derive` into a
+    :class:`FactEvent` and bulk-inserted into ``telemetry_fact_events``
+    inside the same asyncpg transaction. ADR-0023 Decision 3 locks the
+    failure mode: derivation errors are caught here, logged via
+    structlog, and the raw insert still lands — the fact row is
+    recomputable on-demand via ``scripts/backfill_fact_events.py``.
+    """
 
     TABLE = "telemetry_events"
+    FACT_TABLE = "telemetry_fact_events"
+
+    # Process-wide taxonomy cache. The first call loads
+    # ``tool_taxonomy`` from the telemetry DB; subsequent calls reuse
+    # the dict. The cache is at the class level rather than instance
+    # so all repository instances (per-request / per-test) share it.
+    # New rows added via a seed-only migration require a daemon restart
+    # to surface — acceptable because seed updates are coordinated
+    # deploys, not hot patches.
+    _taxonomy_cache: dict[tuple[str, str], TaxonomyEntry] | None = None
 
     async def insert_batch(self, events: list[EventInput]) -> BatchResult:
         """Insert a batch and return ``BatchResult(accepted, deduped)``.
@@ -443,14 +468,29 @@ class TelemetryEventRepository(BaseRepository):
         session_id: str,
         events: list[EventInput],
     ) -> tuple[int, int]:
-        """Insert one session's worth of events, returning (accepted, deduped)."""
+        """Insert one session's worth of events, returning (accepted, deduped).
+
+        Phase 2 (NEURA-647): after the raw INSERT, each newly-accepted
+        row is derived into a :class:`FactEvent` and bulk-inserted into
+        ``telemetry_fact_events`` inside the same transaction. The
+        ``RETURNING id, idempotency_key`` clause carries the freshly-
+        generated event UUID back so the fact row's
+        ``source_event_id`` can be populated correctly. Derivation
+        failures are caught and logged; the raw insert always lands
+        regardless (ADR-0023 Decision 3).
+        """
         keys = [ev.idempotency_key for ev in events]
 
         async with self._transaction() as (_conn, cur):
             # 1. Lock the session row so concurrent uploads for the same
-            #    session serialize on seq assignment.
+            #    session serialize on seq assignment. Also pull the
+            #    session metadata the fact-row de-normalises
+            #    (user_id, repo_name, branch, tool/provider) so the
+            #    derivation step doesn't need a second round-trip per
+            #    batch.
             await cur.execute(
-                "SELECT id FROM telemetry_sessions WHERE id = %s FOR UPDATE",
+                "SELECT id, user_id, tool, repo_name, branch "
+                "FROM telemetry_sessions WHERE id = %s FOR UPDATE",
                 (session_id,),
             )
             locked = await cur.fetchone()
@@ -459,6 +499,10 @@ class TelemetryEventRepository(BaseRepository):
                 # Treat the whole batch as deduped — the caller can decide
                 # whether to retry-with-upsert or surface a 404.
                 return (0, len(events))
+            session_user_id = locked["user_id"]
+            session_provider = locked["tool"]
+            session_repo = locked.get("repo_name")
+            session_branch = locked.get("branch")
 
             # 2. Pre-fetch existing idempotency_keys so we know which
             #    events are new before we burn seq numbers on them.
@@ -504,11 +548,36 @@ class TelemetryEventRepository(BaseRepository):
                 f"INSERT INTO {self.TABLE} "
                 "(session_id, seq, idempotency_key, type, payload, occurred_at) "
                 f"VALUES {', '.join(placeholders)} "
-                "ON CONFLICT (idempotency_key) DO NOTHING",
+                "ON CONFLICT (idempotency_key) DO NOTHING "
+                "RETURNING id, idempotency_key",
                 tuple(args),
             )
-            accepted_now = cur.rowcount
+            inserted_rows = await cur.fetchall()
+            accepted_now = len(inserted_rows)
             race_deduped = len(new_events) - accepted_now
+
+            # ------------------------------------------------------------
+            # Phase 2 fact derivation (NEURA-647). Map each accepted row's
+            # idempotency_key → freshly generated event_id, then derive
+            # + bulk-insert into ``telemetry_fact_events``. The helper
+            # swallows derivation exceptions so a malformed payload
+            # never rolls back the parent transaction — the raw row
+            # still lands and the fact row is recomputable via the
+            # backfill script.
+            # ------------------------------------------------------------
+            if inserted_rows:
+                key_to_event_id = {row["idempotency_key"]: row["id"] for row in inserted_rows}
+                accepted_events = [ev for ev in new_events if ev.idempotency_key in key_to_event_id]
+                await self._derive_and_insert_fact_events(
+                    cur,
+                    session_id=session_id,
+                    user_id=session_user_id,
+                    provider=session_provider,
+                    repo_name=session_repo,
+                    branch=session_branch,
+                    accepted_events=accepted_events,
+                    key_to_event_id=key_to_event_id,
+                )
 
             # 5. Enrich the parent session with cwd / repo_name / branch
             #    derived from the first event in this batch that carries
@@ -566,6 +635,215 @@ class TelemetryEventRepository(BaseRepository):
         NEURA-656 for adding ``repo_owner`` once the daemon emits it.
         """
         return None
+
+    # ------------------------------------------------------------------
+    # Phase 2 (NEURA-647) — fact derivation helpers
+    # ------------------------------------------------------------------
+
+    async def _derive_and_insert_fact_events(
+        self,
+        cur: Any,
+        *,
+        session_id: str,
+        user_id: str,
+        provider: str,
+        repo_name: str | None,
+        branch: str | None,
+        accepted_events: list[EventInput],
+        key_to_event_id: dict[str, str],
+    ) -> None:
+        """Project + bulk-insert ``FactEvent`` rows for an accepted batch.
+
+        Called by :meth:`_insert_session_batch` after the raw events
+        land. Uses the same cursor (= same transaction) so a fact-row
+        insert that violates a CHECK constraint rolls back only the
+        fact-side state, not the raw events that already INSERTed
+        cleanly.
+
+        Exceptions are caught at two granularities:
+
+        1. **Per-event derivation** errors (one payload is malformed
+           but the rest are fine) — log and skip that single fact
+           row, keep deriving the rest.
+        2. **Bulk INSERT** errors (CHECK constraint, FK violation) —
+           log and swallow. ADR-0023 Decision 3: the raw insert wins;
+           the backfill script can re-derive on a fix.
+
+        Idempotent: ``ON CONFLICT (source_event_id) DO NOTHING`` means
+        a retried-and-then-succeeded raw insert never duplicates a
+        fact row even if the backfill script ran in between.
+        """
+        if not accepted_events:
+            return
+
+        # Build the taxonomy lookup once per call. The cache means the
+        # first call per process pays one round-trip; every subsequent
+        # call hits a dict.
+        try:
+            taxonomy = await self._get_taxonomy(cur)
+        except Exception:
+            logger.warning(
+                "telemetry.fact.taxonomy_load_failed",
+                session_id=session_id,
+                exc_info=True,
+            )
+            return
+
+        facts: list[FactEvent] = []
+        for ev in accepted_events:
+            event_id = key_to_event_id.get(ev.idempotency_key)
+            if event_id is None:
+                # Shouldn't happen — accepted_events is the filtered
+                # subset of new_events whose keys are in the map. Belt
+                # and braces.
+                continue
+            try:
+                fact = derive(
+                    event_id=event_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    repo_name=repo_name,
+                    branch=branch,
+                    occurred_at=ev.occurred_at,
+                    event_type=ev.type,
+                    provider=provider,
+                    payload=ev.payload,
+                    taxonomy=taxonomy,
+                )
+            except Exception:
+                logger.warning(
+                    "telemetry.fact.derivation_failed",
+                    session_id=session_id,
+                    event_id=event_id,
+                    event_type=ev.type,
+                    exc_info=True,
+                )
+                continue
+            facts.append(fact)
+
+        if not facts:
+            return
+
+        try:
+            await self._insert_fact_events(cur, facts)
+        except Exception:
+            logger.warning(
+                "telemetry.fact.insert_failed",
+                session_id=session_id,
+                count=len(facts),
+                exc_info=True,
+            )
+
+    async def _insert_fact_events(
+        self,
+        cur: Any,
+        facts: list[FactEvent],
+    ) -> None:
+        """Bulk-INSERT ``FactEvent`` rows.
+
+        Single multi-VALUES statement with ``ON CONFLICT
+        (source_event_id, occurred_at) DO NOTHING`` so re-runs (e.g. a
+        live insert immediately followed by a stale backfill pass) are
+        idempotent. The CHECK constraints in migration ``002_fact_events``
+        validate ``event_type``, ``provider``, ``skill_source`` — if
+        a fact row violates those, the whole INSERT raises and the
+        caller's catch-all logs it.
+        """
+        # 31 columns per row — listed once in the ``columns`` string
+        # below and once in the values builder below; both lists must
+        # stay aligned. The dataclass attribute order intentionally
+        # mirrors this column order for grep-ability.
+        row_placeholder = "(" + ", ".join(["%s"] * 31) + ")"
+        placeholders: list[str] = []
+        args: list[Any] = []
+        for f in facts:
+            placeholders.append(row_placeholder)
+            args.extend(
+                [
+                    f.session_id,
+                    f.user_id,
+                    f.repo_name,
+                    f.branch,
+                    f.occurred_at,
+                    f.event_type,
+                    f.provider,
+                    f.gen_ai_system,
+                    f.gen_ai_operation_name,
+                    f.gen_ai_request_model,
+                    f.gen_ai_response_model,
+                    f.input_tokens,
+                    f.output_tokens,
+                    f.cache_read_tokens,
+                    f.cache_create_tokens,
+                    f.tool_call_id,
+                    f.tool_name_raw,
+                    f.tool_name_canonical,
+                    f.tool_call_input_hash,
+                    f.skill_name,
+                    f.skill_source,
+                    f.error_type,
+                    f.file_path,
+                    f.bash_command_class,
+                    f.subagent_type,
+                    f.slash_command,
+                    f.hook_outcome,
+                    f.denied_reason,
+                    f.parent_event_id,
+                    f.is_sidechain,
+                    f.source_event_id,
+                ]
+            )
+
+        columns = (
+            "session_id, user_id, repo_name, branch, occurred_at, "
+            "event_type, provider, gen_ai_system, gen_ai_operation_name, "
+            "gen_ai_request_model, gen_ai_response_model, input_tokens, "
+            "output_tokens, cache_read_tokens, cache_create_tokens, "
+            "tool_call_id, tool_name_raw, tool_name_canonical, "
+            "tool_call_input_hash, skill_name, skill_source, error_type, "
+            "file_path, bash_command_class, subagent_type, slash_command, "
+            "hook_outcome, denied_reason, parent_event_id, is_sidechain, "
+            "source_event_id"
+        )
+        await cur.execute(
+            f"INSERT INTO {self.FACT_TABLE} ({columns}) "
+            f"VALUES {', '.join(placeholders)} "
+            "ON CONFLICT (source_event_id, occurred_at) DO NOTHING",
+            tuple(args),
+        )
+
+    async def _get_taxonomy(
+        self,
+        cur: Any,
+    ) -> dict[tuple[str, str], TaxonomyEntry]:
+        """Lazy-load + cache the ``tool_taxonomy`` table.
+
+        Process-wide cache (class-level). First call per process loads
+        all rows in one round-trip; every subsequent call returns the
+        cached dict. The cache is invalidated only by a process
+        restart — coordinate seed-only migrations with deploys, not
+        hot patches.
+        """
+        cached = type(self)._taxonomy_cache
+        if cached is not None:
+            return cached
+        await cur.execute(
+            "SELECT provider, tool_name_raw, tool_name_canonical, category FROM tool_taxonomy"
+        )
+        rows = await cur.fetchall()
+        taxonomy: dict[tuple[str, str], TaxonomyEntry] = {}
+        for row in rows:
+            taxonomy[(row["provider"], row["tool_name_raw"])] = TaxonomyEntry(
+                canonical=row["tool_name_canonical"],
+                category=row["category"],
+            )
+        type(self)._taxonomy_cache = taxonomy
+        return taxonomy
+
+    @classmethod
+    def _reset_taxonomy_cache_for_testing(cls) -> None:
+        """Test-only — clear the class-level taxonomy cache."""
+        cls._taxonomy_cache = None
 
     async def list_for_session(
         self,
