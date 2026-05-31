@@ -1,0 +1,208 @@
+"use client";
+
+/**
+ * Preset 3: Failure mining.
+ *
+ * "Where are agents getting stuck, denied, or looping?"
+ *
+ * Hour-bucketed bar chart of failure metrics (hook_blocks, tool_denials,
+ * interruptions, tool_errors), a top error patterns table, and a
+ * day-of-week-by-hour heatmap. The Sankey transitions heat-map is a
+ * Phase 6 stretch — deferred per Phase 5.5 sign-off.
+ */
+
+import { AlertOctagon, Slash, ShieldOff, Zap } from "lucide-react";
+import { useMemo } from "react";
+
+import {
+  useTelemetryAggFailures,
+  type FailuresMetrics,
+} from "@/lib/api/telemetry-agg";
+import { dimensionToGroupBy } from "@/lib/composer";
+
+import { ChartEmptyState } from "../charts/chart-empty-state";
+import {
+  ERROR_COLOR,
+  formatMetricLabel,
+  pivotAggToChart,
+} from "../charts/chart-shared";
+import { Heatmap } from "../charts/heatmap";
+import { StackedBarChart } from "../charts/stacked-bar";
+import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
+
+const FAILURE_METRIC_LABELS: Record<keyof FailuresMetrics, string> = {
+  tool_errors: "Tool errors",
+  tool_denials: "Tool denials",
+  hook_blocks: "Hook blocks",
+  interruptions: "Interruptions",
+};
+
+const FAILURE_ICONS = {
+  tool_errors: AlertOctagon,
+  tool_denials: ShieldOff,
+  hook_blocks: Slash,
+  interruptions: Zap,
+} as const;
+
+export function FailureMiningPreset({ state }: PresetProps) {
+  const window = windowToParams(state.window);
+  const groupBy = dimensionToGroupBy(state.dimension);
+
+  const failures = useTelemetryAggFailures({
+    bucket: bucketParam(state),
+    from: window.from,
+    to: window.to,
+    user_id: state.filters.user,
+    repo_name: state.filters.repo,
+    group_by: groupBy,
+  });
+
+  const stackedChart = useMemo(
+    () =>
+      pivotAggToChart(
+        failures.data,
+        ["tool_errors", "tool_denials", "hook_blocks", "interruptions"],
+        () => "All",
+        (_d, metric) =>
+          FAILURE_METRIC_LABELS[metric as keyof FailuresMetrics] ?? metric ?? "",
+      ),
+    [failures.data],
+  );
+
+  // Sum metrics per kind for the "top error patterns" panel.
+  const metricTotals = useMemo(() => {
+    const t: Record<keyof FailuresMetrics, number> = {
+      tool_errors: 0,
+      tool_denials: 0,
+      hook_blocks: 0,
+      interruptions: 0,
+    };
+    for (const row of failures.data?.rows ?? []) {
+      for (const k of Object.keys(t) as (keyof FailuresMetrics)[]) {
+        t[k] += (row.metrics as Record<string, number>)[k] ?? 0;
+      }
+    }
+    return t;
+  }, [failures.data]);
+
+  const sortedTotals = useMemo(
+    () =>
+      (Object.keys(metricTotals) as (keyof FailuresMetrics)[]).sort(
+        (a, b) => metricTotals[b] - metricTotals[a],
+      ),
+    [metricTotals],
+  );
+
+  if (failures.isLoading && !failures.data)
+    return <ChartEmptyState variant="loading" />;
+  if (failures.error)
+    return (
+      <ChartEmptyState
+        variant="error"
+        message={
+          failures.error.status === 503
+            ? "Telemetry isn't wired in this environment yet."
+            : `Couldn't load failures: ${failures.error.message}`
+        }
+      />
+    );
+
+  const totalFailures = sortedTotals.reduce(
+    (acc, k) => acc + metricTotals[k],
+    0,
+  );
+
+  return (
+    <div className="space-y-8">
+      <section>
+        <header className="mb-2 flex items-baseline justify-between gap-2">
+          <h3 className="text-sm font-medium [text-wrap:balance]">
+            Failures per {state.bucket}
+          </h3>
+          <span
+            className="text-xs text-muted-foreground"
+            style={{ fontVariantNumeric: "tabular-nums" }}
+          >
+            {formatMetricLabel(totalFailures)} total · {failures.data?.total_buckets ?? 0} buckets
+          </span>
+        </header>
+        <StackedBarChart data={stackedChart} bucket={state.bucket} />
+      </section>
+
+      <section>
+        <header className="mb-3">
+          <h3 className="text-sm font-medium [text-wrap:balance]">
+            Top error patterns
+          </h3>
+          <p className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
+            Sorted by frequency in the current window
+          </p>
+        </header>
+        <ul role="list" className="divide-y rounded-lg border">
+          {sortedTotals.map((k) => {
+            const Icon = FAILURE_ICONS[k as keyof typeof FAILURE_ICONS];
+            const value = metricTotals[k];
+            const pct = totalFailures === 0 ? 0 : (value / totalFailures) * 100;
+            return (
+              <li
+                key={k}
+                className="grid grid-cols-[auto_1fr_auto_auto] items-center gap-3 px-3 py-2 text-sm"
+              >
+                <span
+                  aria-hidden
+                  className="inline-flex size-7 items-center justify-center rounded-md"
+                  style={{
+                    backgroundColor:
+                      k === "tool_errors"
+                        ? `color-mix(in oklch, ${ERROR_COLOR} 18%, transparent)`
+                        : "color-mix(in oklch, var(--muted) 80%, transparent)",
+                    color:
+                      k === "tool_errors" ? ERROR_COLOR : "var(--foreground)",
+                  }}
+                >
+                  <Icon className="size-3.5" />
+                </span>
+                <span className="font-medium text-foreground/90">
+                  {FAILURE_METRIC_LABELS[k]}
+                </span>
+                <span
+                  className="text-foreground"
+                  style={{ fontVariantNumeric: "tabular-nums" }}
+                >
+                  {formatMetricLabel(value)}
+                </span>
+                <span
+                  className="text-xs text-muted-foreground"
+                  style={{ fontVariantNumeric: "tabular-nums" }}
+                >
+                  {pct.toFixed(0)}%
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section>
+        <header className="mb-2">
+          <h3 className="text-sm font-medium [text-wrap:balance]">
+            Hour-of-week heatmap
+          </h3>
+          <p className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
+            All-failure density by day of week × hour. Best read on
+            7d+ windows.
+          </p>
+        </header>
+        <Heatmap
+          data={failures.data}
+          metricKeys={[
+            "tool_errors",
+            "tool_denials",
+            "hook_blocks",
+            "interruptions",
+          ]}
+        />
+      </section>
+    </div>
+  );
+}

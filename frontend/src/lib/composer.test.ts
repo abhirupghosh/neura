@@ -1,0 +1,153 @@
+/**
+ * Composer URL serialization + window resolution tests (NEURA-652).
+ *
+ * The composer's shareable-link contract demands that
+ * `deserializeFromUrl(serializeToUrl(state, preset))` recover the
+ * exact same `(state, preset)` for every legal value. The tests
+ * walk the cross-product of the four presets x non-trivial filter
+ * combinations and assert round-trip equality.
+ */
+
+import { describe, expect, it } from "vitest";
+
+import {
+  DEFAULT_PRESET,
+  PRESET_LABELS,
+  deserializeFromUrl,
+  dimensionToGroupBy,
+  presetTemplates,
+  resolveWindow,
+  serializeToUrl,
+  type ComposerState,
+  type PresetKey,
+} from "./composer";
+
+describe("preset templates", () => {
+  it("defines all four presets", () => {
+    expect(Object.keys(presetTemplates).sort()).toEqual(
+      [
+        "failure-mining",
+        "per-engineer-coaching",
+        "team-productivity",
+        "tool-skill-roadmap",
+      ].sort(),
+    );
+  });
+
+  it("has a label for every preset", () => {
+    for (const key of Object.keys(presetTemplates) as PresetKey[]) {
+      expect(PRESET_LABELS[key]).toBeTruthy();
+    }
+  });
+
+  it("defaults to team productivity per Phase 5.5 sign-off", () => {
+    expect(DEFAULT_PRESET).toBe("team-productivity");
+    expect(presetTemplates[DEFAULT_PRESET].window).toBe("7d");
+  });
+
+  it("uses 24h window for failure mining", () => {
+    expect(presetTemplates["failure-mining"].window).toBe("24h");
+    expect(presetTemplates["failure-mining"].filters.error).toBe(true);
+  });
+});
+
+describe("serializeToUrl / deserializeFromUrl round-trip", () => {
+  const presetKeys = Object.keys(presetTemplates) as PresetKey[];
+
+  for (const key of presetKeys) {
+    it(`round-trips bare preset ${key}`, () => {
+      const before = presetTemplates[key];
+      const params = serializeToUrl(before, key);
+      const { state, presetKey } = deserializeFromUrl(params);
+      expect(presetKey).toBe(key);
+      expect(state.primitive).toBe(before.primitive);
+      expect(state.dimension).toBe(before.dimension);
+      expect(state.window).toBe(before.window);
+      expect(state.bucket).toBe(before.bucket);
+      expect(state.viz).toBe(before.viz);
+      expect(state.filters.error).toBe(before.filters.error);
+    });
+  }
+
+  it("round-trips a preset with all filters set", () => {
+    const before: ComposerState = {
+      ...presetTemplates["failure-mining"],
+      filters: { repo: "neura", user: "u-abc-1234", error: true },
+    };
+    const params = serializeToUrl(before, "failure-mining");
+    const { state } = deserializeFromUrl(params);
+    expect(state.filters.repo).toBe("neura");
+    expect(state.filters.user).toBe("u-abc-1234");
+    expect(state.filters.error).toBe(true);
+  });
+
+  it("falls back to the default preset on a missing URL", () => {
+    const { state, presetKey } = deserializeFromUrl(new URLSearchParams(""));
+    expect(presetKey).toBeUndefined();
+    expect(state.primitive).toBe(presetTemplates[DEFAULT_PRESET].primitive);
+    expect(state.window).toBe(presetTemplates[DEFAULT_PRESET].window);
+  });
+
+  it("decodes a half-typed URL without throwing", () => {
+    const params = new URLSearchParams("preset=team-productivity&bucket=hour");
+    const { state, presetKey } = deserializeFromUrl(params);
+    expect(presetKey).toBe("team-productivity");
+    // The bucket override wins over the preset default.
+    expect(state.bucket).toBe("hour");
+    // Window falls back to the preset's default since it's missing.
+    expect(state.window).toBe(presetTemplates["team-productivity"].window);
+  });
+
+  it("preserves the err flag only when truthy", () => {
+    const baseline: ComposerState = {
+      ...presetTemplates["team-productivity"],
+      filters: { error: undefined },
+    };
+    const params = serializeToUrl(baseline);
+    expect(params.has("err")).toBe(false);
+
+    const withErr: ComposerState = {
+      ...baseline,
+      filters: { error: true },
+    };
+    const params2 = serializeToUrl(withErr);
+    expect(params2.get("err")).toBe("1");
+  });
+});
+
+describe("resolveWindow", () => {
+  it("yields a window of the requested duration", () => {
+    const now = new Date("2026-05-31T12:00:00Z");
+    const { from, to } = resolveWindow("7d", now);
+    expect(to).toBe("2026-05-31T12:00:00.000Z");
+    expect(from).toBe("2026-05-24T12:00:00.000Z");
+  });
+
+  it("handles 24h windows", () => {
+    const now = new Date("2026-05-31T12:00:00Z");
+    const { from, to } = resolveWindow("24h", now);
+    const fromDate = new Date(from);
+    const toDate = new Date(to);
+    expect(toDate.getTime() - fromDate.getTime()).toBe(24 * 60 * 60 * 1000);
+  });
+});
+
+describe("dimensionToGroupBy", () => {
+  it("maps composer dimensions to backend group_by literals", () => {
+    expect(dimensionToGroupBy("user")).toBe("user");
+    expect(dimensionToGroupBy("repo")).toBe("repo");
+    expect(dimensionToGroupBy("tool_canonical")).toBe("tool");
+    expect(dimensionToGroupBy("skill_name")).toBe("skill");
+    expect(dimensionToGroupBy("model")).toBe("model");
+    expect(dimensionToGroupBy("none")).toBe("none");
+  });
+
+  it("returns undefined for time and error_kind", () => {
+    // `time` is the implicit per-bucket grouping; the backend would
+    // double-group on a `group_by=time`.
+    expect(dimensionToGroupBy("time")).toBeUndefined();
+    // `error_kind` is a metric column on the failures CAGG, not a
+    // pivot column server-side.
+    expect(dimensionToGroupBy("error_kind")).toBeUndefined();
+  });
+});

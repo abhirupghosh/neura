@@ -31,6 +31,8 @@ import {
 import { formatRelative } from "@/components/automations/utils";
 import { cn } from "@/lib/utils";
 
+import { GanttChart, type GanttEventInput } from "../_components/charts";
+
 export default function TranscriptDetailPage() {
   const params = useParams<{ id: string }>();
   const sessionId = params?.id;
@@ -87,6 +89,8 @@ export default function TranscriptDetailPage() {
       </Link>
 
       <SessionHeader session={session} sessionId={sessionId ?? ""} />
+
+      <SessionGantt events={events} loading={isLoading && events.length === 0} />
 
       <ScrollArea className="flex-1">
         {error ? (
@@ -195,6 +199,73 @@ function SessionHeader({
         )}
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Session Gantt — NEURA-652 commit G
+//
+// The Gantt receives the accumulated `events` array (built from
+// paginated fetches) and walks the `payload.parentUuid` chain to
+// derive subagent nesting. We render it as a collapsible card so a
+// reader who only wants the event stream can hide it.
+// ---------------------------------------------------------------------------
+
+function SessionGantt({
+  events,
+  loading,
+}: {
+  events: TelemetryEvent[];
+  loading: boolean;
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+
+  const ganttEvents: GanttEventInput[] = useMemo(
+    () =>
+      events.map((e) => ({
+        id: e.id,
+        seq: e.seq,
+        type: e.type,
+        occurred_at: e.occurred_at,
+        payload: e.payload,
+      })),
+    [events],
+  );
+
+  if (loading && events.length === 0) return null;
+  if (events.length === 0) return null;
+
+  return (
+    <section
+      className="rounded-xl border bg-card/40 p-3 shadow-[0_1px_2px_-1px_oklch(0_0_0/0.06)]"
+      aria-label="Session timeline"
+    >
+      <header className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="text-sm font-medium [text-wrap:balance]">
+          Session timeline
+        </h2>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8 gap-1 active:scale-[0.96]"
+          style={{ transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)" }}
+          onClick={() => setCollapsed((v) => !v)}
+        >
+          <ChevronDown
+            aria-hidden
+            className="size-3.5"
+            style={{
+              transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
+              transitionProperty: "transform",
+              transitionDuration: "150ms",
+              transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
+            }}
+          />
+          {collapsed ? "Show" : "Hide"}
+        </Button>
+      </header>
+      {!collapsed ? <GanttChart events={ganttEvents} /> : null}
+    </section>
   );
 }
 

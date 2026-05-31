@@ -33,6 +33,8 @@ import {
 import { formatRelative } from "@/components/automations/utils";
 import { cn } from "@/lib/utils";
 
+import { TranscriptsTabs } from "./_components/transcripts-tabs";
+
 const INSTALL_DOC_URL =
   "https://github.com/abhirupghosh/code-telemetry/blob/main/docs/install-mac.md";
 
@@ -64,6 +66,8 @@ export default function TranscriptsPage() {
           View all sessions →
         </Link>
       </div>
+
+      <TranscriptsTabs />
 
       <ScrollArea className="flex-1">
         {error ? (

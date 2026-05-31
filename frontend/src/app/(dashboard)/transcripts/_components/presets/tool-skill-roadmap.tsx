@@ -1,0 +1,287 @@
+"use client";
+
+/**
+ * Preset 1: Tool/Skill investment roadmap.
+ *
+ * "Which tools/skills should we build more of, and which are getting
+ * no traction?"
+ *
+ * Pulls `useTelemetryAggTools` for the primary stacked-bar chart and
+ * `useTelemetryAggSkills` for the secondary skills strip. Computes a
+ * week-over-week growth percentage per series and surfaces the top
+ * three growers with a star — the "worth investing more in" signal
+ * from the wireframe.
+ */
+
+import { useMemo } from "react";
+import { ArrowUpRight, Sparkles } from "lucide-react";
+
+import {
+  useTelemetryAggSkills,
+  useTelemetryAggTools,
+} from "@/lib/api/telemetry-agg";
+import { dimensionToGroupBy } from "@/lib/composer";
+import { cn } from "@/lib/utils";
+
+import { ChartEmptyState } from "../charts/chart-empty-state";
+import {
+  formatMetricLabel,
+  pivotAggToChart,
+  seriesColor,
+  type ChartSeries,
+} from "../charts/chart-shared";
+import { StackedBarChart } from "../charts/stacked-bar";
+import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
+
+const STAR_THRESHOLD_PCT = 30;
+
+interface GrowthRow {
+  key: string;
+  label: string;
+  total: number;
+  growthPct: number | null;
+  color: string;
+}
+
+function computeGrowth(series: ChartSeries[]): GrowthRow[] {
+  return series
+    .map((s, idx) => {
+      // Split values into halves: older half vs newer half. Growth
+      // is the percent delta of the totals. We pick halves (not
+      // last-7-vs-prev-7-day) so the calculation is window-agnostic.
+      const n = s.values.length;
+      if (n < 2) {
+        return {
+          key: s.key,
+          label: s.label,
+          total: s.values.reduce((a, b) => a + b, 0),
+          growthPct: null,
+          color: seriesColor(idx, s.color),
+        };
+      }
+      const mid = Math.floor(n / 2);
+      const older = s.values.slice(0, mid).reduce((a, b) => a + b, 0);
+      const newer = s.values.slice(mid).reduce((a, b) => a + b, 0);
+      const total = older + newer;
+      const growthPct =
+        older === 0
+          ? newer > 0
+            ? 100 // arbitrary "new entrant" signal
+            : 0
+          : ((newer - older) / older) * 100;
+      return {
+        key: s.key,
+        label: s.label,
+        total,
+        growthPct,
+        color: seriesColor(idx, s.color),
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+}
+
+export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
+  const window = windowToParams(state.window);
+  const groupBy = dimensionToGroupBy(state.dimension);
+
+  const tools = useTelemetryAggTools({
+    bucket: bucketParam(state),
+    from: window.from,
+    to: window.to,
+    user_id: state.filters.user,
+    repo_name: state.filters.repo,
+    group_by: groupBy,
+  });
+  const skills = useTelemetryAggSkills({
+    bucket: bucketParam(state),
+    from: window.from,
+    to: window.to,
+    user_id: state.filters.user,
+    repo_name: state.filters.repo,
+    group_by: "skill",
+    limit: 200,
+  });
+
+  const toolsChart = useMemo(
+    () =>
+      pivotAggToChart(
+        tools.data,
+        ["tool_calls"],
+        (d) => (d.tool_name_canonical as string) ?? "(other)",
+      ),
+    [tools.data],
+  );
+
+  const skillsChart = useMemo(
+    () =>
+      pivotAggToChart(
+        skills.data,
+        ["invocations"],
+        (d) => (d.skill_name as string) ?? "(unspecified)",
+      ),
+    [skills.data],
+  );
+
+  const toolGrowth = useMemo(() => computeGrowth(toolsChart.series), [toolsChart]);
+  const skillGrowth = useMemo(() => computeGrowth(skillsChart.series), [skillsChart]);
+
+  if (tools.isLoading && !tools.data) return <ChartEmptyState variant="loading" />;
+  if (tools.error)
+    return (
+      <ChartEmptyState
+        variant="error"
+        message={
+          tools.error.status === 503
+            ? "Telemetry isn't wired in this environment yet."
+            : `Couldn't load tool calls: ${tools.error.message}`
+        }
+      />
+    );
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <header className="mb-2 flex items-baseline justify-between gap-2">
+          <h3 className="text-sm font-medium [text-wrap:balance]">
+            Tool calls per {state.bucket}, by canonical tool
+          </h3>
+          <span
+            className="text-xs text-muted-foreground"
+            style={{ fontVariantNumeric: "tabular-nums" }}
+          >
+            {tools.data?.total_buckets ?? 0} buckets · {tools.data?.total_dimensions ?? 0} tools
+          </span>
+        </header>
+        <StackedBarChart
+          data={toolsChart}
+          bucket={state.bucket}
+          onBarClick={() =>
+            onDrilldown?.({
+              filters: { ...state.filters, repo: state.filters.repo },
+              dimension: "tool_canonical",
+            })
+          }
+          onLegendClick={() =>
+            onDrilldown?.({
+              dimension: "tool_canonical",
+              filters: {
+                ...state.filters,
+              },
+            })
+          }
+        />
+      </div>
+
+      <GrowthRail rows={toolGrowth} title="Tool adoption — week-over-week" />
+
+      <div>
+        <header className="mb-2">
+          <h3 className="text-sm font-medium [text-wrap:balance]">
+            Skill invocations (slash + preload + tool)
+          </h3>
+        </header>
+        {skills.isLoading && !skills.data ? (
+          <ChartEmptyState variant="loading" />
+        ) : (
+          <GrowthRail rows={skillGrowth} title="" compact />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function GrowthRail({
+  rows,
+  title,
+  compact = false,
+}: {
+  rows: GrowthRow[];
+  title: string;
+  compact?: boolean;
+}) {
+  if (rows.length === 0) {
+    return <ChartEmptyState variant="empty" message="Nothing recorded yet." />;
+  }
+  // Star top 3 fastest growers above the threshold.
+  const starKeys = new Set(
+    rows
+      .filter((r) => r.growthPct !== null && r.growthPct >= STAR_THRESHOLD_PCT)
+      .slice(0, 3)
+      .map((r) => r.key),
+  );
+  return (
+    <section>
+      {title ? (
+        <h4 className="mb-3 text-xs uppercase tracking-wide text-muted-foreground">
+          {title}
+        </h4>
+      ) : null}
+      <ul role="list" className={cn("space-y-1.5", compact ? "text-xs" : "text-sm")}>
+        {rows.slice(0, compact ? 8 : 10).map((r) => (
+          <li
+            key={r.key}
+            className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-muted/40"
+            style={{
+              transitionProperty: "background-color",
+              transitionDuration: "120ms",
+              transitionTimingFunction: "cubic-bezier(0.2, 0, 0, 1)",
+            }}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden
+                className="inline-block size-2.5 shrink-0 rounded-[2px]"
+                style={{ backgroundColor: r.color }}
+              />
+              <span className="truncate font-medium text-foreground/90">{r.label}</span>
+            </div>
+            <span
+              className="text-muted-foreground"
+              style={{ fontVariantNumeric: "tabular-nums" }}
+            >
+              {formatMetricLabel(r.total)}
+            </span>
+            <GrowthBadge growthPct={r.growthPct} />
+            {starKeys.has(r.key) ? (
+              <span
+                title="High growth — worth investing more in"
+                className="inline-flex items-center gap-1 text-amber-600"
+              >
+                <Sparkles aria-hidden className="size-3" />
+              </span>
+            ) : (
+              <span aria-hidden />
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function GrowthBadge({ growthPct }: { growthPct: number | null }) {
+  if (growthPct === null || !Number.isFinite(growthPct)) {
+    return (
+      <span className="text-xs text-muted-foreground" aria-label="No prior data">
+        —
+      </span>
+    );
+  }
+  const positive = growthPct > 1;
+  const flat = Math.abs(growthPct) <= 1;
+  const negative = growthPct < -1;
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 text-xs",
+        positive && "text-emerald-600",
+        negative && "text-destructive",
+        flat && "text-muted-foreground",
+      )}
+      style={{ fontVariantNumeric: "tabular-nums" }}
+    >
+      {positive ? <ArrowUpRight aria-hidden className="size-3" /> : null}
+      {flat ? "→" : `${growthPct > 0 ? "+" : ""}${Math.round(growthPct)}%`}
+    </span>
+  );
+}

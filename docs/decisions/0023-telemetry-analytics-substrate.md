@@ -311,6 +311,140 @@ Response (`AggResponse`):
 - `TELEMETRY_DATABASE_URL` unset gracefully degrades to 503 on the `/api/telemetry/*` routes (existing `_*_repo` getters in `api_telemetry`). No new failure mode.
 - The cutover script (`scripts/move_telemetry_to_timescale.py`) is idempotent and dry-run capable; the orchestrator can re-run it without risk.
 
+## Phase 6 — Analytics frontend (NEURA-652)
+
+Frontend surface for the substrate this ADR establishes. The
+substrate side is unchanged in Phase 6; the contract that landed in
+NEURA-649 (`/api/telemetry/agg/*` with `AggResponse` envelope) and
+NEURA-651 (`/parallelism`, `/transitions*`) is consumed verbatim by
+the new `/transcripts/analytics` route.
+
+### Surface shape
+
+```
+/transcripts                       ← existing repo-grouped landing
+/transcripts/analytics             ← new, composer-driven (this phase)
+/transcripts/[id]                  ← existing event timeline + new Gantt at top
+```
+
+Tab navigation (Repos | Analytics) sits under the top-level
+`/transcripts` heading via a shared `TranscriptsTabs` component.
+Detail and per-repo routes do not show tabs — the navigation is
+intentionally scoped to the two top-level views.
+
+### Composer state model
+
+`ComposerState` = `(primitive, dimension, secondary_dimension?,
+window, bucket, viz, filters{repo,user,error})`. The shape is
+fully URL-serializable via:
+
+```
+?preset=<key>&primitive=<…>&dim=<…>&window=<…>&bucket=<…>&viz=<…>
+  &repo=<…>&user_id=<…>&err=1
+```
+
+Windows are *relative* strings (`24h`, `7d`, `30d`, `90d`),
+resolved to absolute `from`/`to` at fetch time. A shared link sent
+yesterday keeps meaning "the last 7 days from when the recipient
+opens it" — not a frozen window. Absolute windows are reserved for
+chart-bar drilldown state in a later phase.
+
+### Four locked presets (Phase 5.5 sign-off)
+
+| Key                     | Primitive             | Default window | Viz                           | Source files |
+|------------------------|----------------------|----------------|-------------------------------|---|
+| `tool-skill-roadmap`   | `tool_calls`         | 30d            | Stacked bar + growth rail     | `presets/tool-skill-roadmap.tsx` |
+| `team-productivity`    | `sessions`           | 7d (default)   | Line + parallelism + tokens   | `presets/team-productivity.tsx` |
+| `failure-mining`       | `failures`           | 24h            | Stacked bar + table + heatmap | `presets/failure-mining.tsx` |
+| `per-engineer-coaching`| `sessions` (by user) | 30d            | Line + P50 ghost overlay      | `presets/per-engineer-coaching.tsx` |
+
+The default preset when a user lands cold on `/transcripts/analytics`
+is `team-productivity`.
+
+### Chart library
+
+In-repo SVG, no external chart dependency. Recharts was considered
+and rejected — every required visual lever (concentric stack radii,
+ghost P50 overlays, nested Gantt rows, click-to-filter on bar
+segments, error markers) would have forced raw SVG anyway.
+
+The chart palette is keyed off CSS custom properties so dark/light
+mode inherits without conditional code paths:
+
+```css
+--chart-1 … --chart-6     /* series palette */
+--chart-error             /* failure semantics */
+--chart-ghost             /* P50 overlay */
+```
+
+Each chart implements:
+- Width-responsive via a single `ResizeObserver` (`use-resize-width.ts`).
+- Tabular-nums on every numeric label so dynamic refresh doesn't
+  shift layout.
+- `cubic-bezier(0.2, 0, 0, 1)` cross-fades on hover; never
+  `transition: all`.
+- Hover-dim on non-focused series (opacity-only — composites on the
+  GPU without `will-change`).
+- `make-interfaces-feel-better` principles: concentric corner radii
+  on top stack segments, shadows-over-borders for card depth,
+  text-wrap balance on titles + pretty on body copy.
+
+### Gantt — session timeline
+
+`/transcripts/[id]` gains a Gantt at the top of the page (below the
+header, above the event stream). The Gantt is built from the
+existing `useTelemetryEvents(sessionId)` SWR hook (no new endpoint
+required for Phase 6 — `/api/telemetry/transitions?session_id=...`
+becomes useful when we add the dependency-arrow overlay in Phase 7).
+
+#### Traversal algorithm
+
+```
+depth(e):
+  if e.payload.parentUuid is null → 0
+  let parent = byId[e.payload.parentUuid]
+  if parent is missing             → 0
+  if parent.type == "subagent_spawn" → min(MAX_DEPTH, depth(parent) + 1)
+  else                              → depth(parent)
+```
+
+`MAX_DEPTH = 4` to keep pathological chains readable on the smallest
+viewport (iPhone SE, 320px). Each row carries bars that span from
+one event's `occurred_at` to the next event in the same
+`(type, depth)` bucket. Errors are flagged at the bar level (red
+dot + white outline) when any of these is true:
+`type == tool_denial`, `type == interruption`,
+`payload.is_error == true`, `payload.error` set, or
+`type == hook_event && payload.outcome == "blocked"`.
+
+### URL params introduced this phase
+
+| Key        | Type      | Notes |
+|------------|-----------|-------|
+| `preset`   | enum      | One of the four locked preset keys; omitted when state has been forked from a preset. |
+| `primitive`| enum      | `sessions`, `tool_calls`, `skill_invocations`, `tokens`, `failures`, `parallelism`. |
+| `dim`      | enum      | Pivot dimension. `time` is implicit and maps to `group_by=undefined`. |
+| `dim2`     | enum      | Reserved for heatmap two-axis case. |
+| `window`   | enum      | `24h`, `7d`, `30d`, `90d`. |
+| `bucket`   | enum      | `hour`, `day`, `week`. |
+| `viz`      | enum      | `stacked-bar`, `line`, `area`, `heatmap`, `gantt`, `table`. |
+| `repo`     | string    | Maps to backend `repo_name` filter. |
+| `user_id`  | string    | Maps to backend `user_id` filter. |
+| `err`      | bool/`1`  | Composer "errors only" toggle. |
+
+### What we did NOT ship in Phase 6 (deferred)
+
+- **Sankey transitions heat-map.** Phase 5.5 sign-off marked it a
+  stretch; the failures preset ships without it. Will likely land
+  as a stand-alone preset in a later phase using
+  `/api/telemetry/transitions/aggregated`.
+- **Server-side saved presets.** Saved + recent presets live in
+  `localStorage` for v1; a server-backed table can move them
+  cross-device when there's demand.
+- **Admin-override of `user_id` in the analytics URL.** NEURA-650
+  carries the admin-override design; today the backend silently
+  honors the query param (team-of-3, see-anyone trust model).
+
 ## Links
 
 - Parent epic: [NEURA-645 — Telemetry analytics substrate](https://linear.app/platform/issue/NEURA-645)
@@ -318,6 +452,8 @@ Response (`AggResponse`):
 - Phase 2: [NEURA-647 — fact_events hypertable + EventDerivationService + backfill](https://linear.app/platform/issue/NEURA-647)
 - Phase 3: [NEURA-648 — fact_sessions + SessionShapeService + stuck-loop detection](https://linear.app/platform/issue/NEURA-648)
 - Phase 4: [NEURA-649 — Continuous aggregates + `/api/telemetry/agg/*`](https://linear.app/platform/issue/NEURA-649)
+- Phase 5: [NEURA-651 — fact_parallelism + fact_transitions + endpoints](https://linear.app/platform/issue/NEURA-651)
+- Phase 6: [NEURA-652 — Analytics frontend (this phase)](https://linear.app/platform/issue/NEURA-652)
 - Prior context: [NEURA-644 — Telemetry ingestion (the original `053_telemetry_ingestion` migration)](https://linear.app/platform/issue/NEURA-644)
 - Daemon: [github.com/abhirupghosh/code-telemetry](https://github.com/abhirupghosh/code-telemetry)
 - ADR-0021 (sibling pattern, separate `agent_workbench` schema on the same instance): `0021-agent-workbench-mcp-consolidation.md`

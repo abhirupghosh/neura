@@ -1,0 +1,393 @@
+/**
+ * Telemetry continuous-aggregate API client + SWR hooks (NEURA-652).
+ *
+ * Wraps the five `/api/telemetry/agg/*` endpoints (NEURA-649) plus the
+ * `/parallelism` and `/transitions*` endpoints (NEURA-651). All requests
+ * route through the Next.js server-side proxy at `/api/proxy/*`, which
+ * signs the per-user identity into FastAPI via HMAC.
+ *
+ * ## Why two separate hooks per "kind"
+ *
+ * The backend returns a uniform envelope (`AggResponse`) with an
+ * open-ended `dimensions: Record<string, unknown>` / `metrics:
+ * Record<string, number>` per row. Each CAGG carries a different set
+ * of dimension + metric columns, so we expose strongly-typed wrappers
+ * (`useTelemetryAggTools`, `useTelemetryAggSkills`, …) that the
+ * composer + chart code consume directly — the type signature
+ * documents which columns to expect.
+ *
+ * Aggregation column reference (matches `agg_rollup` in
+ * `src/neura/db/repositories/telemetry_agg_repo.py`):
+ *
+ * | kind     | dimensions                                      | metrics                                                              |
+ * |----------|------------------------------------------------|----------------------------------------------------------------------|
+ * | sessions | `{ user_id?, repo_name? }`                     | `{ sessions, distinct_users }`                                       |
+ * | tools    | `{ user_id?, repo_name?, tool_name_canonical }`| `{ tool_calls, tool_errors }`                                        |
+ * | skills   | `{ user_id?, repo_name?, skill_name, skill_source }`| `{ invocations }`                                                |
+ * | tokens   | `{ user_id?, repo_name?, gen_ai_request_model }`| `{ input_tokens, output_tokens, cache_read_tokens, cache_create_tokens }` |
+ * | failures | `{ user_id?, repo_name? }`                     | `{ hook_blocks, tool_denials, interruptions, tool_errors }`          |
+ *
+ * Cache strategy: SWR keys are the proxy URL with query string. We use
+ * a 60s refresh for the latest day and disable focus revalidation —
+ * the data is bucketed and changes slowly enough that focus thrash is
+ * not worth it. Charts subscribe directly; the loading / error state
+ * is propagated up by SWR's standard shape.
+ */
+
+import useSWR, { type SWRResponse } from "swr";
+
+// ---------------------------------------------------------------------------
+// Shared shapes mirroring `schemas/telemetry_agg.py`
+// ---------------------------------------------------------------------------
+
+/** Bucket grain the rollup is computed at. */
+export type BucketGrain = "hour" | "day" | "week";
+
+/** Pivot dimension; some are only valid for some kinds. */
+export type GroupByKey = "user" | "repo" | "tool" | "skill" | "model" | "none";
+
+/**
+ * Open-ended envelope row. Each CAGG decorates `dimensions` and
+ * `metrics` with kind-specific columns — the row-level type aliases
+ * below narrow these for the chart code.
+ */
+export interface AggBucketRow<
+  D extends Record<string, unknown> = Record<string, unknown>,
+  M extends Record<string, number> = Record<string, number>,
+> {
+  /** ISO-8601 timestamp at the start of the bucket. */
+  bucket: string;
+  dimensions: D;
+  metrics: M;
+}
+
+/**
+ * Envelope returned by every `/api/telemetry/agg/*` endpoint. The
+ * `from` / `to` are the resolved window the server queried (may
+ * differ from the caller's hints if either was omitted).
+ */
+export interface AggResponse<
+  D extends Record<string, unknown> = Record<string, unknown>,
+  M extends Record<string, number> = Record<string, number>,
+> {
+  rows: AggBucketRow<D, M>[];
+  bucket: BucketGrain;
+  from: string;
+  to: string;
+  total_buckets: number;
+  total_dimensions: number;
+}
+
+/** Shared query parameter shape. */
+export interface AggParams {
+  bucket?: BucketGrain;
+  from?: string;
+  to?: string;
+  user_id?: string;
+  repo_name?: string;
+  group_by?: GroupByKey;
+  limit?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Per-kind dimension / metric typings
+// ---------------------------------------------------------------------------
+
+// NOTE on the `& Record<string, unknown>` intersections below: the
+// envelope row type `AggBucketRow<D, M>` constrains `D` to
+// `Record<string, unknown>`. A plain interface with optional named
+// fields doesn't satisfy that constraint (TS rejects it because a
+// future caller could add an unknown key). The intersection retains
+// the documented shape *and* the open-ended index signature.
+export type SessionsDimensions = {
+  user_id?: string;
+  repo_name?: string;
+} & Record<string, unknown>;
+export type SessionsMetrics = {
+  sessions: number;
+  distinct_users: number;
+} & Record<string, number>;
+export type SessionsRow = AggBucketRow<SessionsDimensions, SessionsMetrics>;
+
+export type ToolsDimensions = {
+  user_id?: string;
+  repo_name?: string;
+  tool_name_canonical?: string;
+} & Record<string, unknown>;
+export type ToolsMetrics = {
+  tool_calls: number;
+  tool_errors: number;
+} & Record<string, number>;
+export type ToolsRow = AggBucketRow<ToolsDimensions, ToolsMetrics>;
+
+export type SkillsDimensions = {
+  user_id?: string;
+  repo_name?: string;
+  skill_name?: string;
+  skill_source?: string;
+} & Record<string, unknown>;
+export type SkillsMetrics = {
+  invocations: number;
+} & Record<string, number>;
+export type SkillsRow = AggBucketRow<SkillsDimensions, SkillsMetrics>;
+
+export type TokensDimensions = {
+  user_id?: string;
+  repo_name?: string;
+  gen_ai_request_model?: string;
+} & Record<string, unknown>;
+export type TokensMetrics = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_create_tokens: number;
+} & Record<string, number>;
+export type TokensRow = AggBucketRow<TokensDimensions, TokensMetrics>;
+
+export type FailuresDimensions = {
+  user_id?: string;
+  repo_name?: string;
+} & Record<string, unknown>;
+export type FailuresMetrics = {
+  hook_blocks: number;
+  tool_denials: number;
+  interruptions: number;
+  tool_errors: number;
+} & Record<string, number>;
+export type FailuresRow = AggBucketRow<FailuresDimensions, FailuresMetrics>;
+
+// ---------------------------------------------------------------------------
+// Parallelism + transitions shapes (NEURA-651)
+// ---------------------------------------------------------------------------
+
+export interface ParallelismRow {
+  user_id: string;
+  /** ISO date `YYYY-MM-DD` */
+  day: string;
+  peak_concurrent_sessions: number;
+  total_overlap_minutes: number;
+  longest_overlap_minutes: number;
+  sessions_with_overlap: number;
+  sessions_total: number;
+  computed_at: string;
+}
+
+export interface ParallelismResponse {
+  rows: ParallelismRow[];
+}
+
+export type TransitionNodeType = "tool" | "skill" | "event_type";
+
+export interface TransitionRow {
+  session_id: string;
+  from_event_id: string;
+  to_event_id: string;
+  from_node_type: TransitionNodeType;
+  from_node: string;
+  to_node_type: TransitionNodeType;
+  to_node: string;
+  gap_seconds: number;
+  is_identical_repeat: boolean;
+  occurred_at: string;
+}
+
+export interface TransitionResponse {
+  rows: TransitionRow[];
+}
+
+export interface AggregatedTransitionRow {
+  from_node: string;
+  to_node: string;
+  count: number;
+  mean_gap_seconds: number;
+  identical_repeat_count: number;
+}
+
+export interface AggregatedTransitionResponse {
+  rows: AggregatedTransitionRow[];
+}
+
+// ---------------------------------------------------------------------------
+// Fetcher
+// ---------------------------------------------------------------------------
+
+/**
+ * Lightweight error class so callers can branch on 401/404/503 in the
+ * UI (most importantly: 503 surfaces the "telemetry not wired in this
+ * environment" state without crashing the page).
+ */
+export class TelemetryAggApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+    this.name = "TelemetryAggApiError";
+  }
+}
+
+async function fetcher<T>(path: string): Promise<T> {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new TelemetryAggApiError(res.status, body || `API error ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+// ---------------------------------------------------------------------------
+// Shared URL builder
+// ---------------------------------------------------------------------------
+
+/**
+ * Serialize `AggParams` into a deterministic query string. The order
+ * matters for SWR cache hits — `URLSearchParams` preserves insertion
+ * order, so we always emit the same keys in the same order.
+ */
+function buildAggUrl(kind: string, params: AggParams): string {
+  const qs = new URLSearchParams();
+  if (params.bucket) qs.set("bucket", params.bucket);
+  if (params.from) qs.set("from", params.from);
+  if (params.to) qs.set("to", params.to);
+  if (params.user_id) qs.set("user_id", params.user_id);
+  if (params.repo_name) qs.set("repo_name", params.repo_name);
+  if (params.group_by) qs.set("group_by", params.group_by);
+  if (params.limit) qs.set("limit", String(params.limit));
+  const q = qs.toString();
+  return q
+    ? `/api/proxy/telemetry/agg/${kind}?${q}`
+    : `/api/proxy/telemetry/agg/${kind}`;
+}
+
+// Standard SWR options for the agg endpoints. 60s refresh keeps the
+// "last 24h" dashboards live without saturating the backend; longer
+// windows still pick up updates on tab focus when explicitly opted in.
+const AGG_SWR_OPTS = {
+  revalidateOnFocus: false,
+  refreshInterval: 60_000,
+} as const;
+
+// ---------------------------------------------------------------------------
+// SWR hooks — one per kind
+// ---------------------------------------------------------------------------
+
+export function useTelemetryAggSessions(
+  params: AggParams = {},
+): SWRResponse<AggResponse<SessionsDimensions, SessionsMetrics>, TelemetryAggApiError> {
+  const path = buildAggUrl("sessions", params);
+  return useSWR<AggResponse<SessionsDimensions, SessionsMetrics>, TelemetryAggApiError>(
+    path,
+    fetcher,
+    AGG_SWR_OPTS,
+  );
+}
+
+export function useTelemetryAggTools(
+  params: AggParams = {},
+): SWRResponse<AggResponse<ToolsDimensions, ToolsMetrics>, TelemetryAggApiError> {
+  const path = buildAggUrl("tools", params);
+  return useSWR<AggResponse<ToolsDimensions, ToolsMetrics>, TelemetryAggApiError>(
+    path,
+    fetcher,
+    AGG_SWR_OPTS,
+  );
+}
+
+export function useTelemetryAggSkills(
+  params: AggParams = {},
+): SWRResponse<AggResponse<SkillsDimensions, SkillsMetrics>, TelemetryAggApiError> {
+  const path = buildAggUrl("skills", params);
+  return useSWR<AggResponse<SkillsDimensions, SkillsMetrics>, TelemetryAggApiError>(
+    path,
+    fetcher,
+    AGG_SWR_OPTS,
+  );
+}
+
+export function useTelemetryAggTokens(
+  params: AggParams = {},
+): SWRResponse<AggResponse<TokensDimensions, TokensMetrics>, TelemetryAggApiError> {
+  const path = buildAggUrl("tokens", params);
+  return useSWR<AggResponse<TokensDimensions, TokensMetrics>, TelemetryAggApiError>(
+    path,
+    fetcher,
+    AGG_SWR_OPTS,
+  );
+}
+
+export function useTelemetryAggFailures(
+  params: AggParams = {},
+): SWRResponse<AggResponse<FailuresDimensions, FailuresMetrics>, TelemetryAggApiError> {
+  const path = buildAggUrl("failures", params);
+  return useSWR<AggResponse<FailuresDimensions, FailuresMetrics>, TelemetryAggApiError>(
+    path,
+    fetcher,
+    AGG_SWR_OPTS,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Parallelism + transitions
+// ---------------------------------------------------------------------------
+
+export interface ParallelismParams {
+  user_id?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+}
+
+export function useTelemetryParallelism(
+  params: ParallelismParams = {},
+): SWRResponse<ParallelismResponse, TelemetryAggApiError> {
+  const qs = new URLSearchParams();
+  if (params.user_id) qs.set("user_id", params.user_id);
+  if (params.from) qs.set("from", params.from);
+  if (params.to) qs.set("to", params.to);
+  if (params.limit) qs.set("limit", String(params.limit));
+  const q = qs.toString();
+  const path = q
+    ? `/api/proxy/telemetry/parallelism?${q}`
+    : `/api/proxy/telemetry/parallelism`;
+  return useSWR<ParallelismResponse, TelemetryAggApiError>(path, fetcher, AGG_SWR_OPTS);
+}
+
+/**
+ * Per-session transition graph (used by the Gantt on session detail).
+ * Passes null to SWR when `sessionId` is falsy so the hook short-circuits.
+ */
+export function useTelemetryTransitions(
+  sessionId: string | null | undefined,
+): SWRResponse<TransitionResponse, TelemetryAggApiError> {
+  const path = sessionId
+    ? `/api/proxy/telemetry/transitions?session_id=${encodeURIComponent(sessionId)}`
+    : null;
+  return useSWR<TransitionResponse, TelemetryAggApiError>(path, fetcher, AGG_SWR_OPTS);
+}
+
+/**
+ * Org-wide Markov rollup (stretch — failures preset can ship without
+ * it). Same query shape as the agg endpoints.
+ */
+export function useTelemetryTransitionsAggregated(
+  params: ParallelismParams = {},
+): SWRResponse<AggregatedTransitionResponse, TelemetryAggApiError> {
+  const qs = new URLSearchParams();
+  if (params.user_id) qs.set("user_id", params.user_id);
+  if (params.from) qs.set("from", params.from);
+  if (params.to) qs.set("to", params.to);
+  if (params.limit) qs.set("limit", String(params.limit));
+  const q = qs.toString();
+  const path = q
+    ? `/api/proxy/telemetry/transitions/aggregated?${q}`
+    : `/api/proxy/telemetry/transitions/aggregated`;
+  return useSWR<AggregatedTransitionResponse, TelemetryAggApiError>(
+    path,
+    fetcher,
+    AGG_SWR_OPTS,
+  );
+}
+
+// Re-export the URL builder for test code + the composer's share-link feature.
+export { buildAggUrl };
