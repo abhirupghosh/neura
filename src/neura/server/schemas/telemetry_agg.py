@@ -126,3 +126,105 @@ class AggResponse(BaseModel):
     total_dimensions: int
 
     model_config = ConfigDict(populate_by_name=True)
+
+
+# ---------------------------------------------------------------------------
+# Batch envelope (NEURA-655)
+# ---------------------------------------------------------------------------
+#
+# ``POST /api/telemetry/agg/batch`` lets a preset fan multiple telemetry
+# queries out in one round trip instead of N sequential SWR hooks. The
+# request is a list of (primitive, params) sub-queries; the response is
+# a parallel list of (response | error) items in the *same order*.
+#
+# Per-item error isolation: a single sub-query failing (invalid params,
+# 404 session, etc.) doesn't fail the whole batch — only the auth /
+# shared-state setup can do that, because there's nothing useful to
+# return without an authenticated user. This mirrors GraphQL's
+# "partial-success" envelope: the dispatcher catches each sub-query's
+# exception and slots an ``{error: {code, message}}`` into the matching
+# response position.
+#
+# MAX_BATCH=10 enforced by Pydantic ``max_length=10`` on
+# :class:`BatchAggRequest.queries`. Exceeding it returns 422 (Pydantic
+# validation error), not 413 — the batch ceiling is a contract
+# violation, not a "request entity too large" payload-size concern.
+#
+# ``primitive`` mirrors the GET endpoints already shipping under
+# ``/api/telemetry/agg/*`` plus the NEURA-651 parallelism / transitions
+# endpoints. ``params`` is loose ``dict[str, Any]`` here — the
+# dispatcher validates it against the matching per-primitive schema
+# (via Pydantic ``model_validate``) at dispatch time. Validating up
+# front would require a discriminated union, which adds two layers of
+# Pydantic indirection for no gain over the per-item error envelope.
+
+
+BatchPrimitive = Literal[
+    "sessions",
+    "tools",
+    "skills",
+    "tokens",
+    "failures",
+    "parallelism",
+    "transitions",
+    "transitions_aggregated",
+]
+
+
+# Cap chosen to match the largest preset's fan-out (per-engineer
+# coaching: sessions + tools + org-tools + parallelism + transitions =
+# 5 queries) with headroom. Going past 10 sub-queries from one preset
+# is the cue to redesign the preset, not raise the cap.
+MAX_BATCH_QUERIES = 10
+
+
+class BatchAggQuery(BaseModel):
+    """One sub-query in a batch request.
+
+    ``params`` is intentionally untyped at the envelope level — the
+    dispatcher routes ``primitive`` to a handler-specific Pydantic
+    schema and revalidates ``params`` against it. A discriminated union
+    here would require a per-primitive schema duplication that buys no
+    additional safety over the per-item error envelope.
+    """
+
+    primitive: BatchPrimitive
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class BatchAggRequest(BaseModel):
+    """Batch envelope for ``POST /api/telemetry/agg/batch``."""
+
+    queries: list[BatchAggQuery] = Field(..., min_length=1, max_length=MAX_BATCH_QUERIES)
+
+
+class BatchAggError(BaseModel):
+    """Per-item failure surface.
+
+    ``code`` is a short machine-readable string (``invalid_params`` /
+    ``not_found`` / ``unsupported`` / ``internal``); ``message`` is a
+    human-readable detail.
+    """
+
+    code: str
+    message: str
+
+
+class BatchAggResponseItem(BaseModel):
+    """One slot in the batch response.
+
+    Exactly one of ``response`` / ``error`` is set on a successful
+    return. ``primitive`` echoes the request's primitive for ergonomic
+    client-side dispatch (``selectFromBatch`` doesn't need it but
+    debugging traces do).
+    """
+
+    primitive: BatchPrimitive
+    response: Any | None = None
+    error: BatchAggError | None = None
+
+
+class BatchAggResponse(BaseModel):
+    """Top-level response — one item per input query, in input order."""
+
+    responses: list[BatchAggResponseItem]

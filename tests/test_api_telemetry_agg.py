@@ -61,6 +61,7 @@ _UNSET: Any = object()
 def _client(
     *,
     agg: object | None = None,
+    parallelism: object | None = None,
     user: _U | None | Any = _UNSET,
     auth: bool = True,
 ) -> TestClient:
@@ -87,6 +88,7 @@ def _client(
         telemetry_session_repo=None,
         telemetry_event_repo=None,
         telemetry_agg_repo=agg,
+        telemetry_parallelism_repo=parallelism,
     )
     return TestClient(app)
 
@@ -462,3 +464,300 @@ class TestCaggSpecs:
     def test_metric_columns_are_non_empty(self) -> None:
         for kind, spec in _CAGG_SPECS.items():
             assert len(spec.metrics) > 0, kind
+
+
+# ---------------------------------------------------------------------------
+# /agg/batch — fan-out endpoint (NEURA-655)
+# ---------------------------------------------------------------------------
+
+
+def _fake_parallelism_repo(
+    *,
+    parallelism_rows: list[dict[str, Any]] | None = None,
+    aggregated_rows: list[dict[str, Any]] | None = None,
+    session_owner: str | None = "user-1",
+    transition_rows: list[dict[str, Any]] | None = None,
+) -> AsyncMock:
+    """Build an AsyncMock for the parallelism / transitions repo."""
+    repo = AsyncMock()
+    repo.list_parallelism.return_value = parallelism_rows or []
+    repo.aggregate_transitions.return_value = aggregated_rows or []
+    repo.get_session_owner.return_value = session_owner
+    repo.list_transitions_for_session.return_value = transition_rows or []
+    return repo
+
+
+class TestAggBatchHappyPath:
+    def test_three_queries_returns_three_responses_in_order(self) -> None:
+        """Happy path: a batch of sessions+tools+failures returns three slots."""
+        t0 = datetime(2026, 5, 29, 0, 0, tzinfo=UTC)
+        sessions_rows = [
+            {
+                "bucket": t0,
+                "user_id": "user-1",
+                "repo_name": "neura",
+                "sessions": 4,
+                "distinct_users": 1,
+            }
+        ]
+        # The same fake repo serves every agg primitive via the kind
+        # arg the dispatcher passes to ``query``. We stamp one rowset
+        # and rely on the kind arg's spec to drive the projection.
+        repo = _fake_agg_repo(rows=sessions_rows)
+        client = _client(agg=repo)
+
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {"bucket": "day"}},
+                {"primitive": "tools", "params": {"bucket": "day", "group_by": "tool"}},
+                {"primitive": "failures", "params": {"bucket": "day"}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        assert len(payload["responses"]) == 3
+        # Same order as input.
+        assert payload["responses"][0]["primitive"] == "sessions"
+        assert payload["responses"][1]["primitive"] == "tools"
+        assert payload["responses"][2]["primitive"] == "failures"
+        # All succeeded.
+        for item in payload["responses"]:
+            assert item["error"] is None
+            assert item["response"] is not None
+            assert "rows" in item["response"]
+
+    def test_repo_invoked_with_auth_user_for_every_subquery(self) -> None:
+        """The authenticated user_id is enforced on every dispatched sub-query."""
+        repo = _fake_agg_repo(rows=[])
+        client = _client(agg=repo)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {}},
+                {"primitive": "tools", "params": {}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        # Two underlying repo calls, both stamped with the auth user.
+        assert repo.query.await_count == 2
+        for call in repo.query.await_args_list:
+            assert call.kwargs["user_id"] == "user-1"
+
+    def test_caller_user_id_in_sub_params_is_ignored_for_agg(self) -> None:
+        """The /agg/* family ignores user_id in sub-query params (matches GET behaviour)."""
+        repo = _fake_agg_repo(rows=[])
+        client = _client(agg=repo)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {"user_id": "someone-else"}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        # Auth user wins, query-string value silently dropped.
+        assert repo.query.await_args.kwargs["user_id"] == "user-1"
+
+    def test_parallelism_subquery_routes_to_parallelism_repo(self) -> None:
+        """A 'parallelism' primitive lands on the parallelism repo, not the agg one."""
+        from datetime import date as _date
+
+        agg = _fake_agg_repo(rows=[])
+        parallelism = _fake_parallelism_repo(
+            parallelism_rows=[
+                {
+                    "user_id": "user-1",
+                    "day": _date(2026, 5, 29),
+                    "peak_concurrent_sessions": 3,
+                    "total_overlap_minutes": 45,
+                    "longest_overlap_minutes": 12,
+                    "sessions_with_overlap": 2,
+                    "sessions_total": 5,
+                    "computed_at": datetime(2026, 5, 29, 0, 0, tzinfo=UTC),
+                }
+            ]
+        )
+        client = _client(agg=agg, parallelism=parallelism)
+
+        r = client.post(
+            "/api/telemetry/agg/batch",
+            json={"queries": [{"primitive": "parallelism", "params": {}}]},
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        item = body["responses"][0]
+        assert item["error"] is None
+        assert len(item["response"]["rows"]) == 1
+        assert item["response"]["rows"][0]["peak_concurrent_sessions"] == 3
+        parallelism.list_parallelism.assert_awaited_once()
+
+
+class TestAggBatchPerItemErrorIsolation:
+    def test_invalid_sub_query_does_not_collapse_batch(self) -> None:
+        """A single invalid sub-query produces an error slot; others succeed."""
+        repo = _fake_agg_repo(rows=[])
+        client = _client(agg=repo)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {}},  # valid
+                {"primitive": "tools", "params": {"bucket": "month"}},  # invalid
+                {"primitive": "failures", "params": {}},  # valid
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        items = r.json()["responses"]
+        assert len(items) == 3
+        assert items[0]["error"] is None
+        assert items[1]["error"] is not None
+        assert items[1]["error"]["code"] == "invalid_params"
+        assert items[1]["response"] is None
+        assert items[2]["error"] is None
+
+    def test_unknown_param_returns_invalid_params(self) -> None:
+        """A typo on a sub-query param surfaces as invalid_params, not silently dropped."""
+        repo = _fake_agg_repo(rows=[])
+        client = _client(agg=repo)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {"bukket": "day"}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        item = r.json()["responses"][0]
+        assert item["error"]["code"] == "invalid_params"
+
+    def test_group_by_mismatch_surfaces_as_unsupported(self) -> None:
+        """A (kind, group_by) mismatch is the dispatcher's 422 → 'unsupported'."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo)
+        body = {
+            "queries": [
+                {
+                    "primitive": "sessions",
+                    "params": {"group_by": "tool"},  # tool not on sessions CAGG
+                }
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        item = r.json()["responses"][0]
+        assert item["error"]["code"] == "unsupported"
+
+    def test_transitions_subquery_404_isolated_to_one_slot(self) -> None:
+        """A not-owned session 404s in its slot, leaves the other slot fine."""
+        agg = _fake_agg_repo(rows=[])
+        parallelism = _fake_parallelism_repo(
+            session_owner="other-user",  # different from "user-1"
+            transition_rows=[],
+        )
+        client = _client(agg=agg, parallelism=parallelism)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {}},
+                {"primitive": "transitions", "params": {"session_id": "s-1"}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        items = r.json()["responses"]
+        assert items[0]["error"] is None
+        assert items[1]["error"]["code"] == "not_found"
+
+
+class TestAggBatchValidation:
+    def test_eleven_queries_returns_422(self) -> None:
+        """MAX_BATCH_QUERIES=10 enforced by Pydantic max_length."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo)
+        body = {"queries": [{"primitive": "sessions", "params": {}} for _ in range(11)]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 422
+
+    def test_empty_queries_returns_422(self) -> None:
+        """An empty list is a contract violation (min_length=1)."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo)
+        r = client.post("/api/telemetry/agg/batch", json={"queries": []})
+        assert r.status_code == 422
+
+    def test_unknown_primitive_returns_422(self) -> None:
+        """Pydantic's Literal rejects an unknown primitive at validation time."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo)
+        body = {
+            "queries": [
+                {"primitive": "made_up_primitive", "params": {}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 422
+
+    def test_missing_auth_user_returns_401(self) -> None:
+        """No per-user identity → 401 for the whole batch (no per-item degradation)."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=None)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 401
+
+    def test_missing_agg_repo_returns_503(self) -> None:
+        """No agg repo wired → 503 for the whole batch."""
+        client = _client(agg=None)
+        body = {
+            "queries": [{"primitive": "sessions", "params": {}}],
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 503
+
+    def test_ten_queries_at_the_cap_succeeds(self) -> None:
+        """Exactly MAX_BATCH_QUERIES queries pass through (boundary check)."""
+        repo = _fake_agg_repo(rows=[])
+        client = _client(agg=repo)
+        body = {
+            "queries": [{"primitive": "sessions", "params": {}} for _ in range(10)],
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        assert len(r.json()["responses"]) == 10
+
+
+class TestAggBatchAuth:
+    def test_per_user_identity_applies_to_every_subquery(self) -> None:
+        """auth user_id is the only user_id that ever lands on the repo."""
+        agg = _fake_agg_repo(rows=[])
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=agg, parallelism=parallelism)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {}},
+                {"primitive": "parallelism", "params": {}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        # Agg repo received the auth user_id, parallelism repo received it too.
+        assert agg.query.await_args.kwargs["user_id"] == "user-1"
+        assert parallelism.list_parallelism.await_args.kwargs["user_id"] == "user-1"
+
+    def test_parallelism_subquery_with_other_user_returns_forbidden_slot(
+        self,
+    ) -> None:
+        """Cross-user parallelism reads remain blocked at the batch layer."""
+        agg = _fake_agg_repo(rows=[])
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=agg, parallelism=parallelism)
+        body = {
+            "queries": [
+                {"primitive": "parallelism", "params": {"user_id": "other-user"}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        item = r.json()["responses"][0]
+        assert item["error"]["code"] == "forbidden"

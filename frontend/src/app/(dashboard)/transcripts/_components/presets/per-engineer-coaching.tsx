@@ -19,9 +19,15 @@ import { useMemo } from "react";
 import { Lightbulb } from "lucide-react";
 
 import {
-  useTelemetryAggSessions,
-  useTelemetryAggTools,
+  selectFromBatch,
+  useTelemetryAggBatch,
+  type AggResponse,
+  type BatchAggQuery,
+  type SessionsDimensions,
+  type SessionsMetrics,
   type SessionsRow,
+  type ToolsDimensions,
+  type ToolsMetrics,
   type ToolsRow,
 } from "@/lib/api/telemetry-agg";
 import { dimensionToGroupBy } from "@/lib/composer";
@@ -83,38 +89,73 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
   const groupBy = dimensionToGroupBy(state.dimension);
   const focusUser = state.filters.user;
 
-  // Always fetch the un-filtered view so the ghost overlay has a
-  // proper population to compute P50 over. The focused-user filter
-  // is applied client-side at chart-pivot time.
-  const sessions = useTelemetryAggSessions({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    repo_name: state.filters.repo,
-    // Per-engineer coaching is intrinsically grouped by user — the
-    // P50 ghost is meaningless without per-user breakdown.
-    group_by: groupBy === "user" ? "user" : "user",
-  });
+  // NEURA-655: three sequential SWR hooks → one batched POST.
+  //
+  // Slot 0 — sessions (un-filtered by user) so the org-P50 ghost has
+  //   a proper population. The focused-user filter is applied
+  //   client-side at chart-pivot time, exactly as before.
+  // Slot 1 — tools filtered to the focused user.
+  // Slot 2 — tools un-filtered (org-wide) for the mix-comparison.
+  //
+  // Note: we don't pass `user_id` into slot 0 even when focusUser is
+  // set — that's intentional. The P50 ghost is meaningless without
+  // every user's per-bucket sample.
+  const batchQueries = useMemo<BatchAggQuery[]>(
+    () => [
+      {
+        primitive: "sessions",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          repo_name: state.filters.repo,
+          // Per-engineer coaching is intrinsically grouped by user —
+          // the P50 ghost is meaningless without per-user breakdown.
+          group_by: groupBy === "user" ? "user" : "user",
+        },
+      },
+      {
+        primitive: "tools",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          user_id: focusUser,
+          repo_name: state.filters.repo,
+          group_by: "tool",
+        },
+      },
+      {
+        primitive: "tools",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          repo_name: state.filters.repo,
+          group_by: "tool",
+        },
+      },
+    ],
+    [state, window, groupBy, focusUser],
+  );
+  const batch = useTelemetryAggBatch(batchQueries);
 
-  // Top tools the focused user reaches for, vs org averages.
-  const tools = useTelemetryAggTools({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    user_id: focusUser,
-    repo_name: state.filters.repo,
-    group_by: "tool",
-  });
-  const orgTools = useTelemetryAggTools({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    repo_name: state.filters.repo,
-    group_by: "tool",
-  });
+  const sessionsData = selectFromBatch<AggResponse<SessionsDimensions, SessionsMetrics>>(
+    batch.data,
+    0,
+  );
+  const toolsData = selectFromBatch<AggResponse<ToolsDimensions, ToolsMetrics>>(
+    batch.data,
+    1,
+  );
+  const orgToolsData = selectFromBatch<AggResponse<ToolsDimensions, ToolsMetrics>>(
+    batch.data,
+    2,
+  );
+  const sessionsError = batch.data?.responses[0]?.error ?? null;
 
   const chart = useMemo((): ChartDatum => {
-    const rows = sessions.data?.rows ?? [];
+    const rows = (sessionsData?.rows as SessionsRow[] | undefined) ?? [];
     if (rows.length === 0) return { xLabels: [], series: [] };
 
     // x: sorted bucket set across all rows.
@@ -161,11 +202,11 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     series.unshift(ghost);
 
     return { xLabels, series };
-  }, [sessions.data, focusUser]);
+  }, [sessionsData, focusUser]);
 
   const toolMix = useMemo(() => {
-    const myRows = tools.data?.rows;
-    const orgRows = orgTools.data?.rows;
+    const myRows = toolsData?.rows as ToolsRow[] | undefined;
+    const orgRows = orgToolsData?.rows as ToolsRow[] | undefined;
     if (!myRows || !orgRows) return [];
 
     function totalByTool(rs: ToolsRow[]) {
@@ -191,19 +232,25 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
       .filter((r) => r.mine + r.org > 0.005)
       .sort((a, b) => b.mine - a.mine)
       .slice(0, 6);
-  }, [tools.data, orgTools.data]);
+  }, [toolsData, orgToolsData]);
 
-  if (sessions.isLoading && !sessions.data)
-    return <ChartEmptyState variant="loading" />;
-  if (sessions.error)
+  if (batch.isLoading && !batch.data) return <ChartEmptyState variant="loading" />;
+  if (batch.error)
     return (
       <ChartEmptyState
         variant="error"
         message={
-          sessions.error.status === 503
+          batch.error.status === 503
             ? "Telemetry isn't wired in this environment yet."
-            : `Couldn't load sessions: ${sessions.error.message}`
+            : `Couldn't load sessions: ${batch.error.message}`
         }
+      />
+    );
+  if (sessionsError)
+    return (
+      <ChartEmptyState
+        variant="error"
+        message={`Couldn't load sessions: ${sessionsError.message}`}
       />
     );
 

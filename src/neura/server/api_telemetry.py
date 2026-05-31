@@ -30,6 +30,7 @@ requests without a proxy-signed ``X-User-Id`` header are rejected with
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from datetime import UTC, date, datetime, timedelta
@@ -37,7 +38,7 @@ from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from neura.db.repositories.telemetry_repo import EventInput
 from neura.server.api_auth import (
@@ -48,6 +49,11 @@ from neura.server.api_auth import (
 from neura.server.schemas.telemetry_agg import (
     AggBucketRow,
     AggResponse,
+    BatchAggError,
+    BatchAggQuery,
+    BatchAggRequest,
+    BatchAggResponse,
+    BatchAggResponseItem,
     BucketGrain,
     GroupByKey,
 )
@@ -1239,3 +1245,377 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
             for name, payload in snapshot["caggs"].items()
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# /agg/batch — fan-out endpoint (NEURA-655)
+# ---------------------------------------------------------------------------
+#
+# One POST → up to MAX_BATCH_QUERIES sub-queries dispatched in parallel.
+# Cuts a preset's fan-out from 5-7 sequential SWR hooks to one request
+# round-trip while keeping the per-primitive hooks available for the
+# composer's live-query path.
+#
+# Design:
+#
+# * Auth + per-user identity is resolved ONCE for the batch (the
+#   user_id applies to every sub-query — no privilege escalation).
+# * Each sub-query is dispatched via its primitive-specific handler;
+#   we reuse the repo-layer entrypoints directly (``_handle_agg`` for
+#   the five CAGGs, the parallelism repo methods for the three
+#   NEURA-651 primitives). This avoids any HTTP self-call overhead and
+#   keeps the existing GET handlers untouched.
+# * ``asyncio.gather(..., return_exceptions=True)`` runs the
+#   sub-queries concurrently; per-item exceptions are mapped onto
+#   ``BatchAggResponseItem.error`` without crashing the batch.
+# * The whole batch only fails (5xx) when the shared setup itself
+#   fails — repo missing (503) or auth missing (401). Those raise
+#   before the gather and surface as the canonical HTTPException.
+
+
+# Map each batch primitive name to the dispatcher coroutine that runs
+# the underlying read. Kept as a registry so adding a new primitive
+# (Phase 6 stretch) is a one-line addition + the typed Literal in
+# schemas/telemetry_agg.py.
+async def _dispatch_agg_kind(
+    *,
+    request: Request,
+    kind: Literal["sessions", "tools", "skills", "tokens", "failures"],
+    params: dict[str, Any],
+) -> AggResponse:
+    """Run one /agg/<kind> sub-query at the batch layer.
+
+    Reuses :func:`_handle_agg` so the route logic stays in one place.
+    Parameter validation mirrors what FastAPI's Query-binding would do
+    on the GET path: ``bucket`` defaults to ``day``, datetimes are
+    coerced from ISO strings, ``limit`` falls back to 1000.
+
+    Raises ``ValueError`` on unknown parameter names so the dispatcher
+    can surface them as ``invalid_params`` rather than swallowing the
+    typo silently.
+    """
+    allowed = {"bucket", "from", "to", "user_id", "repo_name", "group_by", "limit"}
+    extras = set(params) - allowed
+    if extras:
+        raise ValueError(f"Unknown params for {kind!r}: {sorted(extras)}")
+
+    bucket = params.get("bucket", "day")
+    if bucket not in ("hour", "day", "week"):
+        raise ValueError(f"Invalid bucket={bucket!r}")
+    group_by = params.get("group_by")
+    if group_by is not None and group_by not in (
+        "user",
+        "repo",
+        "tool",
+        "skill",
+        "model",
+        "none",
+    ):
+        raise ValueError(f"Invalid group_by={group_by!r}")
+    limit = int(params.get("limit", 1000))
+    if not (1 <= limit <= 10000):
+        raise ValueError(f"Invalid limit={limit}")
+
+    from_ = _parse_optional_dt(params.get("from"))
+    to = _parse_optional_dt(params.get("to"))
+
+    return await _handle_agg(
+        request=request,
+        kind=kind,
+        bucket=bucket,
+        from_=from_,
+        to=to,
+        user_id_filter=params.get("user_id"),
+        repo_name=params.get("repo_name"),
+        group_by=group_by,
+        limit=limit,
+    )
+
+
+async def _dispatch_parallelism(
+    *,
+    request: Request,
+    params: dict[str, Any],
+) -> ParallelismListResponse:
+    """Run one /parallelism sub-query at the batch layer."""
+    allowed = {"user_id", "from", "to"}
+    extras = set(params) - allowed
+    if extras:
+        raise ValueError(f"Unknown params for 'parallelism': {sorted(extras)}")
+
+    auth_user_id = _user_id(request)
+    caller_uid = params.get("user_id")
+    if caller_uid is not None and caller_uid != auth_user_id:
+        # Mirrors the GET handler's 403 contract — the batch layer
+        # does not widen the cross-user read surface.
+        raise HTTPException(
+            403,
+            "Cross-user telemetry reads are not available (NEURA-650 will add admin override).",
+        )
+
+    from_day = _parse_optional_date(params.get("from"))
+    to_day = _parse_optional_date(params.get("to"))
+
+    repo = _parallelism_repo(request)
+    rows = await repo.list_parallelism(
+        user_id=auth_user_id,
+        from_day=from_day,
+        to_day=to_day,
+    )
+    return ParallelismListResponse(
+        rows=[
+            ParallelismRow(
+                user_id=row["user_id"],
+                day=row["day"],
+                peak_concurrent_sessions=int(row["peak_concurrent_sessions"]),
+                total_overlap_minutes=int(row["total_overlap_minutes"]),
+                longest_overlap_minutes=int(row["longest_overlap_minutes"]),
+                sessions_with_overlap=int(row["sessions_with_overlap"]),
+                sessions_total=int(row["sessions_total"]),
+                computed_at=row["computed_at"],
+            )
+            for row in rows
+        ]
+    )
+
+
+async def _dispatch_transitions(
+    *,
+    request: Request,
+    params: dict[str, Any],
+) -> TransitionListResponse:
+    """Run one /transitions sub-query at the batch layer."""
+    allowed = {"session_id"}
+    extras = set(params) - allowed
+    if extras:
+        raise ValueError(f"Unknown params for 'transitions': {sorted(extras)}")
+
+    session_id = params.get("session_id")
+    if not isinstance(session_id, str) or not session_id:
+        raise ValueError("'transitions' requires a 'session_id' string")
+
+    auth_user_id = _user_id(request)
+    repo = _parallelism_repo(request)
+
+    # 404 on not-owned: don't leak existence of other users' sessions.
+    owner = await repo.get_session_owner(session_id)
+    if owner is None or owner != auth_user_id:
+        raise HTTPException(404, "Session not found")
+
+    rows = await repo.list_transitions_for_session(session_id=session_id)
+    return TransitionListResponse(
+        rows=[
+            TransitionRow(
+                session_id=str(row["session_id"]),
+                from_event_id=str(row["from_event_id"]),
+                to_event_id=str(row["to_event_id"]),
+                from_node_type=row["from_node_type"],
+                from_node=row["from_node"],
+                to_node_type=row["to_node_type"],
+                to_node=row["to_node"],
+                gap_seconds=int(row["gap_seconds"]),
+                is_identical_repeat=bool(row["is_identical_repeat"]),
+                occurred_at=row["occurred_at"],
+            )
+            for row in rows
+        ]
+    )
+
+
+async def _dispatch_transitions_aggregated(
+    *,
+    request: Request,
+    params: dict[str, Any],
+) -> AggregatedTransitionListResponse:
+    """Run one /transitions/aggregated sub-query at the batch layer."""
+    allowed = {"from_node", "to_node", "from", "to", "limit"}
+    extras = set(params) - allowed
+    if extras:
+        raise ValueError(f"Unknown params for 'transitions_aggregated': {sorted(extras)}")
+
+    limit = int(params.get("limit", 1000))
+    if not (1 <= limit <= 10000):
+        raise ValueError(f"Invalid limit={limit}")
+
+    auth_user_id = _user_id(request)
+    repo = _parallelism_repo(request)
+
+    from_ts = _parse_optional_dt(params.get("from"))
+    to_ts = _parse_optional_dt(params.get("to"))
+    if from_ts is not None and to_ts is not None and to_ts <= from_ts:
+        raise ValueError("Query window 'to' must be > 'from'")
+
+    rows = await repo.aggregate_transitions(
+        user_id=auth_user_id,
+        from_node=params.get("from_node"),
+        to_node=params.get("to_node"),
+        from_ts=from_ts,
+        to_ts=to_ts,
+        limit=limit,
+    )
+    return AggregatedTransitionListResponse(
+        rows=[
+            AggregatedTransitionRow(
+                from_node=row["from_node"],
+                to_node=row["to_node"],
+                count=int(row["count"]),
+                mean_gap_seconds=float(row["mean_gap_seconds"] or 0.0),
+                identical_repeat_count=int(row["identical_repeat_count"]),
+            )
+            for row in rows
+        ]
+    )
+
+
+def _parse_optional_dt(value: Any) -> datetime | None:
+    """Coerce an ISO-8601 string into a UTC-aware datetime, or None.
+
+    Accepts both ``...Z`` and ``...+00:00`` suffixes (Python's
+    ``fromisoformat`` rejects ``Z`` pre-3.11 but the project pins
+    3.11+; we still handle it explicitly to keep the contract obvious
+    to a future reader).
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if not isinstance(value, str):
+        raise ValueError(f"Expected ISO-8601 string, got {type(value).__name__}")
+    s = value.replace("Z", "+00:00") if value.endswith("Z") else value
+    try:
+        parsed = datetime.fromisoformat(s)
+    except ValueError as exc:
+        raise ValueError(f"Invalid ISO-8601 datetime: {value!r}") from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _parse_optional_date(value: Any) -> date | None:
+    """Coerce an ISO-8601 ``YYYY-MM-DD`` string into a date, or None."""
+    if value is None:
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if not isinstance(value, str):
+        raise ValueError(f"Expected ISO date string, got {type(value).__name__}")
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError as exc:
+        raise ValueError(f"Invalid ISO date: {value!r}") from exc
+
+
+async def _dispatch_one(request: Request, q: BatchAggQuery) -> Any:
+    """Route one BatchAggQuery to its primitive-specific dispatcher."""
+    primitive = q.primitive
+    if primitive in ("sessions", "tools", "skills", "tokens", "failures"):
+        return await _dispatch_agg_kind(request=request, kind=primitive, params=q.params)
+    if primitive == "parallelism":
+        return await _dispatch_parallelism(request=request, params=q.params)
+    if primitive == "transitions":
+        return await _dispatch_transitions(request=request, params=q.params)
+    if primitive == "transitions_aggregated":
+        return await _dispatch_transitions_aggregated(request=request, params=q.params)
+    # The Literal on BatchAggQuery.primitive already constrains this,
+    # but a future caller bypassing Pydantic would land here.
+    raise ValueError(f"Unknown primitive: {primitive!r}")
+
+
+def _exception_to_batch_error(exc: BaseException) -> BatchAggError:
+    """Map a dispatcher exception onto the per-item error envelope.
+
+    Contract:
+    * ``HTTPException`` → ``code`` derived from the status (404 →
+      ``not_found``, 422 → ``unsupported``, etc.); message is the
+      detail string.
+    * ``ValueError`` / ``ValidationError`` → ``invalid_params``.
+    * Anything else → ``internal`` with a generic message so we don't
+      leak repo internals to the wire.
+    """
+    if isinstance(exc, HTTPException):
+        code_map = {
+            400: "invalid_params",
+            401: "unauthenticated",
+            403: "forbidden",
+            404: "not_found",
+            422: "unsupported",
+            503: "unavailable",
+        }
+        code = code_map.get(exc.status_code, f"http_{exc.status_code}")
+        message = str(exc.detail) if exc.detail is not None else "request failed"
+        return BatchAggError(code=code, message=message)
+    if isinstance(exc, ValidationError | ValueError):
+        return BatchAggError(code="invalid_params", message=str(exc))
+    log.warning(
+        "telemetry.agg.batch.item_error",
+        exc_type=type(exc).__name__,
+        exc_message=str(exc),
+    )
+    return BatchAggError(code="internal", message="sub-query failed")
+
+
+@telemetry_read_router.post(
+    "/agg/batch",
+    response_model=BatchAggResponse,
+    summary="Fan multiple agg queries out in one round trip (NEURA-655).",
+)
+async def post_telemetry_agg_batch(
+    request: Request,
+    body: BatchAggRequest,
+) -> BatchAggResponse:
+    """Dispatch up to ``MAX_BATCH_QUERIES`` sub-queries concurrently.
+
+    Shared setup (auth, repo presence) happens once before the gather
+    and fails the whole batch with the canonical 4xx / 5xx if it
+    can't proceed. Per-item failures are returned as
+    ``BatchAggResponseItem.error`` slots with the same ordering as the
+    input ``queries`` list — the client can pair them by index.
+
+    The per-user auth identity applies to every sub-query: ``user_id``
+    in each sub-query's params is treated the same way the per-GET
+    handler treats it (silently ignored for the agg/* family,
+    enforced as auth-user-only for parallelism / transitions). There
+    is no privilege-escalation path through batching.
+    """
+    # Resolve auth + ensure the agg repo is wired up front. Either
+    # check failing fails the entire batch — the response carries no
+    # useful per-item state without an authenticated user, and 503
+    # for a missing repo applies to every potential sub-query.
+    _user_id(request)
+    # We don't need the repo handle here; the per-kind dispatchers
+    # pull their own (one for agg, one for parallelism). Calling
+    # ``_agg_repo`` is a cheap presence-check so the whole batch can
+    # fail fast when the substrate is unwired.
+    _agg_repo(request)
+
+    results = await asyncio.gather(
+        *(_dispatch_one(request, q) for q in body.queries),
+        return_exceptions=True,
+    )
+
+    items: list[BatchAggResponseItem] = []
+    for q, result in zip(body.queries, results, strict=True):
+        if isinstance(result, BaseException):
+            items.append(
+                BatchAggResponseItem(
+                    primitive=q.primitive,
+                    error=_exception_to_batch_error(result),
+                )
+            )
+        else:
+            items.append(
+                BatchAggResponseItem(
+                    primitive=q.primitive,
+                    # ``model_dump`` so AggResponse / ParallelismListResponse /
+                    # TransitionListResponse / AggregatedTransitionListResponse
+                    # all serialise identically to the GET-route JSON shape.
+                    response=result.model_dump(by_alias=True, mode="json"),
+                )
+            )
+
+    log.info(
+        "telemetry.agg.batch",
+        n_queries=len(body.queries),
+        n_errors=sum(1 for it in items if it.error is not None),
+    )
+    return BatchAggResponse(responses=items)

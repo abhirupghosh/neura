@@ -400,3 +400,145 @@ export function useTelemetryTransitionsAggregated(
 
 // Re-export the URL builder for test code + the composer's share-link feature.
 export { buildAggUrl };
+
+// ---------------------------------------------------------------------------
+// Batch endpoint (NEURA-655)
+// ---------------------------------------------------------------------------
+//
+// `POST /api/telemetry/agg/batch` lets a preset fan multiple sub-queries
+// out in one round-trip. Cuts our worst-case preset (per-engineer
+// coaching: sessions + tools + org-tools + parallelism = 4 hooks) down
+// to a single SWR cache entry and one network call.
+//
+// The per-primitive hooks above stay alive on purpose — the composer's
+// live-query path mutates the query rapidly with each composer edit
+// and batching there would add latency (every keystroke = a refetch
+// of the *whole* batch). Presets are the right place to batch: their
+// queries change together when the window or filter changes, which is
+// exactly the round-trip the batch saves.
+
+/** Primitive supported by the batch endpoint. */
+export type BatchPrimitive =
+  | "sessions"
+  | "tools"
+  | "skills"
+  | "tokens"
+  | "failures"
+  | "parallelism"
+  | "transitions"
+  | "transitions_aggregated";
+
+/** Sub-query in a batch request. */
+export interface BatchAggQuery {
+  primitive: BatchPrimitive;
+  // Loose shape — the backend revalidates against the matching
+  // per-primitive schema. Strongly typing this would require N
+  // discriminated arms for marginal ergonomic gain in the presets.
+  params: Record<string, unknown>;
+}
+
+/** Per-item failure on a sub-query. */
+export interface BatchAggError {
+  code: string;
+  message: string;
+}
+
+/** One slot of the batch response. Exactly one of response/error is set. */
+export interface BatchAggResponseItem<T = unknown> {
+  primitive: BatchPrimitive;
+  response: T | null;
+  error: BatchAggError | null;
+}
+
+/** Full batch response. ``responses[i]`` pairs to ``queries[i]``. */
+export interface BatchAggResponse {
+  responses: BatchAggResponseItem[];
+}
+
+/**
+ * Stable serialization of a queries list into an SWR cache key.
+ *
+ * The order of keys *inside* each `params` object matters here —
+ * `JSON.stringify` is insertion-order-stable, so two equivalent
+ * objects with different key orders would mint different cache
+ * keys. We sort each `params`'s keys before stringifying to keep
+ * the hash insertion-order-independent. Without this, callers
+ * that build params via different code paths (literal object vs
+ * spread) would never hit the same cache entry.
+ */
+function batchCacheKey(queries: BatchAggQuery[]): string {
+  const norm = queries.map((q) => ({
+    primitive: q.primitive,
+    params: Object.fromEntries(
+      Object.entries(q.params)
+        // Drop undefined values so `{ foo: undefined }` and `{}` hash to
+        // the same key — the backend treats them identically anyway.
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => a.localeCompare(b)),
+    ),
+  }));
+  return `/api/proxy/telemetry/agg/batch::${JSON.stringify(norm)}`;
+}
+
+async function batchFetcher(key: string): Promise<BatchAggResponse> {
+  // The cache key embeds the body; we re-derive the body from the key
+  // suffix so SWR's single-arg fetcher contract holds.
+  const sep = "::";
+  const idx = key.indexOf(sep);
+  if (idx < 0) {
+    throw new TelemetryAggApiError(500, "Malformed batch cache key");
+  }
+  const queries = JSON.parse(key.slice(idx + sep.length)) as Array<{
+    primitive: BatchPrimitive;
+    params: Record<string, unknown>;
+  }>;
+  const res = await fetch("/api/proxy/telemetry/agg/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ queries }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new TelemetryAggApiError(res.status, body || `API error ${res.status}`);
+  }
+  return res.json() as Promise<BatchAggResponse>;
+}
+
+/**
+ * Hook for `POST /api/telemetry/agg/batch`. The query list is hashed
+ * (insertion-order-independent) into the SWR cache key, so two
+ * equivalent batch calls from different presets / re-renders share
+ * one cache entry.
+ *
+ * Pass an empty list to disable the hook (mirrors `useTelemetryTransitions`'s
+ * null short-circuit).
+ */
+export function useTelemetryAggBatch(
+  queries: BatchAggQuery[],
+): SWRResponse<BatchAggResponse, TelemetryAggApiError> {
+  const key = queries.length > 0 ? batchCacheKey(queries) : null;
+  return useSWR<BatchAggResponse, TelemetryAggApiError>(
+    key,
+    batchFetcher,
+    AGG_SWR_OPTS,
+  );
+}
+
+/**
+ * Type-narrowed helper for ergonomic per-query extraction in presets.
+ * Returns `null` when the slot errored, the index is out of range, or
+ * the response hasn't arrived yet — callers handle nulls the same way
+ * SWR's `data` returns `undefined` before the first fetch.
+ */
+export function selectFromBatch<T>(
+  response: BatchAggResponse | undefined,
+  index: number,
+): T | null {
+  if (!response) return null;
+  const item = response.responses[index];
+  if (!item || item.error || item.response === null) return null;
+  return item.response as T;
+}
+
+// Exported for test coverage of the cache-key stability contract.
+export { batchCacheKey };

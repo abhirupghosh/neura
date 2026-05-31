@@ -6,8 +6,8 @@
  * "Which tools/skills should we build more of, and which are getting
  * no traction?"
  *
- * Pulls `useTelemetryAggTools` for the primary stacked-bar chart and
- * `useTelemetryAggSkills` for the secondary skills strip. Computes a
+ * Batches the per-tool and per-skill rollups into a single
+ * `useTelemetryAggBatch` call (NEURA-655), then computes a
  * week-over-week growth percentage per series and surfaces the top
  * three growers with a star — the "worth investing more in" signal
  * from the wireframe.
@@ -17,8 +17,14 @@ import { useMemo } from "react";
 import { ArrowUpRight, Sparkles } from "lucide-react";
 
 import {
-  useTelemetryAggSkills,
-  useTelemetryAggTools,
+  selectFromBatch,
+  useTelemetryAggBatch,
+  type AggResponse,
+  type BatchAggQuery,
+  type SkillsDimensions,
+  type SkillsMetrics,
+  type ToolsDimensions,
+  type ToolsMetrics,
 } from "@/lib/api/telemetry-agg";
 import { dimensionToGroupBy } from "@/lib/composer";
 import { cn } from "@/lib/utils";
@@ -84,57 +90,87 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
   const window = windowToParams(state.window);
   const groupBy = dimensionToGroupBy(state.dimension);
 
-  const tools = useTelemetryAggTools({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    user_id: state.filters.user,
-    repo_name: state.filters.repo,
-    group_by: groupBy,
-  });
-  const skills = useTelemetryAggSkills({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    user_id: state.filters.user,
-    repo_name: state.filters.repo,
-    group_by: "skill",
-    limit: 200,
-  });
+  // NEURA-655: batched fan-out. Slot 0 = tools, slot 1 = skills.
+  const batchQueries = useMemo<BatchAggQuery[]>(
+    () => [
+      {
+        primitive: "tools",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          user_id: state.filters.user,
+          repo_name: state.filters.repo,
+          group_by: groupBy,
+        },
+      },
+      {
+        primitive: "skills",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          user_id: state.filters.user,
+          repo_name: state.filters.repo,
+          group_by: "skill",
+          limit: 200,
+        },
+      },
+    ],
+    [state, window, groupBy],
+  );
+  const batch = useTelemetryAggBatch(batchQueries);
+
+  const toolsData = selectFromBatch<AggResponse<ToolsDimensions, ToolsMetrics>>(
+    batch.data,
+    0,
+  );
+  const skillsData = selectFromBatch<AggResponse<SkillsDimensions, SkillsMetrics>>(
+    batch.data,
+    1,
+  );
+  const toolsError = batch.data?.responses[0]?.error ?? null;
 
   const toolsChart = useMemo(
     () =>
       pivotAggToChart(
-        tools.data,
+        toolsData ?? undefined,
         ["tool_calls"],
         (d) => (d.tool_name_canonical as string) ?? "(other)",
       ),
-    [tools.data],
+    [toolsData],
   );
 
   const skillsChart = useMemo(
     () =>
       pivotAggToChart(
-        skills.data,
+        skillsData ?? undefined,
         ["invocations"],
         (d) => (d.skill_name as string) ?? "(unspecified)",
       ),
-    [skills.data],
+    [skillsData],
   );
 
   const toolGrowth = useMemo(() => computeGrowth(toolsChart.series), [toolsChart]);
   const skillGrowth = useMemo(() => computeGrowth(skillsChart.series), [skillsChart]);
 
-  if (tools.isLoading && !tools.data) return <ChartEmptyState variant="loading" />;
-  if (tools.error)
+  if (batch.isLoading && !batch.data) return <ChartEmptyState variant="loading" />;
+  if (batch.error)
     return (
       <ChartEmptyState
         variant="error"
         message={
-          tools.error.status === 503
+          batch.error.status === 503
             ? "Telemetry isn't wired in this environment yet."
-            : `Couldn't load tool calls: ${tools.error.message}`
+            : `Couldn't load tool calls: ${batch.error.message}`
         }
+      />
+    );
+  if (toolsError)
+    return (
+      <ChartEmptyState
+        variant="error"
+        message={`Couldn't load tool calls: ${toolsError.message}`}
       />
     );
 
@@ -149,7 +185,7 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
             className="text-xs text-muted-foreground"
             style={{ fontVariantNumeric: "tabular-nums" }}
           >
-            {tools.data?.total_buckets ?? 0} buckets · {tools.data?.total_dimensions ?? 0} tools
+            {toolsData?.total_buckets ?? 0} buckets · {toolsData?.total_dimensions ?? 0} tools
           </span>
         </header>
         <StackedBarChart
@@ -180,7 +216,7 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
             Skill invocations (slash + preload + tool)
           </h3>
         </header>
-        {skills.isLoading && !skills.data ? (
+        {batch.isLoading && !skillsData ? (
           <ChartEmptyState variant="loading" />
         ) : (
           <GrowthRail rows={skillGrowth} title="" compact />

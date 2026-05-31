@@ -15,7 +15,11 @@ import { AlertOctagon, Slash, ShieldOff, Zap } from "lucide-react";
 import { useMemo } from "react";
 
 import {
-  useTelemetryAggFailures,
+  selectFromBatch,
+  useTelemetryAggBatch,
+  type AggResponse,
+  type BatchAggQuery,
+  type FailuresDimensions,
   type FailuresMetrics,
 } from "@/lib/api/telemetry-agg";
 import { dimensionToGroupBy } from "@/lib/composer";
@@ -48,25 +52,41 @@ export function FailureMiningPreset({ state }: PresetProps) {
   const window = windowToParams(state.window);
   const groupBy = dimensionToGroupBy(state.dimension);
 
-  const failures = useTelemetryAggFailures({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    user_id: state.filters.user,
-    repo_name: state.filters.repo,
-    group_by: groupBy,
-  });
+  // NEURA-655: even with one primitive, routing through the batch hook
+  // keeps every preset on the same data path. Slot 0 = failures.
+  const batchQueries = useMemo<BatchAggQuery[]>(
+    () => [
+      {
+        primitive: "failures",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          user_id: state.filters.user,
+          repo_name: state.filters.repo,
+          group_by: groupBy,
+        },
+      },
+    ],
+    [state, window, groupBy],
+  );
+  const batch = useTelemetryAggBatch(batchQueries);
+  const failuresData = selectFromBatch<AggResponse<FailuresDimensions, FailuresMetrics>>(
+    batch.data,
+    0,
+  );
+  const failuresError = batch.data?.responses[0]?.error ?? null;
 
   const stackedChart = useMemo(
     () =>
       pivotAggToChart(
-        failures.data,
+        failuresData ?? undefined,
         ["tool_errors", "tool_denials", "hook_blocks", "interruptions"],
         () => "All",
         (_d, metric) =>
           FAILURE_METRIC_LABELS[metric as keyof FailuresMetrics] ?? metric ?? "",
       ),
-    [failures.data],
+    [failuresData],
   );
 
   // Sum metrics per kind for the "top error patterns" panel.
@@ -77,13 +97,13 @@ export function FailureMiningPreset({ state }: PresetProps) {
       hook_blocks: 0,
       interruptions: 0,
     };
-    for (const row of failures.data?.rows ?? []) {
+    for (const row of failuresData?.rows ?? []) {
       for (const k of Object.keys(t) as (keyof FailuresMetrics)[]) {
         t[k] += (row.metrics as Record<string, number>)[k] ?? 0;
       }
     }
     return t;
-  }, [failures.data]);
+  }, [failuresData]);
 
   const sortedTotals = useMemo(
     () =>
@@ -93,17 +113,23 @@ export function FailureMiningPreset({ state }: PresetProps) {
     [metricTotals],
   );
 
-  if (failures.isLoading && !failures.data)
-    return <ChartEmptyState variant="loading" />;
-  if (failures.error)
+  if (batch.isLoading && !batch.data) return <ChartEmptyState variant="loading" />;
+  if (batch.error)
     return (
       <ChartEmptyState
         variant="error"
         message={
-          failures.error.status === 503
+          batch.error.status === 503
             ? "Telemetry isn't wired in this environment yet."
-            : `Couldn't load failures: ${failures.error.message}`
+            : `Couldn't load failures: ${batch.error.message}`
         }
+      />
+    );
+  if (failuresError)
+    return (
+      <ChartEmptyState
+        variant="error"
+        message={`Couldn't load failures: ${failuresError.message}`}
       />
     );
 
@@ -123,7 +149,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
             className="text-xs text-muted-foreground"
             style={{ fontVariantNumeric: "tabular-nums" }}
           >
-            {formatMetricLabel(totalFailures)} total · {failures.data?.total_buckets ?? 0} buckets
+            {formatMetricLabel(totalFailures)} total · {failuresData?.total_buckets ?? 0} buckets
           </span>
         </header>
         <StackedBarChart data={stackedChart} bucket={state.bucket} />
@@ -194,7 +220,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
           </p>
         </header>
         <Heatmap
-          data={failures.data}
+          data={failuresData ?? undefined}
           metricKeys={[
             "tool_errors",
             "tool_denials",

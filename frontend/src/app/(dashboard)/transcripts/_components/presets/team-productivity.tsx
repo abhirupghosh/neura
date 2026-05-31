@@ -20,9 +20,15 @@
 import { useMemo } from "react";
 
 import {
-  useTelemetryAggSessions,
-  useTelemetryAggTokens,
-  useTelemetryParallelism,
+  selectFromBatch,
+  useTelemetryAggBatch,
+  type AggResponse,
+  type BatchAggQuery,
+  type ParallelismResponse,
+  type SessionsDimensions,
+  type SessionsMetrics,
+  type TokensDimensions,
+  type TokensMetrics,
 } from "@/lib/api/telemetry-agg";
 import { dimensionToGroupBy } from "@/lib/composer";
 
@@ -39,48 +45,85 @@ export function TeamProductivityPreset({ state }: PresetProps) {
   const window = windowToParams(state.window);
   const groupBy = dimensionToGroupBy(state.dimension);
 
-  const sessions = useTelemetryAggSessions({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    user_id: state.filters.user,
-    repo_name: state.filters.repo,
-    group_by: groupBy,
-  });
-  const tokens = useTelemetryAggTokens({
-    bucket: bucketParam(state),
-    from: window.from,
-    to: window.to,
-    user_id: state.filters.user,
-    repo_name: state.filters.repo,
-    group_by: "none",
-  });
-  const parallelism = useTelemetryParallelism({
-    user_id: state.filters.user,
-    from: window.from,
-    to: window.to,
-    limit: 50,
-  });
+  // NEURA-655: three sequential SWR hooks → one batched POST. The
+  // ordering here is the contract — `selectFromBatch(batch.data, 0)`
+  // returns sessions, `(..., 1)` tokens, `(..., 2)` parallelism. Keep
+  // the indices in sync with the queries array if a hook is added.
+  const batchQueries = useMemo<BatchAggQuery[]>(
+    () => [
+      {
+        primitive: "sessions",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          user_id: state.filters.user,
+          repo_name: state.filters.repo,
+          group_by: groupBy,
+        },
+      },
+      {
+        primitive: "tokens",
+        params: {
+          bucket: bucketParam(state),
+          from: window.from,
+          to: window.to,
+          user_id: state.filters.user,
+          repo_name: state.filters.repo,
+          group_by: "none",
+        },
+      },
+      {
+        primitive: "parallelism",
+        params: {
+          user_id: state.filters.user,
+          from: window.from,
+          to: window.to,
+        },
+      },
+    ],
+    [state, window, groupBy],
+  );
+
+  const batch = useTelemetryAggBatch(batchQueries);
+
+  const sessionsData = selectFromBatch<AggResponse<SessionsDimensions, SessionsMetrics>>(
+    batch.data,
+    0,
+  );
+  const tokensData = selectFromBatch<AggResponse<TokensDimensions, TokensMetrics>>(
+    batch.data,
+    1,
+  );
+  const parallelismData = selectFromBatch<ParallelismResponse>(batch.data, 2);
+
+  // Per-slot error surfaces so the section-level error UI matches the
+  // pre-NEURA-655 behaviour. A slot may error while the rest of the
+  // batch succeeds — keep that legibility instead of failing the whole
+  // page on one bad sub-query.
+  const sessionsError = batch.data?.responses[0]?.error ?? null;
+  const tokensError = batch.data?.responses[1]?.error ?? null;
+  const parallelismError = batch.data?.responses[2]?.error ?? null;
 
   const sessionsChart = useMemo(
     () =>
       pivotAggToChart(
-        sessions.data,
+        sessionsData ?? undefined,
         ["sessions"],
         (d) =>
           state.dimension === "user"
             ? `${(d.user_id as string)?.slice(0, 8) ?? "user"}…`
             : "Sessions",
       ),
-    [sessions.data, state.dimension],
+    [sessionsData, state.dimension],
   );
 
   const tokensChart = useMemo(() => {
-    if (!tokens.data) return { xLabels: [], series: [] };
+    if (!tokensData) return { xLabels: [], series: [] };
     // Tokens is a single dimension (model) but with four metrics —
     // we render each metric as its own series for the area stack.
     const datum = pivotAggToChart(
-      tokens.data,
+      tokensData,
       [
         "input_tokens",
         "output_tokens",
@@ -104,10 +147,10 @@ export function TeamProductivityPreset({ state }: PresetProps) {
       },
     );
     return datum;
-  }, [tokens.data]);
+  }, [tokensData]);
 
   const topParallelDays = useMemo(() => {
-    const rows = parallelism.data?.rows ?? [];
+    const rows = parallelismData?.rows ?? [];
     return [...rows]
       .sort(
         (a, b) =>
@@ -115,18 +158,25 @@ export function TeamProductivityPreset({ state }: PresetProps) {
           b.total_overlap_minutes - a.total_overlap_minutes,
       )
       .slice(0, 6);
-  }, [parallelism.data]);
+  }, [parallelismData]);
 
-  if (sessions.isLoading && !sessions.data) return <ChartEmptyState variant="loading" />;
-  if (sessions.error)
+  if (batch.isLoading && !batch.data) return <ChartEmptyState variant="loading" />;
+  if (batch.error)
     return (
       <ChartEmptyState
         variant="error"
         message={
-          sessions.error.status === 503
+          batch.error.status === 503
             ? "Telemetry isn't wired in this environment yet."
-            : `Couldn't load sessions: ${sessions.error.message}`
+            : `Couldn't load sessions: ${batch.error.message}`
         }
+      />
+    );
+  if (sessionsError)
+    return (
+      <ChartEmptyState
+        variant="error"
+        message={`Couldn't load sessions: ${sessionsError.message}`}
       />
     );
 
@@ -141,7 +191,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             className="text-xs text-muted-foreground"
             style={{ fontVariantNumeric: "tabular-nums" }}
           >
-            {sessions.data?.total_buckets ?? 0} buckets
+            {sessionsData?.total_buckets ?? 0} buckets
           </span>
         </header>
         <LineChart data={sessionsChart} bucket={state.bucket} />
@@ -160,14 +210,10 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             ran in flight at once
           </p>
         </header>
-        {parallelism.error ? (
+        {parallelismError ? (
           <ChartEmptyState
             variant="error"
-            message={
-              parallelism.error.status === 503
-                ? "Parallelism data not yet wired in this environment."
-                : `Couldn't load parallelism: ${parallelism.error.message}`
-            }
+            message={`Couldn't load parallelism: ${parallelismError.message}`}
           />
         ) : topParallelDays.length === 0 ? (
           <ChartEmptyState variant="empty" message="No parallel days recorded yet." />
@@ -217,12 +263,12 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             Input / output / cache split across the team
           </p>
         </header>
-        {tokens.isLoading && !tokens.data ? (
+        {batch.isLoading && !tokensData ? (
           <ChartEmptyState variant="loading" />
-        ) : tokens.error ? (
+        ) : tokensError ? (
           <ChartEmptyState
             variant="error"
-            message={`Couldn't load tokens: ${tokens.error.message}`}
+            message={`Couldn't load tokens: ${tokensError.message}`}
           />
         ) : (
           <AreaChart data={tokensChart} bucket={state.bucket} height={200} />
