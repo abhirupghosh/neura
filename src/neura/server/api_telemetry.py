@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import structlog
@@ -158,6 +158,62 @@ class RepoListResponse(BaseModel):
     repos: list[RepoSummary]
 
 
+# Phase 5 (NEURA-651) — parallelism + transitions response shapes. Kept in
+# this module rather than ``schemas/`` because they only surface here;
+# the Phase 4 ``AggResponse`` lives in a shared schemas/ file because it
+# fans out across five endpoints.
+
+
+class ParallelismRow(BaseModel):
+    """One row of ``telemetry_fact_parallelism``."""
+
+    user_id: str
+    day: date
+    peak_concurrent_sessions: int
+    total_overlap_minutes: int
+    longest_overlap_minutes: int
+    sessions_with_overlap: int
+    sessions_total: int
+    computed_at: datetime
+
+
+class ParallelismListResponse(BaseModel):
+    rows: list[ParallelismRow]
+
+
+class TransitionRow(BaseModel):
+    """One row of ``telemetry_fact_transitions``."""
+
+    session_id: str
+    from_event_id: str
+    to_event_id: str
+    from_node_type: Literal["tool", "skill", "event_type"]
+    from_node: str
+    to_node_type: Literal["tool", "skill", "event_type"]
+    to_node: str
+    gap_seconds: int
+    is_identical_repeat: bool
+    occurred_at: datetime
+
+
+class TransitionListResponse(BaseModel):
+    rows: list[TransitionRow]
+
+
+class AggregatedTransitionRow(BaseModel):
+    """One row of the ``/transitions/aggregated`` rollup."""
+
+    from_node: str
+    to_node: str
+    count: int
+    mean_gap_seconds: float
+    identical_repeat_count: int
+
+
+class AggregatedTransitionListResponse(BaseModel):
+    rows: list[AggregatedTransitionRow]
+
+
 # Sentinel ``repo_key`` value clients pass to ``GET /api/telemetry/sessions``
 # to request the "no recoverable repo" bucket (rows with ``repo_name IS NULL``).
 # Chosen to be a string that can never collide with a real repo name — repos
@@ -192,6 +248,19 @@ def _events_repo(request: Request) -> Any:
     repo = getattr(_ctx(request), "telemetry_event_repo", None)
     if repo is None:
         raise HTTPException(503, "Telemetry events repo not available")
+    return repo
+
+
+def _parallelism_repo(request: Request) -> Any:
+    """Return the parallelism / transitions repo, or 503 if not wired.
+
+    Same lazy-init pattern as the other ``_*_repo`` helpers. NEURA-651
+    repos land on AppContext only when ``TELEMETRY_DATABASE_URL`` is
+    set; absent that, the routes 503 cleanly instead of crashing.
+    """
+    repo = getattr(_ctx(request), "telemetry_parallelism_repo", None)
+    if repo is None:
+        raise HTTPException(503, "Telemetry parallelism repo not available")
     return repo
 
 
@@ -894,4 +963,160 @@ async def agg_failures(
         repo_name=repo_name,
         group_by=group_by,
         limit=limit,
+    )
+
+
+# ---------------------------------------------------------------------------
+# /parallelism + /transitions* — Phase 5 read endpoints (NEURA-651)
+# ---------------------------------------------------------------------------
+#
+# Three GET endpoints over the NEURA-651 fact tables. Auth model mirrors the
+# /agg/* family — per-user identity required; the ``user_id`` query
+# parameter is accepted for forward-compat with NEURA-650 (admin override),
+# but the current contract is:
+#
+# * For ``/parallelism``: if ``user_id`` is provided and matches the
+#   authenticated user, it's a no-op pass-through. If it's provided but
+#   doesn't match, 403 (no cross-user reads yet). If absent, defaults to
+#   the authenticated user.
+# * For ``/transitions``: the session-ownership check (does the
+#   authenticated user own the session?) is enforced via the parallelism
+#   repo's ``get_session_owner`` lookup. 404 on not-owned (don't leak
+#   session existence).
+# * For ``/transitions/aggregated``: always scoped to the authenticated
+#   user via the JOIN to fact_events.user_id inside the repo SQL.
+
+
+_OptionalUserIdParam = Annotated[str | None, Query()]
+_FromDayParam = Annotated[date | None, Query(alias="from")]
+_ToDayParam = Annotated[date | None, Query(alias="to")]
+_FromNodeParam = Annotated[str | None, Query()]
+_ToNodeParam = Annotated[str | None, Query()]
+_TransitionsLimitParam = Annotated[int, Query(ge=1, le=10000)]
+
+
+@telemetry_router.get(
+    "/parallelism",
+    response_model=ParallelismListResponse,
+    summary="Per-user-per-day session-overlap rollup (NEURA-651).",
+)
+async def list_parallelism(
+    request: Request,
+    user_id: _OptionalUserIdParam = None,
+    from_: _FromDayParam = None,
+    to: _ToDayParam = None,
+) -> ParallelismListResponse:
+    auth_user_id = _user_id(request)
+    if user_id is not None and user_id != auth_user_id:
+        # NEURA-650 will widen this to an admin override. Until then, the
+        # only ``user_id`` that round-trips successfully is the
+        # authenticated user's.
+        raise HTTPException(
+            403,
+            "Cross-user telemetry reads are not available (NEURA-650 will add admin override).",
+        )
+
+    repo = _parallelism_repo(request)
+    rows = await repo.list_parallelism(
+        user_id=auth_user_id,
+        from_day=from_,
+        to_day=to,
+    )
+    return ParallelismListResponse(
+        rows=[
+            ParallelismRow(
+                user_id=row["user_id"],
+                day=row["day"],
+                peak_concurrent_sessions=int(row["peak_concurrent_sessions"]),
+                total_overlap_minutes=int(row["total_overlap_minutes"]),
+                longest_overlap_minutes=int(row["longest_overlap_minutes"]),
+                sessions_with_overlap=int(row["sessions_with_overlap"]),
+                sessions_total=int(row["sessions_total"]),
+                computed_at=row["computed_at"],
+            )
+            for row in rows
+        ]
+    )
+
+
+@telemetry_router.get(
+    "/transitions",
+    response_model=TransitionListResponse,
+    summary="Per-session adjacent-event transitions, ordered by time (NEURA-651).",
+)
+async def list_transitions(
+    request: Request,
+    session_id: Annotated[str, Query(min_length=1)],
+) -> TransitionListResponse:
+    auth_user_id = _user_id(request)
+    repo = _parallelism_repo(request)
+
+    # 404 on not-owned: don't leak existence of other users' sessions.
+    owner = await repo.get_session_owner(session_id)
+    if owner is None or owner != auth_user_id:
+        raise HTTPException(404, "Session not found")
+
+    rows = await repo.list_transitions_for_session(session_id=session_id)
+    return TransitionListResponse(
+        rows=[
+            TransitionRow(
+                session_id=str(row["session_id"]),
+                from_event_id=str(row["from_event_id"]),
+                to_event_id=str(row["to_event_id"]),
+                from_node_type=row["from_node_type"],
+                from_node=row["from_node"],
+                to_node_type=row["to_node_type"],
+                to_node=row["to_node"],
+                gap_seconds=int(row["gap_seconds"]),
+                is_identical_repeat=bool(row["is_identical_repeat"]),
+                occurred_at=row["occurred_at"],
+            )
+            for row in rows
+        ]
+    )
+
+
+@telemetry_router.get(
+    "/transitions/aggregated",
+    response_model=AggregatedTransitionListResponse,
+    summary="Markov-style rollup of (from_node, to_node) edges (NEURA-651).",
+)
+async def aggregate_transitions(
+    request: Request,
+    from_node: _FromNodeParam = None,
+    to_node: _ToNodeParam = None,
+    from_: _FromParam = None,
+    to: _ToParam = None,
+    limit: _TransitionsLimitParam = 1000,
+) -> AggregatedTransitionListResponse:
+    auth_user_id = _user_id(request)
+    repo = _parallelism_repo(request)
+
+    # Resolve UTC-aware bounds when the caller passes naive datetimes.
+    if from_ is not None and from_.tzinfo is None:
+        from_ = from_.replace(tzinfo=UTC)
+    if to is not None and to.tzinfo is None:
+        to = to.replace(tzinfo=UTC)
+    if from_ is not None and to is not None and to <= from_:
+        raise HTTPException(400, "Query window 'to' must be > 'from'")
+
+    rows = await repo.aggregate_transitions(
+        user_id=auth_user_id,
+        from_node=from_node,
+        to_node=to_node,
+        from_ts=from_,
+        to_ts=to,
+        limit=limit,
+    )
+    return AggregatedTransitionListResponse(
+        rows=[
+            AggregatedTransitionRow(
+                from_node=row["from_node"],
+                to_node=row["to_node"],
+                count=int(row["count"]),
+                mean_gap_seconds=float(row["mean_gap_seconds"] or 0.0),
+                identical_repeat_count=int(row["identical_repeat_count"]),
+            )
+            for row in rows
+        ]
     )

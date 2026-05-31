@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from arq.connections import RedisSettings
+from arq.cron import cron
 
 from neura.browser.executor import execute_browser_test
 from neura.config import get_settings
@@ -17,6 +18,10 @@ from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
 from neura.queue.jobs.coding_session import process_coding_session
+from neura.queue.jobs.telemetry_rollups import (
+    process_parallelism_rollup,
+    process_transitions_rollup,
+)
 from neura.redis_keys import _prefix
 from neura.router.router import EventRouter
 
@@ -249,6 +254,29 @@ class WorkerSettings:
         process_automation_run,
         process_coding_session,
         process_todo_suggestion_sweep,
+        process_parallelism_rollup,
+        process_transitions_rollup,
+    ]
+    # Nightly telemetry rollups (NEURA-651). Two arq cron entries fire on
+    # UTC daily schedules — 04:00 for parallelism, 04:30 for
+    # transitions. Each job no-ops when ``TELEMETRY_ROLLUPS_ENABLED``
+    # is unset / falsy, so a multi-instance deploy doesn't fan out N
+    # rollups per tick; the operator opts a single instance in.
+    cron_jobs = [
+        cron(
+            process_parallelism_rollup,
+            hour={4},
+            minute={0},
+            run_at_startup=False,
+            keep_result=300,
+        ),
+        cron(
+            process_transitions_rollup,
+            hour={4},
+            minute={30},
+            run_at_startup=False,
+            keep_result=300,
+        ),
     ]
     queue_name = _get_queue_name()
     redis_settings = _LazyRedisSettings()
