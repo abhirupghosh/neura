@@ -20,6 +20,8 @@ RUN uv sync --no-dev --no-editable --no-install-project
 # Copy source and install project
 COPY src/ src/
 COPY mcp_servers/ mcp_servers/
+COPY alembic_telemetry.ini ./
+COPY scripts/ scripts/
 RUN uv sync --no-dev --no-editable
 
 # Create non-root user — Claude CLI refuses --dangerously-skip-permissions as root
