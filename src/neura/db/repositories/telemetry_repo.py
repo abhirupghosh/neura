@@ -38,6 +38,7 @@ import structlog
 from neura.db.repositories.base import BaseRepository
 from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
 from neura.telemetry.repo_derivation import derive_repo_from_cwd
+from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
 
 logger = structlog.get_logger(__name__)
 
@@ -412,10 +413,32 @@ class TelemetryEventRepository(BaseRepository):
     failure mode: derivation errors are caught here, logged via
     structlog, and the raw insert still lands — the fact row is
     recomputable on-demand via ``scripts/backfill_fact_events.py``.
+
+    Phase 3 (NEURA-648) extends this further with per-session shape
+    rollup: after fact derivation, the derived ``FactEvent`` list is
+    passed to :func:`neura.telemetry.session_shape.compute_shape_increment`
+    and the resulting delta dict is UPSERTed into
+    ``telemetry_fact_sessions``. The same derived list also feeds
+    :func:`neura.telemetry.session_shape.stuck_loop_check` over the
+    trailing window (most recent N facts from the session, not just
+    this batch — pulled via a cheap ``ORDER BY occurred_at DESC LIMIT
+    10`` query) to flip ``stuck_loop_detected`` + ``stuck_loop_tool``
+    once. The shape update is wrapped in its own try/except so a
+    shape-logic error never rolls back the raw + fact insert (same
+    failure-mode contract as Phase 2).
     """
 
     TABLE = "telemetry_events"
     FACT_TABLE = "telemetry_fact_events"
+    FACT_SESSIONS_TABLE = "telemetry_fact_sessions"
+
+    # Number of trailing fact rows to scan for the stuck-loop detector.
+    # Sized to ~5x the threshold (3) so a streak that started just
+    # before this batch's first event still surfaces. The scan is a
+    # single indexed query so the window can grow without budget
+    # impact; 10 is the smallest value that comfortably covers the
+    # "streak straddles two batches" case.
+    _STUCK_LOOP_WINDOW = 10
 
     # Process-wide taxonomy cache. The first call loads
     # ``tool_taxonomy`` from the telemetry DB; subsequent calls reuse
@@ -489,7 +512,7 @@ class TelemetryEventRepository(BaseRepository):
             #    derivation step doesn't need a second round-trip per
             #    batch.
             await cur.execute(
-                "SELECT id, user_id, tool, repo_name, branch "
+                "SELECT id, user_id, tool, repo_name, branch, started_at "
                 "FROM telemetry_sessions WHERE id = %s FOR UPDATE",
                 (session_id,),
             )
@@ -503,6 +526,7 @@ class TelemetryEventRepository(BaseRepository):
             session_provider = locked["tool"]
             session_repo = locked.get("repo_name")
             session_branch = locked.get("branch")
+            session_started_at = locked.get("started_at")
 
             # 2. Pre-fetch existing idempotency_keys so we know which
             #    events are new before we burn seq numbers on them.
@@ -565,10 +589,11 @@ class TelemetryEventRepository(BaseRepository):
             # still lands and the fact row is recomputable via the
             # backfill script.
             # ------------------------------------------------------------
+            derived_facts: list[FactEvent] = []
             if inserted_rows:
                 key_to_event_id = {row["idempotency_key"]: row["id"] for row in inserted_rows}
                 accepted_events = [ev for ev in new_events if ev.idempotency_key in key_to_event_id]
-                await self._derive_and_insert_fact_events(
+                derived_facts = await self._derive_and_insert_fact_events(
                     cur,
                     session_id=session_id,
                     user_id=session_user_id,
@@ -577,6 +602,25 @@ class TelemetryEventRepository(BaseRepository):
                     branch=session_branch,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
+                )
+
+            # ------------------------------------------------------------
+            # Phase 3 fact-sessions rollup (NEURA-648). Apply the per-batch
+            # shape increment + run the stuck-loop check inside the same
+            # transaction. The helper swallows shape-rollup exceptions
+            # so a logic bug never rolls back the raw + fact insert
+            # (ADR-0023 Decision 3).
+            # ------------------------------------------------------------
+            if derived_facts:
+                await self._update_session_shape(
+                    cur,
+                    session_id=session_id,
+                    user_id=session_user_id,
+                    provider=session_provider,
+                    repo_name=session_repo,
+                    branch=session_branch,
+                    started_at=session_started_at,
+                    derived_facts=derived_facts,
                 )
 
             # 5. Enrich the parent session with cwd / repo_name / branch
@@ -651,7 +695,7 @@ class TelemetryEventRepository(BaseRepository):
         branch: str | None,
         accepted_events: list[EventInput],
         key_to_event_id: dict[str, str],
-    ) -> None:
+    ) -> list[FactEvent]:
         """Project + bulk-insert ``FactEvent`` rows for an accepted batch.
 
         Called by :meth:`_insert_session_batch` after the raw events
@@ -672,9 +716,15 @@ class TelemetryEventRepository(BaseRepository):
         Idempotent: ``ON CONFLICT (source_event_id) DO NOTHING`` means
         a retried-and-then-succeeded raw insert never duplicates a
         fact row even if the backfill script ran in between.
+
+        Returns the list of successfully-derived facts so the Phase 3
+        shape rollup (the caller's
+        :meth:`_update_session_shape`) can consume them without a
+        second derivation pass. Returns an empty list on a taxonomy
+        load failure (the bulk insert is skipped too).
         """
         if not accepted_events:
-            return
+            return []
 
         # Build the taxonomy lookup once per call. The cache means the
         # first call per process pays one round-trip; every subsequent
@@ -687,7 +737,7 @@ class TelemetryEventRepository(BaseRepository):
                 session_id=session_id,
                 exc_info=True,
             )
-            return
+            return []
 
         facts: list[FactEvent] = []
         for ev in accepted_events:
@@ -722,7 +772,7 @@ class TelemetryEventRepository(BaseRepository):
             facts.append(fact)
 
         if not facts:
-            return
+            return []
 
         try:
             await self._insert_fact_events(cur, facts)
@@ -733,6 +783,11 @@ class TelemetryEventRepository(BaseRepository):
                 count=len(facts),
                 exc_info=True,
             )
+            # Return the facts anyway so the shape rollup can still
+            # advance counters from this batch — the per-event fact
+            # rows are recomputable on demand, but the shape rollup
+            # is the live read path the UI hits.
+        return facts
 
     async def _insert_fact_events(
         self,
@@ -844,6 +899,349 @@ class TelemetryEventRepository(BaseRepository):
     def _reset_taxonomy_cache_for_testing(cls) -> None:
         """Test-only — clear the class-level taxonomy cache."""
         cls._taxonomy_cache = None
+
+    # ------------------------------------------------------------------
+    # Phase 3 (NEURA-648) — fact_sessions rollup
+    # ------------------------------------------------------------------
+
+    async def _update_session_shape(
+        self,
+        cur: Any,
+        *,
+        session_id: str,
+        user_id: str,
+        provider: str,
+        repo_name: str | None,
+        branch: str | None,
+        started_at: datetime | None,
+        derived_facts: list[FactEvent],
+    ) -> None:
+        """UPSERT the shape rollup + run the stuck-loop check.
+
+        Called from :meth:`_insert_session_batch` after the raw events
+        and fact_events are in. Uses the same cursor (= same
+        transaction) so a failed UPSERT rolls back only the rollup,
+        not the source rows. Exceptions are caught + logged per
+        ADR-0023 Decision 3 — the raw insert always wins.
+
+        Stuck-loop window: the trailing ``_STUCK_LOOP_WINDOW`` (10)
+        facts ordered by ``occurred_at DESC`` then re-sorted ascending
+        for the detector. Pulled via a single indexed query against
+        ``telemetry_fact_events`` so a streak that straddles two batches
+        still surfaces. Smaller windows (e.g. just this batch) would
+        miss the case where two streak events arrive in one batch and
+        the third in the next.
+
+        Sticky semantics: ``stuck_loop_detected`` flips to true once
+        and is never reset by a subsequent clean batch. The UPSERT
+        guards with ``GREATEST(EXCLUDED.stuck_loop_detected,
+        existing.stuck_loop_detected)`` — once-true-always-true.
+        ``stuck_loop_tool`` is captured only on the first trip
+        (``COALESCE(existing, EXCLUDED)``).
+        """
+        if not derived_facts:
+            return
+
+        try:
+            shape = compute_shape_increment(derived_facts)
+        except Exception:
+            logger.warning(
+                "telemetry.session_shape.compute_failed",
+                session_id=session_id,
+                exc_info=True,
+            )
+            return
+
+        # Stuck-loop window: fetch the trailing N derived facts (across
+        # all batches in this session) sorted ascending so the detector
+        # walks them in time order.
+        try:
+            await cur.execute(
+                f"SELECT tool_name_canonical, tool_call_input_hash, "  # noqa: S608
+                "       error_type, event_type, occurred_at "
+                f"FROM {self.FACT_TABLE} "
+                "WHERE session_id = %s "
+                "ORDER BY occurred_at DESC "
+                "LIMIT %s",
+                (session_id, self._STUCK_LOOP_WINDOW),
+            )
+            window_rows = await cur.fetchall()
+        except Exception:
+            logger.warning(
+                "telemetry.session_shape.window_fetch_failed",
+                session_id=session_id,
+                exc_info=True,
+            )
+            window_rows = []
+
+        # Reconstitute lightweight FactEvent rows for the detector.
+        # We only need the four fields stuck_loop_check inspects —
+        # building a minimal FactEvent (with required-arg placeholders)
+        # keeps the dataclass contract; the detector ignores the rest.
+        window_facts: list[FactEvent] = []
+        for row in reversed(window_rows):  # ascending order
+            try:
+                window_facts.append(
+                    FactEvent(
+                        session_id=session_id,
+                        user_id=user_id,
+                        occurred_at=row["occurred_at"],
+                        event_type=row.get("event_type") or "tool_call",
+                        provider=provider,
+                        source_event_id=session_id,  # unused by detector
+                        tool_name_canonical=row.get("tool_name_canonical"),
+                        tool_call_input_hash=row.get("tool_call_input_hash"),
+                        error_type=row.get("error_type"),
+                    )
+                )
+            except Exception:  # pragma: no cover — defensive
+                continue
+
+        stuck_now = False
+        stuck_tool: str | None = None
+        if window_facts:
+            try:
+                stuck_now, stuck_tool = stuck_loop_check(window_facts)
+            except Exception:
+                logger.warning(
+                    "telemetry.session_shape.stuck_check_failed",
+                    session_id=session_id,
+                    exc_info=True,
+                )
+
+        # Started_at fallback: if the parent session row's started_at
+        # is null (shouldn't happen in prod — the session upsert sets
+        # it), use the earliest fact's occurred_at. ended_at always
+        # advances to ``GREATEST(existing, max(this batch))``.
+        max_at = shape.get("max_occurred_at")
+        effective_started_at = started_at or (
+            min(f.occurred_at for f in derived_facts) if derived_facts else max_at
+        )
+
+        try:
+            await self._upsert_fact_session(
+                cur,
+                session_id=session_id,
+                user_id=user_id,
+                provider=provider,
+                repo_name=repo_name,
+                branch=branch,
+                started_at=effective_started_at,
+                ended_at=max_at,
+                shape=shape,
+                stuck_loop_detected=stuck_now,
+                stuck_loop_tool=stuck_tool,
+            )
+        except Exception:
+            logger.warning(
+                "telemetry.session_shape.update_failed",
+                session_id=session_id,
+                exc_info=True,
+            )
+
+    async def _upsert_fact_session(
+        self,
+        cur: Any,
+        *,
+        session_id: str,
+        user_id: str,
+        provider: str,
+        repo_name: str | None,
+        branch: str | None,
+        started_at: datetime | None,
+        ended_at: datetime | None,
+        shape: dict[str, Any],
+        stuck_loop_detected: bool,
+        stuck_loop_tool: str | None,
+    ) -> None:
+        """Emit the UPSERT against ``telemetry_fact_sessions``.
+
+        Counter columns ``SET col = existing + EXCLUDED.col`` on
+        conflict. Token columns same. ``dominant_model`` and
+        ``stuck_loop_tool`` use ``COALESCE(existing, EXCLUDED)`` so the
+        first non-null value wins (the cross-batch reconciliation
+        lives in the backfill / Phase 4 path). ``ended_at`` advances
+        via ``GREATEST``. ``duration_sec`` is computed on every
+        UPSERT from ``EXTRACT(EPOCH FROM (ended_at - started_at))``.
+        ``updated_at`` refreshes to ``CURRENT_TIMESTAMP``.
+        ``stuck_loop_detected`` is sticky-true via
+        ``GREATEST(boolean::int, …)`` — once true, stays true.
+        """
+        await cur.execute(
+            f"""
+            INSERT INTO {self.FACT_SESSIONS_TABLE} (
+                session_id, user_id, repo_name, branch, provider,
+                started_at, ended_at,
+                duration_sec,
+                total_events, user_msgs, user_turn_count, asst_msgs,
+                tool_calls, tool_results, files_touched_count,
+                lines_edited_total, distinct_tools_used,
+                distinct_skills_used, subagent_count, hook_block_count,
+                tool_denial_count, interruption_count,
+                plan_update_count, slash_commands_count,
+                total_input_tokens, total_output_tokens,
+                total_cache_read_tokens, total_cache_create_tokens,
+                dominant_model,
+                stuck_loop_detected, stuck_loop_tool,
+                updated_at
+            ) VALUES (
+                %s::uuid, %s, %s, %s, %s,
+                %s::timestamptz, %s::timestamptz,
+                CASE WHEN %s::timestamptz IS NOT NULL AND %s::timestamptz IS NOT NULL
+                     THEN GREATEST(
+                         0,
+                         EXTRACT(EPOCH FROM (
+                             %s::timestamptz - %s::timestamptz
+                         ))::int
+                     )
+                     ELSE NULL END,
+                %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s,
+                %s, %s, %s,
+                %s, %s,
+                %s, %s,
+                %s, %s,
+                %s, %s,
+                %s,
+                %s, %s,
+                CURRENT_TIMESTAMP
+            )
+            ON CONFLICT (session_id) DO UPDATE SET
+                ended_at = GREATEST(
+                    {self.FACT_SESSIONS_TABLE}.ended_at,
+                    EXCLUDED.ended_at
+                ),
+                duration_sec = CASE
+                    WHEN EXCLUDED.ended_at IS NOT NULL
+                     AND {self.FACT_SESSIONS_TABLE}.started_at IS NOT NULL
+                    THEN GREATEST(
+                        0,
+                        EXTRACT(EPOCH FROM (
+                            GREATEST(
+                                {self.FACT_SESSIONS_TABLE}.ended_at,
+                                EXCLUDED.ended_at
+                            )
+                            - {self.FACT_SESSIONS_TABLE}.started_at
+                        ))::int
+                    )
+                    ELSE {self.FACT_SESSIONS_TABLE}.duration_sec
+                END,
+                total_events =
+                    {self.FACT_SESSIONS_TABLE}.total_events
+                    + EXCLUDED.total_events,
+                user_msgs =
+                    {self.FACT_SESSIONS_TABLE}.user_msgs
+                    + EXCLUDED.user_msgs,
+                user_turn_count =
+                    {self.FACT_SESSIONS_TABLE}.user_turn_count
+                    + EXCLUDED.user_turn_count,
+                asst_msgs =
+                    {self.FACT_SESSIONS_TABLE}.asst_msgs
+                    + EXCLUDED.asst_msgs,
+                tool_calls =
+                    {self.FACT_SESSIONS_TABLE}.tool_calls
+                    + EXCLUDED.tool_calls,
+                tool_results =
+                    {self.FACT_SESSIONS_TABLE}.tool_results
+                    + EXCLUDED.tool_results,
+                files_touched_count =
+                    {self.FACT_SESSIONS_TABLE}.files_touched_count
+                    + EXCLUDED.files_touched_count,
+                lines_edited_total =
+                    {self.FACT_SESSIONS_TABLE}.lines_edited_total
+                    + EXCLUDED.lines_edited_total,
+                distinct_tools_used =
+                    {self.FACT_SESSIONS_TABLE}.distinct_tools_used
+                    + EXCLUDED.distinct_tools_used,
+                distinct_skills_used =
+                    {self.FACT_SESSIONS_TABLE}.distinct_skills_used
+                    + EXCLUDED.distinct_skills_used,
+                subagent_count =
+                    {self.FACT_SESSIONS_TABLE}.subagent_count
+                    + EXCLUDED.subagent_count,
+                hook_block_count =
+                    {self.FACT_SESSIONS_TABLE}.hook_block_count
+                    + EXCLUDED.hook_block_count,
+                tool_denial_count =
+                    {self.FACT_SESSIONS_TABLE}.tool_denial_count
+                    + EXCLUDED.tool_denial_count,
+                interruption_count =
+                    {self.FACT_SESSIONS_TABLE}.interruption_count
+                    + EXCLUDED.interruption_count,
+                plan_update_count =
+                    {self.FACT_SESSIONS_TABLE}.plan_update_count
+                    + EXCLUDED.plan_update_count,
+                slash_commands_count =
+                    {self.FACT_SESSIONS_TABLE}.slash_commands_count
+                    + EXCLUDED.slash_commands_count,
+                total_input_tokens =
+                    {self.FACT_SESSIONS_TABLE}.total_input_tokens
+                    + EXCLUDED.total_input_tokens,
+                total_output_tokens =
+                    {self.FACT_SESSIONS_TABLE}.total_output_tokens
+                    + EXCLUDED.total_output_tokens,
+                total_cache_read_tokens =
+                    {self.FACT_SESSIONS_TABLE}.total_cache_read_tokens
+                    + EXCLUDED.total_cache_read_tokens,
+                total_cache_create_tokens =
+                    {self.FACT_SESSIONS_TABLE}.total_cache_create_tokens
+                    + EXCLUDED.total_cache_create_tokens,
+                dominant_model = COALESCE(
+                    {self.FACT_SESSIONS_TABLE}.dominant_model,
+                    EXCLUDED.dominant_model
+                ),
+                stuck_loop_detected = (
+                    {self.FACT_SESSIONS_TABLE}.stuck_loop_detected
+                    OR EXCLUDED.stuck_loop_detected
+                ),
+                stuck_loop_tool = COALESCE(
+                    {self.FACT_SESSIONS_TABLE}.stuck_loop_tool,
+                    EXCLUDED.stuck_loop_tool
+                ),
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                session_id,
+                user_id,
+                repo_name,
+                branch,
+                provider,
+                started_at,
+                ended_at,
+                # duration_sec args (started_at IS NOT NULL, ended_at IS
+                # NOT NULL, ended_at, started_at)
+                ended_at,
+                started_at,
+                ended_at,
+                started_at,
+                # counter columns
+                shape["total_events"],
+                shape["user_msgs"],
+                shape["user_turn_count"],
+                shape["asst_msgs"],
+                shape["tool_calls"],
+                shape["tool_results"],
+                shape["files_touched_count"],
+                shape["lines_edited_total"],
+                shape["distinct_tools_used"],
+                shape["distinct_skills_used"],
+                shape["subagent_count"],
+                shape["hook_block_count"],
+                shape["tool_denial_count"],
+                shape["interruption_count"],
+                shape["plan_update_count"],
+                shape["slash_commands_count"],
+                # token columns
+                shape["total_input_tokens"],
+                shape["total_output_tokens"],
+                shape["total_cache_read_tokens"],
+                shape["total_cache_create_tokens"],
+                shape["dominant_model"],
+                stuck_loop_detected,
+                stuck_loop_tool,
+            ),
+        )
 
     async def list_for_session(
         self,
