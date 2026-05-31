@@ -17,6 +17,8 @@
 
 import useSWR from "swr";
 
+import { fetcherWithRetry } from "./fetcher-with-retry";
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -119,15 +121,17 @@ class TelemetryApiError extends Error {
   }
 }
 
+/**
+ * NEURA-654: route fetches through `fetcherWithRetry` so transient 429s
+ * from bursty SWR remounts (3-7 hooks per preset × 20-30 req/5s on
+ * preset switches) are swallowed by the helper's exponential backoff
+ * instead of bubbling up to the UI.
+ */
 async function fetcher<T>(path: string): Promise<T> {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new TelemetryApiError(res.status, body || `API error ${res.status}`);
-  }
-  return res.json() as Promise<T>;
+  return fetcherWithRetry<T, TelemetryApiError>(
+    path,
+    (status, body) => new TelemetryApiError(status, body),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +167,7 @@ export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
   return useSWR<SessionListResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     refreshInterval: 15000,
+    dedupingInterval: 8000,
   });
 }
 
@@ -179,6 +184,7 @@ export function useTelemetryRepos() {
   return useSWR<TelemetryReposResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     refreshInterval: 30000,
+    dedupingInterval: 8000,
   });
 }
 
@@ -204,6 +210,7 @@ export function useTelemetryEvents(
     : null;
   return useSWR<EventListResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
+    dedupingInterval: 8000,
   });
 }
 

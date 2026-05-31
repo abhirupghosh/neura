@@ -40,7 +40,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from neura.db.repositories.telemetry_repo import EventInput
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import (
+    api_auth_dependency,
+    rate_limit_dependency,
+    read_rate_limit_dependency,
+)
 from neura.server.schemas.telemetry_agg import (
     AggBucketRow,
     AggResponse,
@@ -59,10 +63,24 @@ MAX_BATCH_SIZE = 1000
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
 
+# Write surface (POST /events, POST /devices/register) — strict 100/60s
+# limiter. The daemon batches ≤500 events per call so this is more than
+# generous for laptop ingestion.
 telemetry_router = APIRouter(
     prefix="/api/telemetry",
     tags=["telemetry"],
     dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
+
+# Read surface (GET /sessions, /events list, /agg/*, /parallelism,
+# /transitions*, /repos, /health) — relaxed 500/60s limiter (NEURA-654).
+# Interactive dashboards mount 3-7 SWR hooks per preset; clicking between
+# presets bursts 20-30 requests in a few seconds. The relaxed bucket
+# keeps the UI responsive while still capping abuse.
+telemetry_read_router = APIRouter(
+    prefix="/api/telemetry",
+    tags=["telemetry"],
+    dependencies=[Depends(read_rate_limit_dependency), Depends(api_auth_dependency)],
 )
 
 
@@ -509,7 +527,7 @@ async def upload_events(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/sessions",
     response_model=SessionListResponse,
     summary="List the authenticated user's telemetry sessions, newest activity first.",
@@ -573,7 +591,7 @@ async def list_sessions(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/repos",
     response_model=RepoListResponse,
     summary="List repos the authenticated user has telemetry sessions in (NEURA-656).",
@@ -607,7 +625,7 @@ async def list_repos(request: Request) -> RepoListResponse:
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/sessions/{session_id}/events",
     response_model=EventListResponse,
     summary="Paginated event stream for one session (seq ASC).",
@@ -859,7 +877,7 @@ async def _handle_agg(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/agg/sessions",
     response_model=AggResponse,
     summary="Continuous-aggregate sessions rollup (NEURA-649).",
@@ -887,7 +905,7 @@ async def agg_sessions(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/agg/tools",
     response_model=AggResponse,
     summary="Continuous-aggregate per-tool rollup (NEURA-649).",
@@ -915,7 +933,7 @@ async def agg_tools(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/agg/skills",
     response_model=AggResponse,
     summary="Continuous-aggregate per-skill rollup (NEURA-649).",
@@ -943,7 +961,7 @@ async def agg_skills(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/agg/tokens",
     response_model=AggResponse,
     summary="Continuous-aggregate token-spend rollup (NEURA-649).",
@@ -971,7 +989,7 @@ async def agg_tokens(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/agg/failures",
     response_model=AggResponse,
     summary="Continuous-aggregate failures rollup (NEURA-649).",
@@ -1028,7 +1046,7 @@ _ToNodeParam = Annotated[str | None, Query()]
 _TransitionsLimitParam = Annotated[int, Query(ge=1, le=10000)]
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/parallelism",
     response_model=ParallelismListResponse,
     summary="Per-user-per-day session-overlap rollup (NEURA-651).",
@@ -1072,7 +1090,7 @@ async def list_parallelism(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/transitions",
     response_model=TransitionListResponse,
     summary="Per-session adjacent-event transitions, ordered by time (NEURA-651).",
@@ -1109,7 +1127,7 @@ async def list_transitions(
     )
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/transitions/aggregated",
     response_model=AggregatedTransitionListResponse,
     summary="Markov-style rollup of (from_node, to_node) edges (NEURA-651).",
@@ -1168,7 +1186,7 @@ async def aggregate_transitions(
 # monitor authenticated with the shared token alone.
 
 
-@telemetry_router.get(
+@telemetry_read_router.get(
     "/health",
     response_model=TelemetryHealthResponse,
     summary="Substrate freshness snapshot — row counts, derivation lag, CAGG lag (NEURA-653).",

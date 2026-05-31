@@ -36,6 +36,8 @@
 
 import useSWR, { type SWRResponse } from "swr";
 
+import { fetcherWithRetry } from "./fetcher-with-retry";
+
 // ---------------------------------------------------------------------------
 // Shared shapes mirroring `schemas/telemetry_agg.py`
 // ---------------------------------------------------------------------------
@@ -225,15 +227,17 @@ export class TelemetryAggApiError extends Error {
   }
 }
 
+/**
+ * Backwards-compatible alias. The hooks below pass `fetcherWithRetry`
+ * directly with the agg-specific error factory; this thin wrapper keeps
+ * the export available for any external import that still references
+ * `fetcher` directly.
+ */
 async function fetcher<T>(path: string): Promise<T> {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new TelemetryAggApiError(res.status, body || `API error ${res.status}`);
-  }
-  return res.json() as Promise<T>;
+  return fetcherWithRetry<T, TelemetryAggApiError>(
+    path,
+    (status, body) => new TelemetryAggApiError(status, body),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -263,9 +267,14 @@ function buildAggUrl(kind: string, params: AggParams): string {
 // Standard SWR options for the agg endpoints. 60s refresh keeps the
 // "last 24h" dashboards live without saturating the backend; longer
 // windows still pick up updates on tab focus when explicitly opted in.
+// `dedupingInterval: 8000` (NEURA-654) collapses the 20-30 req/5s burst
+// that happens when the composer flips between presets — each hook
+// remounts with a fresh URL but SWR dedupes the in-flight request
+// against the cache for 8s, taking the burst from ~25 to ~5 round-trips.
 const AGG_SWR_OPTS = {
   revalidateOnFocus: false,
   refreshInterval: 60_000,
+  dedupingInterval: 8_000,
 } as const;
 
 // ---------------------------------------------------------------------------

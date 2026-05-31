@@ -336,15 +336,28 @@ class RateLimiter:
             self._hits.pop(key, None)
 
 
-# Module-level singleton — shared across requests.
+# Module-level singletons — shared across requests.
 # TODO(SAI): Replace in-memory rate limiter with Redis-backed implementation
 # for multi-instance deployments.
+#
+# Two buckets keep write traffic strict while letting interactive dashboards
+# burst (NEURA-654). The strict limiter applies to the legacy
+# ``rate_limit_dependency`` and protects write endpoints; the relaxed limiter
+# is consumed by ``read_rate_limit_dependency`` and protects telemetry read
+# routes that fan out into 20+ SWR hooks per dashboard interaction. The two
+# limiters track independent sliding windows per key.
 _rate_limiter = RateLimiter(max_requests=100, window_seconds=60)
+_telemetry_read_rate_limiter = RateLimiter(max_requests=500, window_seconds=60)
 
 
 def get_rate_limiter() -> RateLimiter:
-    """Return the module-level RateLimiter singleton."""
+    """Return the module-level strict RateLimiter singleton (100/60s)."""
     return _rate_limiter
+
+
+def get_read_rate_limiter() -> RateLimiter:
+    """Return the relaxed read RateLimiter singleton (500/60s, NEURA-654)."""
+    return _telemetry_read_rate_limiter
 
 
 def _rate_limit_key(request: Request, token: str) -> str:
@@ -378,5 +391,30 @@ async def rate_limit_dependency(
     key = _rate_limit_key(request, token)
     if not limiter.is_allowed(key):
         logger.warning("api.rate_limited", key=key[:8] if len(key) >= 8 else "***")
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    return token
+
+
+async def read_rate_limit_dependency(
+    request: Request,
+    token: str = Depends(api_auth_dependency),
+) -> str:
+    """FastAPI dependency for read-heavy routes with a relaxed limit (NEURA-654).
+
+    Telemetry dashboards mount 3-7 SWR hooks per preset and each preset switch
+    bursts 20-30 requests in a few seconds. The strict 100/60s window trips
+    on normal interactive use; this 500/60s limiter is reserved for the
+    read-only ``/api/telemetry/*`` GET endpoints. Write endpoints (POSTs)
+    continue to use ``rate_limit_dependency``.
+
+    Returns the validated token on success.
+
+    Raises:
+        HTTPException 429: When the relaxed limit is exceeded.
+    """
+    limiter = get_read_rate_limiter()
+    key = _rate_limit_key(request, token)
+    if not limiter.is_allowed(key):
+        logger.warning("api.read_rate_limited", key=key[:8] if len(key) >= 8 else "***")
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     return token

@@ -34,8 +34,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.config import get_settings
 from neura.db.repositories.telemetry_repo import BatchResult
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
-from neura.server.api_telemetry import telemetry_router
+from neura.server.api_auth import (
+    api_auth_dependency,
+    rate_limit_dependency,
+    read_rate_limit_dependency,
+)
+from neura.server.api_telemetry import telemetry_read_router, telemetry_router
 
 
 @dataclass
@@ -63,9 +67,11 @@ def _client(
         user = _U()
     app = FastAPI()
     app.include_router(telemetry_router)
+    app.include_router(telemetry_read_router)
     if auth:
         app.dependency_overrides[api_auth_dependency] = lambda: "test"
         app.dependency_overrides[rate_limit_dependency] = lambda: None
+        app.dependency_overrides[read_rate_limit_dependency] = lambda: None
 
     class UserMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):

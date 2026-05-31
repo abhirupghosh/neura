@@ -17,6 +17,10 @@ from neura.server.api_auth import (
     _rate_limit_key,
     _verify_user_id_signature,
     api_auth_dependency,
+    get_rate_limiter,
+    get_read_rate_limiter,
+    rate_limit_dependency,
+    read_rate_limit_dependency,
     verify_api_token,
 )
 
@@ -482,3 +486,109 @@ class TestPopulateUserFromProxy:
 
         assert exc_info.value.status_code == 403
         assert request.state.user["is_active"] is False
+
+
+# ---------------------------------------------------------------------------
+# Split rate-limit dependencies (NEURA-654)
+# ---------------------------------------------------------------------------
+#
+# Two FastAPI dependencies share auth + bucketing logic but consume
+# different RateLimiter singletons: the strict 100/60s window for write
+# endpoints (`rate_limit_dependency`) and the relaxed 500/60s window for
+# read endpoints (`read_rate_limit_dependency`). The tests below
+# exercise the two singletons independently to lock in the split.
+
+
+class TestReadRateLimitDependency:
+    """NEURA-654 — relaxed limiter for /api/telemetry/* GETs."""
+
+    def setup_method(self) -> None:
+        # Each test starts with empty buckets so the assertions don't
+        # depend on order or on residue from other module-level state.
+        get_rate_limiter().reset()
+        get_read_rate_limiter().reset()
+
+    def test_relaxed_limiter_is_500_per_60s(self) -> None:
+        """The dedicated read limiter allows 500 reqs in the window."""
+        limiter = get_read_rate_limiter()
+        assert limiter.max_requests == 500
+        assert limiter.window_seconds == 60
+
+    def test_strict_limiter_unchanged_at_100_per_60s(self) -> None:
+        """The legacy strict limiter still caps at 100 — write paths must
+        not regress when the read split lands."""
+        limiter = get_rate_limiter()
+        assert limiter.max_requests == 100
+        assert limiter.window_seconds == 60
+
+    @pytest.mark.asyncio
+    async def test_relaxed_dep_allows_first_500_calls_then_429s(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(user={"id": "user-1"}),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+        # 500 calls succeed
+        for _ in range(500):
+            token = await read_rate_limit_dependency(request, token="t")
+            assert token == "t"
+        # 501st must 429
+        with pytest.raises(HTTPException) as exc_info:
+            await read_rate_limit_dependency(request, token="t")
+        assert exc_info.value.status_code == 429
+
+    @pytest.mark.asyncio
+    async def test_strict_dep_still_429s_at_100(self) -> None:
+        request = SimpleNamespace(
+            state=SimpleNamespace(user={"id": "user-1"}),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+        for _ in range(100):
+            token = await rate_limit_dependency(request, token="t")
+            assert token == "t"
+        with pytest.raises(HTTPException) as exc_info:
+            await rate_limit_dependency(request, token="t")
+        assert exc_info.value.status_code == 429
+
+    @pytest.mark.asyncio
+    async def test_strict_and_relaxed_buckets_are_independent(self) -> None:
+        """Exhausting the strict bucket for a user must not affect their
+        relaxed bucket (and vice versa). This is the core invariant the
+        whole NEURA-654 split rests on."""
+        request = SimpleNamespace(
+            state=SimpleNamespace(user={"id": "user-1"}),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+        # Burn the strict limit for user-1.
+        for _ in range(100):
+            await rate_limit_dependency(request, token="t")
+        with pytest.raises(HTTPException) as exc_info:
+            await rate_limit_dependency(request, token="t")
+        assert exc_info.value.status_code == 429
+
+        # The relaxed bucket for the same user must still be wide open.
+        for _ in range(50):
+            token = await read_rate_limit_dependency(request, token="t")
+            assert token == "t"
+
+    @pytest.mark.asyncio
+    async def test_different_users_have_independent_relaxed_buckets(self) -> None:
+        request_a = SimpleNamespace(
+            state=SimpleNamespace(user={"id": "user-a"}),
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+        request_b = SimpleNamespace(
+            state=SimpleNamespace(user={"id": "user-b"}),
+            client=SimpleNamespace(host="203.0.113.11"),
+        )
+        # Burn user-a's relaxed bucket.
+        for _ in range(500):
+            await read_rate_limit_dependency(request_a, token="t")
+        with pytest.raises(HTTPException):
+            await read_rate_limit_dependency(request_a, token="t")
+        # user-b is untouched.
+        token = await read_rate_limit_dependency(request_b, token="t")
+        assert token == "t"
+
+    def teardown_method(self) -> None:
+        get_rate_limiter().reset()
+        get_read_rate_limiter().reset()
