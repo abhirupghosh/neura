@@ -305,7 +305,9 @@ class Settings(BaseSettings):
     CLAUDE_CLI_PATH: str = "claude"
 
     # Frontend
-    FRONTEND_URL: str = ""  # Internal frontend origin for OAuth redirects (e.g. http://localhost:7891)
+    FRONTEND_URL: str = (
+        ""  # Internal frontend origin for OAuth redirects (e.g. http://localhost:7891)
+    )
     # Public frontend origin used in links embedded in artifacts posted to
     # external services (e.g. the GitHub PR Companion comment). Defaults to the
     # production domain so the bot never emits a localhost link even when
