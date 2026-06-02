@@ -97,6 +97,46 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _stub_registry(monkeypatch: pytest.MonkeyPatch):
+    """Stub the canonical-repo registry enumerator to an empty list.
+
+    The ``/repos`` + ``/sessions`` read endpoints enrich rows from the
+    GitHub App's accessible-repo registry. Left unstubbed, that would
+    attempt real GitHub IO (or hit the enumerator's process-wide
+    in-proc cache and leak across tests). Default to ``[]`` — i.e. "no
+    App configured" → every row unmatched — and let the enrichment
+    tests override via :func:`_set_registry`.
+    """
+    from neura.telemetry import repo_matcher
+
+    async def _empty(**_kwargs: object) -> list:
+        return []
+
+    monkeypatch.setattr(repo_matcher, "enumerate_app_accessible_repos", _empty)
+
+
+def _set_registry(monkeypatch: pytest.MonkeyPatch, repos: list) -> None:
+    """Override the stubbed registry enumerator with concrete repos."""
+    from neura.telemetry import repo_matcher
+
+    async def _fake(**_kwargs: object) -> list:
+        return list(repos)
+
+    monkeypatch.setattr(repo_matcher, "enumerate_app_accessible_repos", _fake)
+
+
+def _app_repo(full_name: str):
+    from neura.github.repos_enumerator import AppAccessibleRepo
+
+    return AppAccessibleRepo(
+        repo_full_name=full_name,
+        html_url=f"https://github.com/{full_name}",
+        description=None,
+        installation_id=1,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
@@ -1030,9 +1070,136 @@ class TestListRepos:
                     "session_count": 4,
                     "last_event_at": None,
                     "tools": ["claude"],
+                    "repo_full_name": None,
+                    "repo_owner": None,
+                    "matched": False,
+                    "ambiguous": False,
                 }
             ]
         }
+
+
+# ---------------------------------------------------------------------------
+# Canonical-repo enrichment on /repos + /sessions (transcripts-repo-tying)
+# ---------------------------------------------------------------------------
+
+
+class TestReposEnrichment:
+    def test_matched_repo_carries_canonical_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 4,
+                "last_event_at": t0,
+                "tools": ["claude"],
+            },
+            {
+                "repo_key": "some-unknown-repo",
+                "session_count": 1,
+                "last_event_at": t0,
+                "tools": ["codex"],
+            },
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        repos = {row["repo_key"]: row for row in r.json()["repos"]}
+
+        matched = repos["neura"]
+        assert matched["matched"] is True
+        assert matched["ambiguous"] is False
+        assert matched["repo_full_name"] == "abhirupghosh/neura"
+        assert matched["repo_owner"] == "abhirupghosh"
+
+        unmatched = repos["some-unknown-repo"]
+        assert unmatched["matched"] is False
+        assert unmatched["ambiguous"] is False
+        assert unmatched["repo_full_name"] is None
+        assert unmatched["repo_owner"] is None
+
+    def test_ambiguous_multi_owner_flags_without_owner(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _set_registry(monkeypatch, [_app_repo("OrgA/widgets"), _app_repo("OrgB/widgets")])
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "widgets",
+                "session_count": 2,
+                "last_event_at": None,
+                "tools": ["claude"],
+            }
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        row = r.json()["repos"][0]
+        assert row["ambiguous"] is True
+        assert row["matched"] is False
+        assert row["repo_owner"] is None
+
+    def test_no_app_configured_leaves_all_unmatched(self) -> None:
+        # The autouse ``_stub_registry`` fixture defaults the enumerator
+        # to ``[]`` — i.e. no GitHub App. Enrichment must still 200 with
+        # unmatched defaults rather than 5xx.
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 1,
+                "last_event_at": None,
+                "tools": ["claude"],
+            }
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        row = r.json()["repos"][0]
+        assert row["matched"] is False
+        assert row["repo_full_name"] is None
+
+
+class TestSessionsEnrichment:
+    def test_sessions_carry_canonical_match(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        matched_row = _session_row(id="s1", last_event_at=t0)
+        matched_row["repo_name"] = "neura"
+        unmatched_row = _session_row(id="s2", last_event_at=t0)
+        unmatched_row["repo_name"] = "mystery-repo"
+        sessions.list_for_user.return_value = [matched_row, unmatched_row]
+
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions?limit=10")
+        assert r.status_code == 200
+        rows = {row["id"]: row for row in r.json()["sessions"]}
+
+        assert rows["s1"]["repo_matched"] is True
+        assert rows["s1"]["repo_full_name"] == "abhirupghosh/neura"
+        assert rows["s1"]["repo_owner_canonical"] == "abhirupghosh"
+        # The cwd-derived ``repo_name`` column is untouched by enrichment.
+        assert rows["s1"]["repo_name"] == "neura"
+
+        assert rows["s2"]["repo_matched"] is False
+        assert rows["s2"]["repo_full_name"] is None
+        assert rows["s2"]["repo_owner_canonical"] is None
+
+    def test_null_repo_name_session_is_unmatched(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        # repo_name stays None (no recoverable repo) → passthrough.
+        sessions.list_for_user.return_value = [_session_row(id="s1", last_event_at=t0)]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions?limit=10")
+        assert r.status_code == 200
+        row = r.json()["sessions"][0]
+        assert row["repo_matched"] is False
+        assert row["repo_full_name"] is None
 
 
 # ---------------------------------------------------------------------------

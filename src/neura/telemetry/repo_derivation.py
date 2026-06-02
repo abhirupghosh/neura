@@ -25,6 +25,16 @@ from __future__ import annotations
 
 import re
 
+# Sentinel ``repo_key`` clients pass to the telemetry read endpoints to
+# request the "no recoverable repo" bucket (rows with ``repo_name IS
+# NULL``). Lives here — the telemetry domain layer — so both the ingest
+# derivation, the matcher (:mod:`neura.telemetry.repo_matcher`), and the
+# API layer (:mod:`neura.server.api_telemetry`, which re-exports it) share
+# one definition. Chosen to never collide with a real repo name: repos
+# under ``~/code/`` are unix-filename-safe so no real key starts with
+# ``__``.
+REPO_KEY_NONE_SENTINEL = "__none__"
+
 # Matches ``/home/<user>/code/<repo>[/<tail>]`` or ``/Users/<user>/code/<repo>[/<tail>]``.
 # Group 1: repo. Group 2: optional tail (post-repo path, with leading ``/`` stripped).
 _HOMEDIR_CODE_RE = re.compile(
