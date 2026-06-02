@@ -9,10 +9,11 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useMemo } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ExternalLink } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { UNATTRIBUTED_REPO_KEY } from "@/lib/api/telemetry";
+import { UNATTRIBUTED_REPO_KEY, useTelemetryRepos } from "@/lib/api/telemetry";
 
 import { SessionsList } from "../../_components/sessions-list";
 
@@ -23,7 +24,19 @@ export default function RepoTranscriptsPage() {
   // safety since callers may URL-encode "/" themselves.
   const repoKey = decodeURIComponent(rawRepoKey);
   const isUnattributed = repoKey === UNATTRIBUTED_REPO_KEY;
-  const displayLabel = isUnattributed ? "Unattributed" : repoKey;
+
+  // Reuse the (already-cached) repos rollup so we can surface the canonical
+  // owner/repo identity in the header without adding a dedicated fetch. SWR
+  // dedupes this against the landing page request that populated it.
+  const { data: reposData } = useTelemetryRepos();
+  const repo = reposData?.repos.find((r) => r.repo_key === repoKey);
+  const isCanonical =
+    !!repo && repo.matched && !repo.ambiguous && !!repo.repo_full_name;
+  const canonicalName = isCanonical ? repo.repo_full_name : null;
+
+  const displayLabel = isUnattributed
+    ? "Unattributed"
+    : (canonicalName ?? repoKey);
   const emptyBody = useMemo(
     () => (
       <div className="space-y-3">
@@ -55,7 +68,36 @@ export default function RepoTranscriptsPage() {
           <span aria-hidden>›</span>
           <span className="text-foreground truncate">{displayLabel}</span>
         </nav>
-        <h1 className="truncate text-xl font-semibold">{displayLabel}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="truncate text-xl font-semibold">{displayLabel}</h1>
+          {canonicalName ? (
+            <a
+              href={`https://github.com/${canonicalName}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open ${canonicalName} on GitHub`}
+              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]"
+              style={{
+                transitionProperty: "background-color, color, transform",
+                transitionDuration: "120ms",
+              }}
+            >
+              <ExternalLink aria-hidden className="h-4 w-4" />
+            </a>
+          ) : !isUnattributed && repo ? (
+            <Badge
+              variant="outline"
+              className="border-muted-foreground/30 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
+              title={
+                repo.ambiguous
+                  ? "This key matched more than one repo."
+                  : "We couldn't match this key to a known GitHub repo."
+              }
+            >
+              {repo.ambiguous ? "ambiguous" : "unmatched"}
+            </Badge>
+          ) : null}
+        </div>
         <p className="text-sm text-muted-foreground">
           {isUnattributed
             ? "Sessions where we couldn't identify the repo."

@@ -99,7 +99,9 @@ function SessionsListBody({
 }) {
   // Each "Load more" appends one page; rendered list is the concatenation.
   const [pages, setPages] = useState<SessionListResponse[]>([]);
-  const [activeCursor, setActiveCursor] = useState<string | undefined>(undefined);
+  const [activeCursor, setActiveCursor] = useState<string | undefined>(
+    undefined,
+  );
 
   const { data, error, isLoading } = useTelemetrySessions({
     tool: toolFilter || undefined,

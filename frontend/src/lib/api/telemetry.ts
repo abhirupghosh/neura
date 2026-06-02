@@ -79,6 +79,18 @@ export interface TelemetrySession {
   branch: string | null;
   base_commit: string | null;
   created_at: string;
+  /**
+   * Canonical repository identity resolved by the backend's repo-matching
+   * layer (commit 25c910b). `repo_full_name` is `owner/repo`; these are
+   * null when the session couldn't be matched to a known canonical repo.
+   *
+   * NOTE: the older `repo_owner` field above is the cwd-derived DB column
+   * and stays null for canonical purposes — prefer `repo_owner_canonical`
+   * / `repo_full_name` when surfacing repo identity.
+   */
+  repo_full_name: string | null;
+  repo_owner_canonical: string | null;
+  repo_matched: boolean;
 }
 
 export interface TelemetrySessionListRow {
@@ -128,6 +140,17 @@ export interface TelemetryRepo {
   session_count: number;
   last_event_at: string | null;
   tools: TelemetryTool[];
+  /**
+   * Canonical repository identity from the backend's repo-matching layer
+   * (commit 25c910b). When `matched` is true, `repo_full_name`
+   * (`owner/repo`) and `repo_owner` carry the canonical identity and the
+   * card can link to GitHub. `ambiguous` means the derived key mapped to
+   * more than one candidate, so we should NOT present it as canonical.
+   */
+  repo_full_name: string | null;
+  repo_owner: string | null;
+  matched: boolean;
+  ambiguous: boolean;
 }
 
 export interface TelemetryReposResponse {
