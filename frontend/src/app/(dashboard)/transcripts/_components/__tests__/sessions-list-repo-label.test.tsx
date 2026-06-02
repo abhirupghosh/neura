@@ -1,0 +1,224 @@
+/**
+ * `formatRepoOrCwd` rendering tests (commit 964f3e9).
+ *
+ * `formatRepoOrCwd` is a private helper inside `sessions-list.tsx`, so we
+ * exercise it through the exported `SessionsList` — one mocked session per
+ * case — and read the repo label off the rendered row. Testing through the
+ * row (rather than exporting the helper solely for tests) keeps the public
+ * surface unchanged while still asserting real render behavior.
+ *
+ * Covers the source-precedence ladder the commit introduced:
+ *   1. canonical repo_full_name when repo_matched
+ *   2. cwd-derived repo_owner/repo_name
+ *   3. raw cwd (truncated when long)
+ *   4. "(no repo context)" when everything is null
+ * plus the `#branch` worktree suffix appended across all repo-name sources.
+ */
+
+import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, type Root } from "react-dom/client";
+
+import type {
+  SessionListResponse,
+  TelemetrySession,
+  TelemetryApiError,
+} from "@/lib/api/telemetry";
+
+// ---------- Mocks ----------
+
+let mockSessionsResult: {
+  data?: SessionListResponse;
+  error?: TelemetryApiError;
+  isLoading: boolean;
+};
+
+vi.mock("@/lib/api/telemetry", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/telemetry")>();
+  return {
+    ...actual,
+    useTelemetrySessions: () => mockSessionsResult,
+  };
+});
+
+vi.mock("next/link", () => ({
+  default: ({
+    children,
+    ...rest
+  }: { children: React.ReactNode } & Record<string, unknown>) => (
+    <a {...(rest as Record<string, string>)}>{children}</a>
+  ),
+}));
+
+import { SessionsList } from "../sessions-list";
+
+// ---------- Helpers ----------
+
+function makeSession(overrides: Partial<TelemetrySession>): TelemetrySession {
+  return {
+    id: "sess-1",
+    user_id: "user-1",
+    device_id: null,
+    tool: "claude",
+    external_session_id: "abcdef0123456789",
+    started_at: null,
+    last_event_at: null,
+    cwd: null,
+    repo_owner: null,
+    repo_name: null,
+    branch: null,
+    base_commit: null,
+    created_at: "2026-01-01T00:00:00Z",
+    repo_full_name: null,
+    repo_owner_canonical: null,
+    repo_matched: false,
+    ...overrides,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+async function mount(element: React.ReactElement): Promise<void> {
+  await act(async () => {
+    root.render(element);
+  });
+}
+
+beforeEach(() => {
+  mockSessionsResult = { data: undefined, error: undefined, isLoading: false };
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+});
+
+/** Mount one session and return its rendered repo-label text. */
+async function repoLabelFor(
+  overrides: Partial<TelemetrySession>,
+): Promise<string> {
+  mockSessionsResult = {
+    data: { sessions: [makeSession(overrides)], next_cursor: null },
+    error: undefined,
+    isLoading: false,
+  };
+  await mount(<SessionsList />);
+  const row = container.querySelector(
+    "[data-testid='transcripts-session-row']",
+  );
+  if (!row) throw new Error("session row did not render");
+  // Two truncating spans exist in a row: the monospace short-id and the
+  // repo label. Pick the repo label (the non-monospace one).
+  const label = Array.from(row.querySelectorAll("span.truncate")).find(
+    (el) => !el.classList.contains("font-mono"),
+  );
+  return label?.textContent ?? "";
+}
+
+// ---------- Tests ----------
+
+describe("formatRepoOrCwd (via SessionsList row)", () => {
+  it("prefers canonical repo_full_name when repo_matched", async () => {
+    // repo_full_name wins even when the cwd-derived owner/name are present
+    // and different — proving precedence, not just non-null fallthrough.
+    const label = await repoLabelFor({
+      repo_matched: true,
+      repo_full_name: "abhirupghosh/neura",
+      repo_owner: "legacy-owner",
+      repo_name: "legacy-name",
+    });
+    expect(label).toBe("abhirupghosh/neura");
+  });
+
+  it("ignores repo_full_name when repo_matched is false", async () => {
+    // A full name present but not matched must not be trusted; fall to the
+    // cwd-derived owner/name.
+    const label = await repoLabelFor({
+      repo_matched: false,
+      repo_full_name: "abhirupghosh/neura",
+      repo_owner: "acme",
+      repo_name: "widget",
+    });
+    expect(label).toBe("acme/widget");
+  });
+
+  it("falls back to cwd-derived repo_owner/repo_name", async () => {
+    const label = await repoLabelFor({
+      repo_matched: false,
+      repo_full_name: null,
+      repo_owner: "acme",
+      repo_name: "widget",
+    });
+    expect(label).toBe("acme/widget");
+  });
+
+  it("falls back to the raw cwd when no repo name is derivable", async () => {
+    const label = await repoLabelFor({
+      repo_owner: null,
+      repo_name: null,
+      cwd: "/home/dev/scratch",
+    });
+    expect(label).toBe("/home/dev/scratch");
+  });
+
+  it("truncates an over-long cwd to the trailing 49 chars with an ellipsis", async () => {
+    const longCwd = "/home/dev/" + "a".repeat(80);
+    const label = await repoLabelFor({
+      repo_owner: null,
+      repo_name: null,
+      cwd: longCwd,
+    });
+    expect(label.startsWith("…")).toBe(true);
+    // "…" + last 49 chars.
+    expect(label.length).toBe(50);
+    expect(label).toBe("…" + longCwd.slice(longCwd.length - 49));
+  });
+
+  it("renders a placeholder when every repo source is null", async () => {
+    const label = await repoLabelFor({
+      repo_matched: false,
+      repo_full_name: null,
+      repo_owner: null,
+      repo_name: null,
+      cwd: null,
+    });
+    expect(label).toBe("(no repo context)");
+  });
+
+  it("appends #branch to the canonical full name", async () => {
+    const label = await repoLabelFor({
+      repo_matched: true,
+      repo_full_name: "abhirupghosh/neura",
+      branch: "feat/transcripts-repo-tying",
+    });
+    expect(label).toBe("abhirupghosh/neura#feat/transcripts-repo-tying");
+  });
+
+  it("appends #branch to the cwd-derived owner/name", async () => {
+    const label = await repoLabelFor({
+      repo_matched: false,
+      repo_owner: "acme",
+      repo_name: "widget",
+      branch: "main",
+    });
+    expect(label).toBe("acme/widget#main");
+  });
+
+  it("does NOT append #branch to a raw-cwd fallback", async () => {
+    // The branch suffix is only joined onto a repo-name base, never the
+    // raw-cwd path branch — guards against the suffix leaking onto cwds.
+    const label = await repoLabelFor({
+      repo_owner: null,
+      repo_name: null,
+      cwd: "/home/dev/scratch",
+      branch: "main",
+    });
+    expect(label).toBe("/home/dev/scratch");
+  });
+});
