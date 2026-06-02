@@ -1,11 +1,10 @@
 /**
- * Inspector "Code" tab — read + edit + version-pick for the
+ * Inspector "Code" tab, read + edit + version-pick for the
  * ``block_code`` table (migration 007, REST API shipped in Phase 2).
  *
  * Per design-IDE Phase 4: every block in the hierarchy
  * (component / section / screen / page / flow) can carry up to four
- * implementations — ``react_tsx`` / ``html`` / ``css`` / ``tailwind`` —
- * each with a full revision chain. This tab is the canonical UI for
+ * implementations, ``react_tsx`` / ``html`` / ``css`` / ``tailwind``, * each with a full revision chain. This tab is the canonical UI for
  * picking a language, browsing prior versions, and saving a new
  * version (which the backend stamps as ``status='draft'`` and tags
  * with the per-user email via the proxy).
@@ -24,7 +23,14 @@
  */
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useReducer,
+  useRef,
+} from "react";
 import { useSWRConfig } from "swr";
 import { Save, History, FileCode2, Loader2 } from "lucide-react";
 
@@ -69,12 +75,97 @@ const STATUS_OPTIONS: BlockStatus[] = [
 interface CodeTabProps {
   /** Singular block kind this tab is editing (component / section / …). */
   kind: BlockCodeKind;
-  /** Block slug — segment in the per-kind URL. */
+  /** Block slug, segment in the per-kind URL. */
   slug: string;
 }
 
+interface CodeTabState {
+  language: BlockCodeLanguage;
+  selectedVersionId: string | null;
+  editing: boolean;
+  draftSource: string;
+  draftStatus: BlockStatus;
+  saving: boolean;
+  saveError: string | null;
+  propsValue: Record<string, unknown>;
+}
+
+type CodeTabAction =
+  | { type: "initialiseLanguage"; language: BlockCodeLanguage }
+  | { type: "selectLanguage"; language: BlockCodeLanguage }
+  | { type: "selectVersion"; versionId: string | null }
+  | { type: "beginEdit"; source: string; status: BlockStatus }
+  | { type: "cancelEdit" }
+  | { type: "draftSource"; source: string }
+  | { type: "draftStatus"; status: BlockStatus }
+  | { type: "saveStarted" }
+  | { type: "saveSucceeded" }
+  | { type: "saveFailed"; message: string }
+  | { type: "resetProps"; propsValue: Record<string, unknown> }
+  | { type: "propsChanged"; propsValue: Record<string, unknown> };
+
+function initialCodeTabState(): CodeTabState {
+  return {
+    language: "react_tsx",
+    selectedVersionId: null,
+    editing: false,
+    draftSource: "",
+    draftStatus: "draft",
+    saving: false,
+    saveError: null,
+    propsValue: {},
+  };
+}
+
+function codeTabReducer(
+  state: CodeTabState,
+  action: CodeTabAction,
+): CodeTabState {
+  switch (action.type) {
+    case "initialiseLanguage":
+      return { ...state, language: action.language };
+    case "selectLanguage":
+      return {
+        ...state,
+        language: action.language,
+        selectedVersionId: null,
+        editing: false,
+      };
+    case "selectVersion":
+      return { ...state, selectedVersionId: action.versionId };
+    case "beginEdit":
+      return {
+        ...state,
+        draftSource: action.source,
+        draftStatus: action.status,
+        saveError: null,
+        editing: true,
+      };
+    case "cancelEdit":
+      return { ...state, editing: false, draftSource: "", saveError: null };
+    case "draftSource":
+      return { ...state, draftSource: action.source };
+    case "draftStatus":
+      return { ...state, draftStatus: action.status };
+    case "saveStarted":
+      return { ...state, saving: true, saveError: null };
+    case "saveSucceeded":
+      return {
+        ...state,
+        saving: false,
+        editing: false,
+        selectedVersionId: null,
+      };
+    case "saveFailed":
+      return { ...state, saving: false, saveError: action.message };
+    case "resetProps":
+    case "propsChanged":
+      return { ...state, propsValue: action.propsValue };
+  }
+}
+
 function formatStamp(iso: string | null | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return ",";
   try {
     return new Date(iso).toLocaleString(undefined, {
       year: "numeric",
@@ -99,6 +190,11 @@ function pickInitialLanguage(rows: BlockCode[] | undefined): BlockCodeLanguage {
 export function CodeTab({ kind, slug }: CodeTabProps) {
   const { mutate } = useSWRConfig();
   const { showToast } = useInspectorToast();
+  const [state, dispatch] = useReducer(
+    codeTabReducer,
+    undefined,
+    initialCodeTabState,
+  );
 
   const { data: currentRows, isLoading, error } = useBlockCode(kind, slug);
   // For components, pull the full row so we can expose ``props_schema`` +
@@ -108,145 +204,138 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
     kind === "component" ? slug : null,
   );
 
-  const [language, setLanguage] = useState<BlockCodeLanguage>("react_tsx");
-  const [languageInitialised, setLanguageInitialised] = useState(false);
+  const blockKey = `${kind}\u0000${slug}`;
+  const languageInitialisedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!languageInitialised && currentRows) {
-      setLanguage(pickInitialLanguage(currentRows));
-      setLanguageInitialised(true);
-    }
-  }, [currentRows, languageInitialised]);
+    if (languageInitialisedForRef.current === blockKey || !currentRows) return;
+    languageInitialisedForRef.current = blockKey;
+    dispatch({
+      type: "initialiseLanguage",
+      language: pickInitialLanguage(currentRows),
+    });
+  }, [blockKey, currentRows]);
 
-  const { data: historyRows } = useBlockCodeHistory(kind, slug, language);
+  const { data: historyRows } = useBlockCodeHistory(
+    kind,
+    slug,
+    state.language,
+  );
 
   const currentForLanguage = useMemo<BlockCode | undefined>(
     () =>
       (currentRows ?? []).find(
-        (row) => row.language === language && row.is_current,
+        (row) => row.language === state.language && row.is_current,
       ),
-    [currentRows, language],
+    [currentRows, state.language],
   );
-
-  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(
-    null,
-  );
-  useEffect(() => {
-    setSelectedVersionId(null);
-    setEditing(false);
-  }, [language]);
 
   const activeRow = useMemo<BlockCode | undefined>(() => {
-    if (selectedVersionId && historyRows) {
-      const hit = historyRows.find((row) => row.id === selectedVersionId);
+    if (state.selectedVersionId && historyRows) {
+      const hit = historyRows.find((row) => row.id === state.selectedVersionId);
       if (hit) return hit;
     }
     return currentForLanguage;
-  }, [selectedVersionId, historyRows, currentForLanguage]);
+  }, [state.selectedVersionId, historyRows, currentForLanguage]);
 
   const viewingHistory = Boolean(
-    selectedVersionId &&
+    state.selectedVersionId &&
       currentForLanguage &&
-      selectedVersionId !== currentForLanguage.id,
+      state.selectedVersionId !== currentForLanguage.id,
   );
-
-  const [editing, setEditing] = useState(false);
-  const [draftSource, setDraftSource] = useState<string>("");
-  const [draftStatus, setDraftStatus] = useState<BlockStatus>("draft");
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Props panel state. Seeded with ``default_props`` and re-seeded when
   // the underlying component flips.
-  const [propsValue, setPropsValue] = useState<Record<string, unknown>>({});
+  const propsResetKey = `${componentRow?.id ?? ""}\u0000${JSON.stringify(componentRow?.default_props ?? null)}`;
+  const syncedPropsResetKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (componentRow?.default_props) {
-      setPropsValue({ ...(componentRow.default_props as Record<string, unknown>) });
-    } else {
-      setPropsValue({});
-    }
-  }, [componentRow?.id, componentRow?.default_props]);
+    if (syncedPropsResetKeyRef.current === propsResetKey) return;
+    syncedPropsResetKeyRef.current = propsResetKey;
+    dispatch({
+      type: "resetProps",
+      propsValue: componentRow?.default_props
+        ? { ...(componentRow.default_props as Record<string, unknown>) }
+        : {},
+    });
+  }, [componentRow?.default_props, propsResetKey]);
 
   const beginEdit = useCallback(
     (seedSource: string, seedStatus: BlockStatus = "draft") => {
-      setDraftSource(seedSource);
-      setDraftStatus(seedStatus);
-      setSaveError(null);
-      setEditing(true);
+      dispatch({
+        type: "beginEdit",
+        source: seedSource,
+        status: seedStatus,
+      });
     },
     [],
   );
 
   const cancelEdit = useCallback(() => {
-    setEditing(false);
-    setDraftSource("");
-    setSaveError(null);
+    dispatch({ type: "cancelEdit" });
   }, []);
 
   const performSave = useCallback(async () => {
-    if (!draftSource.trim()) {
-      setSaveError("Source can't be empty.");
+    if (!state.draftSource.trim()) {
+      dispatch({ type: "saveFailed", message: "Source can't be empty." });
       return;
     }
-    setSaving(true);
-    setSaveError(null);
+    dispatch({ type: "saveStarted" });
     try {
-      await saveBlockCode(kind, slug, language, {
-        source: draftSource,
-        status: draftStatus,
+      await saveBlockCode(kind, slug, state.language, {
+        source: state.draftSource,
+        status: state.draftStatus,
       });
       await Promise.all([
         mutate(blockCodeKey.list(kind, slug)),
-        mutate(blockCodeKey.history(kind, slug, language)),
+        mutate(blockCodeKey.history(kind, slug, state.language)),
         mutate(blockCodeKey.history(kind, slug)),
       ]);
-      setEditing(false);
-      setSelectedVersionId(null);
+      dispatch({ type: "saveSucceeded" });
       showToast("Code saved as a new draft version.", "success");
     } catch (err) {
+      let message: string;
       if (err instanceof DesignSystemFetchError) {
         if (err.status === 401) {
-          setSaveError(
-            "You need to sign in to edit code for this block. Reload the page once you're signed in.",
-          );
+          message =
+            "You need to sign in to edit code for this block. Reload the page once you're signed in.";
         } else if (err.status === 403) {
-          setSaveError(
-            "This session is using the shared service token — writing code requires a per-user Better Auth session.",
-          );
+          message =
+            "This session is using the shared service token, writing code requires a per-user Better Auth session.";
         } else if (err.status === 422 || err.status === 400) {
-          setSaveError(
-            `Server rejected the payload (${err.status}). ${describeDetail(err.detail)}`,
-          );
+          message = `Server rejected the payload (${err.status}). ${describeDetail(err.detail)}`;
         } else {
-          setSaveError(`Save failed (${err.status}). Try again in a moment.`);
+          message = `Save failed (${err.status}). Try again in a moment.`;
         }
       } else {
-        setSaveError("Save failed — network error. Try again.");
+        message = "Save failed, network error. Try again.";
       }
-    } finally {
-      setSaving(false);
+      dispatch({ type: "saveFailed", message });
     }
   }, [
-    draftSource,
-    draftStatus,
     kind,
     slug,
-    language,
+    state.draftSource,
+    state.draftStatus,
+    state.language,
     mutate,
     showToast,
   ]);
 
+  const saveFromShortcut = useEffectEvent(() => {
+    if (!state.saving) void performSave();
+  });
+
   useEffect(() => {
-    if (!editing) return;
+    if (!state.editing) return;
     function onKey(e: KeyboardEvent) {
       const isMod = e.metaKey || e.ctrlKey;
       if (isMod && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        if (!saving) void performSave();
+        saveFromShortcut();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editing, performSave, saving]);
+  }, [state.editing]);
 
   // ---------- Render ----------
 
@@ -269,17 +358,20 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
         className="flex items-center gap-2 text-xs text-muted-foreground"
         data-testid="inspector-tab-code-loading"
       >
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <Loader2 className="size-3.5 animate-spin" />
         Loading code…
       </div>
     );
   }
 
-  const languagesWithCode = new Set(
-    (currentRows ?? []).filter((r) => r.is_current).map((r) => r.language),
-  );
+  const languagesWithCode = new Set<string>();
+  for (const row of currentRows ?? []) {
+    if (row.is_current) languagesWithCode.add(row.language);
+  }
 
-  const previewSource = editing ? draftSource : activeRow?.source ?? "";
+  const previewSource = state.editing
+    ? state.draftSource
+    : activeRow?.source ?? "";
   const showPropsPanel =
     kind === "component" && Boolean(componentRow?.props_schema);
 
@@ -291,7 +383,7 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
       data-slug={slug}
     >
       {/* NEURA-544: pop one of the four code views out into a full-width
-          workbench resource tab. Components-only — the other block
+          workbench resource tab. Components-only, the other block
           kinds don't have stories/schema/token routes wired through
           the workbench tabs (yet). */}
       {kind === "component" ? (
@@ -301,11 +393,16 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
       {/* Top control row: language picker + version dropdown + edit toggle */}
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-          <FileCode2 className="h-3.5 w-3.5" />
+          <FileCode2 className="size-3.5" />
           Language
           <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value as BlockCodeLanguage)}
+            value={state.language}
+            onChange={(e) =>
+              dispatch({
+                type: "selectLanguage",
+                language: e.target.value as BlockCodeLanguage,
+              })
+            }
             className="h-7 rounded-md border border-input bg-background px-1.5 text-xs font-mono normal-case tracking-normal"
             data-testid="code-language-select"
           >
@@ -320,25 +417,27 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
 
         {(historyRows?.length ?? 0) > 0 ? (
           <label className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-            <History className="h-3.5 w-3.5" />
+            <History className="size-3.5" />
             Version
             <select
-              value={selectedVersionId ?? currentForLanguage?.id ?? ""}
+              value={state.selectedVersionId ?? currentForLanguage?.id ?? ""}
               onChange={(e) =>
-                setSelectedVersionId(
-                  e.target.value === (currentForLanguage?.id ?? "")
-                    ? null
-                    : e.target.value,
-                )
+                dispatch({
+                  type: "selectVersion",
+                  versionId:
+                    e.target.value === (currentForLanguage?.id ?? "")
+                      ? null
+                      : e.target.value,
+                })
               }
               className="h-7 rounded-md border border-input bg-background px-1.5 text-xs font-mono normal-case tracking-normal"
               data-testid="code-version-select"
-              disabled={editing}
+              disabled={state.editing}
             >
               {(historyRows ?? []).map((row) => (
                 <option key={row.id} value={row.id}>
                   v{row.version}
-                  {row.is_current ? " (current)" : ""} —{" "}
+                  {row.is_current ? " (current)" : ""} ,{" "}
                   {formatStamp(row.created_at)}
                 </option>
               ))}
@@ -347,14 +446,14 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
         ) : null}
 
         <div className="ml-auto flex items-center gap-2">
-          {editing ? (
+          {state.editing ? (
             <>
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
                 onClick={cancelEdit}
-                disabled={saving}
+                disabled={state.saving}
                 data-testid="code-cancel"
               >
                 Cancel
@@ -363,17 +462,17 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
                 type="button"
                 size="sm"
                 onClick={() => void performSave()}
-                disabled={saving}
+                disabled={state.saving}
                 data-testid="code-save"
               >
-                {saving ? (
+                {state.saving ? (
                   <>
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
                     Saving…
                   </>
                 ) : (
                   <>
-                    <Save className="mr-1.5 h-3.5 w-3.5" />
+                    <Save className="mr-1.5 size-3.5" />
                     Save version
                   </>
                 )}
@@ -408,7 +507,7 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
             v{activeRow.version}
           </Badge>
           <span>
-            Viewing an older version — created by{" "}
+            Viewing an older version, created by{" "}
             <span className="font-mono">
               {activeRow.created_by ?? "unknown"}
             </span>{" "}
@@ -428,27 +527,27 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
       ) : null}
 
       {/* Save error surface. */}
-      {saveError ? (
+      {state.saveError ? (
         <div
           className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
           data-testid="code-save-error"
         >
-          {saveError}
+          {state.saveError}
         </div>
       ) : null}
 
       {/* Empty state. */}
-      {!editing && !activeRow ? (
+      {!state.editing && !activeRow ? (
         <div
           className="flex flex-col items-start gap-2 rounded-md border border-dashed bg-muted/30 p-4 text-sm"
           data-testid="code-empty"
         >
           <p className="font-medium">
-            No <span className="font-mono">{language}</span> code stored for
+            No <span className="font-mono">{state.language}</span> code stored for
             this block yet.
           </p>
           <p className="text-xs text-muted-foreground">
-            Add a <code className="font-mono">{language}</code>{" "}
+            Add a <code className="font-mono">{state.language}</code>{" "}
             implementation to make this block runnable in the workshop.
           </p>
           <Button
@@ -457,14 +556,14 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
             onClick={() => beginEdit("", "draft")}
             data-testid="code-empty-add"
           >
-            Add {LANGUAGE_LABEL[language]}
+            Add {LANGUAGE_LABEL[state.language]}
           </Button>
         </div>
       ) : null}
 
-      {/* Three-column editor surface — Editor / Preview / Props. Stacks
+      {/* Three-column editor surface, Editor / Preview / Props. Stacks
           vertically below 1200px via the responsive grid template. */}
-      {editing || activeRow ? (
+      {state.editing || activeRow ? (
         <div
           className="grid gap-3"
           style={{
@@ -474,32 +573,37 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
           }}
           data-testid="code-tab-grid"
         >
-          {/* Column 1 — Editor */}
+          {/* Column 1, Editor */}
           <div className="flex min-w-0 flex-col gap-2">
-            {editing ? (
+            {state.editing ? (
               <CodeMirrorEditor
-                value={draftSource}
-                onChange={setDraftSource}
-                language={language}
+                value={state.draftSource}
+                onChange={(source) =>
+                  dispatch({ type: "draftSource", source })
+                }
+                language={state.language}
                 data-testid="code-editor"
               />
             ) : activeRow ? (
               <CodeMirrorEditor
                 value={activeRow.source}
-                language={language}
+                language={state.language}
                 readOnly
                 data-testid="code-viewer"
               />
             ) : null}
 
-            {editing ? (
+            {state.editing ? (
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                 <label className="flex items-center gap-1.5">
                   <span className="uppercase tracking-wider">Status</span>
                   <select
-                    value={draftStatus}
+                    value={state.draftStatus}
                     onChange={(e) =>
-                      setDraftStatus(e.target.value as BlockStatus)
+                      dispatch({
+                        type: "draftStatus",
+                        status: e.target.value as BlockStatus,
+                      })
                     }
                     className="h-7 rounded-md border border-input bg-background px-1.5 text-xs font-mono uppercase"
                     data-testid="code-status-select"
@@ -521,19 +625,19 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
             ) : null}
           </div>
 
-          {/* Column 2 — Live preview */}
+          {/* Column 2, Live preview */}
           <div className="flex min-w-0 flex-col gap-2">
             <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Preview
             </h4>
             <LivePreview
               code={previewSource}
-              language={language}
-              props={propsValue}
+              language={state.language}
+              props={state.propsValue}
             />
           </div>
 
-          {/* Column 3 — Props panel (components only). */}
+          {/* Column 3, Props panel (components only). */}
           {showPropsPanel ? (
             <div className="flex min-w-0 flex-col gap-2">
               <PropsPanel
@@ -547,8 +651,10 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
                   (componentRow?.default_props as Record<string, unknown>) ??
                   null
                 }
-                value={propsValue}
-                onChange={setPropsValue}
+                value={state.propsValue}
+                onChange={(propsValue) =>
+                  dispatch({ type: "propsChanged", propsValue })
+                }
                 componentName={componentRow?.name ?? "Component"}
                 componentSlug={
                   kind === "component" ? componentRow?.slug : undefined
@@ -560,7 +666,7 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
       ) : null}
 
       {/* Footer meta. */}
-      {activeRow && !editing ? (
+      {activeRow && !state.editing ? (
         <footer className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
           <Badge variant="outline" className="font-mono text-[10px]">
             v{activeRow.version}

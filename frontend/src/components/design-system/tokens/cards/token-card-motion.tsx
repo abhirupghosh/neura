@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 interface Props {
   token: Token;
@@ -45,13 +46,8 @@ export function TokenCardMotion({ token, onMutate }: Props) {
     () => (token.value ?? {}) as Record<string, unknown>,
     [token.value],
   );
-  const [motion, setMotion] = useState<Motion>(() => pickMotion(initial));
+  const [motion, setMotion] = useTokenCardDraft(initial, pickMotion);
   const [phase, setPhase] = useState(0);
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    setMotion(pickMotion((token.value ?? {}) as Record<string, unknown>));
-  }
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
 
   useEffect(() => {
@@ -84,7 +80,7 @@ export function TokenCardMotion({ token, onMutate }: Props) {
           data-testid={`token-card-${token.name}-preview`}
         >
           <div
-            className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-foreground"
+            className="absolute top-1/2 size-3 -translate-y-1/2 rounded-full bg-foreground"
             style={{
               left: phase === 0 ? "8px" : "calc(100% - 20px)",
               transition: `left ${motion.durationMs}ms ${motion.easing}`,

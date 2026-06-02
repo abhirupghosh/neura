@@ -7,12 +7,13 @@
  * destroy fields we didn't render.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 
 import { Input } from "@/components/ui/input";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 interface Props {
   token: Token;
@@ -54,12 +55,7 @@ export function TokenCardTypography({ token, onMutate }: Props) {
     () => (token.value ?? {}) as Record<string, unknown>,
     [token.value],
   );
-  const [fields, setFields] = useState<Fields>(() => pickFields(initial));
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    setFields(pickFields((token.value ?? {}) as Record<string, unknown>));
-  }
+  const [fields, setFields] = useTokenCardDraft(initial, pickFields);
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
 
   const persist = useCallback(
@@ -90,7 +86,7 @@ export function TokenCardTypography({ token, onMutate }: Props) {
     <TokenCardShell token={token} onMutate={onMutate}>
       <div className="flex flex-col gap-3">
         <div
-          className="rounded-md border bg-card/40 px-3 py-3"
+          className="rounded-md border bg-card/40 p-3"
           style={{
             fontFamily: fields.family,
             fontWeight: fields.weight,

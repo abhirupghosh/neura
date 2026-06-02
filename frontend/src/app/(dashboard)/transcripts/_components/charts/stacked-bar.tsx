@@ -1,13 +1,13 @@
 "use client";
 
 /**
- * Stacked bar chart — primary viz for "X over time, broken down by Y"
+ * Stacked bar chart, primary viz for "X over time, broken down by Y"
  * (the Tool/Skill investment and Failure mining presets).
  *
  * Implementation choices:
  *   - Custom SVG. We need concentric radii on the top stack segment,
  *     ghost overlay rendering, click-bar-to-filter behaviour, and
- *     dotted error markers — Recharts would force us into raw SVG
+ *     dotted error markers, Recharts would force us into raw SVG
  *     for half of that anyway.
  *   - Width-responsive via a ResizeObserver on the host. Heights are
  *     fixed so vertical layout doesn't reflow on data changes.
@@ -42,7 +42,7 @@ export interface StackedBarChartProps {
   bucket: "hour" | "day" | "week";
   height?: number;
   /**
-   * Click handler — fires with `(xIndex, seriesKey)` for the segment.
+   * Click handler, fires with `(xIndex, seriesKey)` for the segment.
    * Wired by the composer to filter the URL to that day + tool.
    */
   onBarClick?: (xIndex: number, seriesKey: string) => void;
@@ -82,7 +82,7 @@ export function StackedBarChart({
   const innerWidth = Math.max(0, width - CHART_MARGIN.left - CHART_MARGIN.right);
   const innerHeight = height - CHART_MARGIN.top - CHART_MARGIN.bottom;
   const bandWidth = xLabels.length > 0 ? innerWidth / xLabels.length : 0;
-  // Bars take 72% of the band, centered — leaves enough air for
+  // Bars take 72% of the band, centered, leaves enough air for
   // optical spacing even at narrow widths.
   const barWidth = Math.max(4, Math.min(40, bandWidth * 0.72));
 
@@ -100,7 +100,7 @@ export function StackedBarChart({
           height={height}
           role="img"
           aria-label="Stacked bar chart"
-          // No transition: all — only opacity changes on hover.
+          // No transition: all, only opacity changes on hover.
           style={{ transitionProperty: "opacity" }}
         >
           {/* Y grid + ticks */}
@@ -165,7 +165,7 @@ export function StackedBarChart({
                         height={Math.max(1, h)}
                         fill={color}
                         opacity={dim}
-                        // Only round the top of the stack — concentric
+                        // Only round the top of the stack, concentric
                         // radius matches the parent card's 8px inner
                         // corners.
                         rx={isTopSegment ? BAR_RADIUS : 0}
@@ -183,7 +183,7 @@ export function StackedBarChart({
                         onMouseLeave={() => setHoveredBar(null)}
                         onClick={() => onBarClick?.(xi, s.key)}
                       >
-                        <title>{`${s.label} — ${formatMetricLabel(v)}`}</title>
+                        <title>{`${s.label}, ${formatMetricLabel(v)}`}</title>
                       </rect>
                     );
                   })}
@@ -237,7 +237,6 @@ function Legend({ series, hovered, onHover, onClick }: LegendProps) {
   return (
     <ul
       className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-xs"
-      role="list"
       aria-label="Chart legend"
     >
       {series.map((s, i) => {
@@ -253,7 +252,7 @@ function Legend({ series, hovered, onHover, onClick }: LegendProps) {
               className={[
                 "inline-flex items-center gap-2 rounded-md px-1.5 py-1",
                 // 40x40 hit area via vertical padding + min-h utility
-                // — keeps the legend dense visually but reachable on
+                //, keeps the legend dense visually but reachable on
                 // touch.
                 "min-h-9",
                 onClick ? "cursor-pointer" : "cursor-default",

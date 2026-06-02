@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useState,
+} from "react";
 import { Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,53 +50,141 @@ interface CreateIssueDialogProps {
   triggerLabel?: string;
 }
 
+interface IssueFormState {
+  project: Project | null;
+  states: LinearWorkflowState[];
+  users: LinearUser[];
+  labels: LinearLabel[];
+  title: string;
+  description: string;
+  stateId: string;
+  assigneeId: string;
+  priority: number;
+  selectedLabelIds: string[];
+  loading: boolean;
+  metadataLoading: boolean;
+  error: string;
+}
+
+const INITIAL_ISSUE_FORM_STATE: IssueFormState = {
+  project: null,
+  states: [],
+  users: [],
+  labels: [],
+  title: "",
+  description: "",
+  stateId: "",
+  assigneeId: "",
+  priority: 0,
+  selectedLabelIds: [],
+  loading: false,
+  metadataLoading: false,
+  error: "",
+};
+
+type IssueFormAction =
+  | { type: "patch"; patch: Partial<IssueFormState> }
+  | { type: "reset" }
+  | { type: "metadata-loading" };
+
+function issueFormReducer(
+  state: IssueFormState,
+  action: IssueFormAction,
+): IssueFormState {
+  switch (action.type) {
+    case "patch":
+      return { ...state, ...action.patch };
+    case "metadata-loading":
+      return {
+        ...state,
+        project: null,
+        states: [],
+        users: [],
+        labels: [],
+        metadataLoading: true,
+        error: "",
+      };
+    case "reset":
+      return INITIAL_ISSUE_FORM_STATE;
+  }
+}
+
 export function CreateIssueDialog({
   projectId,
   onCreated,
   triggerLabel = "New issue",
 }: CreateIssueDialogProps) {
+  const idPrefix = useId();
   const [open, setOpen] = useState(false);
-  const [project, setProject] = useState<Project | null>(null);
-  const [states, setStates] = useState<LinearWorkflowState[]>([]);
-  const [users, setUsers] = useState<LinearUser[]>([]);
-  const [labels, setLabels] = useState<LinearLabel[]>([]);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [stateId, setStateId] = useState("");
-  const [assigneeId, setAssigneeId] = useState("");
-  const [priority, setPriority] = useState(0);
-  const [selectedLabelIds, setSelectedLabelIds] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [metadataLoading, setMetadataLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [form, dispatchForm] = useReducer(
+    issueFormReducer,
+    INITIAL_ISSUE_FORM_STATE,
+  );
+  const {
+    project,
+    states,
+    users,
+    labels,
+    title,
+    description,
+    stateId,
+    assigneeId,
+    priority,
+    selectedLabelIds,
+    loading,
+    metadataLoading,
+    error,
+  } = form;
+  const patchForm = useCallback(
+    (patch: Partial<IssueFormState>) =>
+      dispatchForm({ type: "patch", patch }),
+    [],
+  );
+  const fieldId = (field: string) => `${idPrefix}-${field}`;
 
   useEffect(() => {
     if (!open) return;
 
-    setMetadataLoading(true);
-    setProject(null);
-    setStates([]);
-    setUsers([]);
-    setLabels([]);
+    let cancelled = false;
+    dispatchForm({ type: "metadata-loading" });
     getProject(projectId)
       .then(async (currentProject) => {
-        setProject(currentProject);
-        if (!currentProject.linear_team_id) return;
+        if (!currentProject.linear_team_id) {
+          if (!cancelled) {
+            patchForm({ project: currentProject, metadataLoading: false });
+          }
+          return;
+        }
 
-        const [workflowStates, assignableUsers, issueLabels] = await Promise.all([
-          getLinearWorkflowStates(currentProject.linear_team_id).catch(() => []),
-          getLinearUsers(currentProject.linear_team_id).catch(() => []),
-          getLinearLabels(currentProject.linear_team_id).catch(() => []),
-        ]);
-        setStates(workflowStates);
-        setUsers(assignableUsers);
-        setLabels(issueLabels);
+        const [workflowStates, assignableUsers, issueLabels] =
+          await Promise.all([
+            getLinearWorkflowStates(currentProject.linear_team_id).catch(
+              () => [],
+            ),
+            getLinearUsers(currentProject.linear_team_id).catch(() => []),
+            getLinearLabels(currentProject.linear_team_id).catch(() => []),
+          ]);
+        if (cancelled) return;
+        patchForm({
+          project: currentProject,
+          states: workflowStates,
+          users: assignableUsers,
+          labels: issueLabels,
+          metadataLoading: false,
+        });
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : "Failed to load issue metadata");
-      })
-      .finally(() => setMetadataLoading(false));
-  }, [open, projectId]);
+        if (cancelled) return;
+        patchForm({
+          error:
+            err instanceof Error ? err.message : "Failed to load issue metadata",
+          metadataLoading: false,
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, patchForm, projectId]);
 
   const defaultStateId = useMemo(() => {
     const preferred =
@@ -97,35 +192,22 @@ export function CreateIssueDialog({
     return preferred?.id ?? "";
   }, [states]);
 
-  useEffect(() => {
-    if (!stateId && defaultStateId) {
-      setStateId(defaultStateId);
-    }
-  }, [defaultStateId, stateId]);
-
   const resetForm = () => {
-    setTitle("");
-    setDescription("");
-    setStateId("");
-    setAssigneeId("");
-    setPriority(0);
-    setSelectedLabelIds([]);
-    setError("");
+    dispatchForm({ type: "reset" });
   };
 
   const toggleLabel = (labelId: string) => {
-    setSelectedLabelIds((current) =>
-      current.includes(labelId)
-        ? current.filter((id) => id !== labelId)
-        : [...current, labelId]
-    );
+    patchForm({
+      selectedLabelIds: selectedLabelIds.includes(labelId)
+        ? selectedLabelIds.filter((id) => id !== labelId)
+        : [...selectedLabelIds, labelId],
+    });
   };
 
   const handleSubmit = async () => {
     if (!project?.linear_team_id || !title.trim()) return;
 
-    setLoading(true);
-    setError("");
+    patchForm({ loading: true, error: "" });
     try {
       const issue = await createLinearIssue({
         title: title.trim(),
@@ -141,9 +223,11 @@ export function CreateIssueDialog({
       setOpen(false);
       resetForm();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create issue");
+      patchForm({
+        error: err instanceof Error ? err.message : "Failed to create issue",
+      });
     } finally {
-      setLoading(false);
+      patchForm({ loading: false });
     }
   };
 
@@ -152,12 +236,16 @@ export function CreateIssueDialog({
       open={open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
-        if (!nextOpen) resetForm();
+        if (nextOpen) {
+          dispatchForm({ type: "metadata-loading" });
+        } else {
+          resetForm();
+        }
       }}
     >
       <DialogTrigger asChild>
         <Button size="sm">
-          <Plus className="mr-2 h-4 w-4" />
+          <Plus className="mr-2 size-4" />
           {triggerLabel}
         </Button>
       </DialogTrigger>
@@ -174,7 +262,7 @@ export function CreateIssueDialog({
 
         {metadataLoading ? (
           <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 className="size-4 animate-spin" />
             Loading Linear issue metadata…
           </div>
         ) : project && !project.linear_team_id ? (
@@ -184,20 +272,29 @@ export function CreateIssueDialog({
         ) : (
           <div className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm font-medium">Title</label>
+              <label htmlFor={fieldId("title")} className="text-sm font-medium">
+                Title
+              </label>
               <Input
+                id={fieldId("title")}
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => patchForm({ title: e.target.value })}
                 placeholder="Short issue title"
                 disabled={loading}
               />
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium">Description</label>
+              <label
+                htmlFor={fieldId("description")}
+                className="text-sm font-medium"
+              >
+                Description
+              </label>
               <Textarea
+                id={fieldId("description")}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => patchForm({ description: e.target.value })}
                 placeholder="Describe the issue"
                 rows={5}
                 disabled={loading}
@@ -206,11 +303,17 @@ export function CreateIssueDialog({
 
             <div className="grid gap-4 md:grid-cols-3">
               <div className="space-y-2">
-                <label className="text-sm font-medium">Status</label>
+                <label
+                  htmlFor={fieldId("state-id")}
+                  className="text-sm font-medium"
+                >
+                  Status
+                </label>
                 <select
+                  id={fieldId("state-id")}
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                  value={stateId}
-                  onChange={(e) => setStateId(e.target.value)}
+                  value={stateId || defaultStateId}
+                  onChange={(e) => patchForm({ stateId: e.target.value })}
                   disabled={loading}
                 >
                   <option value="">Select a status</option>
@@ -223,11 +326,17 @@ export function CreateIssueDialog({
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Assignee</label>
+                <label
+                  htmlFor={fieldId("assignee-id")}
+                  className="text-sm font-medium"
+                >
+                  Assignee
+                </label>
                 <select
+                  id={fieldId("assignee-id")}
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   value={assigneeId}
-                  onChange={(e) => setAssigneeId(e.target.value)}
+                  onChange={(e) => patchForm({ assigneeId: e.target.value })}
                   disabled={loading}
                 >
                   <option value="">Unassigned</option>
@@ -240,11 +349,19 @@ export function CreateIssueDialog({
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Priority</label>
+                <label
+                  htmlFor={fieldId("priority")}
+                  className="text-sm font-medium"
+                >
+                  Priority
+                </label>
                 <select
+                  id={fieldId("priority")}
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   value={priority}
-                  onChange={(e) => setPriority(Number(e.target.value))}
+                  onChange={(e) =>
+                    patchForm({ priority: Number(e.target.value) })
+                  }
                   disabled={loading}
                 >
                   {PRIORITY_OPTIONS.map((option) => (
@@ -256,8 +373,8 @@ export function CreateIssueDialog({
               </div>
             </div>
 
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Labels</label>
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">Labels</legend>
               {labels.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   No labels available for this Linear team.
@@ -272,10 +389,14 @@ export function CreateIssueDialog({
                         type="button"
                         onClick={() => toggleLabel(label.id)}
                         className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                          selected ? "border-primary bg-primary/10" : "border-border"
+                          selected
+                            ? "border-primary bg-primary/10"
+                            : "border-border"
                         }`}
                         style={{
-                          borderColor: selected ? label.color || undefined : undefined,
+                          borderColor: selected
+                            ? label.color || undefined
+                            : undefined,
                           color: label.color || undefined,
                         }}
                       >
@@ -285,14 +406,18 @@ export function CreateIssueDialog({
                   })}
                 </div>
               )}
-            </div>
+            </fieldset>
           </div>
         )}
 
         {error && <p className="text-sm text-red-600">{error}</p>}
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => setOpen(false)} disabled={loading}>
+          <Button
+            variant="outline"
+            onClick={() => setOpen(false)}
+            disabled={loading}
+          >
             Cancel
           </Button>
           <Button

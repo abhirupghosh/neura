@@ -8,7 +8,7 @@
  * Hour-bucketed bar chart of failure metrics (hook_blocks, tool_denials,
  * interruptions, tool_errors), a top error patterns table, and a
  * day-of-week-by-hour heatmap. The Sankey transitions heat-map is a
- * Phase 6 stretch — deferred per Phase 5.5 sign-off.
+ * Phase 6 stretch, deferred per Phase 5.5 sign-off.
  */
 
 import { AlertOctagon, Slash, ShieldOff, Zap } from "lucide-react";
@@ -164,7 +164,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
             Sorted by frequency in the current window
           </p>
         </header>
-        <ul role="list" className="divide-y rounded-lg border">
+        <ul className="divide-y rounded-lg border">
           {sortedTotals.map((k) => {
             const Icon = FAILURE_ICONS[k as keyof typeof FAILURE_ICONS];
             const value = metricTotals[k];

@@ -7,12 +7,12 @@
  *
  * Three stacked sections:
  *   1. Sessions per day line chart (the headline curve).
- *   2. Parallelism overlay — peak concurrent sessions per user-day,
+ *   2. Parallelism overlay, peak concurrent sessions per user-day,
  *      surfaced as a top-N list with the longest overlap minutes.
  *   3. Token consumption area chart (input + output + cache split).
  *
  * The wireframe spec calls these out as distinct visual zones rather
- * than overlaying everything on one chart — the metrics have very
+ * than overlaying everything on one chart, the metrics have very
  * different scales (1-10 sessions vs millions of tokens) and the
  * legend would be impossible to parse.
  */
@@ -46,7 +46,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
   const groupBy = dimensionToGroupBy(state.dimension);
 
   // NEURA-655: three sequential SWR hooks → one batched POST. The
-  // ordering here is the contract — `selectFromBatch(batch.data, 0)`
+  // ordering here is the contract, `selectFromBatch(batch.data, 0)`
   // returns sessions, `(..., 1)` tokens, `(..., 2)` parallelism. Keep
   // the indices in sync with the queries array if a hook is added.
   const batchQueries = useMemo<BatchAggQuery[]>(
@@ -99,7 +99,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
 
   // Per-slot error surfaces so the section-level error UI matches the
   // pre-NEURA-655 behaviour. A slot may error while the rest of the
-  // batch succeeds — keep that legibility instead of failing the whole
+  // batch succeeds, keep that legibility instead of failing the whole
   // page on one bad sub-query.
   const sessionsError = batch.data?.responses[0]?.error ?? null;
   const tokensError = batch.data?.responses[1]?.error ?? null;
@@ -120,8 +120,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
 
   const tokensChart = useMemo(() => {
     if (!tokensData) return { xLabels: [], series: [] };
-    // Tokens is a single dimension (model) but with four metrics —
-    // we render each metric as its own series for the area stack.
+    // Tokens is a single dimension (model) but with four metrics, // we render each metric as its own series for the area stack.
     const datum = pivotAggToChart(
       tokensData,
       [
@@ -151,8 +150,8 @@ export function TeamProductivityPreset({ state }: PresetProps) {
 
   const topParallelDays = useMemo(() => {
     const rows = parallelismData?.rows ?? [];
-    return [...rows]
-      .sort(
+    return rows
+      .toSorted(
         (a, b) =>
           b.peak_concurrent_sessions - a.peak_concurrent_sessions ||
           b.total_overlap_minutes - a.total_overlap_minutes,
@@ -218,7 +217,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
         ) : topParallelDays.length === 0 ? (
           <ChartEmptyState variant="empty" message="No parallel days recorded yet." />
         ) : (
-          <ul role="list" className="divide-y rounded-lg border">
+          <ul className="divide-y rounded-lg border">
             {topParallelDays.map((row) => (
               <li
                 key={`${row.user_id}-${row.day}`}

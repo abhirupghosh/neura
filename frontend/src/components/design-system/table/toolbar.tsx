@@ -48,11 +48,8 @@ export function TableToolbar<TData>({
       </div>
 
       <div className="ml-auto flex items-center gap-2">
-        <div
-          className="inline-flex overflow-hidden rounded-md border"
-          role="group"
-          aria-label="Row density"
-        >
+        <fieldset className="inline-flex overflow-hidden rounded-md border">
+          <legend className="sr-only">Row density</legend>
           <button
             type="button"
             className={cn(
@@ -83,7 +80,7 @@ export function TableToolbar<TData>({
             <Rows3 className="size-3" aria-hidden />
             Comfortable
           </button>
-        </div>
+        </fieldset>
 
         <ColumnVisibility table={table} labels={columnLabels} />
 

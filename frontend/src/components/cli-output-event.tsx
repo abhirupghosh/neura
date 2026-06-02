@@ -33,9 +33,9 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
     return (
       <div className="flex items-center gap-2 px-3 py-2 text-xs border-t mt-2">
         {exitCode === 0 ? (
-          <CheckCircle className="h-3.5 w-3.5 text-green-500" />
+          <CheckCircle className="size-3.5 text-green-500" />
         ) : (
-          <XCircle className="h-3.5 w-3.5 text-red-500" />
+          <XCircle className="size-3.5 text-red-500" />
         )}
         <span className="text-muted-foreground">
           Process exited with code <span className="font-mono font-medium">{exitCode}</span>
@@ -56,11 +56,11 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
   if (dataType && HIDDEN_TYPES.has(dataType)) return null;
 
   if (dataType === "assistant") {
-    return <AssistantEvent data={d} />;
+    return <AssistantEvent data={d} eventTimestamp={event.timestamp} />;
   }
 
   if (dataType === "user") {
-    return <UserEvent data={d} />;
+    return <UserEvent data={d} eventTimestamp={event.timestamp} />;
   }
 
   if (dataType === "result") {
@@ -97,7 +97,13 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
 
 // ---- Sub-components for json event types ----
 
-function AssistantEvent({ data }: { data: Record<string, unknown> }) {
+function AssistantEvent({
+  data,
+  eventTimestamp,
+}: {
+  data: Record<string, unknown>;
+  eventTimestamp: number;
+}) {
   // Claude stream-json nests content under data.message.content;
   // fall back to data.content for backwards compatibility.
   const msg = data.message as Record<string, unknown> | undefined;
@@ -120,12 +126,17 @@ function AssistantEvent({ data }: { data: Record<string, unknown> }) {
     return null;
   }
 
+  const contentKey = createStableListKey((block: Record<string, unknown>) =>
+    cliContentBlockKey("assistant", block, eventTimestamp)
+  );
+
   return (
     <div className="space-y-2">
-      {content.map((block, i) => {
+      {content.map((block) => {
+        const key = contentKey(block);
         if (block.type === "text") {
           return (
-            <div key={i} className="px-3 py-2">
+            <div key={key} className="px-3 py-2">
               <Streamdown
                 className="prose prose-sm max-w-none dark:prose-invert [&_pre]:bg-muted [&_pre]:rounded [&_pre]:p-3 [&_code]:text-xs"
                 plugins={{ code }}
@@ -136,10 +147,10 @@ function AssistantEvent({ data }: { data: Record<string, unknown> }) {
           );
         }
         if (block.type === "thinking") {
-          return <ThinkingBlock key={i} text={String(block.thinking || "")} />;
+          return <ThinkingBlock key={key} text={String(block.thinking || "")} />;
         }
         if (block.type === "tool_use") {
-          return <ToolUseBlock key={i} block={block} />;
+          return <ToolUseBlock key={key} block={block} />;
         }
         return null;
       })}
@@ -156,16 +167,16 @@ function ToolUseBlock({ block }: { block: Record<string, unknown> }) {
 
   return (
     <div className="rounded-md border bg-muted/50 text-sm mx-3">
-      <button
+      <button type="button"
         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/80 transition-colors"
         onClick={() => setOpen(!open)}
       >
         {open ? (
-          <ChevronDown className="h-3 w-3 shrink-0" />
+          <ChevronDown className="size-3 shrink-0" />
         ) : (
-          <ChevronRight className="h-3 w-3 shrink-0" />
+          <ChevronRight className="size-3 shrink-0" />
         )}
-        <Terminal className="h-3 w-3 shrink-0 text-muted-foreground" />
+        <Terminal className="size-3 shrink-0 text-muted-foreground" />
         <span className="font-mono text-xs font-medium">{name}</span>
       </button>
       {open && (
@@ -187,17 +198,17 @@ function ThinkingBlock({ text }: { text: string }) {
 
   return (
     <div className="rounded-md border bg-muted/50 text-sm mx-3">
-      <button
+      <button type="button"
         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/80 transition-colors"
         onClick={() => setOpen(!open)}
       >
         {open ? (
-          <ChevronDown className="h-3 w-3 shrink-0" />
+          <ChevronDown className="size-3 shrink-0" />
         ) : (
-          <ChevronRight className="h-3 w-3 shrink-0" />
+          <ChevronRight className="size-3 shrink-0" />
         )}
-        <Lightbulb className="h-3 w-3 shrink-0 text-yellow-500" />
-        <span className="text-xs font-medium text-muted-foreground">Thinking...</span>
+        <Lightbulb className="size-3 shrink-0 text-yellow-500" />
+        <span className="text-xs font-medium text-muted-foreground">Thinking</span>
       </button>
       {open && (
         <div className="border-t px-3 py-2">
@@ -208,18 +219,28 @@ function ThinkingBlock({ text }: { text: string }) {
   );
 }
 
-function UserEvent({ data }: { data: Record<string, unknown> }) {
+function UserEvent({
+  data,
+  eventTimestamp,
+}: {
+  data: Record<string, unknown>;
+  eventTimestamp: number;
+}) {
   // Claude stream-json nests content under data.message.content;
   // fall back to data.content for backwards compatibility.
   const msg = data.message as Record<string, unknown> | undefined;
   const content = (msg?.content ?? data.content) as Array<Record<string, unknown>> | undefined;
   if (!content || !Array.isArray(content)) return null;
 
+  const contentKey = createStableListKey((block: Record<string, unknown>) =>
+    cliContentBlockKey("user", block, eventTimestamp)
+  );
+
   return (
     <div className="space-y-2">
-      {content.map((block, i) => {
+      {content.map((block) => {
         if (block.type === "tool_result") {
-          return <ToolResultBlock key={i} block={block} />;
+          return <ToolResultBlock key={contentKey(block)} block={block} />;
         }
         return null;
       })}
@@ -244,14 +265,14 @@ function ToolResultBlock({ block }: { block: Record<string, unknown> }) {
         isError ? "border-red-500/30 bg-red-500/5" : "bg-muted/30"
       )}
     >
-      <button
+      <button type="button"
         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/80 transition-colors"
         onClick={() => setOpen(!open)}
       >
         {open ? (
-          <ChevronDown className="h-3 w-3 shrink-0" />
+          <ChevronDown className="size-3 shrink-0" />
         ) : (
-          <ChevronRight className="h-3 w-3 shrink-0" />
+          <ChevronRight className="size-3 shrink-0" />
         )}
         <span className="text-xs text-muted-foreground">
           {isError ? "Tool error" : "Tool result"}
@@ -284,9 +305,9 @@ function ResultEvent({ data }: { data: Record<string, unknown> }) {
     >
       <div className="flex items-center gap-2 mb-1">
         {isError ? (
-          <XCircle className="h-3.5 w-3.5 text-red-500" />
+          <XCircle className="size-3.5 text-red-500" />
         ) : (
-          <CheckCircle className="h-3.5 w-3.5 text-green-500" />
+          <CheckCircle className="size-3.5 text-green-500" />
         )}
         <span className="font-medium">{isError ? "Completed with error" : "Completed"}</span>
       </div>
@@ -316,7 +337,7 @@ function ExecCommandEvent({ data }: { data: Record<string, unknown> }) {
   return (
     <div className="rounded-md border bg-muted/50 mx-3 px-3 py-2 text-xs">
       <div className="flex items-center gap-2 mb-1">
-        <Terminal className="h-3 w-3 text-muted-foreground" />
+        <Terminal className="size-3 text-muted-foreground" />
         <span className="font-mono font-medium">{isBegin ? "Running:" : "Completed:"}</span>
         <code className="font-mono text-foreground">{command}</code>
       </div>
@@ -331,17 +352,18 @@ function ExecCommandEvent({ data }: { data: Record<string, unknown> }) {
 
 function PatchApplyEvent({ data }: { data: Record<string, unknown> }) {
   const files = (data.files || data.paths || []) as string[];
+  const fileKey = createStableListKey((file: string) => `file-${file}`);
 
   return (
     <div className="rounded-md border bg-muted/50 mx-3 px-3 py-2 text-xs">
       <div className="flex items-center gap-2 mb-1">
-        <FileCode className="h-3 w-3 text-muted-foreground" />
+        <FileCode className="size-3 text-muted-foreground" />
         <span className="font-medium">Files changed</span>
       </div>
       {files.length > 0 ? (
         <ul className="space-y-0.5 text-muted-foreground">
-          {files.map((f, i) => (
-            <li key={i} className="font-mono truncate">{String(f)}</li>
+          {files.map((f) => (
+            <li key={fileKey(f)} className="font-mono truncate">{String(f)}</li>
           ))}
         </ul>
       ) : (
@@ -351,4 +373,64 @@ function PatchApplyEvent({ data }: { data: Record<string, unknown> }) {
       )}
     </div>
   );
+}
+
+function cliContentBlockKey(
+  role: "assistant" | "user",
+  block: Record<string, unknown>,
+  eventTimestamp: number
+): string {
+  const blockType = stringField(block, "type") || "block";
+  const explicitId =
+    stringField(block, "id") ||
+    stringField(block, "tool_use_id") ||
+    stringField(block, "call_id");
+  if (explicitId) return `${role}-${blockType}-${explicitId}`;
+
+  const name = stringField(block, "name") || stringField(block, "tool_name");
+  return `${role}-${blockType}-${eventTimestamp}-${name || stableHash(block)}`;
+}
+
+function createStableListKey<T>(
+  getBaseKey: (value: T) => string
+): (value: T) => string {
+  const seen = new Map<string, number>();
+  return (value: T) => {
+    const baseKey = getBaseKey(value);
+    const count = seen.get(baseKey) ?? 0;
+    seen.set(baseKey, count + 1);
+    return count === 0 ? baseKey : `${baseKey}-${count + 1}`;
+  };
+}
+
+function stringField(
+  value: Record<string, unknown>,
+  field: string
+): string | null {
+  const fieldValue = value[field];
+  return typeof fieldValue === "string" && fieldValue.length > 0
+    ? fieldValue
+    : null;
+}
+
+function stableHash(value: unknown): string {
+  const serialized = stableSerialize(value);
+  let hash = 5381;
+  for (let i = 0; i < serialized.length; i += 1) {
+    hash = (hash * 33) ^ serialized.charCodeAt(i);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function stableSerialize(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? String(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(",")}]`;
+
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key])}`)
+    .join(",")}}`;
 }

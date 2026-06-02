@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { GitHubConnectButton } from "@/components/github/connect-button";
@@ -10,38 +10,38 @@ import {
   SlackChannelsList,
 } from "@/components/settings/integration-resources";
 
-function GitHubAppToast({ onConnected }: { onConnected?: () => void }) {
+function GitHubAppToast() {
   const searchParams = useSearchParams();
-  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
-
-  useEffect(() => {
+  const [dismissed, setDismissed] = useState(false);
+  const toast = useMemo(() => {
+    if (dismissed) return null;
     const status = searchParams.get("github_app");
     if (status === "registered") {
-      setToast({
-        type: "success",
+      return {
+        type: "success" as const,
         message: "GitHub App registered successfully.",
-      });
-      onConnected?.();
-    } else if (status === "installed") {
+      };
+    }
+    if (status === "installed") {
       const account = searchParams.get("account_login");
-      setToast({
-        type: "success",
+      return {
+        type: "success" as const,
         message: account
           ? `GitHub App installed on ${account}.`
           : "GitHub App installed successfully.",
-      });
-      onConnected?.();
-    } else if (status === "error") {
-      const msg = searchParams.get("message") || "GitHub App setup failed";
-      setToast({ type: "error", message: msg });
+      };
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
+    if (status === "error") {
+      const msg = searchParams.get("message") || "GitHub App setup failed";
+      return { type: "error" as const, message: msg };
+    }
+    return null;
+  }, [dismissed, searchParams]);
 
   // Auto-dismiss after 5s on success
   useEffect(() => {
     if (toast?.type === "success") {
-      const t = setTimeout(() => setToast(null), 5000);
+      const t = setTimeout(() => setDismissed(true), 5000);
       return () => clearTimeout(t);
     }
   }, [toast]);
@@ -57,9 +57,9 @@ function GitHubAppToast({ onConnected }: { onConnected?: () => void }) {
       }`}
     >
       {toast.message}
-      <button
+      <button type="button"
         className="ml-4 underline text-xs"
-        onClick={() => setToast(null)}
+        onClick={() => setDismissed(true)}
       >
         dismiss
       </button>
@@ -67,17 +67,43 @@ function GitHubAppToast({ onConnected }: { onConnected?: () => void }) {
   );
 }
 
-export default function SettingsPage() {
-  const [githubKey, setGithubKey] = useState(0);
-  const handleGitHubConnected = useCallback(() => setGithubKey((k) => k + 1), []);
+function GitHubConnectionPanel() {
+  const searchParams = useSearchParams();
+  const githubKey = useMemo(() => {
+    const status = searchParams.get("github_app");
+    if (status === "registered" || status === "installed") {
+      return searchParams.toString();
+    }
+    return "default";
+  }, [searchParams]);
 
+  return (
+    <>
+      <GitHubAppToast key={githubKey} />
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold">GitHub Integration</h2>
+        <div className="rounded-lg border p-6 space-y-6">
+          <div>
+            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
+            <p className="mb-3 text-sm text-muted-foreground">
+              Connect your GitHub account to access repository contents.
+            </p>
+            <GitHubConnectButton key={githubKey} />
+          </div>
+          <div className="border-t pt-4">
+            <h3 className="text-sm font-medium mb-2">Available Repositories</h3>
+            <GitHubReposList />
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+export default function SettingsPage() {
   return (
     <div className="space-y-8">
       <h1 className="text-2xl font-bold">Settings</h1>
-
-      <Suspense>
-        <GitHubAppToast onConnected={handleGitHubConnected} />
-      </Suspense>
 
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Linear Integration</h2>
@@ -105,22 +131,9 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">GitHub Integration</h2>
-        <div className="rounded-lg border p-6 space-y-6">
-          <div>
-            <h3 className="text-sm font-medium mb-2">Your Connection</h3>
-            <p className="mb-3 text-sm text-muted-foreground">
-              Connect your GitHub account to access repository contents.
-            </p>
-            <GitHubConnectButton key={githubKey} />
-          </div>
-          <div className="border-t pt-4">
-            <h3 className="text-sm font-medium mb-2">Available Repositories</h3>
-            <GitHubReposList />
-          </div>
-        </div>
-      </section>
+      <Suspense>
+        <GitHubConnectionPanel />
+      </Suspense>
 
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">API Access</h2>

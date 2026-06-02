@@ -24,8 +24,8 @@ vi.mock("next/navigation", () => ({
 
 import {
   WorkbenchUrlSync,
-  resolveWorkspaceFromPath,
 } from "../workbench-url-sync";
+import { resolveWorkspaceFromPath } from "../workspace-path";
 
 let container: HTMLDivElement;
 let root: Root;

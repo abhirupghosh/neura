@@ -36,11 +36,12 @@ is tracked as a follow-up.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import asyncpg
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from neura.agent_orchestrator.repositories import (
@@ -399,6 +400,13 @@ def _issue_row_to_lite(row: dict) -> LinearIssueLite:
     )
 
 
+def _summary_or_model(payload: BaseModel, *, summary: bool) -> BaseModel | JSONResponse:
+    """Omit ``None`` fields only for opt-in compact summary responses."""
+    if summary:
+        return JSONResponse(content=payload.model_dump(mode="json", exclude_none=True))
+    return payload
+
+
 async def _build_overlay_map(
     pool: asyncpg.Pool,
     linear_issue_ids: list[str],
@@ -495,6 +503,8 @@ async def _build_overlay_map(
 async def get_project_board(
     project_id: str,
     request: Request,
+    view: Literal["summary"] | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
 ) -> ProjectBoardResponse:
     """Return Linear issues for a project, each with the orchestrator overlay.
 
@@ -512,14 +522,27 @@ async def get_project_board(
 
     linear_project_id = project.get("linear_project_id") or ""
     linear_team_id = project.get("linear_team_id") or ""
+    summary = view == "summary"
     if linear_project_id:
-        issue_rows = await issue_repo.list_by_project(linear_project_id)
+        if summary and hasattr(issue_repo, "list_summaries_by_project"):
+            issue_rows = await issue_repo.list_summaries_by_project(
+                linear_project_id,
+                limit=limit,
+            )
+        else:
+            issue_rows = await issue_repo.list_by_project(linear_project_id, limit=limit)
     elif linear_team_id:
-        issue_rows = await issue_repo.list_by_team(linear_team_id)
+        if summary and hasattr(issue_repo, "list_summaries_by_team"):
+            issue_rows = await issue_repo.list_summaries_by_team(linear_team_id, limit=limit)
+        else:
+            issue_rows = await issue_repo.list_by_team(linear_team_id, limit=limit)
     else:
         issue_rows = []
 
     issues = [_issue_row_to_lite(r) for r in issue_rows]
+    if summary:
+        for issue in issues:
+            issue.description = None
 
     pool = await _get_orchestrator_pool(request)
     overlay = await _build_overlay_map(
@@ -528,7 +551,7 @@ async def get_project_board(
         user_repo=_get_user_repo(request),
     )
 
-    return ProjectBoardResponse(
+    response = ProjectBoardResponse(
         project_id=project_id,
         issues=[
             BoardIssueWithOverlay(
@@ -538,6 +561,7 @@ async def get_project_board(
             for i in issues
         ],
     )
+    return _summary_or_model(response, summary=summary)
 
 
 @agent_orchestrator_router.get(
@@ -547,6 +571,8 @@ async def get_project_board(
 async def get_ticket_board(
     linear_issue_id: str,
     request: Request,
+    view: Literal["summary"] | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
 ) -> TicketBoardResponse:
     """Return the parent + sub-issues for one Linear ticket.
 
@@ -559,7 +585,11 @@ async def get_ticket_board(
     degrade to an empty sub-issue list rather than 500.
     """
     issue_repo = _get_linear_issue_repo(request)
-    parent_row = await issue_repo.get(linear_issue_id)
+    summary = view == "summary"
+    if summary and hasattr(issue_repo, "get_summary"):
+        parent_row = await issue_repo.get_summary(linear_issue_id)
+    else:
+        parent_row = await issue_repo.get(linear_issue_id)
     if not parent_row:
         # Cache miss is not a 404: the orchestrator stores rows keyed
         # on ``linear_issue_id`` (the human identifier) independently
@@ -579,10 +609,15 @@ async def get_ticket_board(
     # version. Probe defensively so the board renders even on an older
     # schema; sub_issues will simply be empty in that case.
     try:
-        sub_rows = await issue_repo._execute(
-            f"SELECT * FROM {issue_repo.TABLE} WHERE parent_id = %s ORDER BY sort_order",
-            (linear_issue_id,),
-        )
+        if summary and hasattr(issue_repo, "list_child_summaries"):
+            sub_rows = await issue_repo.list_child_summaries(linear_issue_id, limit=limit)
+        else:
+            sql = f"SELECT * FROM {issue_repo.TABLE} WHERE parent_id = %s ORDER BY sort_order"
+            values: list[object] = [linear_issue_id]
+            if limit is not None:
+                sql += " LIMIT %s"
+                values.append(limit)
+            sub_rows = await issue_repo._execute(sql, tuple(values))
     except Exception:  # noqa: BLE001 — fall through to empty sub_issues
         logger.debug(
             "agent_orchestrator.parent_id_unavailable",
@@ -592,6 +627,10 @@ async def get_ticket_board(
 
     parent = _issue_row_to_lite(parent_row)
     sub_issues = [_issue_row_to_lite(r) for r in sub_rows]
+    if summary:
+        parent.description = None
+        for issue in sub_issues:
+            issue.description = None
     all_ids = [parent.id, *(s.id for s in sub_issues)]
 
     pool = await _get_orchestrator_pool(request)
@@ -601,7 +640,7 @@ async def get_ticket_board(
         user_repo=_get_user_repo(request),
     )
 
-    return TicketBoardResponse(
+    response = TicketBoardResponse(
         parent=BoardIssueWithOverlay(
             issue=parent,
             overlay=overlay.get(parent.id, IssueOverlay(linear_issue_id=parent.id)),
@@ -614,6 +653,7 @@ async def get_ticket_board(
             for s in sub_issues
         ],
     )
+    return _summary_or_model(response, summary=summary)
 
 
 @agent_orchestrator_router.get(
@@ -678,6 +718,8 @@ async def list_teams_for_board(request: Request) -> TeamListResponse:
 async def get_team_board(
     team_id: str,
     request: Request,
+    view: Literal["summary"] | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
 ) -> TeamBoardResponse:
     """Return root issues for a Linear team with the orchestrator overlay.
 
@@ -705,21 +747,36 @@ async def get_team_board(
     if team_row is None:
         raise HTTPException(404, "Team not found")
 
-    all_team_issues = await issue_repo.list_by_team(team_id)
+    summary = view == "summary"
+    if summary and hasattr(issue_repo, "list_team_root_summaries_with_child_counts"):
+        root_rows = await issue_repo.list_team_root_summaries_with_child_counts(
+            team_id,
+            limit=limit,
+        )
+        total_issues = await issue_repo.count_filtered(team_id=team_id)
+        child_counts = {r.get("id", ""): int(r.get("child_count", 0) or 0) for r in root_rows}
+    else:
+        all_team_issues = await issue_repo.list_by_team(team_id)
 
-    # Root issues: parent_id is NULL or empty string. The webhook cache
-    # stores both forms depending on Linear API version, so the filter
-    # has to tolerate both.
-    root_rows = [r for r in all_team_issues if not r.get("parent_id")]
+        # Root issues: parent_id is NULL or empty string. The webhook cache
+        # stores both forms depending on Linear API version, so the filter
+        # has to tolerate both.
+        root_rows = [r for r in all_team_issues if not r.get("parent_id")]
+        if limit is not None:
+            root_rows = root_rows[:limit]
 
-    # child_count per root: count direct children with parent_id == root.id.
-    child_counts: dict[str, int] = {}
-    for r in all_team_issues:
-        parent_id = r.get("parent_id")
-        if parent_id:
-            child_counts[parent_id] = child_counts.get(parent_id, 0) + 1
+        # child_count per root: count direct children with parent_id == root.id.
+        child_counts = {}
+        for r in all_team_issues:
+            parent_id = r.get("parent_id")
+            if parent_id:
+                child_counts[parent_id] = child_counts.get(parent_id, 0) + 1
+        total_issues = len(all_team_issues)
 
     issues = [_issue_row_to_lite(r) for r in root_rows]
+    if summary:
+        for issue in issues:
+            issue.description = None
 
     pool = await _get_orchestrator_pool(request)
     overlay = await _build_overlay_map(
@@ -728,12 +785,12 @@ async def get_team_board(
         user_repo=_get_user_repo(request),
     )
 
-    return TeamBoardResponse(
+    response = TeamBoardResponse(
         team=TeamSummary(
             id=team_row.get("id", "") or "",
             name=team_row.get("name", "") or "",
             key=team_row.get("key", "") or "",
-            issue_count=len(all_team_issues),
+            issue_count=total_issues,
         ),
         issues=[
             TeamBoardIssueRow(
@@ -744,6 +801,7 @@ async def get_team_board(
             for i in issues
         ],
     )
+    return _summary_or_model(response, summary=summary)
 
 
 @agent_orchestrator_router.get(

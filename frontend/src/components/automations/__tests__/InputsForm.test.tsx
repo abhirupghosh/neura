@@ -15,7 +15,7 @@
  *     and parsed back into a list on change.
  *   - Required fields carry the ``*`` indicator.
  *   - Numeric fields parse to ``number`` on change.
- *   - Default values flow into ``onChange`` on mount.
+ *   - Default values render immediately and flow into event payloads.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { InputsForm } from "../InputsForm";
+import { defaultInputsFromSchema } from "../schema-defaults";
 import type { JSONSchema } from "@/types/automations";
 
 /**
@@ -89,10 +90,18 @@ async function mount(element: React.ReactElement): Promise<void> {
   });
 }
 
+function mountInputsForm(
+  schema: JSONSchema,
+  onChange: (value: Record<string, unknown>) => void,
+  value: Record<string, unknown> = defaultInputsFromSchema(schema),
+): Promise<void> {
+  return mount(<InputsForm schema={schema} value={value} onChange={onChange} />);
+}
+
 describe("InputsForm", () => {
   it("renders one field per schema property with the title as label", async () => {
     const onChange = vi.fn();
-    await mount(<InputsForm schema={SHIP_BRIEF_SCHEMA} onChange={onChange} />);
+    await mountInputsForm(SHIP_BRIEF_SCHEMA, onChange);
     expect(container.querySelector('[data-testid="inputs-field-repos"]')).not.toBeNull();
     expect(
       container.querySelector('[data-testid="inputs-field-lookback_hours"]'),
@@ -101,18 +110,18 @@ describe("InputsForm", () => {
     expect(container.textContent).toContain("Lookback Hours");
   });
 
-  it("seeds defaults from the schema and pushes them to onChange on mount", async () => {
+  it("renders schema defaults without pushing to onChange on mount", async () => {
     const onChange = vi.fn();
-    await mount(<InputsForm schema={SHIP_BRIEF_SCHEMA} onChange={onChange} />);
-    // The first call carries the seeded defaults — repos is an empty
-    // array (no default) and lookback_hours = 24 from the schema.
-    expect(onChange).toHaveBeenCalled();
-    const lastCall = onChange.mock.calls.at(-1)?.[0] as Record<string, unknown>;
-    expect(lastCall).toMatchObject({ lookback_hours: 24, repos: [] });
+    await mountInputsForm(SHIP_BRIEF_SCHEMA, onChange);
+    const hoursField = container.querySelector(
+      '[data-testid="inputs-field-lookback_hours"]',
+    ) as HTMLInputElement;
+    expect(hoursField.value).toBe("24");
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("marks required fields with an asterisk", async () => {
-    await mount(<InputsForm schema={SHIP_BRIEF_SCHEMA} onChange={() => {}} />);
+    await mountInputsForm(SHIP_BRIEF_SCHEMA, () => {});
     const reposLabel = container.querySelector('label[for$="-repos"]');
     expect(reposLabel?.textContent).toContain("*");
     const hoursLabel = container.querySelector('label[for$="-lookback_hours"]');
@@ -121,7 +130,7 @@ describe("InputsForm", () => {
 
   it("parses array<string> textarea by newlines on change", async () => {
     const onChange = vi.fn();
-    await mount(<InputsForm schema={SHIP_BRIEF_SCHEMA} onChange={onChange} />);
+    await mountInputsForm(SHIP_BRIEF_SCHEMA, onChange);
     const reposField = container.querySelector(
       '[data-testid="inputs-field-repos"]',
     ) as HTMLTextAreaElement;
@@ -133,12 +142,15 @@ describe("InputsForm", () => {
     setReactValue(reposField, "a/b\nc/d\n  e/f  ");
 
     const lastCall = onChange.mock.calls.at(-1)?.[0] as Record<string, unknown>;
-    expect(lastCall.repos).toEqual(["a/b", "c/d", "e/f"]);
+    expect(lastCall).toMatchObject({
+      lookback_hours: 24,
+      repos: ["a/b", "c/d", "e/f"],
+    });
   });
 
   it("parses integer fields back into numbers", async () => {
     const onChange = vi.fn();
-    await mount(<InputsForm schema={SHIP_BRIEF_SCHEMA} onChange={onChange} />);
+    await mountInputsForm(SHIP_BRIEF_SCHEMA, onChange);
     const hoursField = container.querySelector(
       '[data-testid="inputs-field-lookback_hours"]',
     ) as HTMLInputElement;
@@ -154,7 +166,7 @@ describe("InputsForm", () => {
         mode: { type: "string", title: "Mode", enum: ["a", "b", "c"], default: "b" },
       },
     };
-    await mount(<InputsForm schema={schema} onChange={() => {}} />);
+    await mountInputsForm(schema, () => {});
     const select = container.querySelector(
       '[data-testid="inputs-field-mode"]',
     ) as HTMLSelectElement;
@@ -170,7 +182,7 @@ describe("InputsForm", () => {
         notable_only: { type: "boolean", title: "Only notable PRs", default: false },
       },
     };
-    await mount(<InputsForm schema={schema} onChange={onChange} />);
+    await mountInputsForm(schema, onChange);
     const cb = container.querySelector(
       '[data-testid="inputs-field-notable_only"]',
     ) as HTMLInputElement;
@@ -183,7 +195,8 @@ describe("InputsForm", () => {
   });
 
   it("shows a friendly message when the schema has no properties", async () => {
-    await mount(<InputsForm schema={{ type: "object", properties: {} }} onChange={() => {}} />);
+    const schema: JSONSchema = { type: "object", properties: {} };
+    await mountInputsForm(schema, () => {});
     expect(container.textContent).toContain("This kind takes no inputs.");
   });
 });

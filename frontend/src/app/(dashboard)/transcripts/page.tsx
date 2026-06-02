@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * `/transcripts` — repo-grouped landing for laptop-telemetry sessions
+ * `/transcripts`, repo-grouped landing for laptop-telemetry sessions
  * (NEURA-657). The flat list that used to live here now lives at
  * `/transcripts/all`; click a repo card to drill into
  * `/transcripts/repo/[repo_key]`.
@@ -113,12 +113,12 @@ function RepoCard({ repo }: { repo: TelemetryRepo }) {
         <CardHeader className="pb-2">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <FolderGit2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
               <CardTitle className="truncate text-base">
                 {repo.repo_key}
               </CardTitle>
             </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+            <ArrowRight className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
           </div>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -163,12 +163,12 @@ function UnattributedCard({ repo }: { repo: TelemetryRepo }) {
           <CardHeader className="pb-2">
             <div className="flex items-start justify-between gap-2">
               <CardTitle className="text-base">Unattributed sessions</CardTitle>
-              <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+              <ArrowRight className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
             </div>
           </CardHeader>
           <CardContent className="space-y-2">
             <p className="text-xs text-muted-foreground">
-              Sessions where we couldn&apos;t identify the repo — usually
+              Sessions where we couldn&apos;t identify the repo, usually
               from cwds outside a git checkout.
             </p>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -230,14 +230,14 @@ function EmptyState() {
   return (
     <Card>
       <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-center">
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-          <MessageSquareText className="h-8 w-8 text-primary" />
+        <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/10">
+          <MessageSquareText className="size-8 text-primary" />
         </div>
         <h2 className="text-base font-semibold">No repos identified yet</h2>
         <p className="max-w-md text-sm text-muted-foreground">
           Sessions from your Claude and Codex daemons will appear here once
           the server has enriched them with repo info. If you just installed
-          the daemon, hold tight — new events get repo info on the next
+          the daemon, hold tight, new events get repo info on the next
           ingest.
         </p>
         <div className="flex items-center gap-3 pt-1">
@@ -262,14 +262,14 @@ function RolloutState() {
   return (
     <Card>
       <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-center">
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-          <FolderGit2 className="h-8 w-8 text-primary" />
+        <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/10">
+          <FolderGit2 className="size-8 text-primary" />
         </div>
         <h2 className="text-base font-semibold">
           Repo grouping is rolling out
         </h2>
         <p className="max-w-md text-sm text-muted-foreground">
-          The repo-grouped view ships in two PRs — this is the frontend half.
+          The repo-grouped view ships in two PRs, this is the frontend half.
           Check back shortly. In the meantime, you can still see every
           session in the flat list.
         </p>
@@ -284,7 +284,7 @@ function RolloutState() {
 function ErrorState({ message }: { message: string }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-      <Activity className="h-8 w-8 text-destructive" />
+      <Activity className="size-8 text-destructive" />
       <p className="text-sm font-medium">Failed to load repos</p>
       <p className="max-w-sm text-xs text-muted-foreground break-all">
         {message}

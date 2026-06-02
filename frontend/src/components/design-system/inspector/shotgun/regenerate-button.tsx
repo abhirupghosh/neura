@@ -29,7 +29,7 @@ interface RegenerateButtonProps {
  *   - cap at ~600 chars so it stays a reasonable prompt
  */
 function rollUpFeedback(run: PrototypeRunWithVariants): string {
-  const variants = [...run.variants].sort((a, b) => {
+  const variants = run.variants.toSorted((a, b) => {
     const av = run.feedback_by_prototype[a.id] ?? [];
     const bv = run.feedback_by_prototype[b.id] ?? [];
     const aRank = avgRank(av);
@@ -96,7 +96,7 @@ export function RegenerateButton({
         onClick={() => setDialogOpen(true)}
         data-testid="shotgun-regenerate"
       >
-        <RotateCw className="mr-1.5 h-3.5 w-3.5" />
+        <RotateCw className="mr-1.5 size-3.5" />
         Regenerate with feedback
       </Button>
       <LaunchDialog

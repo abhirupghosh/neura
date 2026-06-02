@@ -94,7 +94,7 @@ export function SectionRenderer({
 }
 
 function SectionBody({ components }: { components: SectionComponentRow[] }) {
-  const sorted = [...components].sort((a, b) => a.position - b.position);
+  const sorted = components.toSorted((a, b) => a.position - b.position);
   return (
     <div className="flex flex-col gap-2">
       {sorted.map((row) => (

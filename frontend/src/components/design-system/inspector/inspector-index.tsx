@@ -7,6 +7,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
+import { Suspense } from "react";
 import { ArrowLeft, MousePointerClick } from "lucide-react";
 
 import { InspectorResourceHost } from "@/components/design-system/workbench/inspector-resource-host";
@@ -14,6 +15,14 @@ import { ComponentList } from "./component-list";
 import { InspectorToastProvider } from "./toast";
 
 export function InspectorIndex() {
+  return (
+    <Suspense fallback={<InspectorIndexFallback />}>
+      <InspectorIndexInner />
+    </Suspense>
+  );
+}
+
+function InspectorIndexInner() {
   const searchParams = useSearchParams();
   const initialSearch = searchParams?.get("q") ?? "";
 
@@ -29,7 +38,7 @@ export function InspectorIndex() {
       {/* Desktop: 2-col grid. Phone/tablet (<lg): single column stacked. */}
       <div className="flex h-full min-h-0 flex-col lg:grid lg:grid-cols-[minmax(280px,360px)_1fr]">
         <aside className="hidden h-full min-h-0 border-r lg:flex">
-          <div className="flex h-full w-full flex-col p-4">
+          <div className="flex size-full flex-col p-4">
             <header className="mb-2 flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold tracking-tight">
@@ -75,7 +84,7 @@ export function InspectorIndex() {
         <main className="hidden h-full flex-col items-center justify-center px-8 lg:flex">
           <div className="flex max-w-md flex-col items-center gap-4 text-center">
             <div className="rounded-full bg-primary/10 p-4 ring-1 ring-primary/20">
-              <MousePointerClick className="h-6 w-6 text-primary" />
+              <MousePointerClick className="size-6 text-primary" />
             </div>
             <div className="flex flex-col gap-1.5">
               <h1 className="text-xl font-semibold tracking-tight">
@@ -89,7 +98,7 @@ export function InspectorIndex() {
               </p>
             </div>
             <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
-              <ArrowLeft className="h-3.5 w-3.5" />
+              <ArrowLeft className="size-3.5" />
               <span>Start with the list on the left.</span>
             </div>
             <ul className="mt-2 grid w-full grid-cols-2 gap-2 text-left">
@@ -123,5 +132,13 @@ export function InspectorIndex() {
       </div>
       </div>
     </InspectorToastProvider>
+  );
+}
+
+function InspectorIndexFallback() {
+  return (
+    <div className="-m-8 flex h-[calc(100vh-3.5rem)] items-center justify-center text-sm text-muted-foreground">
+      Loading inspector…
+    </div>
   );
 }

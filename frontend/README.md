@@ -16,6 +16,12 @@ bun run dev --hostname 127.0.0.1 --port 7891
 
 For the full local stack, see the root `AGENTS.md` service table and `docker-compose.yml`.
 
+## Railway Backend Routing
+
+Production API calls go through server-side Next.js routes and rewrites before reaching FastAPI. On Railway, set the frontend service's server-only `BACKEND_URL` build/runtime variable to the private API service address, for example `http://neura-api.railway.internal:8080`, so frontend-to-backend traffic stays on Railway's private network.
+
+Keep browser-visible URLs such as `NEXT_PUBLIC_APP_URL` public. OAuth callbacks may continue to use `OAUTH_BACKEND_URL` when a public backend origin is needed for redirect behavior.
+
 ## Production-Service E2E Testing
 
 For PR validation, agents should test the branch's local frontend against production `neura-auth` and production `neura-api`, then record a Playwright video. The canonical runbook is:

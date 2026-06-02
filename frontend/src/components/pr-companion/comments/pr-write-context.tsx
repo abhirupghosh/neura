@@ -22,13 +22,11 @@
  * logs to console so stray uses outside a provider don't crash.
  */
 
-import { createContext, useContext, useMemo } from "react";
+import { createContext, use, useMemo } from "react";
 import type { ReactNode } from "react";
 
 import type {
   PRCommentsResponse,
-  PRConversationComment,
-  PRInlineComment,
 } from "@/lib/api/pr-diff";
 
 export type PRWriteToastTone = "info" | "success" | "warning" | "error";
@@ -89,7 +87,7 @@ export function PRWriteProvider({ children, value }: PRWriteProviderProps) {
 }
 
 export function usePRWriteContext(): PRWriteContextValue {
-  const ctx = useContext(PRWriteContext);
+  const ctx = use(PRWriteContext);
   if (!ctx) {
     throw new Error(
       "usePRWriteContext must be used inside <PRWriteProvider>. " +
@@ -98,76 +96,4 @@ export function usePRWriteContext(): PRWriteContextValue {
     );
   }
   return ctx;
-}
-
-/**
- * Type-safe helper for inserting a fresh inline comment into the SWR
- * cache after a successful POST. Used by both the gutter add-comment
- * button and the reply box.
- */
-export function insertInlineComment(
-  prev: PRCommentsResponse | undefined,
-  comment: PRInlineComment,
-): PRCommentsResponse {
-  if (!prev) {
-    return {
-      inline: [comment],
-      conversation: [],
-      pagination: { has_more_inline: false, has_more_conversation: false },
-    };
-  }
-  return { ...prev, inline: [...prev.inline, comment] };
-}
-
-export function insertConversationComment(
-  prev: PRCommentsResponse | undefined,
-  comment: PRConversationComment,
-): PRCommentsResponse {
-  if (!prev) {
-    return {
-      inline: [],
-      conversation: [comment],
-      pagination: { has_more_inline: false, has_more_conversation: false },
-    };
-  }
-  return { ...prev, conversation: [...prev.conversation, comment] };
-}
-
-/**
- * Replace a synthetic comment (by id) with the server's authoritative
- * row, or remove it entirely if `replacement` is null (rollback path).
- */
-export function replaceInlineComment(
-  prev: PRCommentsResponse | undefined,
-  syntheticId: number,
-  replacement: PRInlineComment | null,
-): PRCommentsResponse | undefined {
-  if (!prev) return prev;
-  if (replacement === null) {
-    return { ...prev, inline: prev.inline.filter((c) => c.id !== syntheticId) };
-  }
-  return {
-    ...prev,
-    inline: prev.inline.map((c) => (c.id === syntheticId ? replacement : c)),
-  };
-}
-
-export function replaceConversationComment(
-  prev: PRCommentsResponse | undefined,
-  syntheticId: number,
-  replacement: PRConversationComment | null,
-): PRCommentsResponse | undefined {
-  if (!prev) return prev;
-  if (replacement === null) {
-    return {
-      ...prev,
-      conversation: prev.conversation.filter((c) => c.id !== syntheticId),
-    };
-  }
-  return {
-    ...prev,
-    conversation: prev.conversation.map((c) =>
-      c.id === syntheticId ? replacement : c,
-    ),
-  };
 }

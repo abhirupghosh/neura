@@ -133,7 +133,7 @@ export default function ProjectMembersPage() {
                 Add member
               </label>
               <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
                 <Input
                   id="member-search"
                   className="pl-9"
@@ -198,7 +198,7 @@ export default function ProjectMembersPage() {
               onClick={handleAdd}
               disabled={saving || (!selectedUserId && !query.trim())}
             >
-              <UserPlus className="h-4 w-4" />
+              <UserPlus className="size-4" />
               Add
             </Button>
           </div>
@@ -233,7 +233,7 @@ export default function ProjectMembersPage() {
                   className="grid grid-cols-[1fr_120px_52px] items-center gap-3 border-b border-border px-4 py-3 last:border-b-0"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-medium text-primary-foreground">
+                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-medium text-primary-foreground">
                       {initials(member)}
                     </div>
                     <div className="min-w-0">
@@ -244,7 +244,7 @@ export default function ProjectMembersPage() {
                     </div>
                   </div>
                   <Badge variant="outline" className={cn("capitalize", roleBadgeClass(member.role))}>
-                    {member.role === "owner" && <ShieldCheck className="h-3 w-3" />}
+                    {member.role === "owner" && <ShieldCheck className="size-3" />}
                     {member.role}
                   </Badge>
                   <div className="flex justify-end">
@@ -255,12 +255,12 @@ export default function ProjectMembersPage() {
                             type="button"
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 text-muted-foreground"
+                            className="size-8 text-muted-foreground"
                             disabled={saving || lastOwner}
                             onClick={() => handleRemove(member)}
                             aria-label={`Remove ${member.email}`}
                           >
-                            <Trash2 className="h-4 w-4" />
+                            <Trash2 className="size-4" />
                           </Button>
                         </span>
                       </TooltipTrigger>

@@ -92,7 +92,7 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
               {selectedRepo ? selectedRepo.open_pr_count : totalOpen}
             </span>
           </span>
-          <ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -101,7 +101,7 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
         onOpenAutoFocus={(e) => e.preventDefault()}
       >
         <div className="flex items-center gap-2 border-b px-3">
-          <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <Input
             ref={inputRef}
             value={query}
@@ -111,7 +111,7 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
             className="h-10 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
           />
         </div>
-        <ul
+        <div
           id={listboxId}
           role="listbox"
           aria-label="Repositories"
@@ -124,9 +124,9 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
             onClick={() => handleSelect(null)}
           />
           {filtered.length === 0 ? (
-            <li className="px-3 py-6 text-center text-sm text-muted-foreground">
+            <div className="px-3 py-6 text-center text-sm text-muted-foreground">
               No repositories match “{query}”
-            </li>
+            </div>
           ) : (
             filtered.map((r) => (
               <RepoOption
@@ -138,7 +138,7 @@ export function RepoFilterSelect({ repos, selected, onSelect }: RepoFilterSelect
               />
             ))
           )}
-        </ul>
+        </div>
       </PopoverContent>
     </Popover>
   );
@@ -153,30 +153,28 @@ interface RepoOptionProps {
 
 function RepoOption({ label, count, selected, onClick }: RepoOptionProps) {
   return (
-    <li>
-      <button
-        type="button"
-        role="option"
-        aria-selected={selected}
-        onClick={onClick}
+    <button
+      type="button"
+      role="option"
+      aria-selected={selected}
+      onClick={onClick}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm",
+        "transition-colors duration-150 ease-out hover:bg-accent",
+        selected && "bg-accent/60"
+      )}
+    >
+      <Check
         className={cn(
-          "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm",
-          "transition-colors duration-150 ease-out hover:bg-accent",
-          selected && "bg-accent/60"
+          "size-4 shrink-0",
+          selected ? "opacity-100" : "opacity-0"
         )}
-      >
-        <Check
-          className={cn(
-            "h-4 w-4 shrink-0",
-            selected ? "opacity-100" : "opacity-0"
-          )}
-          aria-hidden="true"
-        />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        <span className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground feel-tabular">
-          {count}
-        </span>
-      </button>
-    </li>
+        aria-hidden="true"
+      />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground feel-tabular">
+        {count}
+      </span>
+    </button>
   );
 }

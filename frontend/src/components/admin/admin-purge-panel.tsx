@@ -55,7 +55,7 @@ export function AdminPurgePanel() {
         className="mx-auto flex w-full max-w-md flex-col gap-4 rounded-lg border border-border bg-muted/30 p-6 text-sm text-muted-foreground"
       >
         <div className="flex items-center gap-2 text-foreground">
-          <Monitor className="h-5 w-5" aria-hidden />
+          <Monitor className="size-5" aria-hidden />
           <h1 className="text-base font-semibold">Open on desktop</h1>
         </div>
         <p>
@@ -247,7 +247,7 @@ function AdminPurgePanelInner() {
 
               <div className="flex flex-wrap items-center gap-3">
                 <Button type="submit" disabled={!userId.trim() || isPreviewing}>
-                  <Eye className="h-4 w-4" />
+                  <Eye className="size-4" />
                   {isPreviewing ? "Previewing" : "Preview impact"}
                 </Button>
                 {preview ? (
@@ -263,7 +263,7 @@ function AdminPurgePanelInner() {
         <section className="flex flex-col gap-4">
           <div className="rounded-lg border bg-card p-4">
             <div className="mb-3 flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-primary" />
+              <ShieldCheck className="size-4 text-primary" />
               <h2 className="text-sm font-semibold">Impact summary</h2>
             </div>
             {preview ? (
@@ -289,7 +289,7 @@ function AdminPurgePanelInner() {
 
           <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
             <div className="mb-3 flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-destructive" />
+              <AlertTriangle className="size-4 text-destructive" />
               <h2 className="text-sm font-semibold">Execute purge</h2>
             </div>
             <p className="mb-4 text-sm text-muted-foreground">
@@ -329,7 +329,7 @@ function AdminPurgePanelInner() {
                 disabled={!executeEnabled || isExecuting}
                 onClick={() => void handleExecute()}
               >
-                <AlertTriangle className="h-4 w-4" />
+                <AlertTriangle className="size-4" />
                 {isExecuting ? "Executing" : "Execute purge"}
               </Button>
             </div>

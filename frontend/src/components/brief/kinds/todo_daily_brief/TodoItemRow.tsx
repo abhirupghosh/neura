@@ -52,7 +52,7 @@ export function TodoItemRow({
               overdue ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"
             )}
           >
-            <CalendarClock className="h-3 w-3" aria-hidden />
+            <CalendarClock className="size-3" aria-hidden />
             <time dateTime={due.toISOString()} title={due.toLocaleString()}>
               {overdue ? "overdue — due " : "due "}
               {due.toLocaleDateString(undefined, {

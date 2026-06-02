@@ -30,10 +30,8 @@ import { useHealth } from "@/lib/design-system/hooks";
 
 import { PageHeader } from "@/components/design-system/docs/page-header";
 import { SectionBlock } from "@/components/design-system/docs/section-block";
-import {
-  TocSidebar,
-  buildTocEntries,
-} from "@/components/design-system/docs/toc-sidebar";
+import { buildTocEntries } from "@/components/design-system/docs/toc-entries";
+import { TocSidebar } from "@/components/design-system/docs/toc-sidebar";
 
 export default function DocsLensPage() {
   const docs = React.useMemo(() => getSchemaDocs(), []);

@@ -42,6 +42,88 @@ from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_ch
 
 logger = structlog.get_logger(__name__)
 
+_TOOL_NAME_SQL = (
+    "LOWER(COALESCE("
+    "payload->>'name', "
+    "payload->>'tool', "
+    "payload->>'tool_name', "
+    "payload#>>'{payload,name}', "
+    "payload#>>'{payload,tool}', "
+    "payload#>>'{payload,tool_name}', "
+    "payload#>>'{message,content,0,name}'"
+    "))"
+)
+
+_TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
+    "shell": ("bash", "exec_command", "write_stdin", "send_input"),
+    "file_read": ("read", "view_image"),
+    "file_edit": ("edit", "multiedit", "apply_patch"),
+    "file_write": ("write",),
+    "search": ("grep", "glob", "tool_search", "search_query", "image_query"),
+    "subagent": ("task", "taskcreate", "wait_agent", "close_agent"),
+    "plan": ("todowrite", "enterplanmode", "exitplanmode", "update_plan"),
+    "network": ("webfetch", "websearch", "web", "weather", "finance", "sports"),
+}
+
+
+def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
+    """Return a SQL predicate for the transcript UI's coarse tool classes."""
+
+    def name_clause(names: tuple[str, ...]) -> tuple[str, list[Any]]:
+        placeholders = ", ".join(["%s"] * len(names))
+        return f"{_TOOL_NAME_SQL} IN ({placeholders})", list(names)
+
+    def known_clauses() -> tuple[list[str], list[Any]]:
+        clauses: list[str] = []
+        args: list[Any] = []
+        for names in _TOOL_CLASS_NAMES.values():
+            clause, clause_args = name_clause(names)
+            clauses.append(clause)
+            args.extend(clause_args)
+        clauses.extend(
+            [
+                "type = 'subagent_spawn'",
+                "type = 'plan_update'",
+                "type = 'mcp_call'",
+                f"{_TOOL_NAME_SQL} LIKE 'mcp__%'",
+                f"{_TOOL_NAME_SQL} LIKE '%mcp_%'",
+                f"{_TOOL_NAME_SQL} LIKE 'browser_%'",
+                f"{_TOOL_NAME_SQL} LIKE '%playwright%'",
+            ]
+        )
+        return clauses, args
+
+    if tool_class == "other":
+        clauses, args = known_clauses()
+        return "NOT (" + " OR ".join(clauses) + ")", args
+
+    if tool_class in _TOOL_CLASS_NAMES:
+        clause, args = name_clause(_TOOL_CLASS_NAMES[tool_class])
+        if tool_class == "subagent":
+            return f"({clause} OR type = 'subagent_spawn' OR {_TOOL_NAME_SQL} LIKE %s)", [
+                *args,
+                "%agent%",
+            ]
+        if tool_class == "plan":
+            return f"({clause} OR type = 'plan_update')", args
+        return clause, args
+
+    if tool_class == "mcp":
+        return (
+            "type = 'mcp_call' "
+            f"OR {_TOOL_NAME_SQL} LIKE %s "
+            f"OR {_TOOL_NAME_SQL} LIKE %s "
+            f"OR {_TOOL_NAME_SQL} = %s",
+            ["mcp__%", "%mcp_%", "mcp_call"],
+        )
+    if tool_class == "browser":
+        return f"{_TOOL_NAME_SQL} LIKE %s OR {_TOOL_NAME_SQL} LIKE %s", [
+            "browser_%",
+            "%playwright%",
+        ]
+    raise ValueError(f"Unsupported tool_class: {tool_class!r}")
+
+
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
@@ -175,15 +257,15 @@ def _sanitize_for_jsonb(value: Any) -> Any:
     return value
 
 
-def _payload_for_jsonb(payload: dict[str, Any]) -> str:
-    """Render ``payload`` for the ``payload jsonb`` column.
+def _payload_for_jsonb(payload: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize ``payload`` for the ``payload jsonb`` column.
 
-    Pre-encode sanitization via :func:`_sanitize_for_jsonb`; see that
-    docstring for the failure modes (NEURA-653 NUL, NEURA-654 lone
-    surrogates, NEURA-658 collateral damage from the regex-on-encoded-
-    string approach).
+    Asyncpg's registered JSONB codec owns the final ``json.dumps``. Returning
+    a dict keeps Postgres JSON operators usable for SQL-side filters such as
+    ``tool_class`` while still stripping values that JSONB rejects.
     """
-    return json.dumps(_sanitize_for_jsonb(payload))
+    sanitized = _sanitize_for_jsonb(payload)
+    return sanitized if isinstance(sanitized, dict) else {}
 
 
 # ---------------------------------------------------------------------------
@@ -261,10 +343,9 @@ class TelemetrySessionRepository(BaseRepository):
     ) -> dict:
         """Insert-or-refresh the session row for this (user, tool, ext_id).
 
-        ``started_at`` is only set on first insert (``COALESCE`` keeps
-        the original value); ``last_event_at`` advances to the latest
-        ``GREATEST(existing, incoming)`` so out-of-order batches don't
-        regress the timestamp.
+        ``started_at`` keeps the earliest observed event time and
+        ``last_event_at`` advances to the latest observed event time so
+        out-of-order batches don't compress the session duration.
         """
         rows = await self._execute(
             f"INSERT INTO {self.TABLE} "
@@ -272,7 +353,10 @@ class TelemetrySessionRepository(BaseRepository):
             "VALUES (%s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (user_id, tool, external_session_id) DO UPDATE SET "
             "  device_id = COALESCE(EXCLUDED.device_id, telemetry_sessions.device_id), "
-            "  started_at = COALESCE(telemetry_sessions.started_at, EXCLUDED.started_at), "
+            "  started_at = LEAST("
+            "    COALESCE(telemetry_sessions.started_at, EXCLUDED.started_at), "
+            "    COALESCE(EXCLUDED.started_at, telemetry_sessions.started_at)"
+            "  ), "
             "  last_event_at = GREATEST("
             "    telemetry_sessions.last_event_at, "
             "    EXCLUDED.last_event_at"
@@ -306,6 +390,7 @@ class TelemetrySessionRepository(BaseRepository):
         repo_name_is_null: bool = False,
         before_last_event_at: datetime | None = None,
         before_id: str | None = None,
+        view: str = "full",
         limit: int = 50,
     ) -> list[dict]:
         """List a user's sessions, newest first by ``last_event_at``.
@@ -341,8 +426,15 @@ class TelemetrySessionRepository(BaseRepository):
             args.extend([before_last_event_at, before_id])
         where = " AND ".join(clauses)
         args.append(limit)
+        select_columns = "*"
+        if view == "summary":
+            select_columns = (
+                "id, tool, external_session_id, started_at, last_event_at, "
+                "cwd, repo_owner, repo_name, branch"
+            )
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE {where} "
+            f"SELECT {select_columns} "
+            f"FROM {self.TABLE} WHERE {where} "
             "ORDER BY last_event_at DESC NULLS LAST, id DESC "
             "LIMIT %s",
             tuple(args),
@@ -352,26 +444,23 @@ class TelemetrySessionRepository(BaseRepository):
     async def list_repos_for_user(self, *, user_id: str) -> list[dict]:
         """Return a per-repo rollup of the user's sessions (NEURA-656).
 
-        One row per non-null ``repo_name`` with the session count, most
-        recent ``last_event_at``, and the distinct set of tools observed
-        in that repo. Sorted by recency (``last_event_at DESC``). No
-        pagination — repos per user are bounded by how many distinct
-        projects an employee touches and aren't expected to exceed
-        single-digit hundreds; if that ever changes, a cursor here is a
-        follow-up.
-
-        Sessions with ``repo_name IS NULL`` are intentionally excluded
-        from this rollup. They surface in the sessions list endpoint
-        via the ``repo_key=__none__`` sentinel.
+        One row per ``repo_name`` with the session count, most recent
+        ``last_event_at``, and the distinct set of tools observed in
+        that repo. Sessions whose repo could not be derived are grouped
+        under the ``__none__`` sentinel used by the transcripts UI.
+        Sorted by recency (``last_event_at DESC``). No pagination —
+        repos per user are bounded by how many distinct projects an
+        employee touches and aren't expected to exceed single-digit
+        hundreds; if that ever changes, a cursor here is a follow-up.
         """
         rows = await self._execute(
-            f"SELECT repo_name AS repo_key, "
+            f"SELECT COALESCE(repo_name, '__none__') AS repo_key, "
             "       COUNT(*)::int AS session_count, "
             "       MAX(last_event_at) AS last_event_at, "
             "       ARRAY_AGG(DISTINCT tool) AS tools "
             f"FROM {self.TABLE} "
-            "WHERE user_id = %s AND repo_name IS NOT NULL "
-            "GROUP BY repo_name "
+            "WHERE user_id = %s "
+            "GROUP BY COALESCE(repo_name, '__none__') "
             "ORDER BY MAX(last_event_at) DESC NULLS LAST",
             (user_id,),
         )
@@ -537,7 +626,13 @@ class TelemetryEventRepository(BaseRepository):
             existing_rows = await cur.fetchall()
             existing_keys = {r["idempotency_key"] for r in existing_rows}
 
-            new_events = [ev for ev in events if ev.idempotency_key not in existing_keys]
+            seen_new_keys: set[str] = set()
+            new_events: list[EventInput] = []
+            for ev in events:
+                if ev.idempotency_key in existing_keys or ev.idempotency_key in seen_new_keys:
+                    continue
+                seen_new_keys.add(ev.idempotency_key)
+                new_events.append(ev)
             deduped = len(events) - len(new_events)
             if not new_events:
                 return (0, deduped)
@@ -580,6 +675,28 @@ class TelemetryEventRepository(BaseRepository):
             accepted_now = len(inserted_rows)
             race_deduped = len(new_events) - accepted_now
 
+            # 5. Enrich the parent session with cwd / repo_name / branch
+            #    before fact derivation so first-batch facts do not land
+            #    with NULL repo metadata. ``COALESCE`` on every column
+            #    means existing non-NULL session metadata still wins.
+            self._enrich_session_metadata_from_events(events)
+            cwd_value, branch_value = self._first_cwd_and_branch(events)
+            if cwd_value is not None:
+                repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
+                effective_branch = branch_value or derived_branch
+                await cur.execute(
+                    "UPDATE telemetry_sessions SET "
+                    "  cwd = COALESCE(cwd, %s), "
+                    "  repo_name = COALESCE(repo_name, %s), "
+                    "  branch = COALESCE(branch, %s) "
+                    "WHERE id = %s",
+                    (cwd_value, repo_name, effective_branch, session_id),
+                )
+                if session_repo is None:
+                    session_repo = repo_name
+                if session_branch is None:
+                    session_branch = effective_branch
+
             # ------------------------------------------------------------
             # Phase 2 fact derivation (NEURA-647). Map each accepted row's
             # idempotency_key → freshly generated event_id, then derive
@@ -621,29 +738,6 @@ class TelemetryEventRepository(BaseRepository):
                     branch=session_branch,
                     started_at=session_started_at,
                     derived_facts=derived_facts,
-                )
-
-            # 5. Enrich the parent session with cwd / repo_name / branch
-            #    derived from the first event in this batch that carries
-            #    a ``cwd`` (NEURA-656). ``COALESCE`` on every column means
-            #    we never overwrite an existing non-NULL value, so this
-            #    is safe to call on every batch without checking the row
-            #    state first. All-NULL inputs no-op.
-            self._enrich_session_metadata_from_events(events)
-            cwd_value, branch_value = self._first_cwd_and_branch(events)
-            if cwd_value is not None:
-                repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
-                # Prefer Claude-supplied gitBranch over the worktree-name
-                # derived from the path: gitBranch is HEAD-truth, the
-                # path-derived branch is a worktree-folder convention.
-                effective_branch = branch_value or derived_branch
-                await cur.execute(
-                    "UPDATE telemetry_sessions SET "
-                    "  cwd = COALESCE(cwd, %s), "
-                    "  repo_name = COALESCE(repo_name, %s), "
-                    "  branch = COALESCE(branch, %s) "
-                    "WHERE id = %s",
-                    (cwd_value, repo_name, effective_branch, session_id),
                 )
 
             return (accepted_now, deduped + race_deduped)
@@ -729,15 +823,19 @@ class TelemetryEventRepository(BaseRepository):
         # Build the taxonomy lookup once per call. The cache means the
         # first call per process pays one round-trip; every subsequent
         # call hits a dict.
+        await cur.execute("SAVEPOINT telemetry_taxonomy_load")
         try:
             taxonomy = await self._get_taxonomy(cur)
         except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_taxonomy_load")
             logger.warning(
                 "telemetry.fact.taxonomy_load_failed",
                 session_id=session_id,
                 exc_info=True,
             )
             return []
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_taxonomy_load")
 
         facts: list[FactEvent] = []
         for ev in accepted_events:
@@ -774,9 +872,11 @@ class TelemetryEventRepository(BaseRepository):
         if not facts:
             return []
 
+        await cur.execute("SAVEPOINT telemetry_fact_insert")
         try:
             await self._insert_fact_events(cur, facts)
         except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_fact_insert")
             logger.warning(
                 "telemetry.fact.insert_failed",
                 session_id=session_id,
@@ -787,6 +887,8 @@ class TelemetryEventRepository(BaseRepository):
             # advance counters from this batch — the per-event fact
             # rows are recomputable on demand, but the shape rollup
             # is the live read path the UI hits.
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_fact_insert")
         return facts
 
     async def _insert_fact_events(
@@ -955,6 +1057,7 @@ class TelemetryEventRepository(BaseRepository):
         # Stuck-loop window: fetch the trailing N derived facts (across
         # all batches in this session) sorted ascending so the detector
         # walks them in time order.
+        await cur.execute("SAVEPOINT telemetry_session_shape_window")
         try:
             await cur.execute(
                 f"SELECT tool_name_canonical, tool_call_input_hash, "  # noqa: S608
@@ -967,12 +1070,15 @@ class TelemetryEventRepository(BaseRepository):
             )
             window_rows = await cur.fetchall()
         except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_session_shape_window")
             logger.warning(
                 "telemetry.session_shape.window_fetch_failed",
                 session_id=session_id,
                 exc_info=True,
             )
             window_rows = []
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_session_shape_window")
 
         # Reconstitute lightweight FactEvent rows for the detector.
         # We only need the four fields stuck_loop_check inspects —
@@ -1018,6 +1124,7 @@ class TelemetryEventRepository(BaseRepository):
             min(f.occurred_at for f in derived_facts) if derived_facts else max_at
         )
 
+        await cur.execute("SAVEPOINT telemetry_session_shape")
         try:
             await self._upsert_fact_session(
                 cur,
@@ -1033,11 +1140,14 @@ class TelemetryEventRepository(BaseRepository):
                 stuck_loop_tool=stuck_tool,
             )
         except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_session_shape")
             logger.warning(
                 "telemetry.session_shape.update_failed",
                 session_id=session_id,
                 exc_info=True,
             )
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_session_shape")
 
     async def _upsert_fact_session(
         self,
@@ -1248,6 +1358,8 @@ class TelemetryEventRepository(BaseRepository):
         *,
         session_id: str,
         after_seq: int = -1,
+        event_type: str | None = None,
+        tool_class: str | None = None,
         limit: int = 200,
     ) -> list[dict]:
         """Return a session's events ordered by ``seq ASC``.
@@ -1255,11 +1367,19 @@ class TelemetryEventRepository(BaseRepository):
         ``after_seq`` is the keyset cursor — pass the last row's ``seq``
         to get the next page. Default ``-1`` returns from seq 0.
         """
+        clauses = ["session_id = %s", "seq > %s"]
+        args: list[Any] = [session_id, after_seq]
+        if event_type:
+            clauses.append("type = %s")
+            args.append(event_type)
+        if tool_class:
+            clause, clause_args = _tool_class_clause(tool_class)
+            clauses.append(f"({clause})")
+            args.extend(clause_args)
+        where = " AND ".join(clauses)
+        args.append(limit)
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} "
-            "WHERE session_id = %s AND seq > %s "
-            "ORDER BY seq ASC "
-            "LIMIT %s",
-            (session_id, after_seq, limit),
+            f"SELECT * FROM {self.TABLE} WHERE {where} ORDER BY seq ASC LIMIT %s",
+            tuple(args),
         )
         return [_decode_event_row(r) for r in rows]

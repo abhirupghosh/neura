@@ -65,7 +65,6 @@ export function EditableTokenCard({ token, onMutate }: Props) {
 export {
   TokenCardBreakpoint,
   TokenCardColor,
-  TokenCardGeneric,
   TokenCardIcon,
   TokenCardMotion,
   TokenCardOpacity,

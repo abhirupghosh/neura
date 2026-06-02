@@ -1,11 +1,16 @@
 "use client";
 
+import { useState } from "react";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
 import { Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { listProjectSessions } from "@/lib/api";
-import type { CLISessionResponse } from "@/lib/types";
+import { Button } from "@/components/ui/button";
+import {
+  listProjectSessions,
+  type ProjectPageResponse,
+  type ProjectSessionSummary,
+} from "@/lib/api";
 
 const STATUS_COLORS: Record<string, string> = {
   initializing: "bg-gray-500/10 text-gray-500",
@@ -15,14 +20,22 @@ const STATUS_COLORS: Record<string, string> = {
   error: "bg-red-500/10 text-red-500",
   stopped: "bg-gray-500/10 text-gray-500",
 };
+const SESSIONS_PER_PAGE = 25;
 
 export default function ProjectSessionsPage() {
   const params = useParams();
   const projectId = params.projectId as string;
+  const [page, setPage] = useState(1);
+  const cursor = page > 1 ? String((page - 1) * SESSIONS_PER_PAGE) : undefined;
 
-  const { data: sessions, isLoading } = useSWR<CLISessionResponse[]>(
-    `project-sessions-${projectId}`,
-    () => listProjectSessions(projectId)
+  const { data, isLoading } = useSWR<ProjectPageResponse<ProjectSessionSummary>>(
+    ["project-sessions", projectId, cursor ?? "first", SESSIONS_PER_PAGE],
+    () =>
+      listProjectSessions(projectId, {
+        per_page: SESSIONS_PER_PAGE,
+        cursor,
+        view: "summary",
+      })
   );
 
   if (isLoading) {
@@ -38,10 +51,13 @@ export default function ProjectSessionsPage() {
     );
   }
 
-  if (!sessions || sessions.length === 0) {
+  const sessions = data?.items ?? [];
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.per_page)) : 1;
+
+  if (!data || data.total === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-lg border border-dashed p-12 text-center">
-        <Terminal className="mb-4 h-12 w-12 text-muted-foreground" />
+        <Terminal className="mb-4 size-12 text-muted-foreground" />
         <h3 className="text-lg font-medium">No sessions yet</h3>
         <p className="mt-1 text-sm text-muted-foreground">
           Agents have not run any sessions in this project yet. Sessions will
@@ -53,6 +69,32 @@ export default function ProjectSessionsPage() {
 
   return (
     <div className="space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          Showing {sessions.length} of {data.total} sessions
+        </p>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={page <= 1}
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+          >
+            Previous
+          </Button>
+          <span className="min-w-16 text-center text-xs text-muted-foreground">
+            {page} / {totalPages}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={page >= totalPages}
+            onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+          >
+            Next
+          </Button>
+        </div>
+      </div>
       <div className="grid grid-cols-[1fr_120px_120px_140px] gap-4 border-b px-4 py-2 text-xs font-medium text-muted-foreground">
         <span>Name</span>
         <span>Tool</span>

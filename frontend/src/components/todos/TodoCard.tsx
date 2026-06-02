@@ -116,7 +116,7 @@ export function TodoCard({
                   overdue && "text-rose-600 dark:text-rose-400"
                 )}
               >
-                <Calendar className="h-3 w-3" aria-hidden />
+                <Calendar className="size-3" aria-hidden />
                 {overdue ? "overdue — due " : "due "}
                 {formatDue(todo.due_at)}
                 {todo.due_is_inferred && (
@@ -126,7 +126,7 @@ export function TodoCard({
             )}
             {todo.status === "snoozed" && todo.defer_until && (
               <span className="feel-tabular flex items-center gap-1">
-                <AlarmClock className="h-3 w-3" aria-hidden />
+                <AlarmClock className="size-3" aria-hidden />
                 snoozed until {formatDue(todo.defer_until)}
               </span>
             )}
@@ -148,7 +148,7 @@ export function TodoCard({
                     title={source.raw_excerpt ?? undefined}
                     className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground [transition-property:color,transform] [transition-duration:150ms,120ms] [transition-timing-function:ease-out,cubic-bezier(0.2,0,0,1)] hover:text-foreground active:scale-[0.96]"
                   >
-                    <ExternalLink className="h-3 w-3" aria-hidden />
+                    <ExternalLink className="size-3" aria-hidden />
                     {source.source_type}
                   </a>
                 ) : (
@@ -180,7 +180,7 @@ export function TodoCard({
             title="Mark done"
             onClick={() => onComplete(todo)}
           >
-            <Check className="h-4 w-4" />
+            <Check className="size-4" />
           </Button>
           <Button
             type="button"
@@ -191,7 +191,7 @@ export function TodoCard({
             aria-expanded={showActions}
             onClick={() => setShowActions((v) => !v)}
           >
-            <MoreHorizontal className="h-4 w-4" />
+            <MoreHorizontal className="size-4" />
           </Button>
         </div>
       </div>
@@ -208,7 +208,7 @@ export function TodoCard({
             disabled={busy}
             onClick={() => onSnooze(todo)}
           >
-            <AlarmClock className="mr-1 h-3.5 w-3.5" />
+            <AlarmClock className="mr-1 size-3.5" />
             Snooze 1 day
           </Button>
           <Button
@@ -218,7 +218,7 @@ export function TodoCard({
             disabled={busy}
             onClick={() => onDismiss(todo)}
           >
-            <X className="mr-1 h-3.5 w-3.5" />
+            <X className="mr-1 size-3.5" />
             Dismiss
           </Button>
         </div>

@@ -12,6 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   binAgentColumns,
+  buildProjectAgentBoardPath,
+  buildTeamBoardPath,
+  buildTicketAgentBoardPath,
   classifyAgentColumn,
   readLastTeamId,
   useTeamBoard,
@@ -205,6 +208,18 @@ describe("useTeams / useTeamBoard URL shape", () => {
     // tree. This is a regression guard against accidentally calling
     // ``fetchJson`` at module scope.
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("pins board hooks to summary view paths", () => {
+    expect(buildProjectAgentBoardPath("proj-1")).toBe(
+      "/api/projects/proj-1/board?view=summary&limit=100"
+    );
+    expect(buildTicketAgentBoardPath("NEU-1")).toBe(
+      "/api/tickets/NEU-1/board?view=summary&limit=100"
+    );
+    expect(buildTeamBoardPath("team-1")).toBe(
+      "/api/teams/team-1/board?view=summary&limit=100"
+    );
   });
 });
 

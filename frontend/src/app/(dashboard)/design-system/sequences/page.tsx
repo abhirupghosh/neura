@@ -90,7 +90,7 @@ function SequencesGallery({
         >
           seed-handoff brief
         </Link>{" "}
-        — open the empty-state view by clearing rows in the database, or hand
+        to open the empty-state view by clearing rows in the database, or hand
         the brief to your favourite LLM and persist the result through your
         seeding workflow.
       </p>
@@ -108,7 +108,7 @@ function FootnoteBlock({
   return (
     <div className="flex flex-col gap-1 text-xs text-muted-foreground">
       <div className="flex items-center gap-2">
-        <GitBranch className="h-3 w-3" />
+        <GitBranch className="size-3" />
         <span className="font-medium uppercase tracking-wider">
           Foundation status
         </span>
@@ -116,7 +116,7 @@ function FootnoteBlock({
       <p>
         Reading from{" "}
         <code className="font-mono">/api/design-system/sequences</code>. The
-        endpoint responds — the rows just don&apos;t exist yet.
+        endpoint responds, but the rows just don&apos;t exist yet.
       </p>
       {isLoading ? <p>Fetching latest list…</p> : null}
       {error ? (
@@ -134,7 +134,7 @@ function FootnoteBlock({
         >
           /design-system/sequences/demo?demo=1
         </Link>{" "}
-        — preview the detail page against a built-in fixture (no DB rows
+        to preview the detail page against a built-in fixture (no DB rows
         required).
       </p>
     </div>

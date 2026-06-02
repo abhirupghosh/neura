@@ -1,6 +1,12 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { CompiledTruthStaleBanner } from "@/components/org-brain/compiled-truth-stale-banner";
+
+export const metadata: Metadata = {
+  title: "Compiled Truth Stale Fixture | Neura",
+  description: "Fixture for compiled-truth stale-state rendering.",
+};
 
 export default function CompiledTruthStaleFixturePage() {
   if (process.env.NODE_ENV === "production") {

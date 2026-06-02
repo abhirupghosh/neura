@@ -23,11 +23,11 @@ export default function WorkspacesPage() {
 
       {!workspaces ? (
         <div className="py-12 text-center text-muted-foreground">
-          Loading workspaces...
+          Loading workspaces
         </div>
       ) : workspaces.length === 0 ? (
         <div className="py-12 text-center text-muted-foreground">
-          <Users className="mx-auto mb-3 h-10 w-10 opacity-40" />
+          <Users className="mx-auto mb-3 size-10 opacity-40" />
           <p>No workspaces found</p>
           <p className="text-xs mt-1">
             Workspaces are created automatically from Slack interactions
@@ -43,11 +43,11 @@ export default function WorkspacesPage() {
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="flex items-center gap-2">
-                    <div className="flex -space-x-2">
+                    <div className="flex [&>*+*]:-ml-2">
                       {ws.participants.slice(0, 4).map((p) => (
                         <Avatar
                           key={p}
-                          className="h-7 w-7 border-2 border-background"
+                          className="size-7 border-2 border-background"
                         >
                           <AvatarFallback className="text-xs">
                             {p.slice(0, 2).toUpperCase()}

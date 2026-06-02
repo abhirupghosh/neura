@@ -17,20 +17,10 @@
 "use client";
 
 import Link from "next/link";
-import type { ComponentType } from "react";
-import {
-  BookOpen,
-  GitBranch,
-  LayoutGrid,
-  Monitor,
-  MousePointerClick,
-  Palette,
-  Table2,
-  Workflow,
-} from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { WorkspaceId } from "@/lib/design-system/workbench-tabs";
+import { WORKSPACE_ENTRIES } from "./workspace-entries";
 
 interface WorkspaceTabsProps {
   activeWorkspace: WorkspaceId | null;
@@ -38,48 +28,6 @@ interface WorkspaceTabsProps {
   /** Render compact (icon-only or smaller) variant — used on tablet. */
   variant?: "default" | "compact";
 }
-
-interface Entry {
-  id: WorkspaceId;
-  href: string;
-  label: string;
-  icon: ComponentType<{ className?: string }>;
-}
-
-/**
- * The strip lists ONLY real `/design-system/<workspace>` routes — these
- * are the lenses that have their own page under `app/(dashboard)/design-system/`.
- *
- * `shotgun`, `code`, and `storybook` are intentionally absent: they are
- * **per-resource tabs** opened from the Inspector (e.g. "View JSX" on a
- * component, "Open in Storybook", clicking a shotgun variant), not
- * standalone workspaces, and routing to them would 404. They remain
- * valid `OpenTab` kinds in `workbench-tabs.ts` so resource tabs of those
- * kinds keep working — they just don't get their own slot in the strip.
- *
- * See: `frontend/src/lib/design-system/__tests__/workbench-tabs.test.ts`
- *      → "WORKSPACE_ENTRIES" suite, which guards this list.
- */
-export const WORKSPACE_ENTRIES: readonly Entry[] = [
-  { id: "catalog", href: "/design-system/catalog", label: "Catalog", icon: LayoutGrid },
-  {
-    id: "inspector",
-    href: "/design-system/inspector",
-    label: "Inspector",
-    icon: MousePointerClick,
-  },
-  { id: "tokens", href: "/design-system/tokens", label: "Tokens", icon: Palette },
-  { id: "screens", href: "/design-system/screens", label: "Screens", icon: Monitor },
-  {
-    id: "sequences",
-    href: "/design-system/sequences",
-    label: "Sequences",
-    icon: GitBranch,
-  },
-  { id: "graph", href: "/design-system/graph", label: "Graph", icon: Workflow },
-  { id: "docs", href: "/design-system/docs", label: "Docs", icon: BookOpen },
-  { id: "table", href: "/design-system/table", label: "Table", icon: Table2 },
-] as const;
 
 export function WorkspaceTabs({
   activeWorkspace,

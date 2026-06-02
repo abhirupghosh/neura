@@ -202,7 +202,7 @@ const renderSeparator: SlugRenderer = (props) => {
 
 const renderScrollArea: SlugRenderer = (_props, ctx) => (
   <ScrollArea className="h-32 rounded-md border p-2 text-xs text-muted-foreground">
-    scroll-area · slot {ctx.slotName ?? "—"}
+    scroll-area · slot {ctx.slotName ?? "Not set"}
   </ScrollArea>
 );
 
@@ -225,7 +225,7 @@ const renderTabs: SlugRenderer = (props) => {
       {items.map((item) => (
         <TabsContent key={item.value} value={item.value}>
           <div className="text-xs text-muted-foreground">
-            tab content placeholder — {item.label}
+            tab content placeholder: {item.label}
           </div>
         </TabsContent>
       ))}
@@ -249,7 +249,7 @@ const renderTable: SlugRenderer = (props) => {
         <TableRow>
           {headers.map((h) => (
             <TableCell key={h} className="text-muted-foreground">
-              —
+              -
             </TableCell>
           ))}
         </TableRow>
@@ -325,10 +325,9 @@ const renderProgress: SlugRenderer = (props) => {
 };
 
 const renderSpinner: SlugRenderer = () => (
-  <div
-    role="status"
+  <output
     aria-label="loading"
-    className="h-4 w-4 animate-spin rounded-full border-2 border-muted border-t-primary"
+    className="size-4 animate-spin rounded-full border-2 border-muted border-t-primary"
   />
 );
 
@@ -345,19 +344,19 @@ const renderButtonGroup: SlugRenderer = (props) => {
     );
   }
   return (
-    <div
-      role="group"
+    <fieldset
       className={cn(
-        "inline-flex rounded-md border bg-card p-1",
+        "m-0 inline-flex rounded-md border bg-card p-1",
         orientation === "vertical" ? "flex-col" : "flex-row",
       )}
     >
+      <legend className="sr-only">Button group</legend>
       {items.map((item) => (
         <Button key={item.value} variant="ghost" size="sm">
           {item.label}
         </Button>
       ))}
-    </div>
+    </fieldset>
   );
 };
 
@@ -386,16 +385,6 @@ const REGISTRY: Record<string, SlugRenderer> = {
   spinner: renderSpinner,
   "button-group": renderButtonGroup,
 };
-
-/** Returns true iff the slug has a dedicated renderer (not a placeholder). */
-export function isRegistered(slug: string): boolean {
-  return slug in REGISTRY;
-}
-
-/** All slugs with a dedicated renderer — useful for tests / surface audits. */
-export function registeredSlugs(): string[] {
-  return Object.keys(REGISTRY).sort();
-}
 
 /**
  * Look up a slug and render. Unknown slugs fall through to a labeled

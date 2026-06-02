@@ -219,18 +219,98 @@ class _FakeLinearIssueRepo:
 
     def __init__(self, issues: list[dict]) -> None:
         self._issues = issues
+        self.list_by_team_calls = 0
+        self.summary_project_calls = 0
+        self.summary_team_calls = 0
+        self.child_summary_calls = 0
+        self.root_summary_calls = 0
+
+    @staticmethod
+    def _summary(row: dict) -> dict:
+        return {k: v for k, v in row.items() if k != "description"}
 
     async def get(self, issue_id: str) -> dict | None:
         for i in self._issues:
-            if i["id"] == issue_id:
+            if i["id"] == issue_id or i.get("identifier") == issue_id:
                 return i
         return None
 
-    async def list_by_project(self, linear_project_id: str) -> list[dict]:
-        return [i for i in self._issues if i.get("project_id") == linear_project_id]
+    async def get_summary(self, issue_id: str) -> dict | None:
+        row = await self.get(issue_id)
+        return self._summary(row) if row else None
 
-    async def list_by_team(self, team_id: str) -> list[dict]:
-        return [i for i in self._issues if i.get("team_id") == team_id]
+    @staticmethod
+    def _limit(rows: list[dict], limit: int | None = None) -> list[dict]:
+        return rows[:limit] if limit is not None else rows
+
+    async def list_by_project(
+        self,
+        linear_project_id: str,
+        *,
+        limit: int | None = None,
+    ) -> list[dict]:
+        rows = [i for i in self._issues if i.get("project_id") == linear_project_id]
+        return self._limit(rows, limit)
+
+    async def list_summaries_by_project(
+        self,
+        linear_project_id: str,
+        *,
+        limit: int | None = None,
+    ) -> list[dict]:
+        self.summary_project_calls += 1
+        rows = [self._summary(i) for i in self._issues if i.get("project_id") == linear_project_id]
+        return self._limit(rows, limit)
+
+    async def list_by_team(self, team_id: str, *, limit: int | None = None) -> list[dict]:
+        self.list_by_team_calls += 1
+        rows = [i for i in self._issues if i.get("team_id") == team_id]
+        return self._limit(rows, limit)
+
+    async def list_summaries_by_team(
+        self,
+        team_id: str,
+        *,
+        limit: int | None = None,
+    ) -> list[dict]:
+        self.summary_team_calls += 1
+        rows = [self._summary(i) for i in self._issues if i.get("team_id") == team_id]
+        return self._limit(rows, limit)
+
+    async def list_child_summaries(
+        self,
+        parent_id: str,
+        *,
+        limit: int | None = None,
+    ) -> list[dict]:
+        self.child_summary_calls += 1
+        rows = [self._summary(i) for i in self._issues if i.get("parent_id") == parent_id]
+        return self._limit(rows, limit)
+
+    async def list_team_root_summaries_with_child_counts(
+        self,
+        team_id: str,
+        *,
+        limit: int | None = None,
+    ) -> list[dict]:
+        self.root_summary_calls += 1
+        team_issues = [i for i in self._issues if i.get("team_id") == team_id]
+        child_counts: dict[str, int] = {}
+        for issue in team_issues:
+            parent_id = issue.get("parent_id")
+            if parent_id:
+                child_counts[parent_id] = child_counts.get(parent_id, 0) + 1
+        rows = [
+            {**self._summary(i), "child_count": child_counts.get(i["id"], 0)}
+            for i in team_issues
+            if not i.get("parent_id")
+        ]
+        return self._limit(rows, limit)
+
+    async def count_filtered(self, *, team_id: str | None = None, **_: Any) -> int:
+        if team_id:
+            return len([i for i in self._issues if i.get("team_id") == team_id])
+        return len(self._issues)
 
     async def _execute(self, sql: str, params: tuple) -> list[dict]:
         # Used by /tickets/{id}/board to find sub-issues
@@ -250,11 +330,31 @@ class _FakeLinearTeamRepo:
     safer code-path under test.
     """
 
-    def __init__(self, teams: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        teams: list[dict] | None = None,
+        issues: list[dict] | None = None,
+    ) -> None:
         self._teams = teams or []
+        self._issues = issues or []
+        self.aggregate_calls = 0
 
     async def list_all(self) -> list[dict]:
         return list(self._teams)
+
+    async def list_with_issue_counts(self) -> list[dict]:
+        self.aggregate_calls += 1
+        rows = []
+        for team in self._teams:
+            rows.append(
+                {
+                    **team,
+                    "issue_count": len(
+                        [i for i in self._issues if i.get("team_id") == team.get("id")]
+                    ),
+                }
+            )
+        return rows
 
 
 class _FakeMemberRepo:
@@ -308,7 +408,7 @@ def _make_app(
     ctx = _Ctx(
         project_repo=_FakeProjectRepo(projects or {}),
         linear_issue_repo=_FakeLinearIssueRepo(issues or []),
-        linear_team_repo=_FakeLinearTeamRepo(teams or []),
+        linear_team_repo=_FakeLinearTeamRepo(teams or [], issues or []),
         project_member_repo=_FakeMemberRepo(role),
         user_repo=_FakeUserRepo(
             {
@@ -399,6 +499,116 @@ def test_project_board_returns_empty_overlay_for_cold_ticket() -> None:
     assert row["overlay"]["open_questions_count"] == 0
     assert row["overlay"]["linked_repos"] == []
     assert row["overlay"]["recent_learnings_count"] == 0
+
+
+def test_project_board_summary_omits_issue_description() -> None:
+    """Summary view keeps card fields but strips heavy Linear descriptions."""
+    app = _make_app(
+        inject_user=_make_user(),
+        projects={
+            "proj-1": {
+                "project_id": "proj-1",
+                "project_slug": "neura",
+                "linear_project_id": "lp-1",
+                "linear_team_id": "team-1",
+            }
+        },
+        issues=[
+            {
+                "id": "NEU-99",
+                "identifier": "NEU-99",
+                "title": "Cold ticket",
+                "description": "Large body that does not belong on a 15s board poll",
+                "state_id": "s-backlog",
+                "state_name": "Backlog",
+                "state_type": "backlog",
+                "project_id": "lp-1",
+                "team_id": "team-1",
+                "sort_order": 1,
+            }
+        ],
+    )
+    with TestClient(app) as client:
+        full = client.get("/api/projects/proj-1/board")
+        summary = client.get("/api/projects/proj-1/board?view=summary")
+    assert full.status_code == 200, full.text
+    assert summary.status_code == 200, summary.text
+    assert full.json()["issues"][0]["issue"]["description"].startswith("Large body")
+    assert "description" not in summary.json()["issues"][0]["issue"]
+    assert app.state.ctx.linear_issue_repo.summary_project_calls == 1
+
+
+def test_project_board_summary_reduces_serialized_issue_bytes() -> None:
+    app = _make_app(
+        inject_user=_make_user(),
+        projects={
+            "proj-1": {
+                "project_id": "proj-1",
+                "project_slug": "neura",
+                "linear_project_id": "lp-1",
+                "linear_team_id": "team-1",
+            }
+        },
+        issues=[
+            {
+                "id": "NEU-99",
+                "identifier": "NEU-99",
+                "title": "Cold ticket",
+                "description": "Large body that does not belong on a board poll " * 500,
+                "state_id": "s-backlog",
+                "state_name": "Backlog",
+                "state_type": "backlog",
+                "project_id": "lp-1",
+                "team_id": "team-1",
+                "sort_order": 1,
+            }
+        ],
+    )
+    with TestClient(app) as client:
+        full = client.get("/api/projects/proj-1/board")
+        summary = client.get("/api/projects/proj-1/board?view=summary")
+
+    assert full.status_code == 200, full.text
+    assert summary.status_code == 200, summary.text
+    assert len(summary.content) < len(full.content)
+
+
+def test_project_board_summary_limit_caps_issue_rows() -> None:
+    issues = [
+        {
+            "id": f"NEU-{n}",
+            "identifier": f"NEU-{n}",
+            "title": f"Ticket {n}",
+            "description": f"Payload {n}",
+            "state_id": "s-backlog",
+            "state_name": "Backlog",
+            "state_type": "backlog",
+            "project_id": "lp-1",
+            "team_id": "team-1",
+            "sort_order": n,
+        }
+        for n in range(1, 4)
+    ]
+    app = _make_app(
+        inject_user=_make_user(),
+        projects={
+            "proj-1": {
+                "project_id": "proj-1",
+                "project_slug": "neura",
+                "linear_project_id": "lp-1",
+                "linear_team_id": "team-1",
+            }
+        },
+        issues=issues,
+    )
+
+    with TestClient(app) as client:
+        summary = client.get("/api/projects/proj-1/board?view=summary&limit=2")
+
+    assert summary.status_code == 200, summary.text
+    payload = summary.json()
+    assert [row["issue"]["id"] for row in payload["issues"]] == ["NEU-1", "NEU-2"]
+    assert all("description" not in row["issue"] for row in payload["issues"])
 
 
 def test_project_board_hydrates_full_overlay() -> None:
@@ -577,6 +787,129 @@ def test_ticket_board_returns_parent_and_sub_issues() -> None:
     assert payload["parent"]["overlay"]["claim"]["status"] == "open"
 
 
+def test_ticket_board_summary_omits_parent_and_child_descriptions() -> None:
+    issues = [
+        {
+            "id": "NEU-1",
+            "identifier": "NEU-1",
+            "title": "Epic",
+            "description": "Parent payload",
+            "state_id": "s-progress",
+            "state_name": "In Progress",
+            "state_type": "started",
+            "project_id": "lp-1",
+            "team_id": "team-1",
+            "sort_order": 1,
+        },
+        {
+            "id": "NEU-6",
+            "identifier": "NEU-6",
+            "title": "Phase 5",
+            "description": "Child payload",
+            "state_id": "s-todo",
+            "state_name": "Todo",
+            "state_type": "unstarted",
+            "project_id": "lp-1",
+            "team_id": "team-1",
+            "parent_id": "NEU-1",
+            "sort_order": 2,
+        },
+    ]
+    app = _make_app(inject_user=_make_user(), issues=issues)
+    with TestClient(app) as client:
+        full = client.get("/api/tickets/NEU-1/board")
+        summary = client.get("/api/tickets/NEU-1/board?view=summary")
+    assert full.status_code == 200, full.text
+    assert summary.status_code == 200, summary.text
+    assert full.json()["parent"]["issue"]["description"] == "Parent payload"
+    summary_payload = summary.json()
+    assert "description" not in summary_payload["parent"]["issue"]
+    assert "description" not in summary_payload["sub_issues"][0]["issue"]
+    assert app.state.ctx.linear_issue_repo.child_summary_calls == 1
+
+
+def test_ticket_board_summary_reduces_serialized_issue_bytes() -> None:
+    issues = [
+        {
+            "id": "NEU-1",
+            "identifier": "NEU-1",
+            "title": "Epic",
+            "description": "Parent payload " * 500,
+            "state_id": "s-progress",
+            "state_name": "In Progress",
+            "state_type": "started",
+            "project_id": "lp-1",
+            "team_id": "team-1",
+            "sort_order": 1,
+        },
+        {
+            "id": "NEU-6",
+            "identifier": "NEU-6",
+            "title": "Phase 5",
+            "description": "Child payload " * 500,
+            "state_id": "s-todo",
+            "state_name": "Todo",
+            "state_type": "unstarted",
+            "project_id": "lp-1",
+            "team_id": "team-1",
+            "parent_id": "NEU-1",
+            "sort_order": 2,
+        },
+    ]
+    app = _make_app(inject_user=_make_user(), issues=issues)
+    with TestClient(app) as client:
+        full = client.get("/api/tickets/NEU-1/board")
+        summary = client.get("/api/tickets/NEU-1/board?view=summary")
+
+    assert full.status_code == 200, full.text
+    assert summary.status_code == 200, summary.text
+    assert len(summary.content) < len(full.content)
+
+
+def test_ticket_board_summary_limit_caps_sub_issue_rows() -> None:
+    issues = [
+        {
+            "id": "NEU-1",
+            "identifier": "NEU-1",
+            "title": "Epic",
+            "description": "Parent payload",
+            "state_id": "s-progress",
+            "state_name": "In Progress",
+            "state_type": "started",
+            "project_id": "lp-1",
+            "team_id": "team-1",
+            "sort_order": 1,
+        },
+        *[
+            {
+                "id": f"NEU-{n}",
+                "identifier": f"NEU-{n}",
+                "title": f"Child {n}",
+                "description": f"Child payload {n}",
+                "state_id": "s-todo",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "project_id": "lp-1",
+                "team_id": "team-1",
+                "parent_id": "NEU-1",
+                "sort_order": n,
+            }
+            for n in range(2, 5)
+        ],
+    ]
+    app = _make_app(inject_user=_make_user(), issues=issues)
+
+    with TestClient(app) as client:
+        summary = client.get("/api/tickets/NEU-1/board?view=summary&limit=2")
+
+    assert summary.status_code == 200, summary.text
+    payload = summary.json()
+    assert payload["parent"]["issue"]["id"] == "NEU-1"
+    assert [row["issue"]["id"] for row in payload["sub_issues"]] == ["NEU-2", "NEU-3"]
+    assert "description" not in payload["parent"]["issue"]
+    assert all("description" not in row["issue"] for row in payload["sub_issues"])
+
+
 def test_ticket_board_returns_synthetic_parent_when_cache_missing() -> None:
     """Cache miss → 200 with synthetic parent so overlay still renders.
 
@@ -731,6 +1064,8 @@ class TestTeamBoard:
         assert by_name["Engineering"]["issue_count"] == 2
         assert by_name["Design"]["issue_count"] == 1
         assert by_name["Engineering"]["key"] == "ENG"
+        assert app.state.ctx.linear_team_repo.aggregate_calls == 1
+        assert app.state.ctx.linear_issue_repo.list_by_team_calls == 0
 
     def test_team_board_filters_to_root_issues_only(self) -> None:
         """Parent surfaces with child_count == 1; the child is hidden."""
@@ -783,6 +1118,132 @@ class TestTeamBoard:
         assert payload["team"]["id"] == "team-1"
         assert payload["team"]["issue_count"] == 3
         assert payload["team"]["name"] == "Engineering"
+
+    def test_team_board_summary_omits_descriptions_and_uses_root_projection(self) -> None:
+        issues = [
+            {
+                "id": "NEU-1",
+                "identifier": "NEU-1",
+                "title": "Epic",
+                "description": "Root payload",
+                "state_id": "s-progress",
+                "state_name": "In Progress",
+                "state_type": "started",
+                "team_id": "team-1",
+                "sort_order": 1,
+            },
+            {
+                "id": "NEU-2",
+                "identifier": "NEU-2",
+                "title": "Sub-issue",
+                "description": "Child payload",
+                "state_id": "s-todo",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "team_id": "team-1",
+                "parent_id": "NEU-1",
+                "sort_order": 2,
+            },
+        ]
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(inject_user=_make_user(), teams=teams, issues=issues)
+        with TestClient(app) as client:
+            full = client.get("/api/teams/team-1/board")
+            summary = client.get("/api/teams/team-1/board?view=summary")
+        assert full.status_code == 200, full.text
+        assert summary.status_code == 200, summary.text
+        assert full.json()["issues"][0]["issue"]["description"] == "Root payload"
+        payload = summary.json()
+        assert "description" not in payload["issues"][0]["issue"]
+        assert payload["issues"][0]["child_count"] == 1
+        assert payload["team"]["issue_count"] == 2
+        assert app.state.ctx.linear_issue_repo.root_summary_calls == 1
+
+    def test_team_board_summary_reduces_serialized_issue_bytes(self) -> None:
+        issues = [
+            {
+                "id": "NEU-1",
+                "identifier": "NEU-1",
+                "title": "Epic",
+                "description": "Root payload " * 500,
+                "state_id": "s-progress",
+                "state_name": "In Progress",
+                "state_type": "started",
+                "team_id": "team-1",
+                "sort_order": 1,
+            },
+            {
+                "id": "NEU-2",
+                "identifier": "NEU-2",
+                "title": "Sub-issue",
+                "description": "Child payload " * 500,
+                "state_id": "s-todo",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "team_id": "team-1",
+                "parent_id": "NEU-1",
+                "sort_order": 2,
+            },
+        ]
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(inject_user=_make_user(), teams=teams, issues=issues)
+        with TestClient(app) as client:
+            full = client.get("/api/teams/team-1/board")
+            summary = client.get("/api/teams/team-1/board?view=summary")
+
+        assert full.status_code == 200, full.text
+        assert summary.status_code == 200, summary.text
+        assert len(summary.content) < len(full.content)
+
+    def test_team_board_summary_limit_caps_root_rows_but_keeps_total_count(self) -> None:
+        issues = [
+            {
+                "id": "NEU-1",
+                "identifier": "NEU-1",
+                "title": "Epic 1",
+                "description": "Root payload 1",
+                "state_id": "s-progress",
+                "state_name": "In Progress",
+                "state_type": "started",
+                "team_id": "team-1",
+                "sort_order": 1,
+            },
+            {
+                "id": "NEU-2",
+                "identifier": "NEU-2",
+                "title": "Epic 2",
+                "description": "Root payload 2",
+                "state_id": "s-todo",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "team_id": "team-1",
+                "sort_order": 2,
+            },
+            {
+                "id": "NEU-3",
+                "identifier": "NEU-3",
+                "title": "Sub-issue",
+                "description": "Child payload",
+                "state_id": "s-todo",
+                "state_name": "Todo",
+                "state_type": "unstarted",
+                "team_id": "team-1",
+                "parent_id": "NEU-1",
+                "sort_order": 3,
+            },
+        ]
+        teams = [{"id": "team-1", "name": "Engineering", "key": "ENG"}]
+        app = _make_app(inject_user=_make_user(), teams=teams, issues=issues)
+
+        with TestClient(app) as client:
+            summary = client.get("/api/teams/team-1/board?view=summary&limit=1")
+
+        assert summary.status_code == 200, summary.text
+        payload = summary.json()
+        assert payload["team"]["issue_count"] == 3
+        assert [row["issue"]["id"] for row in payload["issues"]] == ["NEU-1"]
+        assert payload["issues"][0]["child_count"] == 1
+        assert "description" not in payload["issues"][0]["issue"]
 
     def test_team_board_treats_empty_string_parent_as_root(self) -> None:
         """Linear webhook cache stores ``parent_id=''`` for some rows; both forms are root."""

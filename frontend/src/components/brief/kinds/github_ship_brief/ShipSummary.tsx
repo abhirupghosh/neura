@@ -25,13 +25,13 @@ export function ShipSummary({ block }: { block: ShipSummaryBlock }) {
         Window: last {block.window_hours}h
       </p>
       <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-foreground">
-        <Stat icon={<GitPullRequest className="h-4 w-4" aria-hidden />} label="PRs">
+        <Stat icon={<GitPullRequest className="size-4" aria-hidden />} label="PRs">
           {block.pr_count}
         </Stat>
-        <Stat icon={<GitMerge className="h-4 w-4" aria-hidden />} label="Repos">
+        <Stat icon={<GitMerge className="size-4" aria-hidden />} label="Repos">
           {block.repo_count}
         </Stat>
-        <Stat icon={<Users className="h-4 w-4" aria-hidden />} label="Contributors">
+        <Stat icon={<Users className="size-4" aria-hidden />} label="Contributors">
           {block.contributor_count}
         </Stat>
       </dl>

@@ -1253,6 +1253,12 @@ pairs:
   order: 12
   summary: "Reference for the /entities router \u2014 org-brain entity CRUD, identity\
     \ resolution, audit log."
+- md_path: docs/api/github-prs.md
+  html_path: docs/api/github-prs.html
+  section: api
+  title: GitHub PR Cache Router - cached PR lists and comments
+  order: 10
+  summary: Cached GitHub PR list, detail, summary projection, cursor, and comment pagination endpoints.
 - md_path: docs/api/github-app.md
   html_path: docs/api/github-app.html
   section: api
@@ -1260,6 +1266,12 @@ pairs:
   order: 11
   summary: "Reference for the /api/github-app router \u2014 installation events, repository\
     \ scoping, app-level webhooks."
+- md_path: docs/api/agent-orchestrator.md
+  html_path: docs/api/agent-orchestrator.html
+  section: api
+  title: Agent Orchestrator Router - board overlays
+  order: 8
+  summary: Project, ticket, and team board overlay endpoints with summary payload modes.
 - md_path: docs/api/linear.md
   html_path: docs/api/linear.html
   section: api
@@ -1399,6 +1411,12 @@ pairs:
   title: "Runbook \u2014 Railway Postgres Cutover"
   order: 101
   summary: Migrated runbook for the Railway Postgres cutover initiative.
+- md_path: docs/runbooks/railway-private-networking.md
+  html_path: docs/runbooks/railway-private-networking.html
+  section: runbooks
+  title: Runbook - Railway Private Backend Routing
+  order: 107
+  summary: Procedure for switching frontend server-side backend traffic to Railway private networking, measuring latency, and rolling back.
 - md_path: docs/runbooks/railway-preview-envs.md
   html_path: docs/runbooks/railway-preview-envs.html
   section: runbooks
@@ -1496,3 +1514,18 @@ pairs:
     \ capture, confirm-everything loop, brief delivered via the Automations primitive\
     \ (in-app run-is-a-chat + Slack DM). Wedge is the founder as user zero. Evolves\
     \ toward an org PA."
+- md_path: docs/projects/017-react-score-and-page-efficiency/spec.md
+  html_path: docs/projects/017-react-score-and-page-efficiency/spec.html
+  section: projects
+  title: 017. React Score And Page Efficiency
+  order: 17
+  summary: React score and page-efficiency orchestration plan covering React Doctor
+    cleanup, backend filtering, payload shaping, and Railway private networking.
+- md_path: docs/projects/017-react-score-and-page-efficiency/orchestration-plan.md
+  html_path: docs/projects/017-react-score-and-page-efficiency/orchestration-plan.html
+  section: projects
+  title: 017. Orchestration Plan
+  order: 18
+  summary: Runnable Project 017 orchestration plan covering specialist subagent lanes,
+    goal statement, acceptance gates, payload measurements, and Railway private-network
+    validation.

@@ -11,12 +11,12 @@ import { useHealth } from "@/lib/design-system/hooks";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
 import {
   WorkspaceTabs,
-  WORKSPACE_ENTRIES,
 } from "@/components/design-system/workbench/workspace-tabs";
+import { WORKSPACE_ENTRIES } from "@/components/design-system/workbench/workspace-entries";
 import {
   WorkbenchUrlSync,
-  resolveWorkspaceFromPath,
 } from "@/components/design-system/workbench/workbench-url-sync";
+import { resolveWorkspaceFromPath } from "@/components/design-system/workbench/workspace-path";
 
 const STATUS_VALUES = [
   "all",
@@ -180,7 +180,7 @@ export default function DesignSystemLayout({
                     : "border-input bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="size-3.5" />
                 <span>{entry.label}</span>
               </Link>
             );

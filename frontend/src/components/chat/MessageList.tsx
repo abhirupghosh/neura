@@ -7,9 +7,14 @@ import { AutomationSystemBanner } from "@/components/brief/AutomationSystemBanne
 import { isAutomationSystemMessage } from "@/components/brief/message-routing";
 import { MessageBubble } from "./MessageBubble";
 
+const EMPTY_FEEDBACK_BY_MESSAGE_ID: Record<
+  number,
+  ConversationMessageFeedbackValue
+> = {};
+
 export function MessageList({
   messages,
-  feedbackByMessageId = {},
+  feedbackByMessageId = EMPTY_FEEDBACK_BY_MESSAGE_ID,
   onFeedback,
   onFollowupSelect,
   automationRunId = null,

@@ -264,9 +264,13 @@ export function useTokensByFamily(family: string | null | undefined) {
       const live = await designSystemFetcher<Token[]>(path);
       if (live && live.length > 0) return live;
       const manifest = await loadGeneratedManifest();
-      return manifest
-        .filter((entry) => entry.family === family)
-        .map(toToken);
+      const tokens: Token[] = [];
+      for (const entry of manifest) {
+        if (entry.family === family) {
+          tokens.push(toToken(entry));
+        }
+      }
+      return tokens;
     },
     swrDefaults,
   );

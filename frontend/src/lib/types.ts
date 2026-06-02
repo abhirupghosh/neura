@@ -594,13 +594,49 @@ export interface LinearIssue {
   updated_at: string | null;
 }
 
+export type LinearIssueSummary = Omit<LinearIssue, "description">;
+
+export interface LinearIssueListResponse {
+  items: LinearIssue[];
+  total: number;
+  limit: number;
+  page: number | null;
+  cursor: string | null;
+  next_cursor: string | null;
+}
+
+export interface LinearIssueSummaryListResponse {
+  items: LinearIssueSummary[];
+  total: number;
+  limit: number;
+  page: number | null;
+  cursor: string | null;
+  next_cursor: string | null;
+}
+
 export interface LinearBoardColumn {
   state: LinearWorkflowState;
   issues: LinearIssue[];
+  total?: number;
+  limit?: number;
+  next_cursor?: string | null;
+}
+
+export interface LinearBoardSummaryColumn {
+  state: LinearWorkflowState;
+  issues: LinearIssueSummary[];
+  total?: number;
+  limit?: number;
+  next_cursor?: string | null;
 }
 
 export interface LinearBoardResponse {
   columns: LinearBoardColumn[];
+  syncing: boolean;
+}
+
+export interface LinearBoardSummaryResponse {
+  columns: LinearBoardSummaryColumn[];
   syncing: boolean;
 }
 
@@ -635,12 +671,19 @@ export interface GitHubPR {
   closed_at_remote: string | null;
 }
 
+export type GitHubPRSummary = Omit<GitHubPR, "body" | "labels_json">;
+
 export interface GitHubPRListResponse {
   prs: GitHubPR[];
   next_cursor: string | null;
 }
 
-export type GitHubPRCommentKind = "issue_comment" | "review_comment";
+export interface GitHubPRSummaryListResponse {
+  prs: GitHubPRSummary[];
+  next_cursor: string | null;
+}
+
+export type GitHubPRCommentKind = "issue_comment" | "review_comment" | "review";
 export type GitHubReviewState =
   | "approved"
   | "changes_requested"
@@ -676,6 +719,7 @@ export interface GitHubPRCommentsResponse {
   issue_comments: GitHubPRComment[];
   review_comments: GitHubPRComment[];
   reviews: GitHubPRReview[];
+  next_cursor?: string | null;
 }
 
 // ---------- Org-wide repos dashboard ----------

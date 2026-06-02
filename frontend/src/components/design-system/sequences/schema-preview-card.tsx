@@ -61,7 +61,7 @@ export function SchemaPreviewCard() {
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <CardTitle className="flex items-center gap-2 text-base font-medium">
-            <Database className="h-4 w-4 text-primary" />
+            <Database className="size-4 text-primary" />
             Schema preview
           </CardTitle>
           <Badge variant="outline" className="text-[10px] uppercase tracking-wider">
@@ -78,7 +78,7 @@ export function SchemaPreviewCard() {
         {/* action_sequences */}
         <div>
           <div className="mb-2 flex items-center gap-2">
-            <GitBranch className="h-3.5 w-3.5 text-primary" />
+            <GitBranch className="size-3.5 text-primary" />
             <h3 className="text-sm font-semibold">
               <code className="font-mono">action_sequences</code>
             </h3>
@@ -89,7 +89,7 @@ export function SchemaPreviewCard() {
             ) : null}
           </div>
           <p className="mb-3 text-xs text-muted-foreground">
-            One row per named user journey — the design-time blueprint.
+            One row per named user journey: the design-time blueprint.
           </p>
           {sequenceDocs && sequenceDocs.fields.length > 0 ? (
             <ul className="flex flex-col gap-0.5">
@@ -105,7 +105,7 @@ export function SchemaPreviewCard() {
             </ul>
           ) : (
             <p className="text-xs italic text-muted-foreground">
-              Field details unavailable — rebuild{" "}
+              Field details unavailable; rebuild{" "}
               <code className="font-mono">schema-docs.json</code>.
             </p>
           )}
@@ -114,7 +114,7 @@ export function SchemaPreviewCard() {
         {/* sequence_steps */}
         <div>
           <div className="mb-2 flex items-center gap-2">
-            <Workflow className="h-3.5 w-3.5 text-primary" />
+            <Workflow className="size-3.5 text-primary" />
             <h3 className="text-sm font-semibold">
               <code className="font-mono">sequence_steps</code>
             </h3>
@@ -141,7 +141,7 @@ export function SchemaPreviewCard() {
             </ul>
           ) : (
             <p className="text-xs italic text-muted-foreground">
-              Field details unavailable — rebuild{" "}
+              Field details unavailable; rebuild{" "}
               <code className="font-mono">schema-docs.json</code>.
             </p>
           )}

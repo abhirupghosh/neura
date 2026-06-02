@@ -81,8 +81,7 @@ export function PrChecksSummaryPill({
   const variant = VARIANTS[status];
   const { Icon } = variant;
   return (
-    <span
-      role="status"
+    <output
       data-status={status}
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium",
@@ -96,6 +95,6 @@ export function PrChecksSummaryPill({
         className={cn(variant.iconClass, variant.spin && "animate-spin")}
       />
       <span>{label ?? variant.defaultLabel}</span>
-    </span>
+    </output>
   );
 }

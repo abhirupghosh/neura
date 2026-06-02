@@ -25,7 +25,7 @@ export function MinimizedStub({
       <>
         <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground">
           <EyeOff className="size-3" aria-hidden />
-          Hidden — {humanReason}.
+          Hidden: {humanReason}.
           <button
             type="button"
             onClick={() => setRevealed(false)}
@@ -41,7 +41,7 @@ export function MinimizedStub({
   return (
     <div className="flex items-center gap-2 rounded border border-dashed border-muted-foreground/30 bg-muted/30 px-2 py-1.5 text-[11px] text-muted-foreground">
       <CircleSlash className="size-3" aria-hidden />
-      <span>Hidden — {humanReason}.</span>
+      <span>Hidden: {humanReason}.</span>
       <button
         type="button"
         onClick={() => setRevealed(true)}
@@ -53,7 +53,7 @@ export function MinimizedStub({
   );
 }
 
-export function formatMinimizedReason(reason: string | null): string {
+function formatMinimizedReason(reason: string | null): string {
   if (!reason) return "hidden";
   switch (reason.toUpperCase()) {
     case "OUTDATED":

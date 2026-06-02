@@ -29,9 +29,9 @@ import type { GitHubAppInstallation } from "@/lib/types";
 
 function AccountIcon({ type }: { type: GhAccountType }) {
   if (type === "Organization") {
-    return <Building2 className="h-4 w-4 text-muted-foreground" />;
+    return <Building2 className="size-4 text-muted-foreground" />;
   }
-  return <User className="h-4 w-4 text-muted-foreground" />;
+  return <User className="size-4 text-muted-foreground" />;
 }
 
 export default function GitHubInstallationsPage() {
@@ -94,19 +94,19 @@ export default function GitHubInstallationsPage() {
           href="/settings"
           className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="size-3.5" />
           Back to Settings
         </Link>
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-bold">GitHub Installations</h1>
           <Button onClick={handleInstall} size="sm" disabled={installing}>
-            <Plus className="mr-1 h-4 w-4" />
-            {installing ? "Redirecting..." : "Install on another account"}
+            <Plus className="mr-1 size-4" />
+            {installing ? "Redirecting" : "Install on another account"}
           </Button>
         </div>
         <p className="text-sm text-muted-foreground">
           Manage which GitHub accounts and organizations Neura is installed on.
-          Mark one installation as primary — Neura uses it by default when
+          Mark one installation as primary; Neura uses it by default when
           accessing repositories.
         </p>
       </div>
@@ -119,14 +119,14 @@ export default function GitHubInstallationsPage() {
 
       {isLoading ? (
         <div className="flex items-center gap-2 rounded-md border p-4 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Loading installations...
+          <Loader2 className="size-4 animate-spin" />
+          Loading installations
         </div>
       ) : installations.length === 0 ? (
         <div className="rounded-md border p-6 text-center text-sm text-muted-foreground">
           <p className="mb-3">No GitHub installations linked yet.</p>
           <Button onClick={handleInstall} size="sm" disabled={installing}>
-            <Plus className="mr-1 h-4 w-4" />
+            <Plus className="mr-1 size-4" />
             Install GitHub App
           </Button>
         </div>
@@ -199,7 +199,7 @@ export default function GitHubInstallationsPage() {
                   className="inline-flex items-center justify-center rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                   title="Manage on GitHub"
                 >
-                  <ExternalLink className="h-4 w-4" />
+                  <ExternalLink className="size-4" />
                 </a>
                 <Button
                   variant="ghost"
@@ -209,9 +209,9 @@ export default function GitHubInstallationsPage() {
                   title="Unlink from Neura"
                 >
                   {busyId === inst.id ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="size-4 animate-spin" />
                   ) : (
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 className="size-4" />
                   )}
                 </Button>
               </div>

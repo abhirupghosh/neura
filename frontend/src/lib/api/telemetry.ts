@@ -25,7 +25,20 @@ import { fetcherWithRetry } from "./fetcher-with-retry";
 
 export type TelemetryTool = "claude" | "codex";
 
-/** The 12 enum values accepted by `telemetry_events.type`. */
+export type TelemetryToolClass =
+  | "shell"
+  | "file_read"
+  | "file_edit"
+  | "file_write"
+  | "search"
+  | "subagent"
+  | "plan"
+  | "mcp"
+  | "browser"
+  | "network"
+  | "other";
+
+/** The named event classes accepted by `telemetry_events.type`. */
 export type TelemetryEventType =
   | "user_message"
   | "assistant_message"
@@ -38,7 +51,19 @@ export type TelemetryEventType =
   | "interruption"
   | "agent_question"
   | "hook_event"
-  | "tool_denial";
+  | "tool_denial"
+  | "session_meta"
+  | "turn_context"
+  | "mcp_call"
+  | "attachment"
+  | "response_item"
+  | "event_msg"
+  | "exec_command_begin"
+  | "exec_command_end"
+  | "patch_apply"
+  | "reasoning"
+  | "token_usage"
+  | (string & {});
 
 export interface TelemetrySession {
   id: string;
@@ -56,6 +81,18 @@ export interface TelemetrySession {
   created_at: string;
 }
 
+export interface TelemetrySessionListRow {
+  id: string;
+  tool: TelemetryTool;
+  external_session_id: string;
+  started_at: string | null;
+  last_event_at: string | null;
+  cwd: string | null;
+  repo_owner: string | null;
+  repo_name: string | null;
+  branch: string | null;
+}
+
 export interface TelemetryEvent {
   id: string;
   session_id: string;
@@ -63,12 +100,13 @@ export interface TelemetryEvent {
   type: TelemetryEventType;
   /** The original JSONL line emitted by the daemon, verbatim. */
   payload: Record<string, unknown>;
+  payload_mode?: "summary" | "full";
   occurred_at: string;
   ingested_at: string;
 }
 
 export interface SessionListResponse {
-  sessions: TelemetrySession[];
+  sessions: TelemetrySessionListRow[];
   next_cursor: string | null;
 }
 
@@ -142,6 +180,7 @@ export interface UseTelemetrySessionsOptions {
   tool?: TelemetryTool;
   cursor?: string;
   limit?: number;
+  view?: "summary" | "full";
   /**
    * Filter sessions to a single derived repo (NEURA-657). Pass the sentinel
    * {@link UNATTRIBUTED_REPO_KEY} to fetch sessions with no repo attribution.
@@ -157,11 +196,12 @@ export interface UseTelemetrySessionsOptions {
  * `next_cursor`. This keeps the hook itself dumb and cacheable.
  */
 export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
-  const { tool, cursor, limit = 50, repoKey } = opts;
+  const { tool, cursor, limit = 50, repoKey, view = "full" } = opts;
   const qs = new URLSearchParams();
   if (tool) qs.set("tool", tool);
   if (cursor) qs.set("cursor", cursor);
   if (repoKey) qs.set("repo_key", repoKey);
+  qs.set("view", view);
   qs.set("limit", String(limit));
   const path = `/api/proxy/telemetry/sessions?${qs.toString()}`;
   return useSWR<SessionListResponse, TelemetryApiError>(path, fetcher, {
@@ -190,7 +230,10 @@ export function useTelemetryRepos() {
 
 export interface UseTelemetryEventsOptions {
   afterSeq?: number;
+  eventType?: TelemetryEventType;
+  toolClass?: TelemetryToolClass;
   limit?: number;
+  payloadMode?: "summary" | "full";
 }
 
 /**
@@ -201,13 +244,40 @@ export function useTelemetryEvents(
   sessionId: string | null | undefined,
   opts: UseTelemetryEventsOptions = {},
 ) {
-  const { afterSeq, limit = 200 } = opts;
+  const { afterSeq, eventType, toolClass, limit = 200, payloadMode } = opts;
   const qs = new URLSearchParams();
   if (typeof afterSeq === "number") qs.set("after_seq", String(afterSeq));
+  if (eventType) qs.set("event_type", eventType);
+  if (toolClass) qs.set("tool_class", toolClass);
+  if (payloadMode) qs.set("payload_mode", payloadMode);
   qs.set("limit", String(limit));
   const path = sessionId
     ? `/api/proxy/telemetry/sessions/${sessionId}/events?${qs.toString()}`
     : null;
+  return useSWR<EventListResponse, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetrySession(sessionId: string | null | undefined) {
+  const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}` : null;
+  return useSWR<TelemetrySession, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetryEventPayload(
+  sessionId: string | null | undefined,
+  seq: number | null | undefined,
+  enabled: boolean,
+) {
+  const afterSeq = typeof seq === "number" ? seq - 1 : null;
+  const path =
+    enabled && sessionId && afterSeq !== null
+      ? `/api/proxy/telemetry/sessions/${sessionId}/events?after_seq=${afterSeq}&limit=1&payload_mode=full`
+      : null;
   return useSWR<EventListResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 8000,

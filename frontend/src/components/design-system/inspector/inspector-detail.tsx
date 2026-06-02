@@ -15,7 +15,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo } from "react";
+import { Suspense, useEffect, useMemo } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -44,6 +44,14 @@ interface InspectorDetailProps {
 type TabKey = "prose" | "tokens" | "relationships" | "revisions" | "prototypes";
 
 export function InspectorDetail({ slug }: InspectorDetailProps) {
+  return (
+    <Suspense fallback={<InspectorDetailFallback slug={slug} />}>
+      <InspectorDetailInner slug={slug} />
+    </Suspense>
+  );
+}
+
+function InspectorDetailInner({ slug }: InspectorDetailProps) {
   const searchParams = useSearchParams();
   const initialTab = (searchParams?.get("tab") as TabKey) ?? "prose";
 
@@ -209,7 +217,7 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
                 >
                   {mobileOptions.map((o) => (
                     <option key={o.slug} value={o.slug}>
-                      [{o.category}] {o.slug} — {o.name}
+                      [{o.category}] {o.slug}: {o.name}
                     </option>
                   ))}
                 </select>
@@ -283,5 +291,13 @@ export function InspectorDetail({ slug }: InspectorDetailProps) {
         )}
       </div>
     </InspectorToastProvider>
+  );
+}
+
+function InspectorDetailFallback({ slug }: InspectorDetailProps) {
+  return (
+    <div className="-m-8 flex h-[calc(100vh-3.5rem)] items-center justify-center text-sm text-muted-foreground">
+      Loading {slug}…
+    </div>
   );
 }

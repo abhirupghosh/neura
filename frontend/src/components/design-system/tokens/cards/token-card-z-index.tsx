@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 
 import { Input } from "@/components/ui/input";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 interface Props {
   token: Token;
@@ -26,12 +27,7 @@ export function TokenCardZIndex({ token, onMutate }: Props) {
     () => (token.value ?? {}) as Record<string, unknown>,
     [token.value],
   );
-  const [value, setValue] = useState<number>(() => pickValue(initial));
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    setValue(pickValue((token.value ?? {}) as Record<string, unknown>));
-  }
+  const [value, setValue] = useTokenCardDraft(initial, pickValue);
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
 
   const commit = useCallback(async () => {

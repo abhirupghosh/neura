@@ -14,7 +14,7 @@
  * a toast / focus the new card.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -40,45 +40,86 @@ interface Props {
   onCreated: (token: Token) => void;
 }
 
+interface CreateTokenFormState {
+  name: string;
+  description: string;
+  valueText: string;
+  submitError: string | null;
+  submitting: boolean;
+}
+
+type CreateTokenFormAction =
+  | { type: "reset"; valueText: string }
+  | { type: "field"; field: "name" | "description" | "valueText"; value: string }
+  | { type: "error"; message: string | null }
+  | { type: "submitting"; submitting: boolean };
+
+function createInitialForm(valueText: string): CreateTokenFormState {
+  return {
+    name: "",
+    description: "",
+    valueText,
+    submitError: null,
+    submitting: false,
+  };
+}
+
+function createTokenFormReducer(
+  state: CreateTokenFormState,
+  action: CreateTokenFormAction,
+): CreateTokenFormState {
+  switch (action.type) {
+    case "reset":
+      return createInitialForm(action.valueText);
+    case "field":
+      return { ...state, [action.field]: action.value };
+    case "error":
+      return { ...state, submitError: action.message };
+    case "submitting":
+      return { ...state, submitting: action.submitting };
+  }
+}
+
 export function CreateTokenDialog({ open, onOpenChange, family, onCreated }: Props) {
   const meta = useMemo(() => getFamilyMeta(family), [family]);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [valueText, setValueText] = useState(meta.jsonShape);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [form, dispatchForm] = useReducer(
+    createTokenFormReducer,
+    meta.jsonShape,
+    createInitialForm,
+  );
+  const { name, description, valueText, submitError, submitting } = form;
 
   // Reset the form whenever the dialog opens or the active family changes.
   useEffect(() => {
-    if (!open) return;
-    setName("");
-    setDescription("");
-    setValueText(meta.jsonShape);
-    setSubmitError(null);
-    setSubmitting(false);
+    if (open) {
+      dispatchForm({ type: "reset", valueText: meta.jsonShape });
+    }
   }, [open, meta.jsonShape]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setSubmitError(null);
+    dispatchForm({ type: "error", message: null });
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setSubmitError("Token name is required.");
+      dispatchForm({ type: "error", message: "Token name is required." });
       return;
     }
     let parsedValue: Record<string, unknown>;
     try {
       const raw = JSON.parse(valueText);
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-        setSubmitError("Value must be a JSON object.");
+        dispatchForm({ type: "error", message: "Value must be a JSON object." });
         return;
       }
       parsedValue = raw as Record<string, unknown>;
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Invalid JSON");
+      dispatchForm({
+        type: "error",
+        message: err instanceof Error ? err.message : "Invalid JSON",
+      });
       return;
     }
-    setSubmitting(true);
+    dispatchForm({ type: "submitting", submitting: true });
     try {
       const token = await createToken({
         family,
@@ -89,9 +130,12 @@ export function CreateTokenDialog({ open, onOpenChange, family, onCreated }: Pro
       onCreated(token);
       onOpenChange(false);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Failed to create token");
+      dispatchForm({
+        type: "error",
+        message: err instanceof Error ? err.message : "Failed to create token",
+      });
     } finally {
-      setSubmitting(false);
+      dispatchForm({ type: "submitting", submitting: false });
     }
   };
 
@@ -120,7 +164,13 @@ export function CreateTokenDialog({ open, onOpenChange, family, onCreated }: Pro
               id="create-token-name"
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) =>
+                dispatchForm({
+                  type: "field",
+                  field: "name",
+                  value: e.target.value,
+                })
+              }
               placeholder={meta.exampleName}
               spellCheck={false}
               autoComplete="off"
@@ -139,7 +189,13 @@ export function CreateTokenDialog({ open, onOpenChange, family, onCreated }: Pro
             <Textarea
               id="create-token-description"
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) =>
+                dispatchForm({
+                  type: "field",
+                  field: "description",
+                  value: e.target.value,
+                })
+              }
               placeholder="Explain when to reach for this token."
               rows={2}
               data-testid="create-token-description"
@@ -156,7 +212,13 @@ export function CreateTokenDialog({ open, onOpenChange, family, onCreated }: Pro
             <Textarea
               id="create-token-value"
               value={valueText}
-              onChange={(e) => setValueText(e.target.value)}
+              onChange={(e) =>
+                dispatchForm({
+                  type: "field",
+                  field: "valueText",
+                  value: e.target.value,
+                })
+              }
               rows={8}
               spellCheck={false}
               className="font-mono text-[11px]"

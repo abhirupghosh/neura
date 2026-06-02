@@ -133,8 +133,7 @@ export function ArtifactLibrary({
     setError(null);
     try {
       await patchArtifact(artifact.id, { scope: "project", project_id: projectId });
-      await mutateArtifacts();
-      await mutatePersonal();
+      await Promise.all([mutateArtifacts(), mutatePersonal()]);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -267,8 +266,8 @@ export function ArtifactLibrary({
             </div>
             {fileListEmpty ? (
               <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-                <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
-                  <EmptyIcon className="h-5 w-5" />
+                <div className="mb-2 flex size-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
+                  <EmptyIcon className="size-5" />
                 </div>
                 <p className="text-sm font-medium text-foreground">{emptyHeadline}</p>
                 <p className="max-w-sm text-xs leading-5 text-muted-foreground">
@@ -286,7 +285,7 @@ export function ArtifactLibrary({
                     onClick={() => handleOpenFile(file)}
                     className="flex min-w-0 items-center gap-3 text-left hover:text-foreground"
                   >
-                    <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <FileText className="size-4 shrink-0 text-muted-foreground" />
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium text-foreground">
                         {file.name}
@@ -307,21 +306,21 @@ export function ArtifactLibrary({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                      className="size-8 text-muted-foreground hover:text-foreground"
                       onClick={() => handleCopyLink(file)}
                       title="Copy link"
                     >
-                      <Link2 className="h-4 w-4" />
+                      <Link2 className="size-4" />
                     </Button>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                      className="size-8 text-muted-foreground hover:text-foreground"
                       onClick={() => handleDeleteFile(file)}
                       title="Delete"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="size-4" />
                     </Button>
                   </div>
                 </div>
@@ -337,8 +336,8 @@ export function ArtifactLibrary({
             </div>
             {promptListEmpty ? (
               <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-                <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
-                  <EmptyIcon className="h-5 w-5" />
+                <div className="mb-2 flex size-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
+                  <EmptyIcon className="size-5" />
                 </div>
                 <p className="text-sm font-medium text-foreground">{emptyHeadline}</p>
                 <p className="max-w-sm text-xs leading-5 text-muted-foreground">
@@ -352,7 +351,7 @@ export function ArtifactLibrary({
                   className="grid grid-cols-[1fr_110px_48px] items-center gap-3 border-b px-4 py-3 last:border-b-0"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <Library className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <Library className="size-4 shrink-0 text-muted-foreground" />
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium text-foreground">
                         {artifact.name}
@@ -370,11 +369,11 @@ export function ArtifactLibrary({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                      className="size-8 text-muted-foreground hover:text-foreground"
                       disabled={saving}
                       onClick={() => handleDeleteArtifact(artifact)}
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="size-4" />
                     </Button>
                   </div>
                 </div>
@@ -408,7 +407,7 @@ export function ArtifactLibrary({
               }}
             >
               <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                <Plus className="h-4 w-4" />
+                <Plus className="size-4" />
                 Add file
               </div>
 
@@ -443,6 +442,7 @@ export function ArtifactLibrary({
               <input
                 ref={fileInputRef}
                 type="file"
+                aria-label="Upload artifact file"
                 className="hidden"
                 onChange={(event) => {
                   const selected = event.target.files?.[0];
@@ -458,7 +458,7 @@ export function ArtifactLibrary({
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <Upload className="mr-2 h-4 w-4" />
+                <Upload className="mr-2 size-4" />
                 {uploading ? "Uploading…" : "Upload file"}
               </Button>
 
@@ -489,7 +489,7 @@ export function ArtifactLibrary({
           ) : (
             <div className="space-y-3 rounded-md border bg-card p-4">
               <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                <Plus className="h-4 w-4" />
+                <Plus className="size-4" />
                 Add prompt
               </div>
               <Input
@@ -529,7 +529,7 @@ export function ArtifactLibrary({
                 >
                   <span className="min-w-0 truncate">{artifact.name}</span>
                   <span className="flex items-center gap-1 text-xs text-primary">
-                    Promote <ArrowUpRight className="h-3 w-3" />
+                    Promote <ArrowUpRight className="size-3" />
                   </span>
                 </button>
               ))}

@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState, type Ref } from "react";
 import { PatchDiff } from "@pierre/diffs/react";
 import type { DiffLineAnnotation, GetHoveredLineResult } from "@pierre/diffs";
 import { ChevronDown, ChevronRight, ExternalLink, FileWarning } from "lucide-react";
@@ -110,8 +110,9 @@ interface PrDiffFileProps {
    * PR number that first introduced this filename upstack (Phase 9). When
    * set, renders a "from #N" pill on the file header so reviewers can
    * tell the change predates the current PR.
-   */
+  */
   originatingPR?: number;
+  ref?: Ref<HTMLElement>;
 }
 
 const STATUS_CLASS: Record<PRFileStatus, string> = {
@@ -165,10 +166,16 @@ function buildUnifiedPatch(file: PRFile): string | null {
   return lines.join("\n");
 }
 
-function PrDiffFileImpl(
-  { fileId, file, diffStyle, themeType, expanded, threads, originatingPR }: PrDiffFileProps,
-  ref: React.ForwardedRef<HTMLElement>
-) {
+function PrDiffFileImpl({
+  fileId,
+  file,
+  diffStyle,
+  themeType,
+  expanded,
+  threads,
+  originatingPR,
+  ref,
+}: PrDiffFileProps) {
   // Per-file collapse defaults to "open" but follows the global `expanded`
   // toggle if the user clicks "Collapse all" / "Expand all".
   const [open, setOpen] = useState(true);
@@ -391,5 +398,5 @@ function OutdatedThreadsSection({ threads }: { threads: PRCommentThread[] }) {
   );
 }
 
-export const PrDiffFile = memo(forwardRef(PrDiffFileImpl));
+export const PrDiffFile = memo(PrDiffFileImpl);
 PrDiffFile.displayName = "PrDiffFile";

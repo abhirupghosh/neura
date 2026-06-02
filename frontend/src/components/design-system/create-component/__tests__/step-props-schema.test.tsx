@@ -12,7 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { StepPropsSchema } from "../step-props-schema";
 import { makeInitialState, type WizardState } from "../wizard-state";
-import { rowsToPayload } from "../props-schema-builder";
+import { rowsToPayload } from "../props-schema-helpers";
 
 let container: HTMLDivElement;
 let root: Root;

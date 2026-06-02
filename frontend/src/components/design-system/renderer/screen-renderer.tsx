@@ -88,16 +88,11 @@ export function ScreenRenderer({ screen }: ScreenRendererProps) {
 
           {/* Defensive: if we encountered any unknown area, render it as
               a clearly-flagged region rather than dropping silently. */}
-          {Array.from(grouped.entries())
-            .filter(
-              ([area]) =>
-                !(SHELL_AREA_ORDER as readonly string[]).includes(
-                  area as string,
-                ),
-            )
-            .map(([area, rows]) => (
+          {Array.from(grouped.entries(), ([area, rows]) =>
+            (SHELL_AREA_ORDER as readonly string[]).includes(area as string) ? null : (
               <ShellAreaRegion key={`unknown-${area}`} area={area} rows={rows} />
-            ))}
+            ),
+          )}
         </div>
       </div>
     </div>
@@ -111,7 +106,7 @@ function ShellAreaRegion({
   area: ShellArea | string;
   rows: ScreenSectionRow[];
 }) {
-  const sorted = [...rows].sort((a, b) => a.position - b.position);
+  const sorted = rows.toSorted((a, b) => a.position - b.position);
   return (
     <section
       data-renderer-shell-area={area}
@@ -149,7 +144,7 @@ function ShellAreaRegion({
  * junction override wins, otherwise the section's own shell_area,
  * otherwise the default. Pure for unit-testability.
  */
-export function groupSectionsByArea(
+function groupSectionsByArea(
   rows: ScreenSectionRow[],
 ): Map<ShellArea | string, ScreenSectionRow[]> {
   const out = new Map<ShellArea | string, ScreenSectionRow[]>();

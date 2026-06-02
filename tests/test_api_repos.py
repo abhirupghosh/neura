@@ -343,17 +343,49 @@ class TestListRepoPRs:
         assert r.status_code == 200
         assert r.json() == {"prs": [], "next_cursor": None}
 
+    def test_summary_view_omits_large_fields(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        mock_ctx.github_pr_repo.list_all.return_value = [_pr_row(1, body="large")]
+        r = client.get("/api/repos/prs?view=summary")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["prs"][0]["pr_number"] == 1
+        assert "body" not in body["prs"][0]
+        assert "labels_json" not in body["prs"][0]
+        kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
+        assert kwargs["summary"] is True
+
+    def test_summary_view_reduces_serialized_pr_list_bytes(
+        self, client: TestClient, mock_ctx: MockCtx
+    ) -> None:
+        row = _pr_row(
+            1,
+            body="large body " * 500,
+            labels_json='["payload","efficiency","backend","frontend"]',
+        )
+        mock_ctx.github_pr_repo.list_all.side_effect = [[row], [row]]
+
+        full = client.get("/api/repos/prs")
+        summary = client.get("/api/repos/prs?view=summary")
+
+        assert full.status_code == 200
+        assert summary.status_code == 200
+        assert len(summary.content) < len(full.content)
+        assert "body" not in summary.json()["prs"][0]
+        assert "labels_json" not in summary.json()["prs"][0]
+
     def test_default_state_is_open(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = []
         client.get("/api/repos/prs")
         kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
         assert kwargs.get("state") == "open"
+        assert kwargs.get("limit") == 21
 
     def test_state_all_passes_none_to_repo(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = []
         client.get("/api/repos/prs?state=all")
         kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
         assert kwargs.get("state") is None
+        assert kwargs.get("limit") == 21
 
     def test_filters_by_state_and_repo(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = [
@@ -365,11 +397,10 @@ class TestListRepoPRs:
         assert len(body["prs"]) == 1
         assert body["prs"][0]["repo_full_name"] == "o/r"
         kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
-        assert kwargs == {
-            "state": "open",
-            "repo_full_name": "o/r",
-            "author_login": None,
-        }
+        assert kwargs["state"] == "open"
+        assert kwargs["repo_full_name"] == "o/r"
+        assert kwargs["author_login"] is None
+        assert kwargs["limit"] == 11
 
     def test_author_filter_forwarded(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_all.return_value = []
@@ -393,6 +424,10 @@ class TestListRepoPRs:
         page2 = r2.json()
         assert [p["pr_number"] for p in page2["prs"]] == [1]
         assert page2["next_cursor"] is None
+        kwargs = mock_ctx.github_pr_repo.list_all.call_args.kwargs
+        assert kwargs["before_updated_at"] == "2026-01-04T00:00:00+00:00"
+        assert kwargs["before_id"] == "pr-uuid-2"
+        assert kwargs["limit"] == 3
 
     def test_paginates_with_uuid_ids(self, client: TestClient, mock_ctx: MockCtx) -> None:
         # NEURA-621 regression: asyncpg returns the id column as uuid.UUID.
@@ -501,6 +536,69 @@ class TestRepoLayer:
         assert "repo_full_name = %s" in sql
         assert "author_login ILIKE %s" in sql
         assert args == ("open", "o/r", "%alice%")
+
+    async def test_list_all_applies_keyset_cursor_and_limit(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+        repo = GitHubPRRepository(mock_db)
+        await repo.list_all(
+            state="open",
+            repo_full_name="o/r",
+            author_login="alice",
+            before_updated_at="2026-01-04T00:00:00+00:00",
+            before_id="pr-uuid-2",
+            limit=3,
+        )
+        sql, args = mock_db.execute.call_args.args
+        assert "state = %s" in sql
+        assert "repo_full_name = %s" in sql
+        assert "author_login ILIKE %s" in sql
+        assert "updated_at_remote < %s" in sql
+        assert "updated_at_remote IS NULL" in sql
+        assert "updated_at_remote = %s AND id < %s" in sql
+        assert "ORDER BY updated_at_remote DESC NULLS LAST, id DESC" in sql
+        assert "LIMIT %s" in sql
+        assert args == (
+            "open",
+            "o/r",
+            "%alice%",
+            "2026-01-04T00:00:00+00:00",
+            "2026-01-04T00:00:00+00:00",
+            "pr-uuid-2",
+            3,
+        )
+
+    async def test_list_all_summary_projects_compact_columns(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+        repo = GitHubPRRepository(mock_db)
+        await repo.list_all(summary=True)
+        sql, args = mock_db.execute.call_args.args
+        assert "SELECT *" not in sql
+        assert "body" not in sql
+        assert "labels_json" not in sql
+        assert "comment_count" in sql
+        assert args == ()
+
+    async def test_list_all_null_cursor_stays_in_null_partition(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+        repo = GitHubPRRepository(mock_db)
+        await repo.list_all(before_id="pr-null", limit=2)
+        sql, args = mock_db.execute.call_args.args
+        assert "updated_at_remote IS NULL AND id < %s" in sql
+        assert "ORDER BY updated_at_remote DESC NULLS LAST, id DESC" in sql
+        assert "LIMIT %s" in sql
+        assert args == ("pr-null", 2)
 
     async def test_upsert_with_project_uses_named_constraint(self, mock_db: AsyncMock) -> None:
         """The linked path conflict-targets the 3-column natural key."""

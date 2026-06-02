@@ -9,12 +9,13 @@
  * existing OKLCH-era renderer. Number + unit dropdown.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, type ComponentType } from "react";
 
 import { Input } from "@/components/ui/input";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 const UNITS = ["px", "rem", "em", "%"] as const;
 type Unit = (typeof UNITS)[number];
@@ -22,8 +23,8 @@ type Unit = (typeof UNITS)[number];
 interface Props {
   token: Token;
   onMutate: () => void;
-  /** Optional preview renderer for the family. */
-  renderPreview?: (px: number) => React.ReactNode;
+  /** Optional preview component for the family. */
+  PreviewComponent?: ComponentType<{ px: number }>;
   /** Render a `min` + `max` pair (used for breakpoints). */
   pair?: boolean;
 }
@@ -60,7 +61,7 @@ function toPx(parsed: Parsed): number {
 export function TokenCardScalarUnit({
   token,
   onMutate,
-  renderPreview,
+  PreviewComponent,
   pair = false,
 }: Props) {
   const initial = useMemo(
@@ -68,29 +69,22 @@ export function TokenCardScalarUnit({
     [token.value],
   );
   const primaryKey: "px" | "min_px" = pair ? "min_px" : "px";
-  const [primary, setPrimary] = useState<Parsed>(() => parseValue(initial, primaryKey));
-  const [secondary, setSecondary] = useState<Parsed | null>(() =>
-    pair && typeof initial.max_px === "number"
-      ? { num: initial.max_px as number, unit: "px" }
-      : pair
-        ? { num: 0, unit: "px" }
-        : null,
+  const derivePrimary = useCallback(
+    (value: Record<string, unknown>) => parseValue(value, primaryKey),
+    [primaryKey],
   );
+  const deriveSecondary = useCallback(
+    (value: Record<string, unknown>): Parsed | null =>
+      pair && typeof value.max_px === "number"
+        ? { num: value.max_px as number, unit: "px" }
+        : pair
+          ? { num: 0, unit: "px" }
+          : null,
+    [pair],
+  );
+  const [primary, setPrimary] = useTokenCardDraft(initial, derivePrimary);
+  const [secondary, setSecondary] = useTokenCardDraft(initial, deriveSecondary);
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
-
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    setPrimary(parseValue((token.value ?? {}) as Record<string, unknown>, primaryKey));
-    if (pair) {
-      const v = (token.value ?? {}) as Record<string, unknown>;
-      setSecondary(
-        typeof v.max_px === "number"
-          ? { num: v.max_px as number, unit: "px" }
-          : { num: 0, unit: "px" },
-      );
-    }
-  }
 
   const commit = useCallback(async () => {
     const px = toPx(primary);
@@ -122,9 +116,9 @@ export function TokenCardScalarUnit({
   return (
     <TokenCardShell token={token} onMutate={onMutate}>
       <div className="flex flex-col gap-3">
-        {renderPreview ? (
+        {PreviewComponent ? (
           <div data-testid={`token-card-${token.name}-preview`}>
-            {renderPreview(toPx(primary))}
+            <PreviewComponent px={toPx(primary)} />
           </div>
         ) : null}
 

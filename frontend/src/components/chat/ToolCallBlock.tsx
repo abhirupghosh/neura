@@ -50,8 +50,8 @@ export function ToolCallBlock({
         className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-foreground"
         onClick={() => setOpen((value) => !value)}
       >
-        <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90")} />
-        <Wrench className="h-3.5 w-3.5" />
+        <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
+        <Wrench className="size-3.5" />
         <span className="font-medium">{name}</span>
         {merged?.error ? (
           <span className="ml-auto rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">

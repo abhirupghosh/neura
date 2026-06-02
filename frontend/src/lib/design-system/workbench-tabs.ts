@@ -322,9 +322,14 @@ class WorkbenchTabsStore {
    */
   hydrate = (id: WorkspaceId, tabs: OpenTab[], activeKey: string | null) => {
     this.mutate(id, (state) => {
-      const sameLength = state.tabs.length === tabs.length;
-      const sameKeys =
-        sameLength && state.tabs.every((t, i) => t.key === tabs[i]?.key);
+      if (state.tabs.length !== tabs.length) return { tabs, activeKey };
+      let sameKeys = true;
+      for (let i = 0; i < state.tabs.length; i += 1) {
+        if (state.tabs[i].key !== tabs[i].key) {
+          sameKeys = false;
+          break;
+        }
+      }
       if (sameKeys && state.activeKey === activeKey) return state;
       return { tabs, activeKey };
     });

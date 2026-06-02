@@ -226,6 +226,10 @@ class TestUploadEvents:
             "accepted": 3,
             "deduped": 1,
             "sessions": {"sess-A": "internal-A", "sess-B": "internal-B"},
+            "session_keys": {
+                "claude:sess-A": "internal-A",
+                "claude:sess-B": "internal-B",
+            },
         }
         # Two distinct sessions in batch → two upsert calls.
         assert sessions.upsert.await_count == 2
@@ -236,6 +240,241 @@ class TestUploadEvents:
         # Each EventInput stamped with the *internal* session id (not the external).
         internal_ids = {ev.session_id for ev in batch_arg}
         assert internal_ids == {"internal-A", "internal-B"}
+
+    def test_session_keys_preserve_same_external_id_across_tools(self) -> None:
+        sessions = AsyncMock()
+        events = AsyncMock()
+
+        session_returns = {
+            ("claude", "shared-ext"): {
+                "id": "internal-claude",
+                "user_id": "user-1",
+                "tool": "claude",
+                "external_session_id": "shared-ext",
+            },
+            ("codex", "shared-ext"): {
+                "id": "internal-codex",
+                "user_id": "user-1",
+                "tool": "codex",
+                "external_session_id": "shared-ext",
+            },
+        }
+        sessions.upsert.side_effect = lambda **kw: session_returns[
+            (kw["tool"], kw["external_session_id"])
+        ]
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+
+        client = _client(sessions=sessions, events=events)
+        r = client.post(
+            "/api/telemetry/events",
+            json={
+                "events": [
+                    _ev("shared-ext", "kC0", tool="claude"),
+                    _ev("shared-ext", "kX0", tool="codex"),
+                ]
+            },
+        )
+
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["session_keys"] == {
+            "claude:shared-ext": "internal-claude",
+            "codex:shared-ext": "internal-codex",
+        }
+        # Backward-compatible legacy map cannot represent both rows; it
+        # remains present for older daemons, while new clients should use
+        # the tool-qualified map.
+        assert body["sessions"] == {"shared-ext": "internal-codex"}
+        batch_arg = events.insert_batch.await_args.args[0]
+        assert {ev.session_id for ev in batch_arg} == {
+            "internal-claude",
+            "internal-codex",
+        }
+
+    def test_accepts_newer_codex_event_classes(self) -> None:
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "codex",
+            "external_session_id": "sess-A",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+
+        client = _client(sessions=sessions, events=events)
+        r = client.post(
+            "/api/telemetry/events",
+            json={"events": [_ev("sess-A", "kT0", tool="codex", type="turn_context")]},
+        )
+
+        assert r.status_code == 200, r.text
+        batch_arg = events.insert_batch.await_args.args[0]
+        assert batch_arg[0].type == "turn_context"
+
+    def test_unknown_event_class_normalizes_without_dropping_batch(self) -> None:
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "codex",
+            "external_session_id": "sess-A",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+
+        client = _client(sessions=sessions, events=events)
+        r = client.post(
+            "/api/telemetry/events",
+            json={
+                "events": [
+                    _ev("sess-A", "kT0", tool="codex", type="turn_context"),
+                    _ev(
+                        "sess-A",
+                        "kU0",
+                        tool="codex",
+                        type="future_agent_frame",
+                        offset_min=1,
+                        payload={"message": "new frame shape"},
+                    ),
+                ]
+            },
+        )
+
+        assert r.status_code == 200, r.text
+        batch_arg = events.insert_batch.await_args.args[0]
+        assert [ev.type for ev in batch_arg] == ["turn_context", "event_msg"]
+        assert batch_arg[1].payload == {
+            "message": "new frame shape",
+            "type": "future_agent_frame",
+            "_neura_original_type": "future_agent_frame",
+        }
+
+    @pytest.mark.parametrize(
+        ("external_session_id", "payload", "omit_external_id"),
+        [
+            (None, {"sessionId": "payload-session"}, True),
+            ("   ", {"session_id": "payload-session"}, False),
+            ("unknown", {"payload": {"sessionId": "payload-session"}}, False),
+            ("__unknown__", {"payload": {"session_id": "payload-session"}}, False),
+            ("no-session", {"session_meta": {"sessionId": "payload-session"}}, False),
+        ],
+    )
+    def test_recovers_external_session_id_from_supported_payload_shapes(
+        self,
+        external_session_id: str | None,
+        payload: dict[str, object],
+        omit_external_id: bool,
+    ) -> None:
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-payload",
+            "user_id": "user-1",
+            "tool": "codex",
+            "external_session_id": "payload-session",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+
+        event = _ev(
+            "ignored",
+            "kR0",
+            tool="codex",
+            type="turn_context",
+            payload=payload,
+        )
+        if omit_external_id:
+            event.pop("external_session_id")
+        else:
+            event["external_session_id"] = external_session_id
+
+        client = _client(sessions=sessions, events=events)
+        r = client.post("/api/telemetry/events", json={"events": [event]})
+
+        assert r.status_code == 200, r.text
+        assert r.json()["sessions"] == {"payload-session": "internal-payload"}
+        sessions.upsert.assert_awaited_once()
+        assert sessions.upsert.await_args.kwargs["external_session_id"] == "payload-session"
+        batch_arg = events.insert_batch.await_args.args[0]
+        assert batch_arg[0].session_id == "internal-payload"
+
+    def test_valid_external_session_id_wins_over_payload_fallback_in_mixed_batch(self) -> None:
+        sessions = AsyncMock()
+        session_returns = {
+            ("codex", "submitted-session"): {
+                "id": "internal-submitted",
+                "user_id": "user-1",
+                "tool": "codex",
+                "external_session_id": "submitted-session",
+            },
+            ("codex", "payload-session"): {
+                "id": "internal-payload",
+                "user_id": "user-1",
+                "tool": "codex",
+                "external_session_id": "payload-session",
+            },
+        }
+        sessions.upsert.side_effect = lambda **kw: session_returns[
+            (kw["tool"], kw["external_session_id"])
+        ]
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+
+        client = _client(sessions=sessions, events=events)
+        r = client.post(
+            "/api/telemetry/events",
+            json={
+                "events": [
+                    _ev(
+                        " submitted-session ",
+                        "kR1",
+                        tool="codex",
+                        type="session_meta",
+                        payload={
+                            "sessionId": "payload-session",
+                            "payload": {"session_id": "nested-session"},
+                            "session_meta": {"sessionId": "meta-session"},
+                        },
+                    ),
+                    _ev(
+                        "unknown",
+                        "kR2",
+                        tool="codex",
+                        type="session_meta",
+                        payload={"sessionId": "payload-session"},
+                    ),
+                ]
+            },
+        )
+
+        assert r.status_code == 200, r.text
+        assert r.json()["sessions"] == {
+            "submitted-session": "internal-submitted",
+            "payload-session": "internal-payload",
+        }
+        assert {call.kwargs["external_session_id"] for call in sessions.upsert.await_args_list} == {
+            "submitted-session",
+            "payload-session",
+        }
+        batch_arg = events.insert_batch.await_args.args[0]
+        assert [ev.session_id for ev in batch_arg] == [
+            "internal-submitted",
+            "internal-payload",
+        ]
+
+    def test_rejects_unresolved_external_session_id_without_writes(self) -> None:
+        sessions = AsyncMock()
+        events = AsyncMock()
+
+        client = _client(sessions=sessions, events=events)
+        r = client.post(
+            "/api/telemetry/events",
+            json={"events": [_ev("", "kR2", tool="codex", payload={"message": "no id"})]},
+        )
+
+        assert r.status_code == 422
+        sessions.upsert.assert_not_called()
+        events.insert_batch.assert_not_called()
 
     def test_ignores_device_id_owned_by_other_user(self) -> None:
         devices = AsyncMock()
@@ -310,8 +549,93 @@ class TestListSessions:
         body = r.json()
         assert len(body["sessions"]) == 1
         assert body["next_cursor"] is None
+        assert "metrics" not in body
+        assert r.headers["x-neura-row-count"] == "1"
+        assert r.headers["x-neura-projection-mode"] == "sessions:full"
+        assert int(r.headers["x-neura-serialized-bytes"]) > 0
+        assert float(r.headers["x-neura-elapsed-ms"]) >= 0
         # Repo asked for limit+1 (over-fetch one to detect more).
         assert sessions.list_for_user.await_args.kwargs["limit"] == 11
+        assert sessions.list_for_user.await_args.kwargs["view"] == "full"
+
+    def test_summary_view_uses_summary_projection(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.return_value = [
+            {
+                "id": "s1",
+                "tool": "claude",
+                "external_session_id": "ext",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/repo",
+                "repo_owner": "abhirupghosh",
+                "repo_name": "neura",
+                "branch": "main",
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions?limit=10&view=summary")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert set(body["sessions"][0]) == {
+            "id",
+            "tool",
+            "external_session_id",
+            "started_at",
+            "last_event_at",
+            "cwd",
+            "repo_owner",
+            "repo_name",
+            "branch",
+        }
+        assert r.headers["x-neura-projection-mode"] == "sessions:summary"
+        assert sessions.list_for_user.await_args.kwargs["view"] == "summary"
+
+    def test_summary_view_reduces_serialized_session_bytes(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.side_effect = [
+            [
+                _session_row(
+                    id="s1",
+                    ext_id="ext",
+                    tool="codex",
+                    last_event_at=t0,
+                )
+                | {
+                    "device_id": "device-1",
+                    "base_commit": "a" * 40,
+                    "created_at": t0,
+                }
+            ],
+            [
+                {
+                    "id": "s1",
+                    "tool": "codex",
+                    "external_session_id": "ext",
+                    "started_at": t0,
+                    "last_event_at": t0,
+                    "cwd": "/repo",
+                    "repo_owner": "abhirupghosh",
+                    "repo_name": "neura",
+                    "branch": "main",
+                }
+            ],
+        ]
+        client = _client(sessions=sessions)
+
+        full = client.get("/api/telemetry/sessions?limit=10")
+        summary = client.get("/api/telemetry/sessions?limit=10&view=summary")
+
+        assert full.status_code == 200
+        assert summary.status_code == 200
+        assert int(summary.headers["x-neura-serialized-bytes"]) < int(
+            full.headers["x-neura-serialized-bytes"]
+        )
+        assert len(summary.content) < len(full.content)
 
     def test_emits_next_cursor_when_over_fetch_returns_more(self) -> None:
         sessions = AsyncMock()
@@ -339,6 +663,34 @@ class TestListSessions:
         client = _client(sessions=AsyncMock())
         r = client.get("/api/telemetry/sessions?cursor=not-base64!!!")
         assert r.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions/{id}
+# ---------------------------------------------------------------------------
+
+
+class TestGetSession:
+    def test_returns_owned_session(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/s1")
+
+        assert r.status_code == 200
+        assert r.json()["id"] == "s1"
+        sessions.get_for_user.assert_awaited_once_with(session_id="s1", user_id="user-1")
+
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/other-uuid")
+
+        assert r.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +732,13 @@ class TestListSessionEvents:
         assert len(body["events"]) == 1
         assert body["events"][0]["seq"] == 0
         assert body["events"][0]["payload"] == {"text": "hi"}
+        assert body["events"][0]["payload_mode"] == "full"
         assert body["next_after_seq"] is None
+        assert "metrics" not in body
+        assert r.headers["x-neura-row-count"] == "1"
+        assert r.headers["x-neura-projection-mode"] == "events:full"
+        assert int(r.headers["x-neura-serialized-bytes"]) > 0
+        assert float(r.headers["x-neura-elapsed-ms"]) >= 0
 
     def test_next_after_seq_populated_when_over_fetch_returns_more(self) -> None:
         sessions = AsyncMock()
@@ -408,6 +766,146 @@ class TestListSessionEvents:
         body = r.json()
         assert len(body["events"]) == 2
         assert body["next_after_seq"] == 1
+
+    def test_passes_event_type_filter_to_repo(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.list_for_session.return_value = []
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/events?event_type=tool_call&limit=25")
+
+        assert r.status_code == 200
+        events.list_for_session.assert_awaited_once_with(
+            session_id="s1",
+            after_seq=-1,
+            event_type="tool_call",
+            tool_class=None,
+            limit=26,
+        )
+
+    def test_passes_tool_class_filter_to_repo(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.list_for_session.return_value = []
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/events?tool_class=shell&limit=25")
+
+        assert r.status_code == 200
+        events.list_for_session.assert_awaited_once_with(
+            session_id="s1",
+            after_seq=-1,
+            event_type=None,
+            tool_class="shell",
+            limit=26,
+        )
+
+    def test_rejects_unknown_tool_class(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        client = _client(sessions=sessions, events=AsyncMock())
+
+        r = client.get("/api/telemetry/sessions/s1/events?tool_class=not-real")
+
+        assert r.status_code == 422
+
+    def test_summary_payload_omits_large_raw_fields(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": "tool_call",
+                "payload": {
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "name": "Bash",
+                                "input": {
+                                    "cmd": "printf hello",
+                                    "huge": "x" * 5000,
+                                },
+                            }
+                        ]
+                    }
+                },
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+        ]
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        assert r.status_code == 200
+        event = r.json()["events"][0]
+        assert event["payload_mode"] == "summary"
+        assert event["payload"] == {
+            "_summary": True,
+            "text": "[tool_use Bash]",
+            "name": "Bash",
+            "input_summary": "cmd=printf hello",
+        }
+
+    def test_summary_payload_reduces_serialized_event_bytes(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        heavy_event = {
+            "id": "evt-0",
+            "session_id": "s1",
+            "seq": 0,
+            "idempotency_key": "k0",
+            "type": "tool_call",
+            "payload": {
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "name": "Bash",
+                            "input": {
+                                "cmd": "printf hello",
+                                "huge": "x" * 5000,
+                            },
+                        }
+                    ]
+                }
+            },
+            "occurred_at": t0,
+            "ingested_at": t0,
+        }
+        events.list_for_session.side_effect = [[heavy_event], [heavy_event]]
+        client = _client(sessions=sessions, events=events)
+
+        full = client.get("/api/telemetry/sessions/s1/events?payload_mode=full")
+        summary = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        assert full.status_code == 200
+        assert summary.status_code == 200
+        assert int(summary.headers["x-neura-serialized-bytes"]) < int(
+            full.headers["x-neura-serialized-bytes"]
+        )
+        assert len(summary.content) < len(full.content)
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +1007,32 @@ class TestListRepos:
         r = client.get("/api/telemetry/repos")
         assert r.status_code == 200
         assert r.json()["repos"][0]["tools"] == []
+
+    def test_returns_unattributed_repo_bucket(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "__none__",
+                "session_count": 4,
+                "last_event_at": None,
+                "tools": ["claude"],
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/repos")
+
+        assert r.status_code == 200
+        assert r.json() == {
+            "repos": [
+                {
+                    "repo_key": "__none__",
+                    "session_count": 4,
+                    "last_event_at": None,
+                    "tools": ["claude"],
+                }
+            ]
+        }
 
 
 # ---------------------------------------------------------------------------

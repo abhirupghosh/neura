@@ -70,7 +70,7 @@ function SequenceDetailInner() {
           href="/design-system/sequences"
           className="flex items-center gap-1 font-medium text-primary hover:underline"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="size-3.5" />
           All sequences
         </Link>
         <span>·</span>
@@ -235,7 +235,7 @@ function ProseField({ field, label, value }: ProseFieldProps) {
                 aria-label={`Schema doc for ${field}`}
                 className="text-muted-foreground/60 hover:text-foreground"
               >
-                <Info className="h-3 w-3" />
+                <Info className="size-3" />
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-xs text-xs">
@@ -248,7 +248,7 @@ function ProseField({ field, label, value }: ProseFieldProps) {
         {value && value.trim().length > 0 ? (
           value
         ) : (
-          <span className="italic text-muted-foreground">— not set</span>
+          <span className="italic text-muted-foreground">Not set</span>
         )}
       </p>
     </div>
@@ -279,7 +279,7 @@ function DetailMissing({
       <CardContent className="text-sm text-muted-foreground">
         <p>
           The <code className="font-mono">action_sequences</code> table is
-          currently empty — no journeys have been seeded yet. To preview the
+          currently empty; no journeys have been seeded yet. To preview the
           detail page UI against a built-in fixture, open{" "}
           <Link
             href="/design-system/sequences/demo?demo=1"

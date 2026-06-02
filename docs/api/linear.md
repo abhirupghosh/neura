@@ -9,8 +9,8 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
-last_reviewed_at: '2026-05-23'
+last_updated: '2026-06-02'
+last_reviewed_at: '2026-06-02'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: 'Reference for /api/linear: per-user OAuth flow, admin OAuth config,
@@ -18,7 +18,7 @@ human_summary: 'Reference for /api/linear: per-user OAuth flow, admin OAuth conf
   workflow states, issues, board view).'
 machine_summary: FastAPI router at /api/linear; bearer or session auth; OAuth start/confirm/disconnect/admin-config
   plus authenticated proxy reads over Linear's GraphQL API; issue create/update/state-move
-  backed by user_linear_tokens.
+  backed by user_linear_tokens; cached project issues and boards support filters, cursors, per-column limits, and view=summary.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -51,6 +51,20 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Documented per-column Linear board limits and total/count metadata for capped board polls.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Documented cached issue filters, cursor pagination, and summary board/list modes.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -109,6 +123,19 @@ users, labels, workflow states, issues, and a synthesized board view.
 
 A `linear_public_router` mounts unauthenticated callback endpoints; consult [source][src] for the OAuth callback path.
 
+### Cached project issue and board payloads
+
+- `GET /api/linear/projects/{project_id}/issues` accepts `state_id`, `q`,
+  `limit`, `page`, `cursor`, and `view=summary`. Summary mode returns a bounded
+  envelope for issue-list pages and omits long issue descriptions from each row.
+- `GET /api/linear/projects/{project_id}/board` accepts `view=summary`,
+  `limit`, and `per_column_limit`. Summary mode returns the same board column
+  shape while omitting per-card descriptions. `per_column_limit` caps each
+  workflow-state column independently and returns `total`, `limit`, and
+  `next_cursor` metadata per column when capped.
+- Legacy calls without `view=summary` preserve full issue rows for detail-heavy
+  surfaces.
+
 ## Schemas
 
 Heavy router; full Pydantic models in [`api_linear.py`][src]:
@@ -150,4 +177,3 @@ Heavy router; full Pydantic models in [`api_linear.py`][src]:
 [r16]: ../../src/neura/server/api_linear.py#L1238
 [r17]: ../../src/neura/server/api_linear.py#L1321
 [r18]: ../../src/neura/server/api_linear.py#L1375
-

@@ -617,6 +617,119 @@ class TestListProjectSessions:
         assert data["page"] == 1
         assert len(data["items"]) == 1
 
+    def test_summary_view_uses_projected_session_columns(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Summary view avoids SELECT * and returns the page's card fields."""
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.db_pool.execute.side_effect = [
+            [{"total": 1}],
+            [
+                {
+                    "session_id": "s-1",
+                    "tool": "codex",
+                    "name": "Triage",
+                    "status": "completed",
+                    "branch": "main",
+                    "created_at": 1780380000,
+                }
+            ],
+        ]
+        response = client.get("/api/projects/p-1/sessions?view=summary&per_page=25")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["items"] == [
+            {
+                "session_id": "s-1",
+                "tool": "codex",
+                "name": "Triage",
+                "status": "completed",
+                "branch": "main",
+                "created_at": 1780380000,
+            }
+        ]
+        query = mock_ctx.db_pool.execute.call_args_list[1].args[0]
+        assert "SELECT *" not in query
+        assert "id AS session_id" in query
+        assert "agent_name AS name" in query
+        assert "branch_name AS branch" in query
+
+    def test_cursor_pagination_uses_cursor_offset(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Cursor requests avoid page offsets in the frontend contract."""
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.db_pool.execute.side_effect = [
+            [{"total": 4}],
+            [
+                {"session_id": "s-3", "status": "completed", "created_at": "2026-01-03"},
+                {"session_id": "s-4", "status": "completed", "created_at": "2026-01-04"},
+            ],
+        ]
+
+        response = client.get("/api/projects/p-1/sessions?cursor=2&per_page=2")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["page"] == 2
+        assert data["cursor"] == "2"
+        assert data["next_cursor"] is None
+        query_args = mock_ctx.db_pool.execute.call_args_list[1].args[1]
+        assert query_args[-2:] == (2, 2)
+
+    def test_cursor_pagination_rejects_page_mix(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        response = client.get("/api/projects/p-1/sessions?cursor=25&page=2")
+        assert response.status_code == 400
+
+    def test_cursor_pagination_rejects_invalid_cursor(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        response = client.get("/api/projects/p-1/sessions?cursor=bogus")
+        assert response.status_code == 400
+
+    def test_summary_view_reduces_serialized_session_bytes(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.db_pool.execute.side_effect = [
+            [{"total": 1}],
+            [
+                {
+                    "id": "s-1",
+                    "project_id": "p-1",
+                    "session_id": "s-1",
+                    "tool": "codex",
+                    "agent_name": "Triage",
+                    "status": "completed",
+                    "branch_name": "main",
+                    "raw_transcript": "x" * 5000,
+                    "created_at": "2026-01-01T00:00:00Z",
+                }
+            ],
+            [{"total": 1}],
+            [
+                {
+                    "session_id": "s-1",
+                    "tool": "codex",
+                    "name": "Triage",
+                    "status": "completed",
+                    "branch": "main",
+                    "created_at": 1780380000,
+                }
+            ],
+        ]
+
+        full = client.get("/api/projects/p-1/sessions?per_page=25")
+        summary = client.get("/api/projects/p-1/sessions?view=summary&per_page=25")
+
+        assert full.status_code == 200
+        assert summary.status_code == 200
+        assert len(summary.content) < len(full.content)
+
     def test_empty_returns_empty_items(self, client: TestClient, mock_ctx: MockContext) -> None:
         """No sessions returns empty items list."""
         mock_ctx.project_repo.get.return_value = _project_row()
@@ -673,6 +786,153 @@ class TestListProjectTasks:
         # The route should pass include_canceled=False by default.
         kwargs = mock_ctx.task_repo.list_by_project.call_args.kwargs
         assert kwargs["include_canceled"] is False
+
+    def test_summary_view_uses_task_summary_projection(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Summary view returns card fields without expanding full TaskResponse."""
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.task_repo.list_summaries_by_project.return_value = (
+            [
+                {
+                    "id": "t-1",
+                    "title": "Task one",
+                    "description": "Short card text",
+                    "status": "pending",
+                    "assignee": "Ada",
+                    "updated_at": "2026-06-02T08:00:00Z",
+                }
+            ],
+            1,
+        )
+        response = client.get("/api/projects/p-1/tasks?view=summary&status=pending")
+        assert response.status_code == 200
+        data = response.json()
+        assert data == {
+            "items": [
+                {
+                    "id": "t-1",
+                    "title": "Task one",
+                    "description": "Short card text",
+                    "status": "pending",
+                    "assignee": "Ada",
+                    "updated_at": "2026-06-02T08:00:00Z",
+                }
+            ],
+            "total": 1,
+            "page": 1,
+            "per_page": 50,
+            "cursor": None,
+            "next_cursor": None,
+        }
+        mock_ctx.task_repo.list_by_project.assert_not_awaited()
+        kwargs = mock_ctx.task_repo.list_summaries_by_project.call_args.kwargs
+        assert kwargs["status"] == "pending"
+        assert kwargs["include_canceled"] is False
+
+    def test_task_cursor_pagination_uses_cursor_offset(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Cursor requests keep task pages aligned with session pagination."""
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.task_repo.list_summaries_by_project.return_value = (
+            [
+                {
+                    "id": "t-4",
+                    "title": "Task four",
+                    "description": None,
+                    "status": "pending",
+                    "assignee": None,
+                    "updated_at": None,
+                },
+                {
+                    "id": "t-5",
+                    "title": "Task five",
+                    "description": None,
+                    "status": "pending",
+                    "assignee": None,
+                    "updated_at": None,
+                },
+            ],
+            6,
+        )
+
+        response = client.get(
+            "/api/projects/p-1/tasks?view=summary&status=pending&cursor=3&per_page=2"
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["page"] == 2
+        assert data["cursor"] == "3"
+        assert data["next_cursor"] == "5"
+        kwargs = mock_ctx.task_repo.list_summaries_by_project.call_args.kwargs
+        assert kwargs["page"] == 2
+        assert kwargs["per_page"] == 2
+        assert kwargs["offset"] == 3
+
+    def test_task_cursor_pagination_rejects_page_mix(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        response = client.get("/api/projects/p-1/tasks?cursor=25&page=2")
+        assert response.status_code == 400
+
+    def test_task_cursor_pagination_rejects_invalid_cursor(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        response = client.get("/api/projects/p-1/tasks?cursor=bogus")
+        assert response.status_code == 400
+
+    def test_summary_view_reduces_serialized_task_bytes(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        full_row = {
+            "id": "t-1",
+            "project_id": "p-1",
+            "title": "Task one",
+            "description": "Short card text",
+            "status": "pending",
+            "status_detail": "Detailed task status",
+            "assignee": "Ada",
+            "assignee_email": "ada@example.com",
+            "assignee_linear_user_id": "lin-ada",
+            "priority": 1,
+            "labels_json": json.dumps(["payload", "efficiency", "backend"]),
+            "linear_issue_id": "li-1",
+            "linear_issue_identifier": "ENG-1",
+            "linear_url": "https://linear.app/platform/issue/ENG-1",
+            "linear_workflow_state_id": "state-1",
+            "linear_workflow_state_type": "unstarted",
+            "sync_status": "synced",
+            "sync_error_message": None,
+            "linear_synced_at": "2026-06-02T08:00:00Z",
+            "created_at": "2026-06-01T08:00:00Z",
+            "updated_at": "2026-06-02T08:00:00Z",
+            "source": "linear",
+            "source_id": "li-1",
+            "repo_owner": "abhirupghosh",
+            "repo_name": "neura",
+        }
+        summary_row = {
+            "id": "t-1",
+            "title": "Task one",
+            "description": "Short card text",
+            "status": "pending",
+            "assignee": "Ada",
+            "updated_at": "2026-06-02T08:00:00Z",
+        }
+        mock_ctx.task_repo.list_by_project.return_value = ([full_row], 1)
+        mock_ctx.task_repo.list_summaries_by_project.return_value = ([summary_row], 1)
+
+        full = client.get("/api/projects/p-1/tasks?status=pending")
+        summary = client.get("/api/projects/p-1/tasks?view=summary&status=pending")
+
+        assert full.status_code == 200
+        assert summary.status_code == 200
+        assert len(summary.content) < len(full.content)
 
     def test_project_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Tasks for a missing project returns 404."""

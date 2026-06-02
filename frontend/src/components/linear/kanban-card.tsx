@@ -9,12 +9,12 @@ import {
   Layers,
   MessageSquareText,
 } from "lucide-react";
-import type { LinearIssue } from "@/lib/types";
+import type { LinearIssueSummary } from "@/lib/types";
 import type { IssueOverlay } from "@/lib/api/agent-orchestrator";
 import { IssuePriorityIcon } from "./issue-priority-icon";
 
 interface KanbanCardProps {
-  issue: LinearIssue;
+  issue: LinearIssueSummary;
   onClick?: () => void;
   /**
    * Optional agent-orchestrator overlay. When present the card renders
@@ -70,7 +70,7 @@ function ClaimBadge({ overlay }: { overlay: IssueOverlay }) {
       className="flex items-center gap-1.5 text-xs text-muted-foreground"
       data-testid="kanban-card-claim-badge"
     >
-      <Bot className="h-3.5 w-3.5 text-sky-500" />
+      <Bot className="size-3.5 text-sky-500" />
       <span className="truncate">
         claimed by {label}
         {when ? (
@@ -93,7 +93,7 @@ function ProgressBadge({ overlay }: { overlay: IssueOverlay }) {
       className="flex items-start gap-1.5 text-xs text-muted-foreground"
       data-testid="kanban-card-progress-badge"
     >
-      <MessageSquareText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-purple-500" />
+      <MessageSquareText className="mt-0.5 size-3.5 shrink-0 text-purple-500" />
       <span className="line-clamp-2 text-pretty">
         {truncate(p.summary, 60)}{" "}
         <span className="feel-tabular text-muted-foreground/70">
@@ -112,7 +112,7 @@ function QuestionBadge({ overlay }: { overlay: IssueOverlay }) {
       data-testid="kanban-card-question-badge"
       aria-label={`${overlay.open_questions_count} open question${overlay.open_questions_count === 1 ? "" : "s"}`}
     >
-      <HelpCircle className="h-3 w-3" />
+      <HelpCircle className="size-3" />
       <span className="feel-tabular">{overlay.open_questions_count}</span>
     </div>
   );
@@ -126,7 +126,7 @@ function RepoBadge({ overlay }: { overlay: IssueOverlay }) {
       data-testid="kanban-card-repo-badge"
       title={overlay.linked_repos.join(", ")}
     >
-      <FolderGit2 className="h-3 w-3" />
+      <FolderGit2 className="size-3" />
       <span className="feel-tabular">{overlay.linked_repos.length}</span>
     </div>
   );
@@ -139,12 +139,12 @@ function SubIssueChip({ count }: { count: number }) {
       data-testid="kanban-card-sub-issues-chip"
       aria-label={`Has ${count} sub-issue${count === 1 ? "" : "s"}; opens nested board`}
     >
-      <Layers className="h-3 w-3" />
+      <Layers className="size-3" />
       <span>
         <span className="feel-tabular">{count}</span> sub-issue
         {count === 1 ? "" : "s"}
       </span>
-      <ChevronRight className="feel-chevron-glide h-3 w-3" />
+      <ChevronRight className="feel-chevron-glide size-3" />
     </div>
   );
 }
@@ -185,7 +185,6 @@ export function KanbanCard({
       }`}
       role="button"
       tabIndex={0}
-      aria-selected={isSelected}
       data-testid="kanban-card"
       data-issue-id={issue.id}
       data-child-count={childCount}
@@ -212,9 +211,9 @@ export function KanbanCard({
                 data-testid="kanban-card-linear-link"
                 aria-label={`View ${issue.identifier} in Linear`}
                 title="View in Linear"
-                className="inline-flex h-3.5 w-3.5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:text-foreground"
+                className="inline-flex size-3.5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:text-foreground"
               >
-                <ExternalLink className="h-3 w-3" />
+                <ExternalLink className="size-3" />
               </a>
             ) : null}
           </div>
@@ -265,7 +264,7 @@ export function KanbanCard({
 
       {issue.assignee_name && (
         <div className="mt-2 flex items-center gap-1.5">
-          <div className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[10px] font-medium">
+          <div className="flex size-5 items-center justify-center rounded-full bg-muted text-[10px] font-medium">
             {issue.assignee_name
               .split(" ")
               .map((n) => n[0])

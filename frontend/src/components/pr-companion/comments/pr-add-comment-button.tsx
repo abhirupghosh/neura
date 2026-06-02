@@ -38,15 +38,16 @@ import {
 } from "@/components/ui/popover";
 import { useMediaQuery } from "@/components/pr-companion/diff/use-media-query";
 import { cn } from "@/lib/utils";
-import { postPRComment, PRCommentWriteError } from "@/lib/api/pr-diff";
+import { postPRComment } from "@/lib/api/pr-diff";
 import type { PRInlineComment } from "@/lib/api/pr-diff";
 
 import { PRCommentComposer } from "./pr-comment-composer";
 import {
+  handleWriteError,
   insertInlineComment,
   replaceInlineComment,
-  usePRWriteContext,
-} from "./pr-write-context";
+} from "./pr-write-cache";
+import { usePRWriteContext } from "./pr-write-context";
 
 interface PRAddCommentButtonProps {
   /**
@@ -314,56 +315,4 @@ function buildSyntheticInline(args: {
     minimized_reason: null,
     pending: true,
   };
-}
-
-/**
- * Shared write-error → toast + post-error side-effects (refetch on
- * stale-SHA, etc). Exported so the reply and conversation surfaces use
- * the same mapping.
- */
-export async function handleWriteError(
-  err: unknown,
-  ctx: ReturnType<typeof usePRWriteContext>,
-): Promise<void> {
-  if (err instanceof PRCommentWriteError) {
-    if (err.reason === "stale_sha") {
-      ctx.notify({
-        message: "A new commit was pushed — refreshing…",
-        tone: "warning",
-      });
-      // Do NOT auto-retry the POST: the line numbers we anchored to may
-      // no longer be in the diff. Let the user re-issue the action once
-      // the refetch lands.
-      try {
-        await ctx.refetchAfterStaleSha();
-      } catch {
-        /* refetch is best-effort */
-      }
-      return;
-    }
-    if (err.reason === "not_found") {
-      ctx.notify({ message: "PR not found", tone: "error" });
-      return;
-    }
-    if (err.reason === "validation") {
-      ctx.notify({ message: err.detail || "Comment validation failed", tone: "error" });
-      return;
-    }
-    if (err.reason === "network") {
-      ctx.notify({
-        message: "Couldn't reach Neura — try again",
-        tone: "error",
-      });
-      return;
-    }
-    ctx.notify({
-      message: "GitHub is unreachable — try again",
-      tone: "error",
-    });
-    return;
-  }
-  ctx.notify({
-    message: err instanceof Error ? err.message : "Failed to post comment",
-    tone: "error",
-  });
 }

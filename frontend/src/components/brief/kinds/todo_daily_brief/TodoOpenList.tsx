@@ -33,7 +33,7 @@ export function TodoOpenList({ block }: { block: TodoOpenListBlock }) {
       </ul>
       {block.truncated && (
         <p className="mt-2 text-xs text-muted-foreground">
-          Showing the top items — reply to act on these or open the full list.
+          Showing the top items; reply to act on these or open the full list.
         </p>
       )}
     </section>

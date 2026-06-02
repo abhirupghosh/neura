@@ -168,3 +168,5 @@ class TaskListResponse(BaseModel):
     total: int
     page: int = 1
     per_page: int = 50
+    cursor: str | None = None
+    next_cursor: str | None = None

@@ -20,7 +20,7 @@ import { createComponent } from "@/lib/design-system/create-component";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
 import type { DSComponent } from "@/lib/design-system/types";
 
-import { rowsToPayload } from "./props-schema-builder";
+import { rowsToPayload } from "./props-schema-helpers";
 import type { WizardState } from "./wizard-state";
 
 interface StepReviewProps {
@@ -173,12 +173,12 @@ export function StepReview({ state, onCreated }: StepReviewProps) {
         >
           {submitting ? (
             <>
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="mr-1.5 size-3.5 animate-spin" />
               Creating…
             </>
           ) : (
             <>
-              <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+              <Sparkles className="mr-1.5 size-3.5" />
               Create draft
             </>
           )}

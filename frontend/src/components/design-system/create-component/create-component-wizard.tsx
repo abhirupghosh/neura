@@ -165,14 +165,14 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
               >
                 <span
                   className={cn(
-                    "flex h-6 w-6 items-center justify-center rounded-full border text-[11px] font-medium",
+                    "flex size-6 items-center justify-center rounded-full border text-[11px] font-medium",
                     current && "border-primary bg-primary text-primary-foreground",
                     completed &&
                       "border-emerald-500/60 bg-emerald-500/10 text-emerald-600",
                     !current && !completed && "border-muted-foreground/30 text-muted-foreground",
                   )}
                 >
-                  {completed ? <Check className="h-3 w-3" /> : i + 1}
+                  {completed ? <Check className="size-3" /> : i + 1}
                 </span>
                 {/* Phase 17 / NEURA-530: hide the step label on phone so 5
                     titles + 4 connector lines fit in a 343px viewport. The
@@ -230,7 +230,7 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
             data-testid="create-component-back"
             className="min-h-11 sm:min-h-0"
           >
-            <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
+            <ArrowLeft className="mr-1.5 size-3.5" />
             Back
           </Button>
 
@@ -244,7 +244,7 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
               className="min-h-11 sm:min-h-0"
             >
               Next
-              <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+              <ArrowRight className="ml-1.5 size-3.5" />
             </Button>
           ) : (
             <span

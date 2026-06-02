@@ -58,7 +58,7 @@ export function AddSectionPicker({
         data-testid="add-section-trigger"
         className="inline-flex items-center gap-1 self-start rounded-md border bg-background px-3 py-1.5 text-[12px] hover:bg-muted/40"
       >
-        <Plus className="h-3.5 w-3.5" />
+        <Plus className="size-3.5" />
         Add section
       </button>
     );
@@ -70,7 +70,7 @@ export function AddSectionPicker({
       data-testid="add-section-picker"
     >
       <div className="flex items-center gap-2">
-        <Search className="h-3.5 w-3.5 text-muted-foreground" />
+        <Search className="size-3.5 text-muted-foreground" />
         <Input
           autoFocus
           value={search}
@@ -88,7 +88,7 @@ export function AddSectionPicker({
           }}
           className="rounded p-1 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
         >
-          <ChevronDown className="h-3.5 w-3.5" />
+          <ChevronDown className="size-3.5" />
         </button>
       </div>
 

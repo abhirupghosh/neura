@@ -68,6 +68,7 @@ class TaskRepository(BaseRepository):
     """CRUD operations for tasks table."""
 
     TABLE = "tasks"
+    _SUMMARY_COLUMNS = "id, title, description, status, assignee, updated_at"
 
     async def create(self, task_id: str, **kwargs: Any) -> dict:
         _validate_column_names(kwargs.keys())
@@ -115,6 +116,7 @@ class TaskRepository(BaseRepository):
         include_canceled: bool = False,
         page: int = 1,
         per_page: int = 50,
+        offset: int | None = None,
     ) -> tuple[list[dict], int]:
         """Return ``(rows, total)`` for one project.
 
@@ -127,7 +129,10 @@ class TaskRepository(BaseRepository):
             raise ValueError(f"page must be >= 1, got {page}")
         if per_page < 1:
             raise ValueError(f"per_page must be >= 1, got {per_page}")
-        offset = (page - 1) * per_page
+        if offset is None:
+            offset = (page - 1) * per_page
+        elif offset < 0:
+            raise ValueError(f"offset must be >= 0, got {offset}")
 
         # Always include rows where the Linear state is NULL (purely
         # local tasks). The canceled filter only excludes rows that have
@@ -152,6 +157,51 @@ class TaskRepository(BaseRepository):
         list_args = (*args, per_page, offset)
         rows = await self._execute(
             f"SELECT * FROM {self.TABLE} WHERE {where_sql} "
+            "ORDER BY created_at DESC LIMIT %s OFFSET %s",
+            list_args,
+        )
+        return rows, total
+
+    async def list_summaries_by_project(
+        self,
+        project_id: str,
+        *,
+        status: str | None = None,
+        include_canceled: bool = False,
+        page: int = 1,
+        per_page: int = 50,
+        offset: int | None = None,
+    ) -> tuple[list[dict], int]:
+        """Return card summary rows for one project without full task payloads."""
+        if page < 1:
+            raise ValueError(f"page must be >= 1, got {page}")
+        if per_page < 1:
+            raise ValueError(f"per_page must be >= 1, got {per_page}")
+        if offset is None:
+            offset = (page - 1) * per_page
+        elif offset < 0:
+            raise ValueError(f"offset must be >= 0, got {offset}")
+
+        where = ["project_id = %s"]
+        args: list[Any] = [project_id]
+        if not include_canceled:
+            where.append(
+                "(linear_workflow_state_type IS NULL OR linear_workflow_state_type <> 'canceled')"
+            )
+        if status is not None:
+            where.append("status = %s")
+            args.append(status)
+
+        where_sql = " AND ".join(where)
+        count_rows = await self._execute(
+            f"SELECT COUNT(*) AS c FROM {self.TABLE} WHERE {where_sql}",
+            tuple(args),
+        )
+        total = int(count_rows[0]["c"]) if count_rows else 0
+
+        list_args = (*args, per_page, offset)
+        rows = await self._execute(
+            f"SELECT {self._SUMMARY_COLUMNS} FROM {self.TABLE} WHERE {where_sql} "
             "ORDER BY created_at DESC LIMIT %s OFFSET %s",
             list_args,
         )

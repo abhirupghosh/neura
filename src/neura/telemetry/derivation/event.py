@@ -33,12 +33,15 @@ Both extractors mutate a single :class:`FactEvent` builder dict
 in-place so the call site stays linear; the outer :func:`derive`
 function freezes the dict into the dataclass at the end.
 
-The 12 daemon event types come from the migration ``001_initial``
-CHECK constraint:
+The core daemon event types come from the migration ``001_initial``
+CHECK constraint and later widening migrations:
 
     user_message, assistant_message, system_message, tool_call,
     tool_result, subagent_spawn, permission_mode_change, plan_update,
-    interruption, agent_question, hook_event, tool_denial.
+    interruption, agent_question, hook_event, tool_denial,
+    session_meta, turn_context, mcp_call, attachment, response_item,
+    event_msg, exec_command_begin, exec_command_end, patch_apply,
+    reasoning, token_usage.
 
 Where the spec carries provider-only signal (Claude's ``hook_event``
 attachment shape, Codex's ``response_item`` nesting), the extractor

@@ -15,7 +15,11 @@ export interface SourceEvidence {
   } | null
 }
 
-export const DEFAULT_EXCERPT_LIMIT = 200
+const DEFAULT_EXCERPT_LIMIT = 200
+const EVIDENCE_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+})
 
 export function getSourceLabel(evidence: SourceEvidence) {
   return (evidence.sourceLabel || evidence.sourceSystem).toLocaleLowerCase()
@@ -62,8 +66,5 @@ export function formatEvidenceTimestamp(timestamp?: string) {
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return timestamp
 
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date)
+  return EVIDENCE_TIMESTAMP_FORMATTER.format(date)
 }

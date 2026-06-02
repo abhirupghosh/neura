@@ -64,7 +64,7 @@ export function PRCard({ block }: { block: PRCardBlock }) {
             data-testid="pr-card-notable-badge"
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
           >
-            <Sparkles className="h-3 w-3" aria-hidden />
+            <Sparkles className="size-3" aria-hidden />
             Notable
           </span>
         )}

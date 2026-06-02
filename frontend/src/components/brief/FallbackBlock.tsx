@@ -33,7 +33,7 @@ export function FallbackBlock({ block }: { block: BriefBlockBase }) {
       className="rounded-lg border border-dashed border-border bg-muted/30 p-4 text-sm text-muted-foreground"
     >
       <div className="flex items-start gap-2">
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+        <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
         <div className="flex-1">
           {sysBlock ? (
             <>

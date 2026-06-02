@@ -64,7 +64,7 @@ export function ViewCodeButtons({ slug, name }: ViewCodeButtonsProps) {
       data-testid="inspector-view-code-buttons"
     >
       <span className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-        <FileCode2 className="h-3 w-3" aria-hidden />
+        <FileCode2 className="size-3" aria-hidden />
         Open
       </span>
       {LANGUAGES.map(({ language, label }) => (

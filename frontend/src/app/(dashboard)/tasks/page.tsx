@@ -15,7 +15,7 @@ import { BrowserTestsPanel } from "@/components/browser-test/browser-tests-panel
 function CodingTasksContent() {
   return (
     <div className="flex flex-1 flex-col items-center justify-center py-12 text-center text-muted-foreground">
-      <ListTodo className="mb-3 h-10 w-10 opacity-40" />
+      <ListTodo className="mb-3 size-10 opacity-40" />
       <p className="text-sm">
         Tasks are scoped to a project. Open a project to create or manage
         tasks.

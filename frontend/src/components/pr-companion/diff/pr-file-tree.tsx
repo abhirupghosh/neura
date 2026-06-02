@@ -3,7 +3,6 @@
 import { useMemo } from "react";
 import {
   ChevronDown,
-  ChevronRight,
   FileCode,
   FileMinus,
   FilePen,
@@ -12,7 +11,6 @@ import {
   Replace,
 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PRFile, PRFileStatus } from "@/lib/api/pr-diff";
 import { PROriginatingPill } from "../stack/pr-originating-pill";
@@ -270,23 +268,5 @@ export function PrFileTree({ files, activeFileId, onSelect, originatingPRByFile 
         </ul>
       </div>
     </nav>
-  );
-}
-
-// Re-exported helper so the consumer can show "open in GitHub" affordances.
-export function PrFileTreeOpenInGithubLink({
-  url,
-  label,
-}: {
-  url: string;
-  label?: string;
-}) {
-  return (
-    <Button asChild variant="ghost" size="xs">
-      <a href={url} target="_blank" rel="noreferrer">
-        {label || "Open in GitHub"}
-        <ChevronRight className="size-3" aria-hidden />
-      </a>
-    </Button>
   );
 }

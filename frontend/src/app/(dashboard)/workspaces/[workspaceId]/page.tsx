@@ -22,7 +22,7 @@ export default function WorkspaceDetailPage() {
 
   if (!workspace) {
     return (
-      <div className="py-12 text-center text-muted-foreground">Loading...</div>
+      <div className="py-12 text-center text-muted-foreground">Loading</div>
     );
   }
 
@@ -31,7 +31,7 @@ export default function WorkspaceDetailPage() {
       <div className="flex items-center gap-3">
         <Link href="/workspaces">
           <Button variant="ghost" size="icon">
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="size-4" />
           </Button>
         </Link>
         <div>
@@ -46,7 +46,7 @@ export default function WorkspaceDetailPage() {
       <Card>
         <CardContent className="py-4">
           <div className="flex items-center gap-2 mb-3">
-            <Users className="h-4 w-4 text-muted-foreground" />
+            <Users className="size-4 text-muted-foreground" />
             <span className="text-sm font-medium">Participants</span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -55,7 +55,7 @@ export default function WorkspaceDetailPage() {
                 key={p}
                 className="flex items-center gap-2 rounded-full bg-muted px-3 py-1"
               >
-                <Avatar className="h-5 w-5">
+                <Avatar className="size-5">
                   <AvatarFallback className="text-[10px]">
                     {p.slice(0, 2).toUpperCase()}
                   </AvatarFallback>

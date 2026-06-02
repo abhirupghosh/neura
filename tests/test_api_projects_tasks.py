@@ -89,6 +89,7 @@ class FakeTaskRepo:
         include_canceled: bool = False,
         page: int = 1,
         per_page: int = 50,
+        offset: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         items = [r for r in self.rows.values() if r.get("project_id") == project_id]
         if not include_canceled:
@@ -98,8 +99,8 @@ class FakeTaskRepo:
         # Stable sort to make pagination deterministic.
         items.sort(key=lambda r: r["id"])
         total = len(items)
-        offset = (page - 1) * per_page
-        return items[offset : offset + per_page], total
+        start = offset if offset is not None else (page - 1) * per_page
+        return items[start : start + per_page], total
 
 
 # ---------------------------------------------------------------------------

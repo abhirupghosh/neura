@@ -66,7 +66,7 @@ export default function ProjectsPage() {
 
       {projects.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed p-12 text-center">
-          <FolderKanban className="mb-4 h-12 w-12 text-muted-foreground" />
+          <FolderKanban className="mb-4 size-12 text-muted-foreground" />
           <h3 className="text-lg font-medium">No projects yet</h3>
           <p className="mt-1 text-sm text-muted-foreground">
             Create a project to connect your Linear board and GitHub repository
@@ -125,7 +125,7 @@ export default function ProjectsPage() {
                 )}
                 {repoName && (
                   <div className="mt-2 flex items-center gap-1 text-xs text-muted-foreground">
-                    <GitBranch className="h-3 w-3" />
+                    <GitBranch className="size-3" />
                     <span className="truncate">{repoName}</span>
                   </div>
                 )}

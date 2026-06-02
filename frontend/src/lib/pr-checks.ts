@@ -78,6 +78,11 @@ const FAILING_CONCLUSIONS: ReadonlyArray<CheckConclusion> = [
   "cancelled",
   "action_required",
 ];
+const FAILING_CONCLUSION_SET = new Set<CheckConclusion>(FAILING_CONCLUSIONS);
+
+function isFailingConclusion(conclusion: CheckConclusion): boolean {
+  return FAILING_CONCLUSION_SET.has(conclusion);
+}
 
 /**
  * Verdict for the header pill. Order of precedence:
@@ -95,7 +100,7 @@ const FAILING_CONCLUSIONS: ReadonlyArray<CheckConclusion> = [
 export function computeOverallStatus(runs: PRCheckRun[]): ChecksOverallStatus {
   if (runs.length === 0) return "no_checks";
   if (runs.some((r) => r.status !== "completed")) return "pending";
-  if (runs.some((r) => FAILING_CONCLUSIONS.includes(r.conclusion))) return "failing";
+  if (runs.some((r) => isFailingConclusion(r.conclusion))) return "failing";
   if (runs.some((r) => r.conclusion === "success")) return "passing";
   return "neutral";
 }
@@ -135,7 +140,7 @@ function summarizeGroup(runs: PRCheckRun[]): CheckGroupSummary {
     }
     if (run.conclusion === "success") {
       summary.success += 1;
-    } else if (FAILING_CONCLUSIONS.includes(run.conclusion)) {
+    } else if (isFailingConclusion(run.conclusion)) {
       summary.failure += 1;
     } else {
       // neutral, skipped, stale, null

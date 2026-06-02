@@ -8,12 +8,13 @@
  * the OKLCH renderer keeps working).
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 
 import { Input } from "@/components/ui/input";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 interface Props {
   token: Token;
@@ -54,15 +55,7 @@ export function TokenCardColor({ token, onMutate }: Props) {
     () => (token.value ?? {}) as Record<string, unknown>,
     [token.value],
   );
-  const [hex, setHex] = useState<string>(() => pickHex(initialValue));
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  // Re-derive local state when the upstream `value` snapshot changes — the
-  // "Adjusting state when a prop changes" idiom from the React docs. Avoids
-  // an effect (which would trigger a cascading render).
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    setHex(pickHex((token.value ?? {}) as Record<string, unknown>));
-  }
+  const [hex, setHex] = useTokenCardDraft(initialValue, pickHex);
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
 
   const persist = useCallback(
@@ -98,7 +91,7 @@ export function TokenCardColor({ token, onMutate }: Props) {
       <div className="flex flex-col gap-3">
         <div className="flex items-center gap-3">
           <div
-            className="h-14 w-14 shrink-0 rounded-md border shadow-inner"
+            className="size-14 shrink-0 rounded-md border shadow-inner"
             style={{ background: swatchBackground }}
             aria-label={`Swatch ${hex}`}
             data-testid={`token-card-${token.name}-swatch`}
@@ -145,12 +138,13 @@ export function TokenCardColor({ token, onMutate }: Props) {
             <input
               id={`picker-${token.id}`}
               type="color"
+              aria-label={`Pick color for ${token.name}`}
               value={normaliseHex(hex) ?? "#000000"}
               onChange={(e) => setHex(e.target.value)}
               onBlur={() => persist(hex)}
               // Phase 17: ``h-11 w-11`` so the OS color picker is
               // tappable; compact ``h-8 w-10`` on ``md+``.
-              className="h-11 w-11 cursor-pointer rounded-md border bg-background sm:h-8 sm:w-10"
+              className="size-11 cursor-pointer rounded-md border bg-background sm:h-8 sm:w-10"
               data-testid={`token-card-${token.name}-picker`}
             />
           </div>

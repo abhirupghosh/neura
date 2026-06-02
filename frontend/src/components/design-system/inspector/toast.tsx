@@ -11,7 +11,7 @@
  */
 "use client";
 
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, use, useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -75,7 +75,7 @@ export function InspectorToastProvider({ children }: { children: ReactNode }) {
 }
 
 export function useInspectorToast(): ToastContextValue {
-  const ctx = useContext(ToastContext);
+  const ctx = use(ToastContext);
   if (!ctx) {
     // Render-time fallback so components don't crash outside the provider
     // (e.g. preview routes). Logs the message instead.

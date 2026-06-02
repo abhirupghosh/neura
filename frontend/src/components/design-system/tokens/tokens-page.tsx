@@ -14,7 +14,7 @@
  * directly in Vitest without spinning up Next routing.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { Suspense, useCallback, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Plus } from "lucide-react";
 
@@ -40,6 +40,14 @@ interface TokensPageProps {
 }
 
 export function TokensPage({ initialFamily }: TokensPageProps = {}) {
+  return (
+    <Suspense fallback={<TokensPageFallback />}>
+      <TokensPageInner initialFamily={initialFamily} />
+    </Suspense>
+  );
+}
+
+function TokensPageInner({ initialFamily }: TokensPageProps = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -75,6 +83,17 @@ export function TokensPage({ initialFamily }: TokensPageProps = {}) {
         </main>
       </div>
     </TooltipProvider>
+  );
+}
+
+function TokensPageFallback() {
+  return (
+    <div
+      data-testid="tokens-page"
+      className="flex min-h-0 items-center justify-center text-sm text-muted-foreground md:-m-8 md:h-[calc(100vh-58px)] md:w-[calc(100%+4rem)]"
+    >
+      Loading tokens…
+    </div>
   );
 }
 
@@ -142,7 +161,7 @@ function FamilySidebar({ activeFamily, onSelect }: FamilySidebarProps) {
                     : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                 )}
               >
-                <Icon className="h-3.5 w-3.5" aria-hidden />
+                <Icon className="size-3.5" aria-hidden />
                 <span className="flex-1">{meta.label}</span>
               </button>
             </li>
@@ -213,7 +232,7 @@ function TokenFamilyPanel({ family }: TokenFamilyPanelProps) {
           data-testid={`create-token-cta-${family}`}
           className="shrink-0"
         >
-          <Plus className="mr-1 h-3.5 w-3.5" aria-hidden />
+          <Plus className="mr-1 size-3.5" aria-hidden />
           New {meta.label.toLowerCase()} token
         </Button>
       </header>
@@ -259,7 +278,7 @@ function TokenFamilyPanel({ family }: TokenFamilyPanelProps) {
             onClick={() => setCreateOpen(true)}
             data-testid={`create-token-empty-cta-${family}`}
           >
-            <Plus className="mr-1 h-3.5 w-3.5" aria-hidden />
+            <Plus className="mr-1 size-3.5" aria-hidden />
             Create the first one
           </Button>
         </div>

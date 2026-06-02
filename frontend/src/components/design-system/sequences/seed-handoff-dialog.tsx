@@ -51,7 +51,7 @@ export function SeedHandoffDialog({ children }: SeedHandoffDialogProps) {
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-primary" />
+            <Sparkles className="size-4 text-primary" />
             Seed the first sequence
           </DialogTitle>
           <DialogDescription>
@@ -77,12 +77,12 @@ export function SeedHandoffDialog({ children }: SeedHandoffDialogProps) {
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5" />
+                <Check className="size-3.5" />
                 Copied
               </>
             ) : (
               <>
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="size-3.5" />
                 Copy brief
               </>
             )}
@@ -95,7 +95,7 @@ export function SeedHandoffDialog({ children }: SeedHandoffDialogProps) {
 
         <p className="text-[11px] text-muted-foreground">
           Tip: pair this brief with a read of the schema preview card on the
-          Sequences index — the LLM&apos;s output should slot cleanly into the
+          Sequences index; the LLM&apos;s output should slot cleanly into the
           two tables it describes.
         </p>
       </DialogContent>

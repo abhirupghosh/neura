@@ -11,10 +11,12 @@ Linear OAuth was retired (see migration
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
@@ -105,17 +107,80 @@ class LinearIssueResponse(BaseModel):
     updated_at: str | None = None
 
 
+class LinearIssueSummaryResponse(BaseModel):
+    """A Linear issue summary for list and board views."""
+
+    id: str
+    identifier: str = ""
+    title: str = ""
+    state_id: str = ""
+    state_name: str = ""
+    state_type: str = ""
+    assignee_id: str = ""
+    assignee_name: str = ""
+    priority: int = 0
+    project_id: str = ""
+    team_id: str = ""
+    labels_json: str = ""
+    url: str = ""
+    sort_order: float = 0
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class LinearIssueListResponse(BaseModel):
+    """Paginated Linear issue list response."""
+
+    items: list[LinearIssueResponse] = []
+    total: int
+    limit: int
+    page: int | None = None
+    cursor: str | None = None
+    next_cursor: str | None = None
+
+
+class LinearIssueSummaryListResponse(BaseModel):
+    """Paginated Linear issue summary list response."""
+
+    items: list[LinearIssueSummaryResponse] = []
+    total: int
+    limit: int
+    page: int | None = None
+    cursor: str | None = None
+    next_cursor: str | None = None
+
+
 class BoardColumnResponse(BaseModel):
     """A kanban board column (workflow state with issues)."""
 
     state: LinearWorkflowStateResponse
     issues: list[LinearIssueResponse] = []
+    total: int | None = None
+    limit: int | None = None
+    next_cursor: str | None = None
+
+
+class BoardColumnSummaryResponse(BaseModel):
+    """A kanban board column with summary issues."""
+
+    state: LinearWorkflowStateResponse
+    issues: list[LinearIssueSummaryResponse] = []
+    total: int | None = None
+    limit: int | None = None
+    next_cursor: str | None = None
 
 
 class BoardResponse(BaseModel):
     """Full kanban board data."""
 
     columns: list[BoardColumnResponse] = []
+    syncing: bool = False
+
+
+class BoardSummaryResponse(BaseModel):
+    """Kanban board data without issue descriptions."""
+
+    columns: list[BoardColumnSummaryResponse] = []
     syncing: bool = False
 
 
@@ -420,8 +485,42 @@ def _issue_row_to_response(row: dict) -> LinearIssueResponse:
     )
 
 
-@linear_router.get("/projects/{project_id}/board", response_model=BoardResponse)
-async def get_board(project_id: str, request: Request) -> BoardResponse:
+def _issue_row_to_summary_response(row: dict) -> LinearIssueSummaryResponse:
+    """Convert a DB row to an issue summary response."""
+    created = row.get("created_at")
+    updated = row.get("updated_at")
+    return LinearIssueSummaryResponse(
+        id=row["id"],
+        identifier=row.get("identifier", ""),
+        title=row.get("title", ""),
+        state_id=row.get("state_id", ""),
+        state_name=row.get("state_name", ""),
+        state_type=row.get("state_type", ""),
+        assignee_id=row.get("assignee_id", ""),
+        assignee_name=row.get("assignee_name", ""),
+        priority=row.get("priority", 0),
+        project_id=row.get("project_id", ""),
+        team_id=row.get("team_id", ""),
+        labels_json=row.get("labels_json", ""),
+        url=row.get("url", ""),
+        sort_order=row.get("sort_order", 0),
+        created_at=str(created) if created else None,
+        updated_at=str(updated) if updated else None,
+    )
+
+
+@linear_router.get(
+    "/projects/{project_id}/board",
+    response_model=BoardResponse,
+    response_model_exclude_none=True,
+)
+async def get_board(
+    project_id: str,
+    request: Request,
+    view: Literal["summary"] | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    per_column_limit: int | None = Query(default=None, ge=1, le=100),
+) -> BoardResponse | BoardSummaryResponse | JSONResponse:
     """Get kanban board data for a project (issues grouped by workflow state)."""
     repos = _get_repos(request)
     issue_repo = repos["linear_issue_repo"]
@@ -438,20 +537,78 @@ async def get_board(project_id: str, request: Request) -> BoardResponse:
 
     team_id = project.get("linear_team_id", "")
     if not team_id:
-        return BoardResponse(columns=[], syncing=False)
+        response = BoardSummaryResponse if view == "summary" else BoardResponse
+        return response(columns=[], syncing=False)
 
     # Get workflow states
     states = await state_repo.list_by_team(team_id)
     if not states:
         # Trigger a sync
-        return BoardResponse(columns=[], syncing=True)
+        response = BoardSummaryResponse if view == "summary" else BoardResponse
+        return response(columns=[], syncing=True)
+
+    summary = view == "summary"
+    linear_project_id = project.get("linear_project_id", "")
+    if per_column_limit is not None:
+        columns = []
+        for s in states:
+            state_id = s["id"]
+            scope_kwargs = (
+                {"project_id": linear_project_id} if linear_project_id else {"team_id": team_id}
+            )
+            list_method = (
+                issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
+            )
+            col_rows = await list_method(
+                **scope_kwargs,
+                state_id=state_id,
+                limit=per_column_limit,
+                offset=0,
+            )
+            total = await issue_repo.count_filtered(**scope_kwargs, state_id=state_id)
+            next_offset = per_column_limit
+            column_kwargs = {
+                "state": LinearWorkflowStateResponse(
+                    id=s["id"],
+                    name=s["name"],
+                    type=s.get("type", ""),
+                    position=s.get("position", 0),
+                    color=s.get("color", ""),
+                ),
+                "total": total,
+                "limit": per_column_limit,
+                "next_cursor": str(next_offset) if next_offset < total else None,
+            }
+            if summary:
+                columns.append(
+                    BoardColumnSummaryResponse(
+                        **column_kwargs,
+                        issues=[_issue_row_to_summary_response(i) for i in col_rows],
+                    )
+                )
+            else:
+                columns.append(
+                    BoardColumnResponse(
+                        **column_kwargs,
+                        issues=[_issue_row_to_response(i) for i in col_rows],
+                    )
+                )
+        response = BoardSummaryResponse if summary else BoardResponse
+        return response(columns=columns, syncing=False)
 
     # Get issues for this project
-    linear_project_id = project.get("linear_project_id", "")
     if linear_project_id:
-        issues = await issue_repo.list_by_project(linear_project_id)
+        issues = (
+            await issue_repo.list_summaries_by_project(linear_project_id, limit=limit)
+            if summary
+            else await issue_repo.list_by_project(linear_project_id, limit=limit)
+        )
     else:
-        issues = await issue_repo.list_by_team(team_id)
+        issues = (
+            await issue_repo.list_summaries_by_team(team_id, limit=limit)
+            if summary
+            else await issue_repo.list_by_team(team_id, limit=limit)
+        )
 
     # Group issues by state
     state_issues: dict[str, list[dict]] = {}
@@ -460,6 +617,26 @@ async def get_board(project_id: str, request: Request) -> BoardResponse:
         if sid not in state_issues:
             state_issues[sid] = []
         state_issues[sid].append(issue)
+
+    if summary:
+        summary_columns = []
+        for s in states:
+            col_issues = state_issues.get(s["id"], [])
+            summary_columns.append(
+                BoardColumnSummaryResponse(
+                    state=LinearWorkflowStateResponse(
+                        id=s["id"],
+                        name=s["name"],
+                        type=s.get("type", ""),
+                        position=s.get("position", 0),
+                        color=s.get("color", ""),
+                    ),
+                    issues=[_issue_row_to_summary_response(i) for i in col_issues],
+                )
+            )
+        return JSONResponse(
+            content=jsonable_encoder(BoardSummaryResponse(columns=summary_columns, syncing=False))
+        )
 
     columns = []
     for s in states:
@@ -480,42 +657,113 @@ async def get_board(project_id: str, request: Request) -> BoardResponse:
     return BoardResponse(columns=columns, syncing=False)
 
 
-@linear_router.get("/projects/{project_id}/issues", response_model=list[LinearIssueResponse])
+@linear_router.get(
+    "/projects/{project_id}/issues",
+    response_model=list[LinearIssueResponse] | LinearIssueListResponse,
+)
 async def list_issues(
     project_id: str,
     request: Request,
     state_id: str | None = Query(default=None),
-) -> list[LinearIssueResponse]:
-    """List issues for a project, optionally filtered by state."""
+    limit: int | None = Query(default=None, ge=1, le=500),
+    cursor: str | None = Query(default=None),
+    page: int | None = Query(default=None, ge=1),
+    q: str | None = Query(default=None, max_length=200),
+    view: Literal["summary"] | None = Query(default=None),
+) -> list[LinearIssueResponse] | LinearIssueListResponse | JSONResponse:
+    """List issues for a project, optionally filtered/searched/paginated."""
     repos = _get_repos(request)
     issue_repo = repos["linear_issue_repo"]
     project_repo = repos["project_repo"]
 
     if not issue_repo or not project_repo:
         raise HTTPException(503, "Database not available")
+    if cursor and page is not None:
+        raise HTTPException(400, "Use either cursor or page, not both")
 
     project = await project_repo.get(project_id)
     if not project:
         raise HTTPException(404, "Project not found")
 
     linear_project_id = project.get("linear_project_id", "")
+    team_id = project.get("linear_team_id", "")
+    search_q = q.strip() if q else None
+    scope_project_id = linear_project_id or None
+    scope_team_id = None if scope_project_id else team_id or None
 
-    if state_id:
-        issues = await issue_repo.list_by_state(state_id)
-        # Filter to this project or team to prevent cross-project leaks
-        if linear_project_id:
-            issues = [i for i in issues if i.get("project_id") == linear_project_id]
-        else:
-            team_id = project.get("linear_team_id", "")
-            if team_id:
-                issues = [i for i in issues if i.get("team_id") == team_id]
-    elif linear_project_id:
-        issues = await issue_repo.list_by_project(linear_project_id)
+    paginated = limit is not None or cursor is not None or page is not None or search_q is not None
+    effective_limit = limit
+    if paginated and effective_limit is None:
+        effective_limit = 50
+
+    offset = 0
+    if cursor:
+        try:
+            offset = int(cursor)
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid cursor") from exc
+        if offset < 0:
+            raise HTTPException(400, "Invalid cursor")
+    elif page is not None and effective_limit is not None:
+        offset = (page - 1) * effective_limit
+
+    summary = view == "summary"
+    has_linear_scope = scope_project_id is not None or scope_team_id is not None
+    if has_linear_scope:
+        list_method = issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
+        issues = await list_method(
+            project_id=scope_project_id,
+            team_id=scope_team_id,
+            state_id=state_id,
+            q=search_q,
+            limit=effective_limit,
+            offset=offset,
+        )
     else:
-        team_id = project.get("linear_team_id", "")
-        issues = await issue_repo.list_by_team(team_id) if team_id else []
+        issues = []
 
-    return [_issue_row_to_response(i) for i in issues]
+    responses = (
+        [_issue_row_to_summary_response(i) for i in issues]
+        if summary
+        else [_issue_row_to_response(i) for i in issues]
+    )
+
+    if not paginated or effective_limit is None:
+        if summary:
+            return JSONResponse(content=jsonable_encoder(responses))
+        return responses
+
+    total = 0
+    if has_linear_scope:
+        total = await issue_repo.count_filtered(
+            project_id=scope_project_id,
+            team_id=scope_team_id,
+            state_id=state_id,
+            q=search_q,
+        )
+    next_offset = offset + effective_limit
+    if summary:
+        return JSONResponse(
+            content=jsonable_encoder(
+                LinearIssueSummaryListResponse(
+                    items=responses,
+                    total=total,
+                    limit=effective_limit,
+                    page=page if cursor is None else None,
+                    cursor=cursor,
+                    next_cursor=str(next_offset) if next_offset < total else None,
+                )
+            )
+        )
+
+    return LinearIssueListResponse(
+        items=responses,
+        total=total,
+        limit=effective_limit,
+        page=page if cursor is None else None,
+        cursor=cursor,
+        next_cursor=str(next_offset) if next_offset < total else None,
+    )
 
 
 @linear_router.get("/issues/{issue_id}", response_model=LinearIssueResponse)

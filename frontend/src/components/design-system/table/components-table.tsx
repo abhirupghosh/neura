@@ -134,7 +134,7 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
           const c = row.original.category;
           if (!c) {
             return (
-              <span className="text-xs text-muted-foreground/60">—</span>
+              <span className="text-xs text-muted-foreground/60">-</span>
             );
           }
           return (
@@ -249,7 +249,7 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
           const hasProto = !!row.original.canonical_prototype_id;
           if (!hasProto) {
             return (
-              <span className="text-xs text-muted-foreground/60">—</span>
+              <span className="text-xs text-muted-foreground/60">-</span>
             );
           }
           return (
@@ -303,7 +303,7 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
         ),
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
-            {row.original.created_by ?? "—"}
+            {row.original.created_by ?? "Not set"}
           </span>
         ),
         filterFn: "includesString",

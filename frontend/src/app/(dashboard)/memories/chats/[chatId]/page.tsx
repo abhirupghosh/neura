@@ -24,7 +24,7 @@ export default function ChatDetailPage() {
       <div className="flex items-center gap-3 pb-4">
         <Link href="/memories/chats">
           <Button variant="ghost" size="icon">
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="size-4" />
           </Button>
         </Link>
         <h1 className="text-lg font-semibold">Conversation</h1>
@@ -33,7 +33,7 @@ export default function ChatDetailPage() {
       <ScrollArea className="flex-1 rounded-lg border bg-card p-4">
         {!messages ? (
           <div className="py-12 text-center text-muted-foreground">
-            Loading...
+            Loading
           </div>
         ) : (
           <div className="space-y-4">
@@ -46,7 +46,7 @@ export default function ChatDetailPage() {
                 )}
               >
                 {msg.role !== "user" && (
-                  <Avatar className="h-8 w-8">
+                  <Avatar className="size-8">
                     <AvatarFallback className="text-xs bg-primary text-primary-foreground">
                       N
                     </AvatarFallback>
@@ -66,7 +66,7 @@ export default function ChatDetailPage() {
                   </p>
                 </div>
                 {msg.role === "user" && (
-                  <Avatar className="h-8 w-8">
+                  <Avatar className="size-8">
                     <AvatarFallback className="text-xs">
                       US
                     </AvatarFallback>

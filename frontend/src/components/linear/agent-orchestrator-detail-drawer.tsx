@@ -176,9 +176,9 @@ export function AgentOrchestratorDetailDrawer({
                   data-testid="timeline-linear-link"
                   aria-label="View in Linear"
                   title="View in Linear"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
+                  className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <ExternalLink className="size-3.5" />
                 </a>
               ) : null}
             </span>
@@ -237,7 +237,7 @@ export function AgentOrchestratorDetailDrawer({
             </div>
 
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
                 type="search"
                 value={query}
@@ -254,7 +254,7 @@ export function AgentOrchestratorDetailDrawer({
                   aria-label="Clear search"
                   className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted"
                 >
-                  <X className="h-3 w-3" />
+                  <X className="size-3" />
                 </button>
               )}
             </div>
@@ -310,7 +310,7 @@ export function AgentOrchestratorDetailDrawer({
             <div className="space-y-5">
               {showProgress && (
                 <Section
-                  icon={<ListChecks className="h-3.5 w-3.5" />}
+                  icon={<ListChecks className="size-3.5" />}
                   label="Progress"
                   count={filtered.progress.length}
                   emptyHint="No progress entries match."
@@ -325,7 +325,7 @@ export function AgentOrchestratorDetailDrawer({
 
               {showQuestions && (
                 <Section
-                  icon={<MessageCircle className="h-3.5 w-3.5" />}
+                  icon={<MessageCircle className="size-3.5" />}
                   label="Open Questions"
                   count={filtered.open_questions.length}
                   emptyHint="No open questions."
@@ -340,7 +340,7 @@ export function AgentOrchestratorDetailDrawer({
 
               {showLearnings && (
                 <Section
-                  icon={<ScrollText className="h-3.5 w-3.5" />}
+                  icon={<ScrollText className="size-3.5" />}
                   label="Recent learnings"
                   count={filtered.learnings.length}
                   emptyHint="No learnings match."
@@ -362,7 +362,7 @@ export function AgentOrchestratorDetailDrawer({
 
               {showClaims && (
                 <Section
-                  icon={<Bot className="h-3.5 w-3.5" />}
+                  icon={<Bot className="size-3.5" />}
                   label="Claim history"
                   count={filteredClaims.length}
                   emptyHint="No claim activity yet — the ticket is open."
@@ -382,7 +382,7 @@ export function AgentOrchestratorDetailDrawer({
               className="mt-6 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"
               data-testid="timeline-source-footer"
             >
-              <Database className="h-3 w-3" />
+              <Database className="size-3" />
               <span>
                 source: <span className="feel-tabular">{claimHistory.source}</span>
                 {claimHistory.fetched_at ? (
@@ -458,7 +458,7 @@ function Section({
   return (
     <section>
       <h3 className="mb-2 inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-        <span className="flex h-5 w-5 items-center justify-center rounded bg-muted/60 text-muted-foreground">
+        <span className="flex size-5 items-center justify-center rounded bg-muted/60 text-muted-foreground">
           {icon}
         </span>
         <span>{label}</span>
@@ -467,8 +467,8 @@ function Section({
         </span>
       </h3>
       {count === 0 ? (
-        <div className="flex items-center gap-2 rounded-md border border-dashed bg-muted/20 px-3 py-3 text-xs text-muted-foreground">
-          <Inbox className="h-3.5 w-3.5" />
+        <div className="flex items-center gap-2 rounded-md border border-dashed bg-muted/20 p-3 text-xs text-muted-foreground">
+          <Inbox className="size-3.5" />
           <span>{emptyHint}</span>
         </div>
       ) : (
@@ -508,12 +508,12 @@ function ProgressRow({ entry }: { entry: TimelineProgressEntry }) {
 function MirrorIcon({ ok, label }: { ok: boolean; label: string }) {
   return ok ? (
     <CheckCircle2
-      className="h-3.5 w-3.5 text-green-600"
+      className="size-3.5 text-green-600"
       aria-label={`Mirrored to ${label}`}
     />
   ) : (
     <AlertTriangle
-      className="h-3.5 w-3.5 text-amber-500"
+      className="size-3.5 text-amber-500"
       aria-label={`${label} mirror skipped`}
     />
   );
@@ -526,7 +526,7 @@ function QuestionRow({ entry }: { entry: TimelineQuestionEntry }) {
       data-testid="timeline-open-question"
     >
       <div className="flex items-start gap-2">
-        <MessageCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+        <MessageCircle className="mt-0.5 size-4 shrink-0 text-amber-600" />
         <div className="flex-1 min-w-0">
           <p className="font-medium text-pretty">{entry.prompt}</p>
           <p className="feel-tabular mt-1 flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -565,7 +565,7 @@ function ClaimRow({ entry }: { entry: ClaimHistoryEntry }) {
     >
       <div className="flex items-start gap-2">
         <Bot
-          className={`mt-0.5 h-4 w-4 shrink-0 ${
+          className={`mt-0.5 size-4 shrink-0 ${
             isActive ? "text-sky-600" : "text-muted-foreground"
           }`}
         />
@@ -657,7 +657,7 @@ function LearningRow({
           className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
         >
           <ChevronDown
-            className={`h-3 w-3 transition-transform ${expanded ? "rotate-180" : ""}`}
+            className={`size-3 transition-transform ${expanded ? "rotate-180" : ""}`}
           />
           {expanded ? "Show less" : "Show more"}
         </button>

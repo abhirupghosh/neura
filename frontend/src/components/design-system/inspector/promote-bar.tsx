@@ -1,11 +1,11 @@
 /**
  * Status dropdown + "Save revision" action bar. Both write-back paths
- * are stubbed in v1 — the bar fires a toast so designers can see the
+ * are stubbed in v1; the bar fires a toast so designers can see the
  * intended affordance without the writer role wired up.
  */
 "use client";
 
-import { useState } from "react";
+import { useReducer } from "react";
 import { Save } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -25,8 +25,27 @@ interface PromoteBarProps {
   component: DSComponent;
 }
 
+function pendingStatusReducer(
+  _state: BlockStatus,
+  status: BlockStatus,
+): BlockStatus {
+  return status;
+}
+
 export function PromoteBar({ component }: PromoteBarProps) {
-  const [pending, setPending] = useState<BlockStatus>(component.status);
+  return (
+    <PromoteBarControls
+      key={`${component.id}:${component.status}`}
+      component={component}
+    />
+  );
+}
+
+function PromoteBarControls({ component }: PromoteBarProps) {
+  const [pending, dispatch] = useReducer(
+    pendingStatusReducer,
+    component.status,
+  );
   const { showToast } = useInspectorToast();
 
   const dirty = pending !== component.status;
@@ -41,7 +60,7 @@ export function PromoteBar({ component }: PromoteBarProps) {
       </span>
       <select
         value={pending}
-        onChange={(e) => setPending(e.target.value as BlockStatus)}
+        onChange={(e) => dispatch(e.target.value as BlockStatus)}
         className={cn(
           "h-8 rounded-md border border-input bg-background px-2 text-xs font-mono uppercase",
           "focus:outline-none focus:ring-2 focus:ring-ring",
@@ -57,7 +76,7 @@ export function PromoteBar({ component }: PromoteBarProps) {
       </select>
       {dirty ? (
         <span className="font-mono text-[10px] text-amber-600">
-          {component.status} → {pending}
+          {component.status} -&gt; {pending}
         </span>
       ) : null}
 
@@ -76,7 +95,7 @@ export function PromoteBar({ component }: PromoteBarProps) {
           }
           data-testid="promote-save-revision"
         >
-          <Save className="mr-1.5 h-3.5 w-3.5" />
+          <Save className="mr-1.5 size-3.5" />
           Save revision
         </Button>
       </div>

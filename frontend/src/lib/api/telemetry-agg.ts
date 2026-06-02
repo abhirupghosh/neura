@@ -36,8 +36,6 @@
 
 import useSWR, { type SWRResponse } from "swr";
 
-import { fetcherWithRetry } from "./fetcher-with-retry";
-
 // ---------------------------------------------------------------------------
 // Shared shapes mirroring `schemas/telemetry_agg.py`
 // ---------------------------------------------------------------------------
@@ -227,19 +225,6 @@ export class TelemetryAggApiError extends Error {
   }
 }
 
-/**
- * Backwards-compatible alias. The hooks below pass `fetcherWithRetry`
- * directly with the agg-specific error factory; this thin wrapper keeps
- * the export available for any external import that still references
- * `fetcher` directly.
- */
-async function fetcher<T>(path: string): Promise<T> {
-  return fetcherWithRetry<T, TelemetryAggApiError>(
-    path,
-    (status, body) => new TelemetryAggApiError(status, body),
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Shared URL builder
 // ---------------------------------------------------------------------------
@@ -278,65 +263,6 @@ const AGG_SWR_OPTS = {
 } as const;
 
 // ---------------------------------------------------------------------------
-// SWR hooks — one per kind
-// ---------------------------------------------------------------------------
-
-export function useTelemetryAggSessions(
-  params: AggParams = {},
-): SWRResponse<AggResponse<SessionsDimensions, SessionsMetrics>, TelemetryAggApiError> {
-  const path = buildAggUrl("sessions", params);
-  return useSWR<AggResponse<SessionsDimensions, SessionsMetrics>, TelemetryAggApiError>(
-    path,
-    fetcher,
-    AGG_SWR_OPTS,
-  );
-}
-
-export function useTelemetryAggTools(
-  params: AggParams = {},
-): SWRResponse<AggResponse<ToolsDimensions, ToolsMetrics>, TelemetryAggApiError> {
-  const path = buildAggUrl("tools", params);
-  return useSWR<AggResponse<ToolsDimensions, ToolsMetrics>, TelemetryAggApiError>(
-    path,
-    fetcher,
-    AGG_SWR_OPTS,
-  );
-}
-
-export function useTelemetryAggSkills(
-  params: AggParams = {},
-): SWRResponse<AggResponse<SkillsDimensions, SkillsMetrics>, TelemetryAggApiError> {
-  const path = buildAggUrl("skills", params);
-  return useSWR<AggResponse<SkillsDimensions, SkillsMetrics>, TelemetryAggApiError>(
-    path,
-    fetcher,
-    AGG_SWR_OPTS,
-  );
-}
-
-export function useTelemetryAggTokens(
-  params: AggParams = {},
-): SWRResponse<AggResponse<TokensDimensions, TokensMetrics>, TelemetryAggApiError> {
-  const path = buildAggUrl("tokens", params);
-  return useSWR<AggResponse<TokensDimensions, TokensMetrics>, TelemetryAggApiError>(
-    path,
-    fetcher,
-    AGG_SWR_OPTS,
-  );
-}
-
-export function useTelemetryAggFailures(
-  params: AggParams = {},
-): SWRResponse<AggResponse<FailuresDimensions, FailuresMetrics>, TelemetryAggApiError> {
-  const path = buildAggUrl("failures", params);
-  return useSWR<AggResponse<FailuresDimensions, FailuresMetrics>, TelemetryAggApiError>(
-    path,
-    fetcher,
-    AGG_SWR_OPTS,
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Parallelism + transitions
 // ---------------------------------------------------------------------------
 
@@ -345,57 +271,6 @@ export interface ParallelismParams {
   from?: string;
   to?: string;
   limit?: number;
-}
-
-export function useTelemetryParallelism(
-  params: ParallelismParams = {},
-): SWRResponse<ParallelismResponse, TelemetryAggApiError> {
-  const qs = new URLSearchParams();
-  if (params.user_id) qs.set("user_id", params.user_id);
-  if (params.from) qs.set("from", params.from);
-  if (params.to) qs.set("to", params.to);
-  if (params.limit) qs.set("limit", String(params.limit));
-  const q = qs.toString();
-  const path = q
-    ? `/api/proxy/telemetry/parallelism?${q}`
-    : `/api/proxy/telemetry/parallelism`;
-  return useSWR<ParallelismResponse, TelemetryAggApiError>(path, fetcher, AGG_SWR_OPTS);
-}
-
-/**
- * Per-session transition graph (used by the Gantt on session detail).
- * Passes null to SWR when `sessionId` is falsy so the hook short-circuits.
- */
-export function useTelemetryTransitions(
-  sessionId: string | null | undefined,
-): SWRResponse<TransitionResponse, TelemetryAggApiError> {
-  const path = sessionId
-    ? `/api/proxy/telemetry/transitions?session_id=${encodeURIComponent(sessionId)}`
-    : null;
-  return useSWR<TransitionResponse, TelemetryAggApiError>(path, fetcher, AGG_SWR_OPTS);
-}
-
-/**
- * Org-wide Markov rollup (stretch — failures preset can ship without
- * it). Same query shape as the agg endpoints.
- */
-export function useTelemetryTransitionsAggregated(
-  params: ParallelismParams = {},
-): SWRResponse<AggregatedTransitionResponse, TelemetryAggApiError> {
-  const qs = new URLSearchParams();
-  if (params.user_id) qs.set("user_id", params.user_id);
-  if (params.from) qs.set("from", params.from);
-  if (params.to) qs.set("to", params.to);
-  if (params.limit) qs.set("limit", String(params.limit));
-  const q = qs.toString();
-  const path = q
-    ? `/api/proxy/telemetry/transitions/aggregated?${q}`
-    : `/api/proxy/telemetry/transitions/aggregated`;
-  return useSWR<AggregatedTransitionResponse, TelemetryAggApiError>(
-    path,
-    fetcher,
-    AGG_SWR_OPTS,
-  );
 }
 
 // Re-export the URL builder for test code + the composer's share-link feature.

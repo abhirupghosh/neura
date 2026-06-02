@@ -9,15 +9,15 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
-last_reviewed_at: '2026-05-23'
+last_updated: '2026-06-02'
+last_reviewed_at: '2026-06-02'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: 'Reference for /api/projects: workspace-scoped project CRUD, integration
-  toggles (Linear / Slack / GitHub), membership lookups via the project_members table.'
+  toggles (Linear / Slack / GitHub), project sessions/tasks, and membership lookups via the project_members table.'
 machine_summary: FastAPI router at /api/projects; bearer or session auth; per-tenant
   project CRUD with integration metadata; lists derived from projects + project_integrations
-  tables.
+  tables; project sessions and project tasks support opt-in summary projections.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -50,6 +50,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Documented project session/task pagination and the opt-in summary projections.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -95,6 +102,16 @@ Project CRUD routes (consult [the source][src] for exact decorators):
 - `GET /api/projects/{project_id}` — single fetch.
 - `PUT/PATCH /api/projects/{project_id}` — update name, description, integrations.
 - `DELETE /api/projects/{project_id}` — soft/hard delete (see source).
+- `GET /api/projects/{project_id}/sessions` — paginated project agent sessions.
+  Supports `page`, `per_page`, `status`, and `view=summary`. The summary view is
+  intended for list pages and returns `session_id`, `tool`, `name`, `status`,
+  `branch`, and epoch-second `created_at` instead of the full `agent_sessions`
+  row.
+- `GET /api/projects/{project_id}/tasks` — paginated project tasks. Supports
+  `page`, `per_page`, `status`, `include_canceled`, and `view=summary`. The
+  summary view is intended for task boards and returns `id`, `title`,
+  `description`, `status`, `assignee`, and `updated_at` instead of the full
+  task row.
 - Integration toggle endpoints — add/remove Linear/Slack/GitHub bindings via
   `AddIntegrationRequest`; rows persist into the `project_integrations` table.
 
@@ -121,4 +138,3 @@ Project CRUD routes (consult [the source][src] for exact decorators):
 - [GitHub App API](github-app.md).
 
 [src]: ../../src/neura/server/api_projects.py
-

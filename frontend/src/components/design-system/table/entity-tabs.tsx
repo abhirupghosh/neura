@@ -33,7 +33,7 @@ export function EntityTabs({ active, onChange, counts }: Props) {
       {TABS.map((tab) => {
         const isActive = active === tab.id;
         return (
-          <button
+          <button type="button"
             key={tab.id}
             role="tab"
             aria-selected={isActive}

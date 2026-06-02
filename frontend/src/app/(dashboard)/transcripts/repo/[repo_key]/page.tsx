@@ -1,13 +1,14 @@
 "use client";
 
 /**
- * `/transcripts/repo/[repo_key]` — flat list of telemetry sessions for
+ * `/transcripts/repo/[repo_key]`, flat list of telemetry sessions for
  * a single derived repo (NEURA-657). The sentinel `__none__` routes the
  * "unattributed" bucket here too.
  */
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { useMemo } from "react";
 import { ArrowLeft } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,23 @@ export default function RepoTranscriptsPage() {
   const repoKey = decodeURIComponent(rawRepoKey);
   const isUnattributed = repoKey === UNATTRIBUTED_REPO_KEY;
   const displayLabel = isUnattributed ? "Unattributed" : repoKey;
+  const emptyBody = useMemo(
+    () => (
+      <div className="space-y-3">
+        <p>
+          Once your daemon ships events tagged with this repo, they will show up
+          here.
+        </p>
+        <Button asChild variant="outline" size="sm">
+          <Link href="/transcripts">
+            <ArrowLeft className="mr-1 size-3.5" />
+            Back to all repos
+          </Link>
+        </Button>
+      </div>
+    ),
+    [],
+  );
 
   return (
     <div className="flex h-full flex-col gap-4">
@@ -47,20 +65,7 @@ export default function RepoTranscriptsPage() {
       <SessionsList
         repoKey={repoKey}
         emptyHeading="No sessions yet on this repo"
-        emptyBody={
-          <div className="space-y-3">
-            <p>
-              Once your daemon ships events tagged with this repo, they will
-              show up here.
-            </p>
-            <Button asChild variant="outline" size="sm">
-              <Link href="/transcripts">
-                <ArrowLeft className="mr-1 h-3.5 w-3.5" />
-                Back to all repos
-              </Link>
-            </Button>
-          </div>
-        }
+        emptyBody={emptyBody}
       />
     </div>
   );

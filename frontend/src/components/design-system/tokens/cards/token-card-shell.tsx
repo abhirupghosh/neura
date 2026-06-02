@@ -151,10 +151,10 @@ export function TokenCardShell({
                 // Phase 17: ``min-h-11 min-w-11`` keeps the delete affordance
                 // tappable on phone; collapses to the compact ``h-7 w-7``
                 // chrome on ``md+`` so card density doesn't suffer.
-                className="h-11 w-11 text-muted-foreground hover:text-rose-600 sm:h-7 sm:w-7"
+                className="size-11 text-muted-foreground hover:text-rose-600 sm:size-7"
                 data-testid={`token-card-${token.name}-delete`}
               >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                <Trash2 className="size-3.5" aria-hidden />
               </Button>
             </TooltipTrigger>
             <TooltipContent side="left">Delete token</TooltipContent>
@@ -238,9 +238,9 @@ export function TokenCardShell({
       >
         <span className="font-mono uppercase tracking-wider">Raw JSON</span>
         {showJson ? (
-          <ChevronUp className="h-3 w-3" aria-hidden />
+          <ChevronUp className="size-3" aria-hidden />
         ) : (
-          <ChevronDown className="h-3 w-3" aria-hidden />
+          <ChevronDown className="size-3" aria-hidden />
         )}
       </button>
       {showJson ? (

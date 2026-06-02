@@ -11,8 +11,14 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
 import { usePrototypes } from "@/lib/design-system/hooks";
+import {
+  isAbsoluteAssetUrl,
+  passthroughAssetImageLoader,
+  rewriteAssetUrl,
+} from "@/lib/design-system/asset-url";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -45,6 +51,7 @@ export function PrototypeImage({ component, className }: Props) {
       },
       { rootMargin: "240px 0px" },
     );
+    // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change -- IntersectionObserver subscription, not prop-derived state.
     observer.observe(node);
     return () => observer.disconnect();
   }, [hasCanonical, shouldFetch]);
@@ -54,7 +61,8 @@ export function PrototypeImage({ component, className }: Props) {
   };
 
   const proto = pickCanonical(data, component.canonical_prototype_id);
-  const url = proto?.thumbnail_url || proto?.image_url || null;
+  const url = rewriteAssetUrl(proto?.thumbnail_url || proto?.image_url || null);
+  const isAbsoluteImage = isAbsoluteAssetUrl(url);
 
   if (!component.canonical_prototype_id || !url || errored) {
     return (
@@ -74,8 +82,6 @@ export function PrototypeImage({ component, className }: Props) {
     );
   }
 
-  // Using a plain <img> rather than next/image: the R2 host is not whitelisted
-  // in `next.config` and configuring it is outside this lens's scope.
   return (
     <div
       ref={rootRef}
@@ -88,14 +94,17 @@ export function PrototypeImage({ component, className }: Props) {
         className,
       )}
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
+      <Image
         src={url}
         alt={component.name}
+        fill
+        sizes="(max-width: 768px) 50vw, 240px"
+        loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
+        unoptimized={isAbsoluteImage}
         loading="lazy"
         decoding="async"
         onError={() => setErrored(true)}
-        className="h-full w-full object-contain"
+        className="object-contain"
         data-testid="prototype-image"
       />
     </div>
@@ -126,11 +135,10 @@ function Placeholder({
   className?: string;
 }) {
   return (
-    <div
-      role="img"
+    <figure
       aria-label={`${name} placeholder`}
       className={cn(
-        "relative flex h-full w-full items-center justify-center overflow-hidden",
+        "relative m-0 flex h-full w-full items-center justify-center overflow-hidden",
         "bg-[repeating-linear-gradient(45deg,color-mix(in_oklab,var(--muted)_70%,transparent),color-mix(in_oklab,var(--muted)_70%,transparent)_6px,transparent_6px,transparent_12px)]",
         className,
       )}
@@ -140,6 +148,6 @@ function Placeholder({
         <div className="text-xs font-medium text-foreground">{name}</div>
         <div className="text-[10px] font-mono text-muted-foreground">{slug}</div>
       </div>
-    </div>
+    </figure>
   );
 }

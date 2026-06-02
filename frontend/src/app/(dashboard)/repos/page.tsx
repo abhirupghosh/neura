@@ -1,11 +1,11 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useMemo, useReducer, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { cn } from "@/lib/utils";
 import { listAllPRs, listRepos } from "@/lib/api/github";
-import type { GitHubPR, RepoSummary } from "@/lib/types";
+import type { GitHubPRSummary, RepoSummary } from "@/lib/types";
 import { RepoFilterSelect } from "@/components/github/repo-filter-select";
 import { RepoPRList } from "@/components/github/repo-pr-list";
 
@@ -24,13 +24,78 @@ function parseState(raw: string | null): StateFilter {
   return "open";
 }
 
+interface PullRequestPageState {
+  key: string;
+  extraPrs: GitHubPRSummary[];
+  nextCursor: string | null;
+  loadingMore: boolean;
+  error: string | null;
+  hasLoadedExtraPage: boolean;
+}
+
+type PullRequestPageAction =
+  | { type: "load-more"; key: string }
+  | {
+      type: "append";
+      key: string;
+      prs: GitHubPRSummary[];
+      nextCursor: string | null;
+    }
+  | { type: "error"; key: string; message: string };
+
+function initialPullRequestPageState(key: string): PullRequestPageState {
+  return {
+    key,
+    extraPrs: [],
+    nextCursor: null,
+    loadingMore: false,
+    error: null,
+    hasLoadedExtraPage: false,
+  };
+}
+
+function activePullRequestPageState(
+  state: PullRequestPageState,
+  key: string,
+): PullRequestPageState {
+  return state.key === key ? state : initialPullRequestPageState(key);
+}
+
+function pullRequestPageReducer(
+  state: PullRequestPageState,
+  action: PullRequestPageAction,
+): PullRequestPageState {
+  const current = activePullRequestPageState(state, action.key);
+  switch (action.type) {
+    case "load-more":
+      return { ...current, loadingMore: true, error: null };
+    case "append":
+      return {
+        ...current,
+        extraPrs: [...current.extraPrs, ...action.prs],
+        nextCursor: action.nextCursor,
+        loadingMore: false,
+        hasLoadedExtraPage: true,
+      };
+    case "error":
+      return { ...current, loadingMore: false, error: action.message };
+  }
+}
+
 function ReposPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const authorInputRef = useRef<HTMLInputElement>(null);
+  const [pageState, dispatchPageState] = useReducer(
+    pullRequestPageReducer,
+    "",
+    initialPullRequestPageState,
+  );
 
   const stateFilter = parseState(searchParams.get("state"));
   const repoFilter = searchParams.get("repo");
   const authorFilter = searchParams.get("author") ?? "";
+  const filterKey = `${stateFilter}:${repoFilter ?? ""}:${authorFilter}`;
 
   // Friendly empty-state message reflecting the active filters, e.g.
   // "No open PRs in abhirupghosh/neura".
@@ -38,12 +103,6 @@ function ReposPageInner() {
   const repoScope = repoFilter ? ` in ${repoFilter}` : " across all repositories";
   const authorScope = authorFilter ? ` by ${authorFilter}` : "";
   const emptyLabel = `No ${stateWord}PRs${repoScope}${authorScope}`;
-
-  // Local input mirror so typing doesn't hammer router pushes.
-  const [authorInput, setAuthorInput] = useState(authorFilter);
-  useEffect(() => {
-    setAuthorInput(authorFilter);
-  }, [authorFilter]);
 
   const updateQuery = useCallback(
     (patch: Record<string, string | null>) => {
@@ -65,60 +124,69 @@ function ReposPageInner() {
   );
 
   // ---- PR list (paginated) ------------------------------------------------
-  const [prs, setPrs] = useState<GitHubPR[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [prError, setPrError] = useState<string | null>(null);
-
-  const fetchFirstPage = useCallback(() => {
-    setLoading(true);
-    setPrError(null);
-    listAllPRs({
-      state: stateFilter,
-      repo: repoFilter ?? undefined,
-      author: authorFilter || undefined,
-      limit: PAGE_LIMIT,
-    })
-      .then((res) => {
-        setPrs(res.prs);
-        setCursor(res.next_cursor);
-        setHasMore(!!res.next_cursor);
-      })
-      .catch((err) => {
-        setPrError(err instanceof Error ? err.message : "Failed to load PRs");
-        setPrs([]);
-        setCursor(null);
-        setHasMore(false);
-      })
-      .finally(() => setLoading(false));
-  }, [stateFilter, repoFilter, authorFilter]);
-
-  useEffect(() => {
-    fetchFirstPage();
-  }, [fetchFirstPage]);
+  const {
+    data: firstPage,
+    error: firstPageError,
+    isLoading,
+    mutate,
+  } = useSWR(
+    ["prs", stateFilter, repoFilter, authorFilter],
+    () =>
+      listAllPRs({
+        state: stateFilter,
+        repo: repoFilter ?? undefined,
+        author: authorFilter || undefined,
+        limit: PAGE_LIMIT,
+        view: "summary",
+      }),
+  );
+  const activePageState = activePullRequestPageState(pageState, filterKey);
+  const prs = useMemo(
+    () => [...(firstPage?.prs ?? []), ...activePageState.extraPrs],
+    [activePageState.extraPrs, firstPage?.prs],
+  );
+  const cursor = activePageState.hasLoadedExtraPage
+    ? activePageState.nextCursor
+    : firstPage?.next_cursor ?? null;
+  const prError =
+    firstPageError instanceof Error
+      ? firstPageError.message
+      : activePageState.error;
 
   const loadMore = useCallback(() => {
-    if (!cursor || loadingMore) return;
-    setLoadingMore(true);
+    if (!cursor || activePageState.loadingMore) return;
+    dispatchPageState({ type: "load-more", key: filterKey });
     listAllPRs({
       state: stateFilter,
       repo: repoFilter ?? undefined,
       author: authorFilter || undefined,
       cursor,
       limit: PAGE_LIMIT,
+      view: "summary",
     })
       .then((res) => {
-        setPrs((prev) => [...prev, ...res.prs]);
-        setCursor(res.next_cursor);
-        setHasMore(!!res.next_cursor);
+        dispatchPageState({
+          type: "append",
+          key: filterKey,
+          prs: res.prs,
+          nextCursor: res.next_cursor,
+        });
       })
       .catch((err) => {
-        setPrError(err instanceof Error ? err.message : "Failed to load PRs");
-      })
-      .finally(() => setLoadingMore(false));
-  }, [cursor, loadingMore, stateFilter, repoFilter, authorFilter]);
+        dispatchPageState({
+          type: "error",
+          key: filterKey,
+          message: err instanceof Error ? err.message : "Failed to load PRs",
+        });
+      });
+  }, [
+    activePageState.loadingMore,
+    authorFilter,
+    cursor,
+    filterKey,
+    repoFilter,
+    stateFilter,
+  ]);
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6 p-6">
@@ -183,25 +251,37 @@ function ReposPageInner() {
             })}
           </div>
 
-          <form
+          <div
             className="flex flex-1 items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              updateQuery({ author: authorInput || null });
-            }}
           >
             <input
+              key={authorFilter}
+              ref={authorInputRef}
               type="text"
+              aria-label="Filter by author login"
               placeholder="Filter by author login…"
-              value={authorInput}
-              onChange={(e) => setAuthorInput(e.target.value)}
+              defaultValue={authorFilter}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  updateQuery({ author: event.currentTarget.value || null });
+                }
+              }}
               className="h-10 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm"
             />
+            <button
+              type="button"
+              onClick={() =>
+                updateQuery({ author: authorInputRef.current?.value || null })
+              }
+              className="shrink-0 rounded-md border px-3 py-2 text-sm font-medium text-foreground hover:bg-accent"
+            >
+              Apply
+            </button>
             {authorFilter && (
               <button
                 type="button"
                 onClick={() => {
-                  setAuthorInput("");
+                  if (authorInputRef.current) authorInputRef.current.value = "";
                   updateQuery({ author: null });
                 }}
                 className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:underline"
@@ -209,18 +289,18 @@ function ReposPageInner() {
                 Clear
               </button>
             )}
-          </form>
+          </div>
         </div>
       </div>
 
       <RepoPRList
         prs={prs}
-        loading={loading}
-        loadingMore={loadingMore}
-        hasMore={hasMore}
+        loading={isLoading}
+        loadingMore={activePageState.loadingMore}
+        hasMore={!!cursor}
         onLoadMore={loadMore}
         error={prError}
-        onRetry={fetchFirstPage}
+        onRetry={() => void mutate()}
         emptyLabel={emptyLabel}
       />
     </div>

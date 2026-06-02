@@ -94,7 +94,9 @@ describe("<VariantCard> image rendering (NEURA-532)", () => {
     );
     const img = container.querySelector("img");
     expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toBe("/api/static/prototypes/run-x/v0.png");
+    expect(new URL(img?.src ?? "").pathname).toBe(
+      "/api/static/prototypes/run-x/v0.png",
+    );
   });
 
   it("renders a skeleton while the image is still loading", async () => {

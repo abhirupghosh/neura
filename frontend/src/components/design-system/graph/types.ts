@@ -86,14 +86,6 @@ export interface GraphData {
   contentHeight: number;
 }
 
-export const ENTITY_KINDS: EntityKind[] = [
-  "component",
-  "section",
-  "screen",
-  "page",
-  "flow",
-];
-
 /** Rendered top-to-bottom (Flows on top, Components at the bottom). */
 export const ROW_ORDER: EntityKind[] = ["flow", "page", "screen", "section", "component"];
 

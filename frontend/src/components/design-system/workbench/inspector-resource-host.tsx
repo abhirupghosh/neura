@@ -6,7 +6,7 @@
  * leaving the keyboard. Mounted by `InspectorDetail` (and reusable
  * from the index when we add multi-resource browsing there).
  *
- * The picker is intentionally lightweight — no command palette
+ * The picker is intentionally lightweight - no command palette
  * dependency, just an input + filtered ul. It auto-focuses on open
  * and routes selection through `useRouter().push` so the detail page
  * for that slug mounts, registers its tab, and activates it. The
@@ -54,18 +54,14 @@ export function InspectorResourceHost() {
  *
  * Returns `null` for kinds whose content lives at a dedicated page
  * route (e.g. `kind: "component"`, which the route owns and registers
- * itself). For host-owned kinds — `kind: "code"` (NEURA-544) and
- * `kind: "storybook"` (NEURA-547) — it returns the dedicated embedded
+   * itself). For host-owned kinds - `kind: "code"` (NEURA-544) and
+   * `kind: "storybook"` (NEURA-547) - it returns the dedicated embedded
  * surface so the workbench feels like a real browser-tab experience.
  *
  * Callers wrap their normal layout in:
  *
  *   const override = useInspectorActiveResourceBody();
  *   return override ?? <DefaultSlugBoundLayout />;
- *
- * The {@link activeTabHostsBody} predicate mirrors this dispatch so
- * `<InspectorDetail>` can collapse its 3-column grid without rendering
- * the body twice.
  */
 export function useInspectorActiveResourceBody(): ReactNode {
   const { tabs, activeKey } = useWorkbenchTabs(WORKSPACE);
@@ -102,38 +98,25 @@ export function useInspectorActiveResourceBody(): ReactNode {
   }
 }
 
-/**
- * Predicate the parent layout uses to decide whether to hide its
- * default body. Mirrors the dispatch table in {@link useInspectorActiveResourceBody}.
- */
-export function activeTabHostsBody(tab: OpenTab | null): boolean {
-  if (!tab) return false;
-  return tab.kind === "code" || tab.kind === "storybook";
-}
-
 interface ComponentPickerDialogProps {
   onClose: () => void;
 }
 
 function ComponentPickerDialog({ onClose }: ComponentPickerDialogProps) {
   const router = useRouter();
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const { data: components } = useComponents();
 
   useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
     inputRef.current?.focus();
-    // Trap Escape to close so screen-readers / keyboard users have
-    // an obvious dismissal.
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.stopPropagation();
-        onClose();
-      }
+    return () => {
+      if (dialog?.open) dialog.close();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -167,21 +150,23 @@ function ComponentPickerDialog({ onClose }: ComponentPickerDialogProps) {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
       aria-label="Open another component"
       data-testid="inspector-component-picker"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-background/60 backdrop-blur-sm pt-[12vh]"
-      onClick={onClose}
+      className="fixed inset-0 z-50 max-h-none max-w-none bg-transparent p-0 pt-[12vh] backdrop:bg-background/60 backdrop:backdrop-blur-sm"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
     >
       <div
-        className="w-full max-w-md rounded-lg border bg-popover text-popover-foreground shadow-lg"
-        onClick={(e) => e.stopPropagation()}
+        className="mx-auto w-full max-w-md rounded-lg border bg-popover text-popover-foreground shadow-lg"
       >
         <div className="border-b px-3 py-2">
           <input
             ref={inputRef}
+            aria-label="Search components"
             value={query}
             onChange={(e) => handleQueryChange(e.target.value)}
             onKeyDown={(e) => {
@@ -200,28 +185,23 @@ function ComponentPickerDialog({ onClose }: ComponentPickerDialogProps) {
             className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />
         </div>
-        <ul
-          role="listbox"
-          aria-label="Components"
-          className="max-h-72 overflow-y-auto py-1"
-        >
+        <div aria-label="Components" className="max-h-72 overflow-y-auto py-1">
           {matches.length === 0 ? (
-            <li className="px-3 py-2 text-xs text-muted-foreground">
+            <p className="px-3 py-2 text-xs text-muted-foreground">
               No components match.
-            </li>
+            </p>
           ) : null}
           {matches.map((c, idx) => {
             const active = idx === activeIndex;
             return (
-              <li
+              <button
                 key={c.slug}
-                role="option"
-                aria-selected={active}
+                type="button"
                 data-testid={`picker-option-${c.slug}`}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => selectAt(idx)}
                 className={cn(
-                  "flex cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-sm",
+                  "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-sm",
                   active ? "bg-accent text-accent-foreground" : "text-foreground",
                 )}
               >
@@ -229,11 +209,11 @@ function ComponentPickerDialog({ onClose }: ComponentPickerDialogProps) {
                 <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                   {c.slug}
                 </span>
-              </li>
+              </button>
             );
           })}
-        </ul>
+        </div>
       </div>
-    </div>
+    </dialog>
   );
 }

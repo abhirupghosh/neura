@@ -39,7 +39,7 @@ export default function DesignSystemTablePage() {
           </div>
           <h1 className="text-2xl font-semibold">Table</h1>
           <p className="text-sm text-muted-foreground">
-            Every row from every entity — search and tap to open in the
+            Every row from every entity: search and tap to open in the
             Inspector. The full sortable grid is available on a wider
             screen.
           </p>
@@ -73,6 +73,15 @@ function DesignSystemTablePageDesktop() {
   const flowsData = flows.data ?? [];
   const sequencesData = sequences.data ?? [];
   const tokensData = tokensInFamily.data ?? [];
+  const tokenEmptyHint = React.useMemo(
+    () => (
+      <>
+        The <code className="font-mono">{tokenFamily}</code> family has no tokens
+        yet.
+      </>
+    ),
+    [tokenFamily],
+  );
 
   const counts: Record<EntityKind, number> = {
     components: componentsData.length,
@@ -95,7 +104,7 @@ function DesignSystemTablePageDesktop() {
             </div>
             <h1 className="text-2xl font-semibold">Table</h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              The power-user grid. Show me all the rows — let me sort, filter,
+              The power-user grid. Show me all the rows; let me sort, filter,
               and reach the schema doc at the cell level. Read-only in v1.
             </p>
           </header>
@@ -141,12 +150,7 @@ function DesignSystemTablePageDesktop() {
                 />
                 <EmptyEntityTable
                   entity="tokens"
-                  hint={
-                    <>
-                      The <code className="font-mono">{tokenFamily}</code>{" "}
-                      family has no tokens yet.
-                    </>
-                  }
+                  hint={tokenEmptyHint}
                 />
               </div>
             ) : null}

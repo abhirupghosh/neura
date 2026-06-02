@@ -134,15 +134,15 @@ export function PrCheckStatusIcon({
   const { Icon } = variant;
   return (
     <span
-      role="img"
-      aria-label={variant.ariaLabel}
       data-state={variant.state}
       className={cn("inline-flex items-center justify-center", className)}
     >
       <Icon
+        aria-hidden
         size={size}
         className={cn(variant.colorClass, variant.spin && "animate-spin")}
       />
+      <span className="sr-only">{variant.ariaLabel}</span>
     </span>
   );
 }

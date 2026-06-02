@@ -64,6 +64,7 @@ def mock_ctx() -> MockCtx:
         project_repo=AsyncMock(),
     )
     ctx.project_repo.get.return_value = {"project_id": "p1"}
+    ctx.project_integration_repo.get_by_type.return_value = None
     return ctx
 
 
@@ -166,7 +167,38 @@ class TestListPRs:
         assert body["prs"][0]["pr_number"] == 1
         # Denormalized counts ride along — frontend doesn't need a 2nd fetch.
         assert body["prs"][0]["comment_count"] == 3
+        assert body["prs"][0]["body"] is not None
         assert body["next_cursor"] is None
+
+    def test_summary_view_omits_large_fields(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        mock_ctx.github_pr_repo.list_by_project.return_value = [_pr_row(1, body="large")]
+        r = client.get("/api/projects/p1/prs?view=summary")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["prs"][0]["pr_number"] == 1
+        assert "body" not in body["prs"][0]
+        assert "labels_json" not in body["prs"][0]
+        kwargs = mock_ctx.github_pr_repo.list_by_project.call_args.kwargs
+        assert kwargs["summary"] is True
+
+    def test_summary_view_reduces_serialized_pr_list_bytes(
+        self, client: TestClient, mock_ctx: MockCtx
+    ) -> None:
+        row = _pr_row(
+            1,
+            body="large body " * 500,
+            labels_json='["payload","efficiency","backend","frontend"]',
+        )
+        mock_ctx.github_pr_repo.list_by_project.side_effect = [[row], [row]]
+
+        full = client.get("/api/projects/p1/prs")
+        summary = client.get("/api/projects/p1/prs?view=summary")
+
+        assert full.status_code == 200
+        assert summary.status_code == 200
+        assert len(summary.content) < len(full.content)
+        assert "body" not in summary.json()["prs"][0]
+        assert "labels_json" not in summary.json()["prs"][0]
 
     def test_state_filter_passes_through_to_repo(
         self, client: TestClient, mock_ctx: MockCtx
@@ -178,12 +210,14 @@ class TestListPRs:
         mock_ctx.github_pr_repo.list_by_project.assert_awaited_once()
         kwargs = mock_ctx.github_pr_repo.list_by_project.call_args.kwargs
         assert kwargs.get("state") == "merged"
+        assert kwargs.get("limit") == 51
 
     def test_state_all_skips_sql_filter(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_by_project.return_value = []
         client.get("/api/projects/p1/prs?state=all")
         kwargs = mock_ctx.github_pr_repo.list_by_project.call_args.kwargs
         assert kwargs.get("state") is None
+        assert kwargs.get("limit") == 51
 
     def test_cursor_pagination_advances_through_rows(
         self, client: TestClient, mock_ctx: MockCtx
@@ -207,6 +241,10 @@ class TestListPRs:
         page2 = r2.json()
         assert [p["pr_number"] for p in page2["prs"]] == [1]
         assert page2["next_cursor"] is None
+        kwargs = mock_ctx.github_pr_repo.list_by_project.call_args.kwargs
+        assert kwargs["before_updated_at"] == "2026-01-04T00:00:00+00:00"
+        assert kwargs["before_id"] == "pr-uuid-2"
+        assert kwargs["limit"] == 3
 
     def test_invalid_state_rejected(self, client: TestClient) -> None:
         r = client.get("/api/projects/p1/prs?state=bogus")
@@ -267,8 +305,54 @@ class TestGetPRComments:
         assert len(body["issue_comments"]) == 2
         assert len(body["review_comments"]) == 1
         assert len(body["reviews"]) == 1
+        assert body["next_cursor"] is None
         assert body["review_comments"][0]["path"] == "src/a.py"
         assert body["reviews"][0]["state"] == "approved"
+
+    def test_kind_limit_and_cursor_are_forwarded(
+        self, client: TestClient, mock_ctx: MockCtx
+    ) -> None:
+        mock_ctx.github_pr_repo.get.return_value = _pr_row(1)
+        mock_ctx.github_pr_comment_repo.list_by_pr.return_value = [
+            _comment_row(100, "issue_comment"),
+            _comment_row(101, "issue_comment"),
+            _comment_row(102, "issue_comment"),
+        ]
+        r1 = client.get("/api/projects/p1/prs/1/comments?kind=issue_comment&limit=2")
+        assert r1.status_code == 200
+        page1 = r1.json()
+        assert len(page1["issue_comments"]) == 2
+        assert page1["review_comments"] == []
+        assert page1["reviews"] == []
+        assert page1["next_cursor"]
+        kwargs = mock_ctx.github_pr_comment_repo.list_by_pr.call_args.kwargs
+        assert kwargs["kind"] == "issue_comment"
+        assert kwargs["limit"] == 3
+
+        mock_ctx.github_pr_comment_repo.list_by_pr.return_value = [
+            _comment_row(102, "issue_comment"),
+        ]
+        r2 = client.get(
+            f"/api/projects/p1/prs/1/comments?kind=issue_comment&limit=2&cursor={page1['next_cursor']}"
+        )
+        assert r2.status_code == 200
+        kwargs = mock_ctx.github_pr_comment_repo.list_by_pr.call_args.kwargs
+        assert kwargs["after_created_at"] == "2026-01-03T00:00:00+00:00"
+        assert kwargs["after_id"] == "c-uuid-101"
+
+    def test_repo_query_param_disambiguates_pr_before_comments(
+        self,
+        client: TestClient,
+        mock_ctx: MockCtx,
+    ) -> None:
+        mock_ctx.github_pr_repo.get.return_value = _pr_row(1, repo_full_name="o/r2")
+        mock_ctx.github_pr_comment_repo.list_by_pr.return_value = []
+
+        r = client.get("/api/projects/p1/prs/1/comments?repo=o/r2")
+
+        assert r.status_code == 200
+        kwargs = mock_ctx.github_pr_repo.get.call_args.kwargs
+        assert kwargs.get("repo_full_name") == "o/r2"
 
     def test_404_when_pr_not_in_cache(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.get.return_value = None

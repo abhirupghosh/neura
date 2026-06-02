@@ -1,15 +1,16 @@
 "use client";
 
 import useSWR from "swr";
-import { getLinearTeams, listGitHubRepos, getSlackChannels } from "@/lib/api";
-import type { LinearTeam, GitHubRepo, SlackChannel } from "@/lib/types";
+import { getLinearTeams, getSlackChannels } from "@/lib/api";
+
+export { GitHubReposList } from "@/components/settings/github-repos-list";
 
 export function LinearTeamsList() {
   const { data: teams, isLoading } = useSWR("linear-teams", getLinearTeams);
 
   if (isLoading) {
     return (
-      <div className="text-sm text-muted-foreground">Loading teams...</div>
+      <div className="text-sm text-muted-foreground">Loading teams</div>
     );
   }
   if (!teams?.length) {
@@ -40,53 +41,6 @@ export function LinearTeamsList() {
   );
 }
 
-export function GitHubReposList() {
-  const { data: repos, isLoading } = useSWR("github-repos", () => listGitHubRepos());
-
-  if (isLoading) {
-    return (
-      <div className="text-sm text-muted-foreground">
-        Loading repositories...
-      </div>
-    );
-  }
-  if (!repos?.length) {
-    return (
-      <p className="text-sm text-muted-foreground">No repositories found</p>
-    );
-  }
-
-  return (
-    <div className="rounded-md border">
-      <div className="px-3 py-2 border-b bg-muted/50">
-        <p className="text-xs font-medium text-muted-foreground">
-          {repos.length} repositor{repos.length !== 1 ? "ies" : "y"} available
-        </p>
-      </div>
-      <div className="divide-y max-h-48 overflow-y-auto">
-        {repos.map((repo) => (
-          <div
-            key={repo.id}
-            className="px-3 py-2 flex items-center justify-between text-sm"
-          >
-            <div className="flex items-center gap-2">
-              <span>{repo.full_name}</span>
-              {repo.private && (
-                <span className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-                  private
-                </span>
-              )}
-            </div>
-            <span className="text-xs text-muted-foreground">
-              {repo.default_branch}
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export function SlackChannelsList() {
   const { data: channels, isLoading } = useSWR(
     "slack-channels",
@@ -95,7 +49,7 @@ export function SlackChannelsList() {
 
   if (isLoading) {
     return (
-      <div className="text-sm text-muted-foreground">Loading channels...</div>
+      <div className="text-sm text-muted-foreground">Loading channels</div>
     );
   }
   if (!channels?.length) {
@@ -121,7 +75,7 @@ export function SlackChannelsList() {
               <span>
                 {channel.is_private ? (
                   <svg
-                    className="inline-block w-3.5 h-3.5 mr-0.5 text-muted-foreground"
+                    className="inline-block size-3.5 mr-0.5 text-muted-foreground"
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"

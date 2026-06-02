@@ -34,6 +34,17 @@ TelemetryEventType = Literal[
     "agent_question",
     "hook_event",
     "tool_denial",
+    "session_meta",
+    "turn_context",
+    "mcp_call",
+    "attachment",
+    "response_item",
+    "event_msg",
+    "exec_command_begin",
+    "exec_command_end",
+    "patch_apply",
+    "reasoning",
+    "token_usage",
 ]
 
 

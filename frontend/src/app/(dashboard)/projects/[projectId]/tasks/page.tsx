@@ -7,16 +7,20 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { CardTitle } from "@/components/ui/card";
-import { listProjectTasks } from "@/lib/api";
-import type { TaskResponse } from "@/lib/types";
+import {
+  listProjectTasks,
+  type ProjectPageResponse,
+  type ProjectTaskSummary,
+} from "@/lib/api";
 
 const COLUMNS: { status: string; label: string; color: string }[] = [
   { status: "pending", label: "Pending", color: "bg-yellow-500/10 text-yellow-500" },
   { status: "in_progress", label: "In Progress", color: "bg-blue-500/10 text-blue-500" },
   { status: "completed", label: "Completed", color: "bg-green-500/10 text-green-500" },
 ];
+const TASKS_PER_STATUS = 25;
 
-function TaskCard({ task }: { task: TaskResponse }) {
+function TaskCard({ task }: { task: ProjectTaskSummary }) {
   return (
     <Card className="mb-2">
       <CardContent className="py-3 space-y-2">
@@ -27,13 +31,15 @@ function TaskCard({ task }: { task: TaskResponse }) {
           </p>
         )}
         <div className="flex items-center gap-2 flex-wrap">
-          {task.assigned_to && (
+          {task.assignee && (
             <Badge variant="outline" className="text-xs">
-              {task.assigned_to}
+              {task.assignee}
             </Badge>
           )}
           <span className="text-xs text-muted-foreground">
-            {new Date(task.updated_at).toLocaleDateString()}
+            {task.updated_at
+              ? new Date(task.updated_at).toLocaleDateString()
+              : "No updates"}
           </span>
         </div>
       </CardContent>
@@ -45,9 +51,29 @@ export default function ProjectTasksPage() {
   const params = useParams();
   const projectId = params.projectId as string;
 
-  const { data: tasks, isLoading } = useSWR<TaskResponse[]>(
-    `project-tasks-${projectId}`,
-    () => listProjectTasks(projectId)
+  const { data: columns, isLoading } = useSWR<
+    Array<
+      (typeof COLUMNS)[number] & {
+        page: ProjectPageResponse<ProjectTaskSummary>;
+      }
+    >
+  >(
+    ["project-tasks", projectId, TASKS_PER_STATUS],
+    async () => {
+      const pages = await Promise.all(
+        COLUMNS.map((col) =>
+          listProjectTasks(projectId, {
+            per_page: TASKS_PER_STATUS,
+            status: col.status,
+            view: "summary",
+          }),
+        ),
+      );
+      return COLUMNS.map((col, index) => ({
+        ...col,
+        page: pages[index],
+      }));
+    }
   );
 
   if (isLoading) {
@@ -63,10 +89,12 @@ export default function ProjectTasksPage() {
     );
   }
 
-  if (!tasks || tasks.length === 0) {
+  const totalTasks = columns?.reduce((sum, col) => sum + col.page.total, 0) ?? 0;
+
+  if (!columns || totalTasks === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-lg border border-dashed p-12 text-center">
-        <ListTodo className="mb-4 h-12 w-12 text-muted-foreground" />
+        <ListTodo className="mb-4 size-12 text-muted-foreground" />
         <h3 className="text-lg font-medium">No tasks yet</h3>
         <p className="mt-1 text-sm text-muted-foreground">
           Create a task to start tracking work in this project.
@@ -75,14 +103,9 @@ export default function ProjectTasksPage() {
     );
   }
 
-  const grouped = COLUMNS.map((col) => ({
-    ...col,
-    tasks: tasks.filter((t) => t.status === col.status),
-  }));
-
   return (
     <div className="grid flex-1 grid-cols-3 gap-4 overflow-hidden">
-      {grouped.map((col) => (
+      {columns.map((col) => (
         <div
           key={col.status}
           className="flex flex-col overflow-hidden rounded-lg border bg-card"
@@ -90,17 +113,22 @@ export default function ProjectTasksPage() {
           <div className="flex items-center gap-2 border-b px-4 py-3">
             <CardTitle className="text-sm font-semibold">{col.label}</CardTitle>
             <Badge variant="secondary" className="text-xs">
-              {col.tasks.length}
+              {col.page.total}
             </Badge>
           </div>
           <ScrollArea className="flex-1 p-3">
-            {col.tasks.map((task) => (
+            {col.page.items.map((task) => (
               <TaskCard key={task.id} task={task} />
             ))}
-            {col.tasks.length === 0 && (
+            {col.page.items.length === 0 && (
               <p className="py-8 text-center text-xs text-muted-foreground">
                 No tasks
               </p>
+            )}
+            {col.page.total > col.page.items.length && (
+              <div className="pt-2 text-center text-xs text-muted-foreground">
+                Showing {col.page.items.length} of {col.page.total}
+              </div>
             )}
           </ScrollArea>
         </div>

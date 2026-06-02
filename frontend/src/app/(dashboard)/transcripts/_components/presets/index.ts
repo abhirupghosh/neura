@@ -24,10 +24,4 @@ export const PRESET_COMPONENTS: Record<
   "per-engineer-coaching": PerEngineerCoachingPreset,
 };
 
-export {
-  FailureMiningPreset,
-  PerEngineerCoachingPreset,
-  TeamProductivityPreset,
-  ToolSkillRoadmapPreset,
-};
 export type { PresetProps };

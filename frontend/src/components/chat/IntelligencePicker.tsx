@@ -166,7 +166,7 @@ export function IntelligencePicker({
     >
       <span
         className={cn(
-          "h-1.5 w-1.5 shrink-0 rounded-full",
+          "size-1.5 shrink-0 rounded-full",
           activeModel ? FAMILY_DOT[activeModel.family] : "bg-muted-foreground/40"
         )}
         aria-hidden
@@ -178,7 +178,7 @@ export function IntelligencePicker({
       <span className="hidden truncate text-muted-foreground sm:inline">
         {activeEffort.label}
       </span>
-      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
     </Button>
   );
 
@@ -270,7 +270,7 @@ function CompactView({
               )}
             >
               <span
-                className={cn("h-1.5 w-1.5 shrink-0 rounded-full", FAMILY_DOT[entry.family])}
+                className={cn("size-1.5 shrink-0 rounded-full", FAMILY_DOT[entry.family])}
                 aria-hidden
               />
               <span className="flex flex-1 items-baseline gap-1.5 truncate">
@@ -279,7 +279,7 @@ function CompactView({
                   <span className="text-xs text-muted-foreground">· {activeEffort.label}</span>
                 )}
               </span>
-              {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
+              {isActive && <Check className="size-3.5 shrink-0 text-foreground" />}
             </button>
           );
         })}
@@ -291,10 +291,10 @@ function CompactView({
         className="flex items-center justify-between gap-2 px-4 py-2.5 text-sm text-foreground transition-colors hover:bg-accent"
       >
         <span className="flex items-center gap-2">
-          <Gauge className="h-3.5 w-3.5 text-muted-foreground" />
+          <Gauge className="size-3.5 text-muted-foreground" />
           Configure intelligence
         </span>
-        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+        <ChevronRight className="size-3.5 text-muted-foreground" />
       </button>
     </div>
   );
@@ -320,11 +320,11 @@ function FullView({
           type="button"
           variant="ghost"
           size="icon"
-          className="h-7 w-7 -ml-1"
+          className="size-7 -ml-1"
           onClick={onBack}
           aria-label="Back"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="size-3.5" />
         </Button>
         <div className="text-sm font-semibold text-foreground">Intelligence</div>
       </div>
@@ -351,7 +351,7 @@ function FullView({
             >
               <span
                 className={cn(
-                  "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full",
+                  "mt-1.5 size-1.5 shrink-0 rounded-full",
                   FAMILY_DOT[entry.family]
                 )}
                 aria-hidden
@@ -359,7 +359,7 @@ function FullView({
               <span className="flex-1">
                 <span className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-foreground">{entry.fullLabel}</span>
-                  {isActive && <Check className="h-3.5 w-3.5 text-foreground" />}
+                  {isActive && <Check className="size-3.5 text-foreground" />}
                 </span>
                 <span className="mt-0.5 block text-xs leading-snug text-muted-foreground">
                   {entry.description}
@@ -393,17 +393,17 @@ function FullView({
             >
               <span
                 className={cn(
-                  "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md",
+                  "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md",
                   isActive ? "bg-foreground text-background" : "bg-muted text-muted-foreground"
                 )}
                 aria-hidden
               >
-                <Icon className="h-3 w-3" />
+                <Icon className="size-3" />
               </span>
               <span className="flex-1">
                 <span className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium text-foreground">{entry.label}</span>
-                  {isActive && <Check className="h-3.5 w-3.5 text-foreground" />}
+                  {isActive && <Check className="size-3.5 text-foreground" />}
                 </span>
                 <span className="mt-0.5 block text-xs leading-snug text-muted-foreground">
                   {entry.description}

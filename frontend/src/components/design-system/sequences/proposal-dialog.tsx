@@ -37,8 +37,8 @@ export function ProposalDialog({ children }: ProposalDialogProps) {
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-primary" />
-            Action sequences — proposal
+            <BookOpen className="size-4 text-primary" />
+            Action sequences: proposal
           </DialogTitle>
           <DialogDescription>
             The original brief that motivated the{" "}
@@ -63,7 +63,7 @@ export function ProposalDialog({ children }: ProposalDialogProps) {
               rel="noreferrer noopener"
             >
               QA Agent flows doc
-              <ExternalLink className="h-3 w-3" />
+              <ExternalLink className="size-3" />
             </a>
           </Button>
         </div>

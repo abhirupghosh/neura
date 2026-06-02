@@ -102,7 +102,7 @@ function ComponentRelationships({ component }: { component: DSComponent }) {
           <ul className="flex flex-col gap-2 rounded-md border bg-background p-3 text-[13px]">
             {component.category ? (
               <li className="flex items-center gap-2">
-                <Tag className="h-3.5 w-3.5 text-muted-foreground" />
+                <Tag className="size-3.5 text-muted-foreground" />
                 <span className="text-muted-foreground">Category:</span>
                 <Badge
                   variant="outline"
@@ -114,7 +114,7 @@ function ComponentRelationships({ component }: { component: DSComponent }) {
             ) : null}
             {component.component_path ? (
               <li className="flex items-center gap-2">
-                <FileCode2 className="h-3.5 w-3.5 text-muted-foreground" />
+                <FileCode2 className="size-3.5 text-muted-foreground" />
                 <span className="text-muted-foreground">Source path:</span>
                 <code className="font-mono text-[11px]">
                   {component.component_path}
@@ -123,7 +123,7 @@ function ComponentRelationships({ component }: { component: DSComponent }) {
             ) : null}
             {component.tags && component.tags.length > 0 ? (
               <li className="flex items-start gap-2">
-                <Tag className="mt-0.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Tag className="mt-0.5 size-3.5 text-muted-foreground" />
                 <span className="text-muted-foreground">Tags:</span>
                 <span className="flex flex-wrap gap-1">
                   {component.tags.map((t) => (
@@ -167,7 +167,7 @@ function ComponentRelationships({ component }: { component: DSComponent }) {
               className="group flex items-center justify-between rounded-md border bg-background px-3 py-2 text-[13px] hover:bg-muted/40"
             >
               <span>See in catalog</span>
-              <ArrowRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-foreground" />
+              <ArrowRight className="size-3.5 text-muted-foreground group-hover:text-foreground" />
             </Link>
           </li>
           <li>
@@ -176,7 +176,7 @@ function ComponentRelationships({ component }: { component: DSComponent }) {
               className="group flex items-center justify-between rounded-md border bg-background px-3 py-2 text-[13px] hover:bg-muted/40"
             >
               <span>Focus in graph</span>
-              <ArrowRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-foreground" />
+              <ArrowRight className="size-3.5 text-muted-foreground group-hover:text-foreground" />
             </Link>
           </li>
         </ul>

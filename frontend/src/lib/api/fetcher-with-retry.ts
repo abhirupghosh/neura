@@ -74,9 +74,7 @@ export async function fetcherWithRetry<T, E extends Error>(
     },
   };
 
-  let lastError: E | null = null;
-
-  for (let attempt = 0; attempt <= DEFAULT_BACKOFF_MS.length; attempt++) {
+  async function attemptFetch(attempt: number): Promise<T> {
     const res = await fetch(path, requestInit);
     if (res.ok) {
       return (await res.json()) as T;
@@ -91,20 +89,15 @@ export async function fetcherWithRetry<T, E extends Error>(
       throw err;
     }
 
-    lastError = err;
     if (attempt >= DEFAULT_BACKOFF_MS.length) {
-      // Exhausted all retries; surface the last 429.
-      break;
+      throw err;
     }
 
     const retryAfterMs = parseRetryAfterMs(res.headers.get("Retry-After"));
     const delay = retryAfterMs ?? DEFAULT_BACKOFF_MS[attempt];
     await sleep(delay);
+    return attemptFetch(attempt + 1);
   }
 
-  // Unreachable in practice — the loop above either returns the
-  // parsed JSON or throws. Kept for type narrowing.
-  throw (
-    lastError ?? errorFactory(429, "Rate limit exceeded after retries")
-  );
+  return attemptFetch(0);
 }

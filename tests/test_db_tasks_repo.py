@@ -188,3 +188,48 @@ class TestTaskRepositoryListPending:
         mock_db.execute.return_value = []
         result = await repo.list_pending()
         assert result == []
+
+
+class TestTaskRepositoryProjectSummaries:
+    async def test_list_summaries_by_project_projects_card_columns(
+        self, repo: TaskRepository, mock_db: AsyncMock
+    ) -> None:
+        """summary list selects card fields instead of full task rows."""
+        mock_db.execute.side_effect = [
+            [{"c": 1}],
+            [{"id": "t-1", "title": "Task", "labels_json": "[]"}],
+        ]
+        rows, total = await repo.list_summaries_by_project(
+            "p-1",
+            status="pending",
+            page=2,
+            per_page=25,
+        )
+        assert total == 1
+        assert rows == [{"id": "t-1", "title": "Task", "labels_json": "[]"}]
+        list_sql, list_args = mock_db.execute.call_args_list[1].args
+        assert "SELECT *" not in list_sql
+        assert "id, title, description, status, assignee, updated_at" in list_sql
+        assert "project_id = %s" in list_sql
+        assert "status = %s" in list_sql
+        assert list_args == ("p-1", "pending", 25, 25)
+
+    async def test_list_summaries_by_project_accepts_exact_offset(
+        self, repo: TaskRepository, mock_db: AsyncMock
+    ) -> None:
+        """summary cursor callers can use an arbitrary offset token."""
+        mock_db.execute.side_effect = [
+            [{"c": 10}],
+            [{"id": "t-4", "title": "Task", "labels_json": "[]"}],
+        ]
+        rows, total = await repo.list_summaries_by_project(
+            "p-1",
+            status="pending",
+            page=2,
+            per_page=2,
+            offset=3,
+        )
+        assert total == 10
+        assert rows == [{"id": "t-4", "title": "Task", "labels_json": "[]"}]
+        _list_sql, list_args = mock_db.execute.call_args_list[1].args
+        assert list_args == ("p-1", "pending", 2, 3)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from neura.db.repositories.base import BaseRepository
-from neura.db.sql_dialect import upsert_sql
+from neura.db.sql_dialect import quote_ident, upsert_sql
 
 
 class LinearTeamRepository(BaseRepository):
@@ -14,6 +14,19 @@ class LinearTeamRepository(BaseRepository):
     async def list_all(self) -> list[dict]:
         """List all cached teams."""
         return await self._execute(f"SELECT * FROM {self.TABLE} ORDER BY name")
+
+    async def list_with_issue_counts(self) -> list[dict]:
+        """List cached teams with issue counts using one aggregate query."""
+        key_col = quote_ident("key", self._dialect)
+        return await self._execute(
+            f"""
+            SELECT t.id, t.name, t.{key_col} AS key, COUNT(i.id) AS issue_count
+            FROM {self.TABLE} t
+            LEFT JOIN linear_issues i ON i.team_id = t.id
+            GROUP BY t.id, t.name, t.{key_col}
+            ORDER BY t.name
+            """
+        )
 
     async def upsert(self, *, team_id: str, name: str, key: str = "") -> dict:
         """Insert or update a cached team (atomic).

@@ -94,9 +94,6 @@ export function RelatedPRsRailSection({
 }
 
 function RelatedPRRow({ pr }: { pr: RelatedPR }) {
-  const avatarUrl = pr.author_login
-    ? `https://github.com/${encodeURIComponent(pr.author_login)}.png?size=40`
-    : null;
   return (
     <a
       href={pr.html_url}
@@ -123,18 +120,6 @@ function RelatedPRRow({ pr }: { pr: RelatedPR }) {
         </div>
         <RelatedStatePill state={pr.state} />
       </div>
-      {avatarUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={avatarUrl}
-          alt=""
-          aria-hidden
-          className="sr-only"
-          // Preload only — avatar is decorative; surfaced via the author
-          // login text above. Kept here so future visual refresh can swap
-          // the line for the avatar without another network round-trip.
-        />
-      ) : null}
     </a>
   );
 }

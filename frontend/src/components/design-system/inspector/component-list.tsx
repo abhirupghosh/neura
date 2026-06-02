@@ -137,7 +137,7 @@ export function ComponentList({
           compact && "px-2 py-2",
         )}
       >
-        <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <Search className="size-3.5 shrink-0 text-muted-foreground" />
         <Input
           aria-label="Search components"
           value={search}
@@ -147,10 +147,10 @@ export function ComponentList({
         />
       </div>
 
-      <div
+      <section
         data-testid="inspector-component-list"
+        aria-label="Components"
         className="flex-1 overflow-y-auto py-1"
-        tabIndex={0}
       >
         {error ? (
           <p className="px-3 py-2 text-xs text-destructive">
@@ -229,7 +229,7 @@ export function ComponentList({
             </div>
           ))
         )}
-      </div>
+      </section>
 
       <div
         className={cn(

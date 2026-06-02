@@ -15,9 +15,8 @@ import {
 import { KanbanColumn } from "./kanban-column";
 import {
   BoardInsightsBanner,
-  computeInsights,
-  relativeTime,
 } from "./board-insights-banner";
+import { computeInsights, relativeTime } from "./board-insights";
 
 interface TicketKanbanBoardProps {
   ticketId: string;
@@ -121,7 +120,7 @@ export function TicketKanbanBoard({
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-12">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        <div className="size-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
       </div>
     );
   }
@@ -177,44 +176,43 @@ export function TicketKanbanBoard({
             className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
             aria-label="View timeline for this ticket"
           >
-            <ScrollText className="h-3.5 w-3.5" />
+            <ScrollText className="size-3.5" />
             View timeline
           </button>
-          <div
+          <fieldset
             className="inline-flex rounded-md border bg-muted/40 p-0.5"
-            role="group"
-            aria-label="Board column mode"
             data-testid="ticket-board-column-mode-toggle"
           >
-          <button
-            type="button"
-            onClick={() => handleColumnModeChange("linear_states")}
-            data-active={columnMode === "linear_states"}
-            aria-pressed={columnMode === "linear_states"}
-            className={`flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors ${
-              columnMode === "linear_states"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <LayoutGrid className="h-3.5 w-3.5" />
-            Linear
-          </button>
-          <button
-            type="button"
-            onClick={() => handleColumnModeChange("agent_activity")}
-            data-active={columnMode === "agent_activity"}
-            aria-pressed={columnMode === "agent_activity"}
-            className={`flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors ${
-              columnMode === "agent_activity"
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Bot className="h-3.5 w-3.5" />
-            Agents
-          </button>
-          </div>
+            <legend className="sr-only">Board column mode</legend>
+            <button
+              type="button"
+              onClick={() => handleColumnModeChange("linear_states")}
+              data-active={columnMode === "linear_states"}
+              aria-pressed={columnMode === "linear_states"}
+              className={`flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors ${
+                columnMode === "linear_states"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <LayoutGrid className="size-3.5" />
+              Linear
+            </button>
+            <button
+              type="button"
+              onClick={() => handleColumnModeChange("agent_activity")}
+              data-active={columnMode === "agent_activity"}
+              aria-pressed={columnMode === "agent_activity"}
+              className={`flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors ${
+                columnMode === "agent_activity"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Bot className="size-3.5" />
+              Agents
+            </button>
+          </fieldset>
         </div>
       </div>
 
@@ -242,7 +240,7 @@ function toLinearIssue(row: BoardIssueWithOverlay): LinearIssue {
     id: i.id,
     identifier: i.identifier,
     title: i.title,
-    description: i.description,
+    description: i.description ?? null,
     state_id: i.state_id,
     state_name: i.state_name,
     state_type: i.state_type,

@@ -72,7 +72,7 @@ export function AddComponentPicker({
         // Phase 17 / NEURA-530: ``min-h-11`` on phone for the 44px tap floor.
         className="inline-flex min-h-11 items-center gap-1 self-start rounded-md border bg-background px-3 py-1.5 text-[13px] hover:bg-muted/40 sm:min-h-0 sm:text-[12px]"
       >
-        <Plus className="h-3.5 w-3.5" />
+        <Plus className="size-3.5" />
         Add component
       </button>
     );
@@ -84,7 +84,7 @@ export function AddComponentPicker({
       data-testid="add-component-picker"
     >
       <div className="flex items-center gap-2">
-        <Search className="h-3.5 w-3.5 text-muted-foreground" />
+        <Search className="size-3.5 text-muted-foreground" />
         <Input
           autoFocus
           value={search}
@@ -105,7 +105,7 @@ export function AddComponentPicker({
           // Phase 17: ``min-h-11 min-w-11`` on phone.
           className="flex min-h-11 min-w-11 items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/40 hover:text-foreground sm:min-h-0 sm:min-w-0"
         >
-          <ChevronDown className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+          <ChevronDown className="size-4 sm:size-3.5" />
         </button>
       </div>
 

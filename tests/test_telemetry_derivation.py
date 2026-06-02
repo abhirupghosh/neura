@@ -1,7 +1,7 @@
 """Pure-Python unit tests for the EventDerivationService (NEURA-647).
 
 Exercises :func:`neura.telemetry.derivation.derive` against
-representative payload shapes for the 12 daemon event types × both
+representative payload shapes for the core daemon event types × both
 providers. Every fixture is anonymised from a real sample observed
 against the prod telemetry DB (queries documented in the PR body):
 agent identifiers, file paths, branch names, and UUIDs are replaced
@@ -963,6 +963,40 @@ class TestInputHashStability:
             taxonomy=taxonomy,
         )
         assert fact_a.tool_call_input_hash == fact_b.tool_call_input_hash
+
+
+class TestNewEventClasses:
+    """New raw event classes still produce generic fact rows."""
+
+    @pytest.mark.parametrize(
+        "event_type",
+        [
+            "session_meta",
+            "turn_context",
+            "mcp_call",
+            "attachment",
+            "response_item",
+            "event_msg",
+            "exec_command_begin",
+            "exec_command_end",
+            "patch_apply",
+            "reasoning",
+            "token_usage",
+        ],
+    )
+    def test_new_event_classes_are_derivable(self, taxonomy, event_type):
+        fact = _derive(
+            event_type=event_type,
+            provider="codex",
+            payload={"payload": {"type": event_type, "cwd": "/Users/x/code/repo"}},
+            taxonomy=taxonomy,
+        )
+
+        assert fact.event_type == event_type
+        assert fact.session_id == _SESSION_UUID
+        assert fact.source_event_id == _EVENT_UUID
+        assert fact.gen_ai_system == "openai"
+        assert fact.gen_ai_operation_name == "chat"
 
 
 class TestUnknownProvider:

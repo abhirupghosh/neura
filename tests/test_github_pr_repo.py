@@ -146,13 +146,86 @@ class TestGitHubPRRepoQueries:
         assert "state" not in sql.split("ORDER BY")[0]  # no state clause before ORDER BY
         assert args == ("p1",)
 
-    async def test_list_by_project_filters_state(self, mock_db: AsyncMock) -> None:
+    async def test_list_by_project_filters_open_state(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_project("p1", state="open")
+        sql, args = mock_db.execute.call_args.args
+        assert "AND state = %s" in sql
+        assert args == ("p1", "open")
+
+    async def test_list_by_project_filters_merged_by_merge_timestamp(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
         repo = GitHubPRRepository(mock_db)
         mock_db.execute.return_value = []
         await repo.list_by_project("p1", state="merged")
         sql, args = mock_db.execute.call_args.args
-        assert "AND state = %s" in sql
-        assert args == ("p1", "merged")
+        assert "AND merged_at_remote IS NOT NULL" in sql
+        assert "state = %s" not in sql
+        assert args == ("p1",)
+
+    async def test_list_by_project_filters_closed_without_merged_rows(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_project("p1", state="closed")
+        sql, args = mock_db.execute.call_args.args
+        assert "AND state = %s AND merged_at_remote IS NULL" in sql
+        assert args == ("p1", "closed")
+
+    async def test_list_by_project_applies_keyset_cursor_and_limit(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_project(
+            "p1",
+            before_updated_at="2026-01-04T00:00:00+00:00",
+            before_id="pr-2",
+            limit=3,
+        )
+        sql, args = mock_db.execute.call_args.args
+        assert "updated_at_remote < %s" in sql
+        assert "updated_at_remote IS NULL" in sql
+        assert "id < %s" in sql
+        assert "LIMIT %s" in sql
+        assert args == (
+            "p1",
+            "2026-01-04T00:00:00+00:00",
+            "2026-01-04T00:00:00+00:00",
+            "pr-2",
+            3,
+        )
+
+    async def test_list_by_project_summary_projects_compact_columns(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_project("p1", summary=True)
+        sql, args = mock_db.execute.call_args.args
+        assert "SELECT *" not in sql
+        assert "body" not in sql
+        assert "labels_json" not in sql
+        assert "comment_count" in sql
+        assert args == ("p1",)
+
+    async def test_list_by_project_null_cursor_stays_in_null_partition(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        repo = GitHubPRRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_project("p1", before_id="pr-null", limit=2)
+        sql, args = mock_db.execute.call_args.args
+        assert "updated_at_remote IS NULL AND id < %s" in sql
+        assert args == ("p1", "pr-null", 2)
 
 
 class TestGitHubPRRepoMutations:
@@ -330,8 +403,44 @@ class TestGitHubPRCommentRepo:
         mock_db.execute.return_value = []
         await repo.list_by_pr("pr-1")
         sql, args = mock_db.execute.call_args.args
-        assert "ORDER BY created_at_remote ASC" in sql
+        assert "ORDER BY created_at_remote ASC NULLS LAST, id ASC" in sql
         assert args == ("pr-1",)
+
+    async def test_list_by_pr_filters_kind_cursor_and_limit(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_pr(
+            "pr-1",
+            kind="review_comment",
+            after_created_at="2026-01-04T00:00:00+00:00",
+            after_id="comment-2",
+            limit=3,
+        )
+        sql, args = mock_db.execute.call_args.args
+        assert "kind = %s" in sql
+        assert "created_at_remote > %s" in sql
+        assert "created_at_remote IS NULL" in sql
+        assert "created_at_remote = %s AND id > %s" in sql
+        assert "LIMIT %s" in sql
+        assert args == (
+            "pr-1",
+            "review_comment",
+            "2026-01-04T00:00:00+00:00",
+            "2026-01-04T00:00:00+00:00",
+            "comment-2",
+            3,
+        )
+
+    async def test_list_by_pr_null_cursor_stays_in_null_partition(
+        self,
+        mock_db: AsyncMock,
+    ) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_pr("pr-1", after_id="comment-null", limit=2)
+        sql, args = mock_db.execute.call_args.args
+        assert "created_at_remote IS NULL AND id > %s" in sql
+        assert args == ("pr-1", "comment-null", 2)
 
     async def test_delete_uses_natural_key(self, mock_db: AsyncMock) -> None:
         repo = GitHubPRCommentRepository(mock_db)

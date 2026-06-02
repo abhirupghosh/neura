@@ -33,13 +33,13 @@ import type {
   PRReactions,
 } from "@/lib/api/pr-diff";
 
-import { handleWriteError } from "./pr-add-comment-button";
 import { PRCommentComposer } from "./pr-comment-composer";
 import {
+  handleWriteError,
   insertInlineComment,
   replaceInlineComment,
-  usePRWriteContext,
-} from "./pr-write-context";
+} from "./pr-write-cache";
+import { usePRWriteContext } from "./pr-write-context";
 
 interface PrCommentThreadProps {
   thread: PRCommentThread;
@@ -137,7 +137,7 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
         ) : null}
         {!expanded && summary.preview ? (
           <span className="truncate text-muted-foreground" title={summary.preview}>
-            — {summary.preview}
+            : {summary.preview}
           </span>
         ) : null}
       </header>
@@ -410,7 +410,7 @@ function MinimizedBody({ comment }: { comment: PRInlineComment }) {
       <>
         <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground">
           <EyeOff className="size-3" aria-hidden />
-          Hidden — {reason}.
+          Hidden: {reason}.
           <button
             type="button"
             onClick={() => setRevealed(false)}
@@ -426,7 +426,7 @@ function MinimizedBody({ comment }: { comment: PRInlineComment }) {
   return (
     <div className="flex items-center gap-2 rounded border border-dashed border-muted-foreground/30 bg-muted/30 px-2 py-1.5 text-[11px] text-muted-foreground">
       <CircleSlash className="size-3" aria-hidden />
-      <span>Hidden — {reason}.</span>
+      <span>Hidden: {reason}.</span>
       <button
         type="button"
         onClick={() => setRevealed(true)}

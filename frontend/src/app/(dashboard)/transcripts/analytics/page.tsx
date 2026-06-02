@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * `/transcripts/analytics` — composer-driven analytics surface (NEURA-652).
+ * `/transcripts/analytics`, composer-driven analytics surface (NEURA-652).
  *
  * Layout per the Phase 5.5 wireframe:
  *
@@ -126,7 +126,7 @@ function AnalyticsPageInner() {
         try {
           window.localStorage.setItem(RECENT_PRESETS_KEY, JSON.stringify(next));
         } catch {
-          /* private mode / quota — silently degrade */
+          /* private mode / quota, silently degrade */
         }
         return next;
       });
@@ -157,7 +157,7 @@ function AnalyticsPageInner() {
     try {
       window.localStorage.setItem(SAVED_PRESETS_KEY, JSON.stringify(all));
     } catch {
-      /* private mode / quota — silently degrade */
+      /* private mode / quota, silently degrade */
     }
   }, [saved, state]);
 
@@ -279,7 +279,7 @@ function PresetRail({
       className="flex h-full flex-col rounded-2xl border bg-card/40 p-2"
     >
       <Section title="Presets">
-        <ul role="list" className="space-y-0.5">
+        <ul className="space-y-0.5">
           {presetKeys.map((key) => (
             <li key={key}>
               <RailButton
@@ -295,7 +295,7 @@ function PresetRail({
 
       {saved.length > 0 ? (
         <Section title="Saved">
-          <ul role="list" className="space-y-0.5">
+          <ul className="space-y-0.5">
             {saved.map((s) => (
               <li key={s.id} className="group relative">
                 <RailButton onClick={() => onLoadSaved(s)} compact>
@@ -325,7 +325,7 @@ function PresetRail({
 
       {recent.length > 0 ? (
         <Section title="Recent">
-          <ul role="list" className="space-y-0.5">
+          <ul className="space-y-0.5">
             {recent.slice(0, 5).map((key) => (
               <li key={key}>
                 <RailButton onClick={() => onSelect(key)} compact>
@@ -381,7 +381,7 @@ function RailButton({
       className={cn(
         "block w-full rounded-md px-2 py-1.5 text-left",
         // Tactile press feedback per make-interfaces-feel-better (exact
-        // 0.96 — matches every other tappable surface in the analytics
+        // 0.96, matches every other tappable surface in the analytics
         // view, including the composer dropdowns and the share button).
         "active:scale-[0.96]",
         "transition-[transform,background-color,color] duration-150",

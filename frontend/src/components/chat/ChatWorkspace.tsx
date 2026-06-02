@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer } from "react";
 import useSWR from "swr";
 import {
   FolderKanban,
@@ -39,11 +39,67 @@ const DEFAULT_REASONING: ReasoningEffort = "medium";
 function parseSSE(buffer: string): { events: ConversationSSEEvent[]; rest: string } {
   const parts = buffer.split("\n\n");
   const rest = parts.pop() || "";
-  const events = parts
-    .map((part) => part.split("\n").find((line) => line.startsWith("data: ")))
-    .filter(Boolean)
-    .map((line) => JSON.parse(line!.slice(6)) as ConversationSSEEvent);
+  const events: ConversationSSEEvent[] = [];
+  for (const part of parts) {
+    for (const line of part.split("\n")) {
+      if (line.startsWith("data: ")) {
+        events.push(JSON.parse(line.slice(6)) as ConversationSSEEvent);
+        break;
+      }
+    }
+  }
   return { events, rest };
+}
+
+interface ChatState {
+  activeId: number | null;
+  messages: ConversationMessage[];
+  input: string;
+  userModel: string;
+  userReasoningEffort: ReasoningEffort | null;
+  selectedArtifacts: Artifact[];
+  feedbackByMessageId: Record<number, ConversationMessageFeedbackValue>;
+  isSending: boolean;
+  error: { type: string; message?: string } | null;
+}
+
+const INITIAL_CHAT_STATE: ChatState = {
+  activeId: null,
+  messages: [],
+  input: "",
+  userModel: "",
+  userReasoningEffort: null,
+  selectedArtifacts: [],
+  feedbackByMessageId: {},
+  isSending: false,
+  error: null,
+};
+
+type ChatAction =
+  | { type: "patch"; patch: Partial<ChatState> }
+  | {
+      type: "messages";
+      update: (current: ConversationMessage[]) => ConversationMessage[];
+    }
+  | {
+      type: "feedback";
+      update: (
+        current: Record<number, ConversationMessageFeedbackValue>,
+      ) => Record<number, ConversationMessageFeedbackValue>;
+    };
+
+function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case "patch":
+      return { ...state, ...action.patch };
+    case "messages":
+      return { ...state, messages: action.update(state.messages) };
+    case "feedback":
+      return {
+        ...state,
+        feedbackByMessageId: action.update(state.feedbackByMessageId),
+      };
+  }
 }
 
 export function ChatWorkspace({
@@ -53,19 +109,35 @@ export function ChatWorkspace({
 }) {
   const { data: session } = useSession();
   const userName = session?.user?.name || "User";
-  const [activeId, setActiveId] = useState<number | null>(null);
-  const [messages, setMessages] = useState<ConversationMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [model, setModel] = useState("");
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(DEFAULT_REASONING);
-  const [reasoningEffortDirty, setReasoningEffortDirty] = useState(false);
-  const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
-  const [feedbackByMessageId, setFeedbackByMessageId] = useState<
-    Record<number, ConversationMessageFeedbackValue>
-  >({});
-  const [defaultsApplied, setDefaultsApplied] = useState(false);
-  const [isSending, setIsSending] = useState(false);
-  const [error, setError] = useState<{ type: string; message?: string } | null>(null);
+  const [state, dispatchChat] = useReducer(chatReducer, INITIAL_CHAT_STATE);
+  const {
+    activeId,
+    messages,
+    input,
+    userModel,
+    userReasoningEffort,
+    selectedArtifacts,
+    feedbackByMessageId,
+    isSending,
+    error,
+  } = state;
+  const patchChat = useCallback(
+    (patch: Partial<ChatState>) => dispatchChat({ type: "patch", patch }),
+    [],
+  );
+  const updateMessages = useCallback(
+    (update: (current: ConversationMessage[]) => ConversationMessage[]) =>
+      dispatchChat({ type: "messages", update }),
+    [],
+  );
+  const updateFeedback = useCallback(
+    (
+      update: (
+        current: Record<number, ConversationMessageFeedbackValue>,
+      ) => Record<number, ConversationMessageFeedbackValue>,
+    ) => dispatchChat({ type: "feedback", update }),
+    [],
+  );
   const isProjectChat = Boolean(projectId);
   const scopeLabel = isProjectChat ? "Project chat" : "Personal chat";
   const scopeDescription = isProjectChat
@@ -74,17 +146,30 @@ export function ChatWorkspace({
   const ScopeIcon = isProjectChat ? FolderKanban : MessageSquare;
 
   const { data: defaults } = useSWR(["chat-defaults"], getChatDefaults);
+  const model = userModel || defaults?.default_model || "";
+  const reasoningEffort =
+    userReasoningEffort ??
+    defaults?.default_reasoning_effort ??
+    DEFAULT_REASONING;
   const swrKey = projectId ? ["project-conversations", projectId] : ["personal-conversations"];
   const { data: conversations = [], mutate } = useSWR(swrKey, () =>
     listConversations(projectId || undefined, { personalOnly: !projectId })
   );
 
+  const conversationById = useMemo(
+    () =>
+      new Map(
+        conversations.map((conversation) => [conversation.id, conversation]),
+      ),
+    [conversations],
+  );
   const activeConversation = useMemo(
-    () => conversations.find((conversation) => conversation.id === activeId) || null,
-    [activeId, conversations]
+    () => (activeId ? conversationById.get(activeId) ?? null : null),
+    [activeId, conversationById],
   );
   const activeGraphContext = useMemo(() => {
-    for (const message of [...messages].reverse()) {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
       if (message.role === "user") continue;
       const context = extractMessageGrounding(message).graph_context;
       if (context && (context.entities.length > 0 || context.trace.length > 0)) {
@@ -95,26 +180,16 @@ export function ChatWorkspace({
   }, [messages]);
 
   useEffect(() => {
-    if (defaults && !defaultsApplied) {
-      setModel((current) => current || defaults.default_model);
-      setReasoningEffort((current) =>
-        reasoningEffortDirty ? current : defaults.default_reasoning_effort
-      );
-      setDefaultsApplied(true);
-    }
-  }, [defaults, defaultsApplied, reasoningEffortDirty]);
-
-  useEffect(() => {
     if (isSending) {
       return;
     }
     if (activeId) {
       let cancelled = false;
-      setFeedbackByMessageId({});
+      patchChat({ feedbackByMessageId: {} });
       getConversationMessages(activeId)
         .then((loaded) => {
           if (!cancelled) {
-            setMessages(loaded);
+            patchChat({ messages: loaded });
           }
         })
         .catch(console.error);
@@ -122,10 +197,9 @@ export function ChatWorkspace({
         cancelled = true;
       };
     } else {
-      setMessages([]);
-      setFeedbackByMessageId({});
+      patchChat({ messages: [], feedbackByMessageId: {} });
     }
-  }, [activeId, isSending]);
+  }, [activeId, isSending, patchChat]);
 
   useEffect(() => {
     function focusComposer(event: KeyboardEvent) {
@@ -144,18 +218,20 @@ export function ChatWorkspace({
       title: input.trim().slice(0, 50) || "New chat",
     });
     await mutate();
-    setActiveId(created.id);
+    patchChat({ activeId: created.id });
     return created;
-  }, [input, mutate, projectId]);
+  }, [input, mutate, patchChat, projectId]);
 
   async function handleSend() {
     const text = input.trim();
     if (!text || isSending) return;
     const attachments = selectedArtifacts.map((artifact) => ({ artifact_id: artifact.id }));
-    setInput("");
-    setSelectedArtifacts([]);
-    setError(null);
-    setIsSending(true);
+    patchChat({
+      input: "",
+      selectedArtifacts: [],
+      error: null,
+      isSending: true,
+    });
 
     try {
       const conversation = activeConversation || (await startConversation());
@@ -166,12 +242,13 @@ export function ChatWorkspace({
         content: text,
         status: "complete",
       };
-      setMessages((current) => [...current, optimisticUser]);
+      updateMessages((current) => [...current, optimisticUser]);
 
       const response = await sendConversationMessage(conversation.id, {
         message: text,
         model: model || undefined,
-        reasoning_effort: defaultsApplied || reasoningEffortDirty ? reasoningEffort : undefined,
+        reasoning_effort:
+          defaults || userReasoningEffort ? reasoningEffort : undefined,
         attachments,
       });
       const reader = response.body?.getReader();
@@ -179,8 +256,10 @@ export function ChatWorkspace({
       const decoder = new TextDecoder();
       let buffer = "";
       let assistantId = 0;
+      let postStreamMessages: Promise<ConversationMessage[]> | null = null;
 
       for (;;) {
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- Stream chunks must be read sequentially from the browser reader.
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -189,7 +268,7 @@ export function ChatWorkspace({
         for (const event of parsed.events) {
           if (event.type === "message.created") {
             assistantId = Number(event.message_id);
-            setMessages((current) => [
+            updateMessages((current) => [
               ...current,
               {
                 id: assistantId,
@@ -201,7 +280,7 @@ export function ChatWorkspace({
               },
             ]);
           } else if (event.type === "message.delta") {
-            setMessages((current) =>
+            updateMessages((current) =>
               current.map((message) =>
                 message.id === Number(event.message_id)
                   ? {
@@ -219,7 +298,7 @@ export function ChatWorkspace({
               )
             );
           } else if (event.type === "tool.start" || event.type === "tool.result") {
-            setMessages((current) =>
+            updateMessages((current) =>
               current.map((message) =>
                 message.id === assistantId
                   ? {
@@ -238,7 +317,7 @@ export function ChatWorkspace({
               )
             );
           } else if (event.type === "done") {
-            setMessages((current) =>
+            updateMessages((current) =>
               current.map((message) =>
                 message.id === Number(event.message_id)
                   ? {
@@ -252,37 +331,44 @@ export function ChatWorkspace({
                   : message
               )
             );
-            await mutate();
-            const loaded = await getConversationMessages(conversation.id);
-            setMessages(loaded);
+            postStreamMessages = Promise.all([
+              getConversationMessages(conversation.id),
+              mutate(),
+            ]).then(([loaded]) => loaded);
           } else if (event.type === "error") {
-            setError({ type: event.error_type, message: event.message });
+            patchChat({ error: { type: event.error_type, message: event.message } });
           }
         }
       }
+      if (postStreamMessages) {
+        patchChat({ messages: await postStreamMessages });
+      }
     } catch (err) {
-      setInput(text);
-      setError({ type: "bad_request", message: String(err) });
+      patchChat({
+        input: text,
+        error: { type: "bad_request", message: String(err) },
+      });
     } finally {
-      setIsSending(false);
+      patchChat({ isSending: false });
     }
   }
 
   const composer = (
     <Composer
       value={input}
-      onChange={setInput}
+      onChange={(value) => patchChat({ input: value })}
       onSubmit={handleSend}
       model={model}
       reasoningEffort={reasoningEffort}
-      onModelChange={setModel}
+      onModelChange={(nextModel) => patchChat({ userModel: nextModel })}
       onReasoningEffortChange={(effort) => {
-        setReasoningEffort(effort);
-        setReasoningEffortDirty(true);
+        patchChat({ userReasoningEffort: effort });
       }}
       projectId={projectId}
       selectedArtifacts={selectedArtifacts}
-      onSelectedArtifactsChange={setSelectedArtifacts}
+      onSelectedArtifactsChange={(artifacts) =>
+        patchChat({ selectedArtifacts: artifacts })
+      }
       disabled={isSending}
     />
   );
@@ -291,40 +377,40 @@ export function ChatWorkspace({
     <ChatSidebar
       conversations={conversations}
       activeId={activeId}
-      onSelect={setActiveId}
-      onNew={() => setActiveId(null)}
+      onSelect={(nextId) => patchChat({ activeId: nextId })}
+      onNew={() => patchChat({ activeId: null })}
     />
   );
 
   const headerTitle = activeConversation?.title || "New conversation";
 
   const handleFollowupSelect = useCallback((text: string) => {
-    setInput(text);
+    patchChat({ input: text });
     document.querySelector<HTMLTextAreaElement>("[aria-label='Message composer']")?.focus();
-  }, []);
+  }, [patchChat]);
 
   const handleFeedback = useCallback(
     async (message: ConversationMessage, value: ConversationMessageFeedbackValue) => {
       if (feedbackByMessageId[message.id] === value) {
         return;
       }
-      setFeedbackByMessageId((current) => ({ ...current, [message.id]: value }));
+      updateFeedback((current) => ({ ...current, [message.id]: value }));
       try {
         await submitConversationMessageFeedback(message.conversation_id, message.id, value);
       } catch (err) {
-        setFeedbackByMessageId((current) => {
+        updateFeedback((current) => {
           const next = { ...current };
           delete next[message.id];
           return next;
         });
-        setError({ type: "bad_request", message: String(err) });
+        patchChat({ error: { type: "bad_request", message: String(err) } });
       }
     },
-    [feedbackByMessageId]
+    [feedbackByMessageId, patchChat, updateFeedback],
   );
 
   return (
-    <div className="flex h-full w-full min-w-0 overflow-hidden">
+    <div className="flex size-full min-w-0 overflow-hidden">
       {sidebar}
       <div className="flex min-w-0 flex-1 flex-col bg-background">
         <header className="flex h-14 shrink-0 items-center justify-between border-b bg-background px-4 md:px-6">
@@ -332,7 +418,7 @@ export function ChatWorkspace({
             <Sheet>
               <SheetTrigger asChild>
                 <Button type="button" variant="ghost" size="icon" className="lg:hidden">
-                  <Menu className="h-4 w-4" />
+                  <Menu className="size-4" />
                 </Button>
               </SheetTrigger>
               <SheetContent
@@ -341,17 +427,17 @@ export function ChatWorkspace({
                 aria-describedby={undefined}
               >
                 <SheetTitle className="sr-only">Chat conversations</SheetTitle>
-                <ChatSidebar
-                  conversations={conversations}
-                  activeId={activeId}
-                  onSelect={setActiveId}
-                  onNew={() => setActiveId(null)}
-                  className="block h-full w-full border-r-0"
-                />
+                  <ChatSidebar
+                    conversations={conversations}
+                    activeId={activeId}
+                    onSelect={(nextId) => patchChat({ activeId: nextId })}
+                    onNew={() => patchChat({ activeId: null })}
+                    className="block size-full border-r-0"
+                  />
               </SheetContent>
             </Sheet>
             <div className="flex min-w-0 items-center gap-3">
-              <ScopeIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <ScopeIcon className="size-4 shrink-0 text-muted-foreground" />
               <div className="min-w-0 truncate text-sm font-semibold text-foreground">
                 {headerTitle}
               </div>
@@ -364,11 +450,11 @@ export function ChatWorkspace({
             type="button"
             variant="ghost"
             size="icon"
-            onClick={() => setActiveId(null)}
+            onClick={() => patchChat({ activeId: null })}
             aria-label={`Start new ${scopeLabel.toLowerCase()}`}
             title={`Start new ${scopeLabel.toLowerCase()}`}
           >
-            <MessageSquarePlus className="h-4 w-4" />
+            <MessageSquarePlus className="size-4" />
           </Button>
         </header>
 
@@ -386,8 +472,8 @@ export function ChatWorkspace({
               <div className="flex flex-1 items-center justify-center px-4 pb-safe">
                 <div className="w-full max-w-3xl">
                   <div className="mb-6 text-center">
-                    <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
-                      <ScopeIcon className="h-5 w-5" />
+                    <div className="mx-auto mb-3 flex size-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
+                      <ScopeIcon className="size-5" />
                     </div>
                     <div className="text-2xl font-semibold text-foreground">
                       Good to see you, {userName}.
@@ -442,10 +528,10 @@ function GraphContextPanel({
   return (
     <aside
       data-testid="chat-graph-context-panel"
-      className="hidden w-80 shrink-0 overflow-y-auto border-l bg-background px-4 py-4 xl:block"
+      className="hidden w-80 shrink-0 overflow-y-auto border-l bg-background p-4 xl:block"
     >
       <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-foreground">
-        <Network className="h-4 w-4 text-muted-foreground" />
+        <Network className="size-4 text-muted-foreground" />
         Graph context
       </div>
       <div className="space-y-5">
@@ -468,7 +554,7 @@ function GraphContextPanel({
 
         <section>
           <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase text-muted-foreground">
-            <GitBranch className="h-3.5 w-3.5" />
+            <GitBranch className="size-3.5" />
             Trace
           </div>
           <div className="space-y-2">

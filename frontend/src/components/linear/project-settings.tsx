@@ -37,29 +37,64 @@ interface ProjectSettingsProps {
 
 type BindingMode = "create" | "attach";
 
+interface NotionDraft {
+  workspaceId?: string;
+  workspaceName?: string;
+  token?: string;
+}
+
+interface ProjectSettingsData {
+  project: Project | null;
+  integrations: ProjectIntegration[];
+  boundLinearProject: LinearProject | null;
+  teams: LinearTeam[];
+  selectedTeamId: string;
+  connected: boolean;
+}
+
+interface AttachProjectState {
+  availableProjects: LinearProject[];
+  selectedLinearProjectId: string;
+}
+
+const initialProjectSettingsData: ProjectSettingsData = {
+  project: null,
+  integrations: [],
+  boundLinearProject: null,
+  teams: [],
+  selectedTeamId: "",
+  connected: false,
+};
+
+const initialAttachProjectState: AttachProjectState = {
+  availableProjects: [],
+  selectedLinearProjectId: "",
+};
+
 export function ProjectSettings({ projectId }: ProjectSettingsProps) {
-  const [project, setProject] = useState<Project | null>(null);
-  const [integrations, setIntegrations] = useState<ProjectIntegration[]>([]);
-  const [boundLinearProject, setBoundLinearProject] =
-    useState<LinearProject | null>(null);
-  const [teams, setTeams] = useState<LinearTeam[]>([]);
-  const [availableProjects, setAvailableProjects] = useState<LinearProject[]>(
-    [],
+  const [settingsData, setSettingsData] = useState<ProjectSettingsData>(
+    initialProjectSettingsData,
   );
-  const [selectedTeamId, setSelectedTeamId] = useState("");
-  const [selectedLinearProjectId, setSelectedLinearProjectId] = useState("");
+  const [attachProjectState, setAttachProjectState] =
+    useState<AttachProjectState>(initialAttachProjectState);
   const [bindingMode, setBindingMode] = useState<BindingMode>("create");
   const [linearProjectName, setLinearProjectName] = useState("");
   const [linearProjectDescription, setLinearProjectDescription] = useState("");
-  const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savingNotion, setSavingNotion] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notionWorkspaceId, setNotionWorkspaceId] = useState("");
-  const [notionWorkspaceName, setNotionWorkspaceName] = useState("");
-  const [notionToken, setNotionToken] = useState("");
+  const [notionDraft, setNotionDraft] = useState<NotionDraft>({});
+  const {
+    project,
+    integrations,
+    boundLinearProject,
+    teams,
+    selectedTeamId,
+    connected,
+  } = settingsData;
+  const { availableProjects, selectedLinearProjectId } = attachProjectState;
 
   useEffect(() => {
     Promise.all([
@@ -68,23 +103,24 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
       listIntegrations(projectId).catch(() => []),
     ])
       .then(async ([proj, t, ints]) => {
-        setProject(proj);
-        setTeams(t);
-        setSelectedTeamId(proj.linear_team_id || "");
-        // Per-user Linear OAuth was retired; Linear is reachable whenever
-        // the org-wide token yields teams.
-        setConnected(t.length > 0);
-        setIntegrations(ints);
+        let linearProject: LinearProject | null = null;
         if (proj.linear_project_id) {
           try {
-            const linearProject = await getLinearProject(
-              proj.linear_project_id,
-            );
-            setBoundLinearProject(linearProject);
+            linearProject = await getLinearProject(proj.linear_project_id);
           } catch {
-            setBoundLinearProject(null);
+            linearProject = null;
           }
         }
+        setSettingsData({
+          project: proj,
+          integrations: ints,
+          boundLinearProject: linearProject,
+          teams: t,
+          selectedTeamId: proj.linear_team_id || "",
+          // Per-user Linear OAuth was retired; Linear is reachable whenever
+          // the org-wide token yields teams.
+          connected: t.length > 0,
+        });
       })
       .catch((err) => {
         setError(err instanceof Error ? err.message : "Failed to load project");
@@ -99,30 +135,19 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
       bindingMode !== "attach" ||
       !selectedTeamId
     ) {
-      setAvailableProjects([]);
-      setSelectedLinearProjectId("");
+      setAttachProjectState(initialAttachProjectState);
       return;
     }
 
-    setSelectedLinearProjectId("");
     getLinearProjects(selectedTeamId)
-      .then(setAvailableProjects)
-      .catch(() => setAvailableProjects([]));
+      .then((projects) =>
+        setAttachProjectState({
+          availableProjects: projects,
+          selectedLinearProjectId: "",
+        }),
+      )
+      .catch(() => setAttachProjectState(initialAttachProjectState));
   }, [bindingMode, project, selectedTeamId]);
-
-  useEffect(() => {
-    const notionIntegration = integrations.find(
-      (i) => i.integration_type === "notion",
-    );
-    const config = notionIntegration?.config as
-      | NotionIntegrationConfig
-      | undefined;
-    if (config) {
-      setNotionWorkspaceId(config.workspace_id);
-      setNotionWorkspaceName(config.workspace_name || "");
-      setNotionToken("");
-    }
-  }, [integrations]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -142,16 +167,20 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
               linear_project_id: selectedLinearProjectId,
             };
       const updated = await updateProject(projectId, payload);
-      setProject(updated);
+      let linearProject: LinearProject | null = null;
       if (updated.linear_project_id) {
         try {
-          setBoundLinearProject(
-            await getLinearProject(updated.linear_project_id),
-          );
+          linearProject = await getLinearProject(updated.linear_project_id);
         } catch {
-          setBoundLinearProject(null);
+          linearProject = null;
         }
       }
+      setSettingsData((current) => ({
+        ...current,
+        project: updated,
+        boundLinearProject: linearProject,
+        selectedTeamId: updated.linear_team_id || current.selectedTeamId,
+      }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
@@ -172,7 +201,11 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
   };
 
   const refreshIntegrations = async () => {
-    setIntegrations(await listIntegrations(projectId));
+    const nextIntegrations = await listIntegrations(projectId);
+    setSettingsData((current) => ({
+      ...current,
+      integrations: nextIntegrations,
+    }));
   };
 
   const handleSaveNotion = async () => {
@@ -198,8 +231,8 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
           notion_token: notionToken,
         });
       }
-      setNotionToken("");
       await refreshIntegrations();
+      setNotionDraft({});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save Notion");
     } finally {
@@ -218,10 +251,8 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
     setError(null);
     try {
       await deleteIntegration(projectId, notionIntegration.id);
-      setNotionWorkspaceId("");
-      setNotionWorkspaceName("");
-      setNotionToken("");
       await refreshIntegrations();
+      setNotionDraft({});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove Notion");
     } finally {
@@ -260,6 +291,19 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
   const notionConfig = notionIntegration?.config as
     | NotionIntegrationConfig
     | undefined;
+  const notionWorkspaceId =
+    notionDraft.workspaceId ?? notionConfig?.workspace_id ?? "";
+  const notionWorkspaceName =
+    notionDraft.workspaceName ?? notionConfig?.workspace_name ?? "";
+  const notionToken = notionDraft.token ?? "";
+  const workspaceIdInputId = `${projectId}-notion-workspace-id`;
+  const workspaceNameInputId = `${projectId}-notion-workspace-name`;
+  const notionTokenInputId = `${projectId}-notion-token`;
+  const bindingModeInputId = `${projectId}-linear-binding-mode`;
+  const linearTeamInputId = `${projectId}-linear-team`;
+  const linearProjectNameInputId = `${projectId}-linear-project-name`;
+  const linearProjectDescriptionInputId = `${projectId}-linear-project-description`;
+  const existingLinearProjectInputId = `${projectId}-existing-linear-project`;
 
   return (
     <div className="max-w-2xl space-y-6">
@@ -315,7 +359,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         {githubConfig ? (
           <div className="rounded-md bg-muted p-4 text-sm space-y-2">
             <div className="flex items-center gap-2">
-              <GitBranch className="h-4 w-4" />
+              <GitBranch className="size-4" />
               <span className="font-medium">GitHub Repository</span>
             </div>
             <div className="grid gap-1 text-sm">
@@ -328,7 +372,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
                   className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
                 >
                   {githubConfig.repo_full_name}
-                  <ExternalLink className="h-3 w-3" />
+                  <ExternalLink className="size-3" />
                 </a>
               </div>
               <div className="flex items-center justify-between">
@@ -347,7 +391,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         <div className="rounded-md border p-4 text-sm space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <BookOpen className="h-4 w-4" />
+              <BookOpen className="size-4" />
               <span className="font-medium">Notion Workspace</span>
             </div>
             {notionConfig && (
@@ -358,46 +402,73 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
                 onClick={handleDeleteNotion}
                 disabled={savingNotion}
               >
-                <Trash2 className="mr-2 h-4 w-4" />
+                <Trash2 className="mr-2 size-4" />
                 Remove
               </Button>
             )}
           </div>
           <div className="grid gap-3">
             <div>
-              <label className="mb-1 block text-sm font-medium">
+              <label
+                htmlFor={workspaceIdInputId}
+                className="mb-1 block text-sm font-medium"
+              >
                 Workspace ID
               </label>
               <input
+                id={workspaceIdInputId}
                 type="text"
                 value={notionWorkspaceId}
-                onChange={(e) => setNotionWorkspaceId(e.target.value)}
+                onChange={(e) =>
+                  setNotionDraft((draft) => ({
+                    ...draft,
+                    workspaceId: e.target.value,
+                  }))
+                }
                 className="w-full rounded-md border px-3 py-2 text-sm"
                 placeholder="workspace-id"
                 disabled={Boolean(notionConfig) || savingNotion}
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">
+              <label
+                htmlFor={workspaceNameInputId}
+                className="mb-1 block text-sm font-medium"
+              >
                 Workspace name
               </label>
               <input
+                id={workspaceNameInputId}
                 type="text"
                 value={notionWorkspaceName}
-                onChange={(e) => setNotionWorkspaceName(e.target.value)}
+                onChange={(e) =>
+                  setNotionDraft((draft) => ({
+                    ...draft,
+                    workspaceName: e.target.value,
+                  }))
+                }
                 className="w-full rounded-md border px-3 py-2 text-sm"
                 placeholder="Neura"
                 disabled={savingNotion}
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium">
+              <label
+                htmlFor={notionTokenInputId}
+                className="mb-1 block text-sm font-medium"
+              >
                 Notion API token
               </label>
               <input
+                id={notionTokenInputId}
                 type="password"
                 value={notionToken}
-                onChange={(e) => setNotionToken(e.target.value)}
+                onChange={(e) =>
+                  setNotionDraft((draft) => ({
+                    ...draft,
+                    token: e.target.value,
+                  }))
+                }
                 className="w-full rounded-md border px-3 py-2 text-sm"
                 placeholder={
                   notionConfig
@@ -465,7 +536,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
                   className="inline-flex items-center gap-1 text-primary hover:underline"
                 >
                   Open in Linear
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <ExternalLink className="size-3.5" />
                 </a>
               )}
             </div>
@@ -476,10 +547,14 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         ) : (
           <div className="space-y-4 rounded-md border p-4">
             <div>
-              <label className="mb-1 block text-sm font-medium">
+              <label
+                htmlFor={bindingModeInputId}
+                className="mb-1 block text-sm font-medium"
+              >
                 Binding mode
               </label>
               <select
+                id={bindingModeInputId}
                 value={bindingMode}
                 onChange={(e) => setBindingMode(e.target.value as BindingMode)}
                 className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
@@ -493,12 +568,21 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
             </div>
 
             <div>
-              <label className="mb-1 block text-sm font-medium">
+              <label
+                htmlFor={linearTeamInputId}
+                className="mb-1 block text-sm font-medium"
+              >
                 Linear team
               </label>
               <select
+                id={linearTeamInputId}
                 value={selectedTeamId}
-                onChange={(e) => setSelectedTeamId(e.target.value)}
+                onChange={(e) =>
+                  setSettingsData((current) => ({
+                    ...current,
+                    selectedTeamId: e.target.value,
+                  }))
+                }
                 className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                 disabled={!connected || saving}
               >
@@ -514,10 +598,14 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
             {bindingMode === "create" ? (
               <>
                 <div>
-                  <label className="mb-1 block text-sm font-medium">
+                  <label
+                    htmlFor={linearProjectNameInputId}
+                    className="mb-1 block text-sm font-medium"
+                  >
                     Linear project name
                   </label>
                   <input
+                    id={linearProjectNameInputId}
                     type="text"
                     value={linearProjectName}
                     onChange={(e) => setLinearProjectName(e.target.value)}
@@ -527,10 +615,14 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-medium">
+                  <label
+                    htmlFor={linearProjectDescriptionInputId}
+                    className="mb-1 block text-sm font-medium"
+                  >
                     Linear project description
                   </label>
                   <textarea
+                    id={linearProjectDescriptionInputId}
                     value={linearProjectDescription}
                     onChange={(e) =>
                       setLinearProjectDescription(e.target.value)
@@ -544,12 +636,21 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
               </>
             ) : (
               <div>
-                <label className="mb-1 block text-sm font-medium">
+                <label
+                  htmlFor={existingLinearProjectInputId}
+                  className="mb-1 block text-sm font-medium"
+                >
                   Existing Linear project
                 </label>
                 <select
+                  id={existingLinearProjectInputId}
                   value={selectedLinearProjectId}
-                  onChange={(e) => setSelectedLinearProjectId(e.target.value)}
+                  onChange={(e) =>
+                    setAttachProjectState((current) => ({
+                      ...current,
+                      selectedLinearProjectId: e.target.value,
+                    }))
+                  }
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   disabled={!connected || saving || !selectedTeamId}
                 >
@@ -597,7 +698,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
               disabled={syncing || !project.linear_team_id}
             >
               <RefreshCw
-                className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`}
+                className={`mr-2 size-4 ${syncing ? "animate-spin" : ""}`}
               />
               {syncing ? "Syncing..." : "Sync Now"}
             </Button>

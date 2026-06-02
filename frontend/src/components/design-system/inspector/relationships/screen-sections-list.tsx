@@ -23,10 +23,8 @@ import type { ShellArea } from "@/lib/design-system/types";
 
 import { useInspectorToast } from "../toast";
 import { AddSectionPicker } from "./add-section-picker";
-import {
-  JunctionReorderArrows,
-  handleReorderKeydown,
-} from "./junction-reorder-arrows";
+import { JunctionReorderArrows } from "./junction-reorder-arrows";
+import { handleReorderKeydown } from "./junction-reorder-keydown";
 import { PropsOverrideDialog } from "./props-override-dialog";
 import { useJunctionDrag } from "./use-junction-drag";
 
@@ -139,10 +137,6 @@ export function ScreenSectionsList({
                 data-testid={`screen-section-row-${row.id}`}
                 data-position={idx + 1}
                 {...handlers}
-                onKeyDown={(e) =>
-                  handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
-                }
-                tabIndex={0}
                 className="group flex flex-col gap-2 rounded-md border bg-background p-3 text-[13px] data-[dragging=true]:opacity-50 data-[drag-over=true]:border-foreground/40 data-[drag-over=true]:ring-1 data-[drag-over=true]:ring-foreground/20"
               >
                 <div className="flex items-center gap-2">
@@ -150,9 +144,12 @@ export function ScreenSectionsList({
                     type="button"
                     aria-label="Drag to reorder"
                     data-testid="drag-handle"
+                    onKeyDown={(e) =>
+                      handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
+                    }
                     className="cursor-grab text-muted-foreground hover:text-foreground active:cursor-grabbing"
                   >
-                    <GripVertical className="h-4 w-4" />
+                    <GripVertical className="size-4" />
                   </button>
                   <Link
                     href={`/design-system/inspector/${row.section.slug}`}
@@ -178,7 +175,7 @@ export function ScreenSectionsList({
                     className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                     data-testid={`edit-props-${row.id}`}
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="size-3" />
                     Edit JSON
                   </button>
                   <button
@@ -188,7 +185,7 @@ export function ScreenSectionsList({
                     data-testid={`delete-${row.id}`}
                     className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 className="size-4" />
                   </button>
                 </div>
 
@@ -209,7 +206,7 @@ export function ScreenSectionsList({
                       }
                       className="h-7 rounded-md border border-input bg-background px-2 text-[12px]"
                     >
-                      <option value="">— (none)</option>
+                      <option value="">(none)</option>
                       {SHELL_AREAS.map((area) => (
                         <option key={area} value={area}>
                           {area}

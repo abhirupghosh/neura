@@ -96,13 +96,13 @@ export default function TodosPage() {
     <div className="mx-auto w-full max-w-3xl p-4 sm:p-6">
       <header className="mb-6 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
-          <ListTodo className="h-5 w-5 text-muted-foreground" aria-hidden />
+          <ListTodo className="size-5 text-muted-foreground" aria-hidden />
           <h1 className="text-xl font-semibold text-foreground">To-dos</h1>
         </div>
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogTrigger asChild>
             <Button type="button" size="sm">
-              <Plus className="mr-1 h-4 w-4" />
+              <Plus className="mr-1 size-4" />
               New to-do
             </Button>
           </DialogTrigger>
@@ -129,9 +129,13 @@ export default function TodosPage() {
                 onChange={(e) => setNewNotes(e.target.value)}
                 rows={3}
               />
-              <label className="text-xs text-muted-foreground">
+              <label
+                htmlFor="new-todo-due-date"
+                className="text-xs text-muted-foreground"
+              >
                 Due date (optional)
                 <Input
+                  id="new-todo-due-date"
                   type="date"
                   value={newDue}
                   onChange={(e) => setNewDue(e.target.value)}
@@ -175,7 +179,7 @@ export default function TodosPage() {
           className="rounded-lg border border-dashed p-8 text-center"
         >
           <ListTodo
-            className="mx-auto h-8 w-8 text-muted-foreground"
+            className="mx-auto size-8 text-muted-foreground"
             aria-hidden
           />
           <p className="mt-2 text-sm font-medium text-foreground">

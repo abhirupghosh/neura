@@ -22,29 +22,29 @@ function durationSeconds(run: PrototypeRunWithVariants): number | null {
 }
 
 export function RunStatusBanner({ run }: RunStatusBannerProps) {
-  let icon = <Clock className="h-3.5 w-3.5" />;
+  let icon = <Clock className="size-3.5" />;
   let tone = "border-muted bg-muted/40 text-muted-foreground";
   let label = `Queued — ${run.count} variants requested`;
 
   if (run.status === "running") {
-    icon = <Loader2 className="h-3.5 w-3.5 animate-spin" />;
+    icon = <Loader2 className="size-3.5 animate-spin" />;
     tone = "border-amber-500/40 bg-amber-500/10 text-amber-800";
     label = `Generating ${run.count} variants…`;
   } else if (run.status === "completed") {
     const secs = durationSeconds(run);
-    icon = <CheckCircle2 className="h-3.5 w-3.5" />;
+    icon = <CheckCircle2 className="size-3.5" />;
     tone = "border-emerald-500/40 bg-emerald-500/10 text-emerald-800";
     label = secs != null
       ? `Generated ${run.variants.length} variants in ${secs}s`
       : `Generated ${run.variants.length} variants`;
   } else if (run.status === "failed") {
-    icon = <AlertCircle className="h-3.5 w-3.5" />;
+    icon = <AlertCircle className="size-3.5" />;
     tone = "border-destructive/40 bg-destructive/5 text-destructive";
     label = run.error
       ? `Run failed: ${run.error}`
       : "Run failed";
   } else if (run.status === "cancelled") {
-    icon = <AlertCircle className="h-3.5 w-3.5" />;
+    icon = <AlertCircle className="size-3.5" />;
     tone = "border-muted bg-muted/40 text-muted-foreground";
     label = "Run cancelled";
   }

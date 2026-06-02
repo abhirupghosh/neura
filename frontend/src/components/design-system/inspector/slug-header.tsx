@@ -83,7 +83,7 @@ export function SlugHeader({ component, slug }: SlugHeaderProps) {
         href="/design-system/inspector"
         className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
       >
-        <ArrowLeft className="h-3 w-3" />
+        <ArrowLeft className="size-3" />
         Index
       </Link>
       <h1 className="text-base font-semibold tracking-tight">
@@ -98,9 +98,9 @@ export function SlugHeader({ component, slug }: SlugHeaderProps) {
           className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
         >
           {copied ? (
-            <Check className="h-3 w-3 text-emerald-500" />
+            <Check className="size-3 text-emerald-500" />
           ) : (
-            <Copy className="h-3 w-3" />
+            <Copy className="size-3" />
           )}
         </button>
       </div>
@@ -148,7 +148,7 @@ export function SlugHeader({ component, slug }: SlugHeaderProps) {
                 asChild
                 variant="ghost"
                 size="sm"
-                className="h-7 w-7 p-0 text-[11px]"
+                className="size-7 p-0 text-[11px]"
                 data-testid="slug-header-chromatic"
               >
                 <a
@@ -158,7 +158,7 @@ export function SlugHeader({ component, slug }: SlugHeaderProps) {
                   aria-label="Open in Chromatic (new tab)"
                   title="Open in Chromatic (new tab)"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <ExternalLink className="size-3.5" />
                 </a>
               </Button>
             ) : null}

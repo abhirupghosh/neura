@@ -9,10 +9,10 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import Image from "next/image";
 import { ExternalLink, ImageOff, Maximize2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -21,6 +21,11 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobile } from "@/hooks/use-is-mobile";
+import {
+  isAbsoluteAssetUrl,
+  passthroughAssetImageLoader,
+  rewriteAssetUrl,
+} from "@/lib/design-system/asset-url";
 import { useWorkbenchTabs } from "@/lib/design-system/workbench-tabs";
 import { cn } from "@/lib/utils";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
@@ -152,7 +157,7 @@ export function RenditionHero({
                 )}
               >
                 <span className="hidden md:inline">Open in Storybook</span>
-                <ExternalLink className="h-3 w-3" />
+                <ExternalLink className="size-3" />
               </button>
               {canonicalUrl ? (
                 <a
@@ -164,7 +169,7 @@ export function RenditionHero({
                   data-testid="rendition-hero-chromatic-link"
                   className="flex items-center gap-1 rounded p-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <ExternalLink className="h-3 w-3" />
+                  <ExternalLink className="size-3" />
                 </a>
               ) : null}
             </div>
@@ -214,22 +219,49 @@ export function RenditionHero({
             </DialogTitle>
           </DialogHeader>
           {openProto ? (
-            <div
-              className={cn(
-                "relative aspect-[4/3] w-full overflow-hidden rounded-md",
-                CHECKER_BG,
-              )}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={openProto.image_url}
-                alt={openProto.notes ?? "prototype"}
-                className="absolute inset-0 h-full w-full object-contain"
-              />
-            </div>
+            <PrototypeFillImage
+              src={openProto.image_url}
+              alt={openProto.notes ?? "prototype"}
+              sizes="min(100vw, 896px)"
+            />
           ) : null}
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function PrototypeFillImage({
+  src,
+  alt,
+  sizes,
+  loading = "lazy",
+}: {
+  src: string;
+  alt: string;
+  sizes: string;
+  loading?: "eager" | "lazy";
+}) {
+  const resolvedSrc = rewriteAssetUrl(src);
+  const isAbsoluteImage = isAbsoluteAssetUrl(resolvedSrc);
+
+  return (
+    <div
+      className={cn(
+        "relative aspect-[4/3] w-full overflow-hidden rounded-md",
+        CHECKER_BG,
+      )}
+    >
+      <Image
+        src={resolvedSrc}
+        alt={alt}
+        fill
+        sizes={sizes}
+        loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
+        unoptimized={isAbsoluteImage}
+        className="object-contain"
+        loading={loading}
+      />
     </div>
   );
 }
@@ -250,7 +282,7 @@ function ImagePane({
         )}
       >
         <div className="flex flex-col items-center gap-2 rounded-md bg-background/80 px-4 py-3 text-center backdrop-blur">
-          <ImageOff className="h-5 w-5" />
+          <ImageOff className="size-5" />
           <p>No canonical prototype yet for {componentName}.</p>
         </div>
       </div>
@@ -266,13 +298,10 @@ function ImagePane({
         )}
       >
         <div className="relative aspect-[16/9] w-full">
-          {/* Using a plain <img> so external prototype hosts (R2, Chromatic,
-              Figma, etc.) don't need next/image remotePatterns entries. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+          <PrototypeImageFill
             src={prototype.image_url}
             alt={`${componentName} canonical prototype`}
-            className="absolute inset-0 h-full w-full object-contain"
+            sizes="(max-width: 1024px) 100vw, 960px"
             loading="eager"
           />
         </div>
@@ -288,15 +317,41 @@ function ImagePane({
           </Badge>
         ) : null}
         {prototype.is_live_rendition ? (
-          <Badge className="bg-emerald-500/15 text-emerald-700 text-[10px] hover:bg-emerald-500/20">
+          <Badge className="bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/20">
             live rendition
           </Badge>
         ) : null}
-        <span className="ml-auto">
-          captured {formatRelative(prototype.created_at)}
-        </span>
+        <span className="ml-auto">updated {formatRelative(prototype.created_at)}</span>
       </div>
     </div>
+  );
+}
+
+function PrototypeImageFill({
+  src,
+  alt,
+  sizes,
+  loading = "lazy",
+}: {
+  src: string;
+  alt: string;
+  sizes: string;
+  loading?: "eager" | "lazy";
+}) {
+  const resolvedSrc = rewriteAssetUrl(src);
+  const isAbsoluteImage = isAbsoluteAssetUrl(resolvedSrc);
+
+  return (
+    <Image
+      src={resolvedSrc}
+      alt={alt}
+      fill
+      sizes={sizes}
+      loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
+      unoptimized={isAbsoluteImage}
+      className="object-contain"
+      loading={loading}
+    />
   );
 }
 
@@ -364,11 +419,10 @@ function LivePane({
             )}
           >
             <div className="relative aspect-[16/9] w-full">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <PrototypeImageFill
                 src={fallbackPrototype.image_url}
                 alt={`${componentName} canonical prototype`}
-                className="absolute inset-0 h-full w-full object-contain"
+                sizes="100vw"
                 loading="lazy"
               />
             </div>
@@ -381,7 +435,7 @@ function LivePane({
             )}
           >
             <div className="flex flex-col items-center gap-2 rounded-md bg-background/80 px-4 py-3 text-center backdrop-blur">
-              <ImageOff className="h-5 w-5" />
+              <ImageOff className="size-5" />
               <p>No canonical prototype to preview.</p>
             </div>
           </div>
@@ -413,7 +467,7 @@ function LivePane({
             )}
           >
             Open in Storybook
-            <ExternalLink className="h-3.5 w-3.5" />
+            <ExternalLink className="size-3.5" />
           </button>
           {canonicalUrl ? (
             <a
@@ -425,7 +479,7 @@ function LivePane({
               title="Open in Chromatic (new tab)"
               className="inline-flex w-fit items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-[12px] font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="size-3.5" />
             </a>
           ) : null}
         </div>
@@ -442,8 +496,9 @@ function LivePane({
               key={iframeUrl}
               src={iframeUrl}
               title={`Storybook · ${componentName}`}
-              className="absolute inset-0 h-full w-full"
+              className="absolute inset-0 size-full"
               loading="lazy"
+              sandbox="allow-forms allow-popups allow-scripts"
               onError={() => setErrored(true)}
               data-testid="hero-storybook-iframe"
             />
@@ -465,7 +520,7 @@ function LivePane({
           className="ml-auto flex items-center gap-1 hover:text-foreground"
         >
           Open in new tab
-          <ExternalLink className="h-3 w-3" />
+          <ExternalLink className="size-3" />
         </a>
       </div>
     </div>
@@ -486,7 +541,7 @@ function PrototypesPane({
       </Notice>
     );
   }
-  const sorted = [...prototypes].sort((a, b) => {
+  const sorted = prototypes.toSorted((a, b) => {
     if (a.is_live_rendition !== b.is_live_rendition) {
       return a.is_live_rendition ? -1 : 1;
     }
@@ -506,11 +561,10 @@ function PrototypesPane({
         >
           <div className="relative aspect-[4/3] w-full overflow-hidden rounded">
             {p.image_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <PrototypeImageFill
                 src={p.thumbnail_url ?? p.image_url}
                 alt={p.source}
-                className="absolute inset-0 h-full w-full object-contain"
+                sizes="(max-width: 640px) 50vw, 220px"
                 loading="lazy"
               />
             ) : (
@@ -519,7 +573,7 @@ function PrototypesPane({
               </div>
             )}
             <div className="pointer-events-none absolute inset-0 flex items-end justify-end p-1.5 opacity-0 group-hover:opacity-100">
-              <Maximize2 className="h-3.5 w-3.5 text-foreground" />
+              <Maximize2 className="size-3.5 text-foreground" />
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1 px-1 pb-0.5">
@@ -558,5 +612,3 @@ function Notice({
     </div>
   );
 }
-
-export { Button };
