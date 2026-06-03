@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from neura.db.repositories.telemetry_repo import EventInput
+from neura.redis_keys import repos_installation_list
 from neura.server.api_auth import (
     api_auth_dependency,
     rate_limit_dependency,
@@ -58,6 +59,8 @@ from neura.server.schemas.telemetry_agg import (
     BucketGrain,
     GroupByKey,
 )
+from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
+from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 
 log = structlog.get_logger(__name__)
 
@@ -171,6 +174,15 @@ class SessionRow(BaseModel):
     branch: str | None
     base_commit: str | None
     created_at: datetime
+    # Read-time canonical-repo enrichment (transcripts-repo-tying). Derived
+    # from the cwd-based ``repo_name`` matched against the GitHub App's
+    # accessible-repo registry. Additive + nullable: existing consumers
+    # that ignore these keys are unaffected. ``repo_full_name`` /
+    # ``repo_owner`` are populated only on an unambiguous single-owner
+    # match; otherwise they stay ``None`` and ``matched`` is False.
+    repo_full_name: str | None = None
+    repo_owner_canonical: str | None = None
+    repo_matched: bool = False
 
 
 class SessionSummaryRow(BaseModel):
@@ -213,6 +225,16 @@ class RepoSummary(BaseModel):
     session_count: int
     last_event_at: datetime | None
     tools: list[str]
+    # Read-time canonical-repo enrichment (transcripts-repo-tying). The
+    # cwd-derived ``repo_key`` matched against the GitHub App's
+    # accessible-repo registry. Additive + nullable. ``repo_full_name`` /
+    # ``repo_owner`` are populated only on an unambiguous single-owner
+    # match; ``ambiguous`` flags a same-name-multiple-owners collision
+    # (then both stay ``None`` and ``matched`` is False — never a guess).
+    repo_full_name: str | None = None
+    repo_owner: str | None = None
+    matched: bool = False
+    ambiguous: bool = False
 
 
 class RepoListResponse(BaseModel):
@@ -348,11 +370,10 @@ class TelemetryHealthResponse(BaseModel):
     caggs: dict[str, TelemetryCaggHealth]
 
 
-# Sentinel ``repo_key`` value clients pass to ``GET /api/telemetry/sessions``
-# to request the "no recoverable repo" bucket (rows with ``repo_name IS NULL``).
-# Chosen to be a string that can never collide with a real repo name — repos
-# under ``~/code/`` are unix-filename-safe so no real key starts with ``__``.
-REPO_KEY_NONE_SENTINEL = "__none__"
+# ``REPO_KEY_NONE_SENTINEL`` (``"__none__"``) is re-exported from
+# :mod:`neura.telemetry.repo_derivation` — its canonical home in the
+# telemetry domain layer, shared with the matcher. Kept importable from
+# this module for the existing callers / tests that reference it here.
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +383,27 @@ REPO_KEY_NONE_SENTINEL = "__none__"
 
 def _ctx(request: Request) -> Any:
     return getattr(request.app.state, "ctx", None)
+
+
+async def _build_repo_registry_index(request: Request) -> RegistryIndex:
+    """Fetch + index the App-accessible repo registry for read-time enrichment.
+
+    Built ONCE per request and reused across every row. Resilient by
+    construction: :func:`build_registry_index` never raises (an absent
+    GitHub App / Redis outage / GitHub error all collapse to an empty
+    index → every row resolves ``matched=False``), so we don't wrap this
+    in a try/except — degraded enrichment must never fail the read.
+
+    Passes the ctx-level Redis handle when present so enrichment shares
+    the same cross-process cache the ``/api/repos`` route uses; ``None``
+    falls back to the enumerator's in-process LRU.
+    """
+    ctx = _ctx(request)
+    redis = getattr(ctx, "redis", None)
+    return await build_registry_index(
+        redis=redis,
+        cache_key=repos_installation_list(),
+    )
 
 
 def _devices_repo(request: Request) -> Any:
@@ -485,7 +527,24 @@ def _set_route_metrics_headers(
     )
 
 
-def _row_to_session(row: dict[str, Any]) -> SessionRow:
+def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> SessionRow:
+    """Project a session row → :class:`SessionRow`, optionally enriched.
+
+    When ``index`` is provided, the row's cwd-derived ``repo_name`` is
+    matched against the registry to fill ``repo_full_name`` /
+    ``repo_owner_canonical`` / ``repo_matched``. ``index=None`` (or an
+    empty index) leaves those at their unmatched defaults. The match keys
+    off the *derived* ``repo_name`` so the existing ``repo_name`` filter
+    semantics are untouched.
+    """
+    repo_full_name: str | None = None
+    repo_owner_canonical: str | None = None
+    repo_matched = False
+    if index is not None:
+        m = match(row.get("repo_name"), index)
+        repo_full_name = m.repo_full_name
+        repo_owner_canonical = m.repo_owner
+        repo_matched = m.matched
     return SessionRow(
         id=str(row["id"]),
         user_id=row["user_id"],
@@ -500,6 +559,9 @@ def _row_to_session(row: dict[str, Any]) -> SessionRow:
         branch=row.get("branch"),
         base_commit=row.get("base_commit"),
         created_at=row["created_at"],
+        repo_full_name=repo_full_name,
+        repo_owner_canonical=repo_owner_canonical,
+        repo_matched=repo_matched,
     )
 
 
@@ -945,10 +1007,17 @@ async def list_sessions(
             row_id=str(last["id"]),
         )
 
+    if view == "summary":
+        sessions = [_row_to_session_summary(r) for r in page]
+    else:
+        # Build the canonical-repo registry index ONCE per request and enrich
+        # every full row from it. Summary projection intentionally skips this
+        # work to preserve the compact payload path.
+        index = await _build_repo_registry_index(request)
+        sessions = [_row_to_session(r, index) for r in page]
+
     body = SessionListResponse(
-        sessions=[
-            _row_to_session_summary(r) if view == "summary" else _row_to_session(r) for r in page
-        ],
+        sessions=sessions,
         next_cursor=next_cursor,
     )
     _set_route_metrics_headers(
@@ -983,17 +1052,27 @@ async def list_repos(request: Request) -> RepoListResponse:
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
     rows = await sessions_repo.list_repos_for_user(user_id=user_id)
-    return RepoListResponse(
-        repos=[
-            RepoSummary(
-                repo_key=row["repo_key"],
-                session_count=int(row["session_count"]),
-                last_event_at=row.get("last_event_at"),
-                tools=list(row.get("tools") or []),
-            )
-            for row in rows
-        ]
-    )
+
+    # Build the canonical-repo registry index ONCE, then enrich each
+    # rollup entry with the matched ``owner/repo`` (or the ambiguous /
+    # unmatched flags). Resilient: an empty index leaves every entry
+    # unmatched — the read never 5xxs on a missing GitHub App.
+    index = await _build_repo_registry_index(request)
+
+    def _enrich(row: dict[str, Any]) -> RepoSummary:
+        m = match(row["repo_key"], index)
+        return RepoSummary(
+            repo_key=row["repo_key"],
+            session_count=int(row["session_count"]),
+            last_event_at=row.get("last_event_at"),
+            tools=list(row.get("tools") or []),
+            repo_full_name=m.repo_full_name,
+            repo_owner=m.repo_owner,
+            matched=m.matched,
+            ambiguous=m.ambiguous,
+        )
+
+    return RepoListResponse(repos=[_enrich(row) for row in rows])
 
 
 @telemetry_read_router.get(
