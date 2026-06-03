@@ -246,6 +246,51 @@ def test_companion_link_explicit_override_wins(monkeypatch: pytest.MonkeyPatch) 
         get_settings.cache_clear()
 
 
+def test_companion_link_uses_public_url_not_localhost_frontend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: in prod FRONTEND_URL is a localhost origin (committed .env is
+    shared with local-dev OAuth callbacks). The public companion link posted to
+    GitHub must use FRONTEND_PUBLIC_URL and never leak a localhost link."""
+    get_settings.cache_clear()
+    monkeypatch.setenv("FRONTEND_URL", "http://localhost:7891")
+    monkeypatch.delenv("FRONTEND_PUBLIC_URL", raising=False)
+    raw_event = {
+        "repository": {
+            "owner": {"login": "abhirupghosh"},
+            "name": "document-intelligence",
+        }
+    }
+    try:
+        url = companion_link(raw_event, number=114)
+        assert url == "https://neura.abhirupghosh.com/pr/r/abhirupghosh/document-intelligence/114"
+        assert "localhost" not in url
+    finally:
+        get_settings.cache_clear()
+
+
+def test_companion_link_public_url_falls_back_to_frontend_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When FRONTEND_PUBLIC_URL is explicitly blank, fall back to FRONTEND_URL."""
+    get_settings.cache_clear()
+    monkeypatch.setenv("FRONTEND_PUBLIC_URL", "")
+    monkeypatch.setenv("FRONTEND_URL", "https://staging.neura.abhirupghosh.com")
+    raw_event = {
+        "repository": {
+            "owner": {"login": "abhirupghosh"},
+            "name": "document-intelligence",
+        }
+    }
+    try:
+        assert (
+            companion_link(raw_event, number=114)
+            == "https://staging.neura.abhirupghosh.com/pr/r/abhirupghosh/document-intelligence/114"
+        )
+    finally:
+        get_settings.cache_clear()
+
+
 @pytest.mark.asyncio
 async def test_writeback_posts_top_level_pr_comment_once_on_replay(
     monkeypatch: pytest.MonkeyPatch,

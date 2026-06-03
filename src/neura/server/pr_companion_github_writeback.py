@@ -181,7 +181,11 @@ def companion_link(raw_event: dict[str, Any], *, number: int) -> str | None:
 
     from neura.config import get_settings
 
-    frontend_url = get_settings().FRONTEND_URL.strip().rstrip("/")
+    # Use the public frontend origin for this externally-posted link, not the
+    # internal FRONTEND_URL (which is a localhost origin in dev and in the
+    # committed .env). Fall back to FRONTEND_URL only when no public URL is set.
+    settings = get_settings()
+    frontend_url = (settings.FRONTEND_PUBLIC_URL or settings.FRONTEND_URL).strip().rstrip("/")
     if not frontend_url:
         return None
 

@@ -305,7 +305,15 @@ class Settings(BaseSettings):
     CLAUDE_CLI_PATH: str = "claude"
 
     # Frontend
-    FRONTEND_URL: str = ""  # Full frontend origin (e.g. http://localhost:7891)
+    FRONTEND_URL: str = (
+        ""  # Internal frontend origin for OAuth redirects (e.g. http://localhost:7891)
+    )
+    # Public frontend origin used in links embedded in artifacts posted to
+    # external services (e.g. the GitHub PR Companion comment). Defaults to the
+    # production domain so the bot never emits a localhost link even when
+    # FRONTEND_URL is a local-dev origin (the committed .env sets it to
+    # localhost for OAuth callbacks). Falls back to FRONTEND_URL when blank.
+    FRONTEND_PUBLIC_URL: str = "https://neura.abhirupghosh.com"
 
     # Server
     PORT: int = 7891
