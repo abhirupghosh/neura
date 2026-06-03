@@ -14,7 +14,7 @@
  * side via `useRouter`.
  */
 
-import { createContext, useCallback, useContext, useMemo } from "react";
+import { createContext, use, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 
@@ -43,7 +43,7 @@ interface PRStackContextValue {
 const PRStackContext = createContext<PRStackContextValue | null>(null);
 
 export function usePRStack(): PRStackContextValue {
-  const ctx = useContext(PRStackContext);
+  const ctx = use(PRStackContext);
   if (!ctx) {
     throw new Error("usePRStack must be used inside <PRStackProvider>");
   }
@@ -57,7 +57,7 @@ export function usePRStack(): PRStackContextValue {
  * `/pr/[prNumber]` route).
  */
 export function useOptionalPRStack(): PRStackContextValue | null {
-  return useContext(PRStackContext);
+  return use(PRStackContext);
 }
 
 interface PRStackProviderProps {

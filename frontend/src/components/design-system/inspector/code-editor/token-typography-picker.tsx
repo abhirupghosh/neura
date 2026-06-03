@@ -110,7 +110,7 @@ export function TokenTypographyPicker({
       <span className="flex-1 truncate text-left font-mono">
         {displayLabel}
       </span>
-      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+      <ChevronDown className="size-3.5 opacity-60" />
     </button>
   );
 
@@ -118,6 +118,7 @@ export function TokenTypographyPicker({
     <>
       <input
         type="search"
+        aria-label="Search typography tokens"
         placeholder="Search typography tokens…"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -186,6 +187,7 @@ export function TokenTypographyPicker({
       <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
         <input
           type="text"
+          aria-label="Custom typography value"
           placeholder="custom CSS shorthand or token name"
           value={customValue}
           onChange={(e) => setCustomValue(e.target.value)}

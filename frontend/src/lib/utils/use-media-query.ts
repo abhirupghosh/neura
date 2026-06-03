@@ -20,7 +20,7 @@
 
 import { useEffect, useState } from "react";
 
-export function useMediaQuery(query: string): boolean {
+function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState<boolean>(false);
 
   useEffect(() => {

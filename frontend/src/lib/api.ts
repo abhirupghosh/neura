@@ -32,9 +32,7 @@ async function apiFetch<T>(
 
 import type {
   TaskResponse,
-  SessionResponse,
   MemoryEntry,
-  ChatSession,
   ChatMessage,
   Workspace,
   CLISessionResponse,
@@ -57,14 +55,16 @@ import type {
   ProjectMemberCandidate,
   ProjectRole,
   GitHubRepo,
-  GitHubContent,
   LinearTeam,
   LinearProject,
   LinearUser,
   LinearLabel,
   LinearWorkflowState,
   LinearIssue,
+  LinearIssueListResponse,
+  LinearIssueSummaryListResponse,
   LinearBoardResponse,
+  LinearBoardSummaryResponse,
   GitHubAppInstallation,
   OrgBrainEntity,
   PrCompanion,
@@ -87,19 +87,6 @@ import type {
 // hit no longer exists. Tasks are now project-scoped; the per-project
 // client helpers (`listProjectTasks`, `createProjectTask`, etc.) are
 // added in PR 3 alongside the kanban UI.
-
-// ---------- Sessions ----------
-
-export async function listSessions(): Promise<SessionResponse[]> {
-  const res = await apiFetch<{ sessions: SessionResponse[]; count: number }>(
-    "/api/sessions"
-  );
-  return res.sessions;
-}
-
-export async function getSessionActions(sessionId: string) {
-  return apiFetch<unknown[]>(`/api/sessions/${sessionId}/actions`);
-}
 
 // ---------- Memory ----------
 
@@ -139,14 +126,6 @@ export async function deleteMemory(
     const errBody = await res.text().catch(() => "");
     throw new Error(errBody || `API error ${res.status}`);
   }
-}
-
-// ---------- Chats ----------
-
-export async function listChats(_userId: string): Promise<ChatSession[]> {
-  // Backend /api/chat/sessions does not filter by user; parameter kept for API compat
-  void _userId;
-  return apiFetch<ChatSession[]>("/api/chat/sessions");
 }
 
 export async function getChatMessages(
@@ -268,16 +247,6 @@ export interface ChatSendResult {
   } | null;
 }
 
-export async function sendChatMessage(data: {
-  message: string;
-  session_id?: string;
-}): Promise<ChatSendResult> {
-  return apiFetch<ChatSendResult>("/api/chat", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
 interface ChatSessionItem {
   session_id: string;
   title: string;
@@ -288,21 +257,6 @@ interface ChatSessionItem {
 
 export async function listChatSessions(): Promise<ChatSessionItem[]> {
   return apiFetch<ChatSessionItem[]>("/api/chat/sessions");
-}
-
-interface ChatMessageItem {
-  id: string;
-  session_id: string;
-  role: string;
-  content: string;
-  timestamp: string;
-  source?: string;
-}
-
-export async function getChatSessionMessages(
-  sessionId: string
-): Promise<ChatMessageItem[]> {
-  return apiFetch<ChatMessageItem[]>(`/api/chat/${sessionId}/messages`);
 }
 
 export interface Conversation {
@@ -472,10 +426,6 @@ export async function listConversations(
   return apiFetch<Conversation[]>(`/api/chats${qs}`);
 }
 
-export async function getConversation(id: number): Promise<Conversation> {
-  return apiFetch<Conversation>(`/api/chats/${id}`);
-}
-
 export async function getConversationMessages(id: number): Promise<ConversationMessage[]> {
   return apiFetch<ConversationMessage[]>(`/api/chats/${id}/messages`);
 }
@@ -517,27 +467,6 @@ export async function submitConversationMessageFeedback(
       body: JSON.stringify({ value }),
     }
   );
-}
-
-export async function patchConversation(
-  id: number,
-  data: { title?: string; project_id?: string | null }
-): Promise<Conversation> {
-  return apiFetch<Conversation>(`/api/chats/${id}`, {
-    method: "PATCH",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function deleteConversation(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}${proxyPath(`/api/chats/${id}`)}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
 }
 
 export async function listArtifacts(params: {
@@ -668,10 +597,6 @@ export async function createBrowserTest(data: {
   });
 }
 
-export async function getBrowserTest(testId: string): Promise<BrowserTest> {
-  return apiFetch<BrowserTest>(`/api/browser-tests/${testId}`);
-}
-
 export async function deleteBrowserTest(testId: string): Promise<void> {
   const res = await fetch(`${API_BASE}${proxyPath(`/api/browser-tests/${testId}`)}`, {
     method: "DELETE",
@@ -741,53 +666,6 @@ export async function deleteCredential(credId: string): Promise<void> {
     const errBody = await res.text().catch(() => "");
     throw new Error(errBody || `API error ${res.status}`);
   }
-}
-
-// ---------- SSE ----------
-
-export function connectSSE(
-  sessionId: string,
-  onEvent: (event: string, data: unknown) => void,
-  onError?: (err: Event) => void
-): EventSource {
-  // Route through the proxy so the auth token is added server-side.
-  // EventSource doesn't support custom headers, but the proxy handles auth.
-  const url = `${API_BASE}/api/proxy/chat/${sessionId}/stream`;
-  const es = new EventSource(url);
-
-  es.onmessage = (e) => {
-    try {
-      const data = JSON.parse(e.data);
-      onEvent(data._event || "message", data);
-    } catch {
-      onEvent("message", e.data);
-    }
-  };
-
-  // Listen for typed events
-  for (const type of [
-    "thinking",
-    "text_delta",
-    "tool_call",
-    "tool_result",
-    "agent_delegate",
-    "complete",
-    "error",
-  ]) {
-    es.addEventListener(type, (e: MessageEvent) => {
-      try {
-        onEvent(type, JSON.parse(e.data));
-      } catch {
-        onEvent(type, e.data);
-      }
-    });
-  }
-
-  if (onError) {
-    es.onerror = onError;
-  }
-
-  return es;
 }
 
 // ---------- CLI Sessions ----------
@@ -1029,34 +907,117 @@ export async function deleteIntegration(
   }
 }
 
+export interface ProjectPageResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  per_page: number;
+  cursor?: string | null;
+  next_cursor?: string | null;
+}
+
+export type ProjectSessionSummary = Pick<
+  CLISessionResponse,
+  "session_id" | "tool" | "name" | "status" | "branch" | "created_at"
+>;
+
+export interface ProjectTaskSummary {
+  id: string;
+  title: string;
+  description: string | null;
+  status: string;
+  assignee: string | null;
+  updated_at: string | null;
+}
+
 export async function listProjectSessions(
   projectId: string,
-  params?: { page?: number; per_page?: number; status?: string }
-): Promise<CLISessionResponse[]> {
+  params: {
+    page?: number;
+    per_page?: number;
+    cursor?: string;
+    status?: string;
+    view: "summary";
+  }
+): Promise<ProjectPageResponse<ProjectSessionSummary>>;
+export async function listProjectSessions(
+  projectId: string,
+  params?: {
+    page?: number;
+    per_page?: number;
+    cursor?: string;
+    status?: string;
+    view?: undefined;
+  }
+): Promise<ProjectPageResponse<CLISessionResponse>>;
+export async function listProjectSessions(
+  projectId: string,
+  params?: {
+    page?: number;
+    per_page?: number;
+    cursor?: string;
+    status?: string;
+    view?: "summary";
+  }
+): Promise<ProjectPageResponse<CLISessionResponse | ProjectSessionSummary>> {
   const searchParams = new URLSearchParams();
   if (params?.page) searchParams.set("page", String(params.page));
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.cursor) searchParams.set("cursor", params.cursor);
   if (params?.status) searchParams.set("status", params.status);
+  if (params?.view) searchParams.set("view", params.view);
   const qs = searchParams.toString();
-  const res = await apiFetch<{ items: CLISessionResponse[]; total: number }>(
+  return apiFetch<ProjectPageResponse<CLISessionResponse | ProjectSessionSummary>>(
     `/api/projects/${projectId}/sessions${qs ? `?${qs}` : ""}`
   );
-  return res.items;
 }
 
 export async function listProjectTasks(
   projectId: string,
-  params?: { page?: number; per_page?: number; status?: string }
-): Promise<TaskResponse[]> {
+  params: {
+    page?: number;
+    per_page?: number;
+    cursor?: string;
+    status?: string;
+    include_canceled?: boolean;
+    view: "summary";
+  }
+): Promise<ProjectPageResponse<ProjectTaskSummary>>;
+export async function listProjectTasks(
+  projectId: string,
+  params?: {
+    page?: number;
+    per_page?: number;
+    cursor?: string;
+    status?: string;
+    include_canceled?: boolean;
+    view?: undefined;
+  }
+): Promise<ProjectPageResponse<TaskResponse>>;
+export async function listProjectTasks(
+  projectId: string,
+  params?: {
+    page?: number;
+    per_page?: number;
+    cursor?: string;
+    status?: string;
+    include_canceled?: boolean;
+    view?: "summary";
+  }
+): Promise<ProjectPageResponse<TaskResponse | ProjectTaskSummary>> {
   const searchParams = new URLSearchParams();
   if (params?.page) searchParams.set("page", String(params.page));
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
+  if (params?.cursor) searchParams.set("cursor", params.cursor);
   if (params?.status) searchParams.set("status", params.status);
+  if (params?.include_canceled !== undefined) {
+    searchParams.set("include_canceled", String(params.include_canceled));
+  }
+  if (params?.view) searchParams.set("view", params.view);
   const qs = searchParams.toString();
-  const res = await apiFetch<{ items: TaskResponse[]; total: number }>(
+  return apiFetch<ProjectPageResponse<TaskResponse | ProjectTaskSummary>>(
     `/api/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`
   );
-  return res.items;
 }
 
 export async function listGitHubRepos(opts?: {
@@ -1112,21 +1073,76 @@ export async function getLinearWorkflowStates(
   );
 }
 
+interface LinearSummaryViewOptions {
+  view: "summary";
+  perColumnLimit?: number;
+}
+
+export async function getLinearBoard(projectId: string): Promise<LinearBoardResponse>;
 export async function getLinearBoard(
-  projectId: string
-): Promise<LinearBoardResponse> {
-  return apiFetch<LinearBoardResponse>(
-    `/api/linear/projects/${projectId}/board`
+  projectId: string,
+  options: LinearSummaryViewOptions
+): Promise<LinearBoardSummaryResponse>;
+export async function getLinearBoard(
+  projectId: string,
+  options?: LinearSummaryViewOptions
+): Promise<LinearBoardResponse | LinearBoardSummaryResponse> {
+  const params = new URLSearchParams();
+  if (options?.view) params.set("view", options.view);
+  if (options?.perColumnLimit) {
+    params.set("per_column_limit", String(options.perColumnLimit));
+  }
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<LinearBoardResponse | LinearBoardSummaryResponse>(
+    `/api/linear/projects/${projectId}/board${qs}`
   );
+}
+
+interface ListLinearIssuesOptions {
+  stateId?: string;
+  limit?: number;
+  cursor?: string | null;
+  page?: number;
+  q?: string;
+  view?: "summary";
 }
 
 export async function listLinearIssues(
   projectId: string,
   stateId?: string
-): Promise<LinearIssue[]> {
-  const qs = stateId ? `?state_id=${encodeURIComponent(stateId)}` : "";
-  return apiFetch<LinearIssue[]>(
-    `/api/linear/projects/${projectId}/issues${qs}`
+): Promise<LinearIssue[]>;
+export async function listLinearIssues(
+  projectId: string,
+  options: ListLinearIssuesOptions & { view: "summary" }
+): Promise<LinearIssueSummaryListResponse>;
+export async function listLinearIssues(
+  projectId: string,
+  options: ListLinearIssuesOptions & { view?: undefined }
+): Promise<LinearIssueListResponse>;
+export async function listLinearIssues(
+  projectId: string,
+  stateOrOptions?: string | ListLinearIssuesOptions
+): Promise<LinearIssue[] | LinearIssueListResponse | LinearIssueSummaryListResponse> {
+  const params = new URLSearchParams();
+  if (stateOrOptions === undefined || typeof stateOrOptions === "string") {
+    if (typeof stateOrOptions === "string") {
+      params.set("state_id", stateOrOptions);
+    }
+    const qs = params.toString();
+    return apiFetch<LinearIssue[]>(
+      `/api/linear/projects/${projectId}/issues${qs ? `?${qs}` : ""}`
+    );
+  }
+
+  if (stateOrOptions?.stateId) params.set("state_id", stateOrOptions.stateId);
+  if (stateOrOptions?.limit !== undefined) params.set("limit", String(stateOrOptions.limit));
+  if (stateOrOptions?.cursor) params.set("cursor", stateOrOptions.cursor);
+  if (stateOrOptions?.page !== undefined) params.set("page", String(stateOrOptions.page));
+  if (stateOrOptions?.q) params.set("q", stateOrOptions.q);
+  if (stateOrOptions?.view) params.set("view", stateOrOptions.view);
+  const qs = params.toString();
+  return apiFetch<LinearIssueListResponse | LinearIssueSummaryListResponse>(
+    `/api/linear/projects/${projectId}/issues${qs ? `?${qs}` : ""}`
   );
 }
 
@@ -1218,32 +1234,6 @@ export async function unlinkGitHubAppInstallation(
   }
 }
 
-export async function listGitHubAppRepos(
-  installationId?: number
-): Promise<GitHubRepo[]> {
-  const qs = installationId ? `?installation_id=${installationId}` : "";
-  return apiFetch<GitHubRepo[]>(`/api/github-app/repos${qs}`);
-}
-
-export async function getGitHubAppRepoContents(
-  owner: string,
-  repo: string,
-  path: string,
-  opts?: { installation_id?: number; ref?: string }
-): Promise<GitHubContent[] | GitHubContent> {
-  const qs = new URLSearchParams();
-  if (opts?.installation_id) {
-    qs.set("installation_id", String(opts.installation_id));
-  }
-  if (opts?.ref) {
-    qs.set("ref", opts.ref);
-  }
-  const query = qs.toString() ? `?${qs}` : "";
-  return apiFetch<GitHubContent[] | GitHubContent>(
-    `/api/github-app/repos/${owner}/${repo}/contents/${path}${query}`
-  );
-}
-
 // ---------- To-dos (project 016) ----------
 // All routes are owner-scoped server-side; the caller identity is the
 // proxy-forwarded user, so no owner id is sent from the browser.
@@ -1266,10 +1256,6 @@ export async function createTodo(data: TodoCreatePayload): Promise<Todo> {
   });
 }
 
-export async function getTodo(todoId: string): Promise<Todo> {
-  return apiFetch<Todo>(`/api/todos/${todoId}`);
-}
-
 export async function completeTodo(todoId: string): Promise<Todo> {
   return apiFetch<Todo>(`/api/todos/${todoId}/complete`, { method: "POST" });
 }
@@ -1284,14 +1270,6 @@ export async function snoozeTodo(
   });
 }
 
-export async function setTodoDue(todoId: string, dueAt: string): Promise<Todo> {
-  return apiFetch<Todo>(`/api/todos/${todoId}/due`, {
-    method: "POST",
-    body: JSON.stringify({ due_at: dueAt }),
-  });
-}
-
 export async function dismissTodo(todoId: string): Promise<Todo> {
   return apiFetch<Todo>(`/api/todos/${todoId}/dismiss`, { method: "POST" });
 }
-

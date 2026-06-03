@@ -52,7 +52,7 @@ function StatusSparkline({ runs }: { runs: AutomationRun[] | undefined }) {
       {Array.from({ length: filler }).map((_, i) => (
         <span
           key={`empty-${i}`}
-          className="h-1.5 w-1.5 rounded-full bg-muted"
+          className="size-1.5 rounded-full bg-muted"
           aria-hidden
         />
       ))}
@@ -61,7 +61,7 @@ function StatusSparkline({ runs }: { runs: AutomationRun[] | undefined }) {
           key={run.id}
           title={`${run.status} · ${new Date(run.scheduled_for).toLocaleString()}`}
           className={cn(
-            "h-1.5 w-1.5 rounded-full",
+            "size-1.5 rounded-full",
             run.status === "succeeded"
               ? "bg-emerald-500"
               : run.status === "failed"
@@ -122,7 +122,7 @@ export function AutomationCard({ automation, recentRuns, className }: Automation
           <div className="flex items-center gap-2">
             <ScopeIcon
               className={cn(
-                "h-3.5 w-3.5",
+                "size-3.5",
                 automation.paused ? "text-muted-foreground" : "text-emerald-600",
               )}
               aria-hidden
@@ -156,7 +156,7 @@ export function AutomationCard({ automation, recentRuns, className }: Automation
             className="inline-flex items-center gap-1 text-[10px] text-muted-foreground"
             data-testid="automation-card-model"
           >
-            <Sparkles className="h-3 w-3" aria-hidden />
+            <Sparkles className="size-3" aria-hidden />
             {modelLabel}
           </span>
         </div>
@@ -166,7 +166,7 @@ export function AutomationCard({ automation, recentRuns, className }: Automation
           <div data-testid="automation-card-last-run">
             <span
               className={cn(
-                "mr-1 inline-block h-1.5 w-1.5 rounded-full",
+                "mr-1 inline-block size-1.5 rounded-full",
                 lastRunStatus === "succeeded"
                   ? "bg-emerald-500"
                   : lastRunStatus === "failed"

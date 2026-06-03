@@ -27,7 +27,7 @@ export default function ChatsPage() {
       <div className="flex items-center gap-3">
         <Link href="/memories">
           <Button variant="ghost" size="icon">
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="size-4" />
           </Button>
         </Link>
         <div>
@@ -40,11 +40,11 @@ export default function ChatsPage() {
 
       {!chats ? (
         <div className="py-12 text-center text-muted-foreground">
-          Loading chats...
+          Loading chats
         </div>
       ) : chats.length === 0 ? (
         <div className="py-12 text-center text-muted-foreground">
-          <MessageSquare className="mx-auto mb-3 h-10 w-10 opacity-40" />
+          <MessageSquare className="mx-auto mb-3 size-10 opacity-40" />
           <p>No conversations yet</p>
         </div>
       ) : (
@@ -53,7 +53,7 @@ export default function ChatsPage() {
             <Link key={chat.session_id} href={`/memories/chats/${chat.session_id}`}>
               <Card className="transition-colors hover:bg-accent/50 cursor-pointer">
                 <CardContent className="flex items-center gap-4 py-3">
-                  <Avatar className="h-8 w-8 border-2 border-background">
+                  <Avatar className="size-8 border-2 border-background">
                     <AvatarFallback className="text-xs bg-primary text-primary-foreground">
                       N
                     </AvatarFallback>

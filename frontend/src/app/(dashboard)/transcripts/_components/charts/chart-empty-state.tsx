@@ -34,7 +34,7 @@ export function ChartEmptyState({ variant, message, className }: ChartEmptyState
   const isError = variant === "error";
 
   return (
-    <div
+    <output
       className={cn(
         // Concentric radius (Card uses `rounded-2xl` w/ p-6 inside;
         // the empty state sits flush so it carries the same radius).
@@ -48,7 +48,6 @@ export function ChartEmptyState({ variant, message, className }: ChartEmptyState
         isError && "text-destructive",
         className,
       )}
-      role="status"
       aria-live="polite"
     >
       <Icon
@@ -62,6 +61,6 @@ export function ChartEmptyState({ variant, message, className }: ChartEmptyState
         )}
       />
       <p className="text-sm">{text}</p>
-    </div>
+    </output>
   );
 }

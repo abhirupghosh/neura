@@ -207,7 +207,7 @@ function StatusRow({
           data-testid="prose-status-saving"
           className="flex items-center gap-1 text-[11px] text-muted-foreground"
         >
-          <Loader2 className="h-3 w-3 animate-spin" />
+          <Loader2 className="size-3 animate-spin" />
           Saving…
         </span>
       ) : null}
@@ -396,7 +396,7 @@ function EditableProseField({
                 aria-label={`What is ${label}?`}
                 data-testid={`prose-tooltip-${fieldKey}`}
               >
-                <Info className="h-3 w-3" />
+                <Info className="size-3" />
               </button>
             </TooltipTrigger>
             <TooltipContent className="max-w-[280px]">
@@ -415,7 +415,7 @@ function EditableProseField({
             data-testid={`prose-saving-${fieldKey}`}
             className="ml-auto flex items-center gap-1 text-[10px] text-muted-foreground"
           >
-            <Loader2 className="h-3 w-3 animate-spin" />
+            <Loader2 className="size-3 animate-spin" />
             Saving…
           </span>
         ) : (

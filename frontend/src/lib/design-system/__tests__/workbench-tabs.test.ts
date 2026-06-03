@@ -16,7 +16,7 @@ import {
   workspaceSupportsResourceTabs,
   type OpenTab,
 } from "../workbench-tabs";
-import { WORKSPACE_ENTRIES } from "@/components/design-system/workbench/workspace-tabs";
+import { WORKSPACE_ENTRIES } from "@/components/design-system/workbench/workspace-entries";
 
 const WORKSPACE = "inspector" as const;
 

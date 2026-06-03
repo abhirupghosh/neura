@@ -62,16 +62,45 @@ class GitHubPRCommentRepository(BaseRepository):
             **fields,
         }
 
-    async def list_by_pr(self, pr_id: str) -> list[dict]:
+    async def list_by_pr(
+        self,
+        pr_id: str,
+        *,
+        kind: str | None = None,
+        after_created_at: str | None = None,
+        after_id: str | None = None,
+        limit: int | None = None,
+    ) -> list[dict]:
         """List comments for a PR oldest-first.
 
         ``created_at_remote ASC`` keeps the thread in posting order; the
         frontend then groups by ``kind`` for the three-section detail
         view.
         """
+        clauses = ["pr_id = %s"]
+        args: list[object] = [pr_id]
+        if kind is not None:
+            clauses.append("kind = %s")
+            args.append(kind)
+        if after_id is not None:
+            if after_created_at is None:
+                clauses.append("created_at_remote IS NULL AND id > %s")
+                args.append(after_id)
+            else:
+                clauses.append(
+                    "(created_at_remote > %s OR created_at_remote IS NULL "
+                    "OR (created_at_remote = %s AND id > %s))"
+                )
+                args.extend([after_created_at, after_created_at, after_id])
+        limit_sql = ""
+        if limit is not None:
+            limit_sql = " LIMIT %s"
+            args.append(limit)
         return await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE pr_id = %s ORDER BY created_at_remote ASC",
-            (pr_id,),
+            f"SELECT * FROM {self.TABLE} WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at_remote ASC NULLS LAST, id ASC"
+            f"{limit_sql}",
+            tuple(args),
         )
 
     async def delete(self, github_comment_id: int, kind: str) -> None:

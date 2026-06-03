@@ -79,7 +79,7 @@ export function TokenShadowPicker({
       <span className="flex-1 truncate text-left font-mono">
         {displayLabel}
       </span>
-      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+      <ChevronDown className="size-3.5 opacity-60" />
     </button>
   );
 
@@ -87,6 +87,7 @@ export function TokenShadowPicker({
     <>
       <input
         type="search"
+        aria-label="Search shadow tokens"
         placeholder="Search shadow tokens…"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -126,7 +127,7 @@ export function TokenShadowPicker({
                         >
                           <span
                             aria-hidden
-                            className="inline-block h-6 w-6 rounded bg-background"
+                            className="inline-block size-6 rounded bg-background"
                             style={{ boxShadow: resolved }}
                           />
                           <span className="w-full truncate font-mono text-[10px]">
@@ -144,6 +145,7 @@ export function TokenShadowPicker({
       <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
         <input
           type="text"
+          aria-label="Custom shadow value"
           placeholder='e.g. 0 2px 4px rgba(0,0,0,0.1)'
           value={customValue}
           onChange={(e) => setCustomValue(e.target.value)}

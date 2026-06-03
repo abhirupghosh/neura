@@ -62,13 +62,13 @@ export default function AutomationsListPage() {
         <div>
           <h1 className="text-2xl font-bold">Automations</h1>
           <p className="text-sm text-muted-foreground">
-            Scheduled agent workflows. New runs land in chat — visit a row to inspect history.
+            Scheduled agent workflows. New runs land in chat; visit a row to inspect history.
           </p>
         </div>
         {isAdmin ? (
           <Button asChild data-testid="automations-create-button">
             <Link href="/automations/new">
-              <Plus className="mr-1 h-4 w-4" /> New automation
+              <Plus className="mr-1 size-4" /> New automation
             </Link>
           </Button>
         ) : null}
@@ -130,7 +130,7 @@ export default function AutomationsListPage() {
           className="flex flex-col items-center justify-center rounded-lg border border-dashed p-12 text-center"
           data-testid="automations-empty"
         >
-          <Bot className="mb-4 h-12 w-12 text-muted-foreground" aria-hidden />
+          <Bot className="mb-4 size-12 text-muted-foreground" aria-hidden />
           <h3 className="text-lg font-medium">No automations yet</h3>
           <p className="mt-1 max-w-md text-sm text-muted-foreground">
             Automations run on a schedule and post their results into chat. The first one is
@@ -139,7 +139,7 @@ export default function AutomationsListPage() {
           {isAdmin ? (
             <Button asChild className="mt-4">
               <Link href="/automations/new">
-                <Plus className="mr-1 h-4 w-4" /> Create the first one
+                <Plus className="mr-1 size-4" /> Create the first one
               </Link>
             </Button>
           ) : null}

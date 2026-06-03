@@ -1,5 +1,5 @@
 /**
- * Shotgun main stage — the canvas-sized right pane of the new
+ * Shotgun main stage, the canvas-sized right pane of the new
  * ``/inspector/[slug]/shotgun`` route.
  *
  * Composes:
@@ -11,14 +11,14 @@
  *     selected, Discard).
  *
  * The bottom bar lights up Promote when exactly one variant is
- * "selected" — selection follows the user's most recent thumbs-up or
+ * "selected", selection follows the user's most recent thumbs-up or
  * "Use as base" toggle. We don't render a separate selection radio
  * group because users were already using votes as their stake; making
  * that the source of truth keeps the surface lean.
  */
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { AlertCircle, Loader2, Sparkles, X } from "lucide-react";
@@ -52,7 +52,7 @@ interface MainStageProps {
 }
 
 function formatRunStamp(iso: string | null | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return ",";
   try {
     return new Date(iso).toLocaleString(undefined, {
       month: "short",
@@ -70,6 +70,14 @@ function formatRunStamp(iso: string | null | undefined): string {
 const COST_PER_VARIANT_USD = 0.04;
 
 export function MainStage({ kind, slug }: MainStageProps) {
+  return (
+    <Suspense fallback={<MainStageLoading />}>
+      <MainStageInner kind={kind} slug={slug} />
+    </Suspense>
+  );
+}
+
+function MainStageInner({ kind, slug }: MainStageProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { mutate } = useSWRConfig();
@@ -112,7 +120,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
     [selectRun],
   );
 
-  // Per-card "use as base" — local to the page. Reset when the run
+  // Per-card "use as base", local to the page. Reset when the run
   // changes so checkboxes don't carry across.
   const [useAsBaseIds, setUseAsBaseIds] = useState<Set<string>>(
     () => new Set(),
@@ -126,30 +134,37 @@ export function MainStage({ kind, slug }: MainStageProps) {
     });
   }, []);
 
-  // Reset selection on run change.
-  useEffect(() => {
-    setUseAsBaseIds(new Set());
-  }, [selectedId]);
-
   // NEURA-546: shared lightbox state. ``activeId`` is the variant whose
-  // image was clicked — null when the dialog is closed. Reset on run
-  // change so an open lightbox doesn't survive a run swap.
+  // image was clicked, null when the dialog is closed.
   const [lightboxId, setLightboxId] = useState<string | null>(null);
-  useEffect(() => {
-    setLightboxId(null);
-  }, [selectedId]);
   const onExpand = useCallback((id: string) => setLightboxId(id), []);
 
   const sortedVariants = useMemo(
     () =>
       activeRun
-        ? [...activeRun.variants].sort(
+        ? activeRun.variants.toSorted(
             (a, b) =>
               (a.variant_index ?? 999) - (b.variant_index ?? 999),
           )
         : [],
     [activeRun],
   );
+  const activeVariantIds = useMemo(
+    () => new Set(sortedVariants.map((variant) => variant.id)),
+    [sortedVariants],
+  );
+  const activeUseAsBaseIds = useMemo(() => {
+    if (useAsBaseIds.size === 0) return useAsBaseIds;
+    const next = new Set<string>();
+    for (const id of useAsBaseIds) {
+      if (activeVariantIds.has(id)) next.add(id);
+    }
+    return next;
+  }, [activeVariantIds, useAsBaseIds]);
+  const activeLightboxId =
+    lightboxId != null && activeVariantIds.has(lightboxId)
+      ? lightboxId
+      : null;
 
   // Find the current canonical for this block. Variants are ordered
   // from the run; canonical state lives on each prototype row.
@@ -159,7 +174,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
     return c?.id ?? null;
   }, [activeRun]);
 
-  // Promote handler — wires the optimistic SWR update + the PATCH.
+  // Promote handler, wires the optimistic SWR update + the PATCH.
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [promoteError, setPromoteError] = useState<string | null>(null);
   const onPromote = useCallback(
@@ -203,18 +218,10 @@ export function MainStage({ kind, slug }: MainStageProps) {
   );
 
   if (runsLoading && !runs) {
-    return (
-      <div
-        className="flex h-full items-center justify-center text-sm text-muted-foreground"
-        data-testid="shotgun-stage-loading"
-      >
-        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-        Loading runs…
-      </div>
-    );
+    return <MainStageLoading />;
   }
 
-  // Empty state — no runs yet.
+  // Empty state, no runs yet.
   if (!activeRun && (!runs || runs.length === 0)) {
     return (
       <div
@@ -222,7 +229,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
         data-testid="shotgun-stage-empty"
       >
         <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-muted-foreground" />
+          <Sparkles className="size-4 text-muted-foreground" />
           <p className="font-medium">No prototype runs yet.</p>
         </div>
         <p className="text-xs text-muted-foreground">
@@ -237,7 +244,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
           data-testid="shotgun-stage-empty-launch"
           className="gap-1.5"
         >
-          <Sparkles className="h-3.5 w-3.5" />
+          <Sparkles className="size-3.5" />
           New run
         </Button>
         <LaunchDialog
@@ -259,7 +266,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
       {/* Run picker header */}
       <header className="flex flex-wrap items-center gap-3 border-b px-6 py-3">
         <label className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted-foreground">
-          <Sparkles className="h-3.5 w-3.5" />
+          <Sparkles className="size-3.5" />
           Run
           <select
             value={selectedId ?? ""}
@@ -285,7 +292,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
           data-testid="shotgun-stage-new-run"
           className="ml-auto gap-1.5"
         >
-          <Sparkles className="h-3.5 w-3.5" />
+          <Sparkles className="size-3.5" />
           New run
         </Button>
       </header>
@@ -314,7 +321,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
         </div>
       ) : null}
 
-      {/* Variant grid — desktop / tablet. */}
+      {/* Variant grid, desktop / tablet. */}
       <div
         data-testid="shotgun-stage-grid-wrapper"
         className="hidden flex-1 overflow-y-auto bg-muted/20 p-6 md:block"
@@ -324,7 +331,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
             variants={activeRun.variants}
             feedbackByPrototype={activeRun.feedback_by_prototype}
             runId={activeRun.id}
-            useAsBaseIds={useAsBaseIds}
+            useAsBaseIds={activeUseAsBaseIds}
             onToggleUseAsBase={onToggleUseAsBase}
             canonicalId={canonicalId}
             onPromote={onPromote}
@@ -334,19 +341,19 @@ export function MainStage({ kind, slug }: MainStageProps) {
         ) : null}
       </div>
 
-      {/* NEURA-546: shared lightbox — opens on card image click. */}
+      {/* NEURA-546: shared lightbox, opens on card image click. */}
       {activeRun ? (
         <ShotgunLightbox
           variants={sortedVariants}
-          activeId={lightboxId}
+          activeId={activeLightboxId}
           onActiveIdChange={setLightboxId}
           runId={activeRun.id}
           feedbackByPrototype={activeRun.feedback_by_prototype}
-          isCanonical={lightboxId != null && lightboxId === canonicalId}
+          isCanonical={activeLightboxId != null && activeLightboxId === canonicalId}
         />
       ) : null}
 
-      {/* Mobile carousel — <768px (Tailwind sm = 640px is too narrow;
+      {/* Mobile carousel, <768px (Tailwind sm = 640px is too narrow;
           we want everything <md to be carousel). */}
       <div
         data-testid="shotgun-stage-mobile-wrapper"
@@ -354,7 +361,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
       >
         {activeRun ? (
           <MobileCarousel
-            variants={[...activeRun.variants].sort(
+            variants={activeRun.variants.toSorted(
               (a, b) =>
                 (a.variant_index ?? 999) - (b.variant_index ?? 999),
             )}
@@ -383,7 +390,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
               data-testid="shotgun-stage-promote-error"
               className="flex items-center gap-1.5 text-[11px] text-destructive"
             >
-              <AlertCircle className="h-3.5 w-3.5" />
+              <AlertCircle className="size-3.5" />
               {promoteError}
             </span>
           ) : null}
@@ -396,7 +403,7 @@ export function MainStage({ kind, slug }: MainStageProps) {
               data-testid="shotgun-stage-discard"
               className="gap-1.5"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="size-3.5" />
               Close
             </Button>
           </div>
@@ -410,6 +417,18 @@ export function MainStage({ kind, slug }: MainStageProps) {
         slug={slug}
         onLaunched={onLaunched}
       />
+    </div>
+  );
+}
+
+function MainStageLoading() {
+  return (
+    <div
+      className="flex h-full items-center justify-center text-sm text-muted-foreground"
+      data-testid="shotgun-stage-loading"
+    >
+      <Loader2 className="mr-2 size-4 animate-spin" />
+      Loading runs…
     </div>
   );
 }
@@ -438,7 +457,7 @@ function VariantGrid({
   promotingId,
   onExpand,
 }: VariantGridProps) {
-  const sorted = [...variants].sort(
+  const sorted = variants.toSorted(
     (a, b) => (a.variant_index ?? 999) - (b.variant_index ?? 999),
   );
 
@@ -448,7 +467,7 @@ function VariantGrid({
         className="flex h-full items-center justify-center text-sm text-muted-foreground"
         data-testid="shotgun-stage-grid-empty"
       >
-        No variants yet — the engine is still working on this run.
+        No variants yet, the engine is still working on this run.
       </div>
     );
   }
@@ -457,7 +476,7 @@ function VariantGrid({
     <div
       data-testid="shotgun-stage-grid"
       className={cn(
-        // NEURA-546: Pinterest-style masonry — replaces the previous
+        // NEURA-546: Pinterest-style masonry, replaces the previous
         // auto-fit grid (gridTemplateColumns: repeat(auto-fit,
         // minmax(480px, 1fr))) which forced every card into the
         // same row height. CSS multi-column packs natural card

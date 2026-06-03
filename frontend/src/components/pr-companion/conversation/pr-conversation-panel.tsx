@@ -15,16 +15,18 @@ import {
 import { buildConversationFeed } from "@/lib/pr-conversation";
 import { PRCommentComposer } from "@/components/pr-companion/comments/pr-comment-composer";
 import {
-  PRWriteProvider,
+  handleWriteError,
   insertConversationComment,
   replaceConversationComment,
+} from "@/components/pr-companion/comments/pr-write-cache";
+import {
+  PRWriteProvider,
   type PRWriteToast,
 } from "@/components/pr-companion/comments/pr-write-context";
 import {
   PrWriteToasts,
   usePrWriteToastBus,
 } from "@/components/pr-companion/comments/pr-write-toasts";
-import { handleWriteError } from "@/components/pr-companion/comments/pr-add-comment-button";
 
 import { PrConversationCommentCard } from "./pr-conversation-comment-card";
 import { PrReviewCard } from "./pr-review-card";

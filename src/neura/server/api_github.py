@@ -84,10 +84,44 @@ class GitHubPRResponse(BaseModel):
     updated_at: str | None = None
 
 
+class GitHubPRSummaryResponse(BaseModel):
+    """A compact cached PR row for opt-in list views."""
+
+    id: str
+    project_id: str
+    repo_full_name: str
+    pr_number: int
+    title: str = ""
+    state: str = "open"
+    draft: bool = False
+    author_login: str = ""
+    author_avatar_url: str = ""
+    base_branch: str = ""
+    head_branch: str = ""
+    additions: int = 0
+    deletions: int = 0
+    changed_files: int = 0
+    comment_count: int = 0
+    review_comment_count: int = 0
+    review_count: int = 0
+    url: str = ""
+    created_at_remote: str | None = None
+    updated_at_remote: str | None = None
+    merged_at_remote: str | None = None
+    closed_at_remote: str | None = None
+
+
 class GitHubPRListResponse(BaseModel):
     """Paginated list response."""
 
     prs: list[GitHubPRResponse]
+    next_cursor: str | None = None
+
+
+class GitHubPRSummaryListResponse(BaseModel):
+    """Paginated compact list response for ``view=summary`` callers."""
+
+    prs: list[GitHubPRSummaryResponse]
     next_cursor: str | None = None
 
 
@@ -117,6 +151,7 @@ class GitHubPRCommentsResponse(BaseModel):
     issue_comments: list[GitHubPRCommentResponse] = []
     review_comments: list[GitHubPRCommentResponse] = []
     reviews: list[GitHubPRCommentResponse] = []
+    next_cursor: str | None = None
 
 
 class GitHubSyncResponse(BaseModel):
@@ -187,6 +222,33 @@ def _pr_row_to_response(row: dict[str, Any]) -> GitHubPRResponse:
     )
 
 
+def _pr_row_to_summary_response(row: dict[str, Any]) -> GitHubPRSummaryResponse:
+    return GitHubPRSummaryResponse(
+        id=str(row["id"]),
+        project_id=str(row.get("project_id") or ""),
+        repo_full_name=row.get("repo_full_name", ""),
+        pr_number=int(row.get("pr_number", 0)),
+        title=row.get("title", "") or "",
+        state=row.get("state", "open"),
+        draft=bool(row.get("draft", False)),
+        author_login=row.get("author_login", "") or "",
+        author_avatar_url=row.get("author_avatar_url", "") or "",
+        base_branch=row.get("base_branch", "") or "",
+        head_branch=row.get("head_branch", "") or "",
+        additions=int(row.get("additions", 0) or 0),
+        deletions=int(row.get("deletions", 0) or 0),
+        changed_files=int(row.get("changed_files", 0) or 0),
+        comment_count=int(row.get("comment_count", 0) or 0),
+        review_comment_count=int(row.get("review_comment_count", 0) or 0),
+        review_count=int(row.get("review_count", 0) or 0),
+        url=row.get("url", "") or "",
+        created_at_remote=_ts(row.get("created_at_remote")),
+        updated_at_remote=_ts(row.get("updated_at_remote")),
+        merged_at_remote=_ts(row.get("merged_at_remote")),
+        closed_at_remote=_ts(row.get("closed_at_remote")),
+    )
+
+
 def _comment_row_to_response(row: dict[str, Any]) -> GitHubPRCommentResponse:
     return GitHubPRCommentResponse(
         id=str(row["id"]),
@@ -237,6 +299,27 @@ def _decode_cursor(raw: str) -> tuple[str | None, str] | None:
         return None
 
 
+def _encode_comment_cursor(created_at_remote: Any, comment_id: str) -> str:
+    payload = json.dumps({"c": _ts(created_at_remote), "i": str(comment_id)})
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+
+
+def _decode_comment_cursor(raw: str) -> tuple[str | None, str] | None:
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode()).decode()
+        data = json.loads(decoded)
+        comment_id = data.get("i")
+        if not isinstance(comment_id, str):
+            return None
+        created_at = data.get("c")
+        if created_at is not None and not isinstance(created_at, str):
+            return None
+        return (created_at, comment_id)
+    except Exception:  # noqa: BLE001 — opaque cursor: bad input → start over
+        return None
+
+
 def _filter_by_state(rows: list[dict[str, Any]], state: str) -> list[dict[str, Any]]:
     if state == "all":
         return rows
@@ -281,14 +364,18 @@ def _apply_cursor(
 # ---------------------------------------------------------------------------
 
 
-@github_project_router.get("/{project_id}/prs", response_model=GitHubPRListResponse)
+@github_project_router.get(
+    "/{project_id}/prs",
+    response_model=GitHubPRListResponse | GitHubPRSummaryListResponse,
+)
 async def list_prs(
     project_id: str,
     request: Request,
     state: str = Query("all", pattern="^(open|closed|merged|all)$"),
     limit: int = Query(50, ge=1, le=200),
     cursor: str | None = Query(None),
-) -> GitHubPRListResponse:
+    view: str = Query("full", pattern="^(full|summary)$"),
+) -> GitHubPRListResponse | GitHubPRSummaryListResponse:
     """List cached PRs for a project, paginated by keyset cursor.
 
     The cursor encodes ``(updated_at_remote, id)`` so concurrent inserts
@@ -305,10 +392,18 @@ async def list_prs(
     # then filter in Python — keeps the repo API small and the cursor
     # logic centralized here.
     sql_state = state if state != "all" else None
-    rows = await pr_repo.list_by_project(project_id, state=sql_state)
+    decoded = _decode_cursor(cursor) if cursor else None
+    summary = view == "summary"
+    rows = await pr_repo.list_by_project(
+        project_id,
+        state=sql_state,
+        before_updated_at=decoded[0] if decoded else None,
+        before_id=decoded[1] if decoded else None,
+        limit=limit + 1,
+        summary=summary,
+    )
     rows = _filter_by_state(rows, state)
 
-    decoded = _decode_cursor(cursor) if cursor else None
     after_cursor = _apply_cursor(rows, decoded)
     page = after_cursor[:limit]
     next_cursor: str | None = None
@@ -316,10 +411,12 @@ async def list_prs(
         last = page[-1]
         next_cursor = _encode_cursor(last.get("updated_at_remote"), last.get("id", ""))
 
-    return GitHubPRListResponse(
-        prs=[_pr_row_to_response(r) for r in page],
-        next_cursor=next_cursor,
-    )
+    if summary:
+        return GitHubPRSummaryListResponse(
+            prs=[_pr_row_to_summary_response(r) for r in page],
+            next_cursor=next_cursor,
+        )
+    return GitHubPRListResponse(prs=[_pr_row_to_response(r) for r in page], next_cursor=next_cursor)
 
 
 @github_project_router.get(
@@ -361,6 +458,9 @@ async def get_pr_comments(
     pr_number: int,
     request: Request,
     repo: str | None = Query(None),
+    kind: str = Query("all", pattern="^(issue_comment|review_comment|review|all)$"),
+    limit: int | None = Query(None, ge=1, le=200),
+    cursor: str | None = Query(None),
 ) -> GitHubPRCommentsResponse:
     """List cached comments for a PR, grouped by ``kind`` for the detail panel."""
     ctx = _ctx(request)
@@ -373,9 +473,23 @@ async def get_pr_comments(
     if not pr_row:
         raise HTTPException(404, "PR not found")
 
-    rows = await comment_repo.list_by_pr(pr_row["id"])
-    grouped = GitHubPRCommentsResponse()
-    for r in rows:
+    decoded = _decode_comment_cursor(cursor) if cursor else None
+    repo_kind = kind if kind != "all" else None
+    rows = await comment_repo.list_by_pr(
+        pr_row["id"],
+        kind=repo_kind,
+        after_created_at=decoded[0] if decoded else None,
+        after_id=decoded[1] if decoded else None,
+        limit=limit + 1 if limit is not None else None,
+    )
+    page = rows[:limit] if limit is not None else rows
+    next_cursor: str | None = None
+    if limit is not None and len(rows) > limit:
+        last = page[-1]
+        next_cursor = _encode_comment_cursor(last.get("created_at_remote"), last.get("id", ""))
+
+    grouped = GitHubPRCommentsResponse(next_cursor=next_cursor)
+    for r in page:
         resp = _comment_row_to_response(r)
         if resp.kind == "issue_comment":
             grouped.issue_comments.append(resp)

@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 interface Props {
   token: Token;
@@ -20,14 +21,9 @@ interface Props {
 }
 
 export function TokenCardGeneric({ token, onMutate }: Props) {
-  const initial = (token.value ?? {}) as Record<string, unknown>;
-  const [text, setText] = useState<string>(() => JSON.stringify(initial, null, 2));
+  const formatValue = useCallback((value: Token["value"]) => JSON.stringify(value ?? {}, null, 2), []);
+  const [text, setText] = useTokenCardDraft(token.value, formatValue);
   const [parseError, setParseError] = useState<string | null>(null);
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    setText(JSON.stringify(token.value ?? {}, null, 2));
-  }
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
 
   const commit = useCallback(async () => {

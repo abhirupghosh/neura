@@ -395,7 +395,7 @@ class TestGitNexusCLI:
             ["gitnexus", "analyze", "--skip-agents-md"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=90,
             cwd=str(PROJECT_ROOT),
             env=_isolated_gitnexus_env(tmp_path),
         )

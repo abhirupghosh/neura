@@ -36,9 +36,12 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 # Use venv directly — avoids uv run re-sync at startup
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
+# Railway private networking can require IPv6 listeners in older environments.
+# Keep the default public-compatible bind, but allow deploys to opt into "::".
+ENV UVICORN_HOST=0.0.0.0
 
 # NOTE: no `USER neura` here — the entrypoint runs as root, chowns the
 # volume mount, then execs CMD as neura via gosu.
 EXPOSE ${PORT:-8080}
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["sh", "-c", "if [ \"${NEURA_SKIP_DB_LIFESPAN:-0}\" = \"1\" ] || [ \"${NEURA_SKIP_ALEMBIC:-0}\" = \"1\" ]; then echo '[startup] alembic skipped for this deployment'; else timeout 180 python -m alembic -c src/neura/db/migrations/alembic.ini upgrade head 2>&1 || (echo '[startup] alembic upgrade failed - refusing to start uvicorn so the bad deploy is visible'; exit 1); fi; exec python -m uvicorn neura.main:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "if [ \"${NEURA_SKIP_DB_LIFESPAN:-0}\" = \"1\" ] || [ \"${NEURA_SKIP_ALEMBIC:-0}\" = \"1\" ]; then echo '[startup] alembic skipped for this deployment'; else timeout 180 python -m alembic -c src/neura/db/migrations/alembic.ini upgrade head 2>&1 || (echo '[startup] alembic upgrade failed - refusing to start uvicorn so the bad deploy is visible'; exit 1); fi; exec python -m uvicorn neura.main:app --host ${UVICORN_HOST:-0.0.0.0} --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]

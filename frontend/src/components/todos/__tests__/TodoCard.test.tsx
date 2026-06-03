@@ -17,6 +17,8 @@ import type { Todo } from "@/lib/types";
 let container: HTMLDivElement;
 let root: Root;
 
+const FIXTURE_NOW = "2026-01-15T12:00:00.000Z";
+
 beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -57,8 +59,8 @@ function makeTodo(overrides: Partial<Todo> = {}): Todo {
     defer_until: null,
     priority_score: null,
     confidence: null,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    created_at: FIXTURE_NOW,
+    updated_at: FIXTURE_NOW,
     completed_at: null,
     sources: [],
     ...overrides,
@@ -95,7 +97,7 @@ describe("TodoCard", () => {
               source_ref: "https://slack.com/archives/C1/p123",
               raw_excerpt: "can you handle the deploy?",
               captured_via: "@mention",
-              captured_at: new Date().toISOString(),
+              captured_at: FIXTURE_NOW,
             },
           ],
         })}
@@ -126,7 +128,7 @@ describe("TodoCard", () => {
               source_ref: null,
               raw_excerpt: null,
               captured_via: "web",
-              captured_at: new Date().toISOString(),
+              captured_at: FIXTURE_NOW,
             },
           ],
         })}

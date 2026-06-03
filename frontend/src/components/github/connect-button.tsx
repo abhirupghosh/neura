@@ -52,7 +52,7 @@ export function GitHubConnectButton() {
   if (isLoading) {
     return (
       <div className="text-sm text-muted-foreground">
-        Checking installations...
+        Checking installations
       </div>
     );
   }
@@ -61,7 +61,7 @@ export function GitHubConnectButton() {
     return (
       <div className="space-y-2">
         <Button onClick={handleInstall} size="sm" disabled={installing}>
-          {installing ? "Redirecting..." : "Connect GitHub"}
+          {installing ? "Redirecting" : "Connect GitHub"}
         </Button>
         {error && <p className="text-sm text-destructive">{error}</p>}
       </div>
@@ -72,7 +72,7 @@ export function GitHubConnectButton() {
     <div className="space-y-2">
       <div className="flex items-center gap-2">
         <div className="flex items-center gap-2">
-          <div className="h-2 w-2 rounded-full bg-green-500" />
+          <div className="size-2 rounded-full bg-green-500" />
           <span className="text-sm">
             Installed on{" "}
             <span className="font-medium">{primary.account_login}</span>
@@ -85,7 +85,7 @@ export function GitHubConnectButton() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" size="sm">
-              <ChevronDown className="h-4 w-4" />
+              <ChevronDown className="size-4" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-64">
@@ -108,12 +108,12 @@ export function GitHubConnectButton() {
               </>
             )}
             <DropdownMenuItem onSelect={handleInstall}>
-              <Plus className="mr-2 h-4 w-4" />
+              <Plus className="mr-2 size-4" />
               Add another installation
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/settings/github/installations">
-                <Settings className="mr-2 h-4 w-4" />
+                <Settings className="mr-2 size-4" />
                 Manage installations
               </Link>
             </DropdownMenuItem>
@@ -127,7 +127,7 @@ export function GitHubConnectButton() {
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                <ExternalLink className="mr-2 h-4 w-4" />
+                <ExternalLink className="mr-2 size-4" />
                 Manage on GitHub
               </a>
             </DropdownMenuItem>

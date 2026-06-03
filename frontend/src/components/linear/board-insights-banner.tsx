@@ -9,7 +9,7 @@ import {
   MessageSquareText,
   ScrollText,
 } from "lucide-react";
-import type { BoardIssueWithOverlay } from "@/lib/api/agent-orchestrator";
+import type { BoardInsights } from "./board-insights";
 
 /**
  * Aggregated six-tile insights banner shared by the ticket-scoped
@@ -27,68 +27,6 @@ import type { BoardIssueWithOverlay } from "@/lib/api/agent-orchestrator";
  * lifting an intermediate state. The reduce is O(rows) — cheap even
  * for the largest team-board we expect (~500 issues).
  */
-
-export interface BoardInsights {
-  totalIssues: number;
-  activeClaims: number;
-  inProgress: number;
-  openQuestions: number;
-  recentLearnings: number;
-  linkedRepos: number;
-  latestActivity: string | null;
-}
-
-export function computeInsights(rows: BoardIssueWithOverlay[]): BoardInsights {
-  let activeClaims = 0;
-  let inProgress = 0;
-  let openQuestions = 0;
-  let recentLearnings = 0;
-  const repoSet = new Set<string>();
-  let latestActivity: string | null = null;
-  for (const r of rows) {
-    const o = r.overlay;
-    if (o.claim.status === "claimed") activeClaims += 1;
-    if (o.claim.status === "claimed" && o.latest_progress) inProgress += 1;
-    openQuestions += o.open_questions_count ?? 0;
-    recentLearnings += o.recent_learnings_count ?? 0;
-    for (const repo of o.linked_repos ?? []) repoSet.add(repo);
-    const candidates = [
-      o.latest_progress?.created_at,
-      o.claim.last_heartbeat_at,
-      o.claim.claimed_at,
-    ].filter((x): x is string => Boolean(x));
-    for (const c of candidates) {
-      if (
-        !latestActivity ||
-        new Date(c).getTime() > new Date(latestActivity).getTime()
-      ) {
-        latestActivity = c;
-      }
-    }
-  }
-  return {
-    totalIssues: rows.length,
-    activeClaims,
-    inProgress,
-    openQuestions,
-    recentLearnings,
-    linkedRepos: repoSet.size,
-    latestActivity,
-  };
-}
-
-export function relativeTime(iso: string | null): string {
-  if (!iso) return "—";
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "—";
-  const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
-}
 
 interface InsightTileProps {
   label: string;
@@ -116,7 +54,7 @@ function InsightTile({
       className={`feel-lift flex items-center gap-3 rounded-lg border px-3 py-2 ${ring}`}
       data-testid={testid}
     >
-      <div className="flex h-7 w-7 items-center justify-center rounded-md bg-muted/50 text-muted-foreground">
+      <div className="flex size-7 items-center justify-center rounded-md bg-muted/50 text-muted-foreground">
         {icon}
       </div>
       <div className="min-w-0">
@@ -153,39 +91,39 @@ export function BoardInsightsBanner({
         <InsightTile
           label="Tickets"
           value={insights.totalIssues}
-          icon={<ListChecks className="h-3.5 w-3.5" />}
+          icon={<ListChecks className="size-3.5" />}
           testid="insight-tickets"
         />
         <InsightTile
           label="Active claims"
           value={insights.activeClaims}
-          icon={<Bot className="h-3.5 w-3.5" />}
+          icon={<Bot className="size-3.5" />}
           emphasis={insights.activeClaims > 0 ? "info" : "default"}
           testid="insight-active-claims"
         />
         <InsightTile
           label="In progress"
           value={insights.inProgress}
-          icon={<MessageSquareText className="h-3.5 w-3.5" />}
+          icon={<MessageSquareText className="size-3.5" />}
           testid="insight-in-progress"
         />
         <InsightTile
           label="Open questions"
           value={insights.openQuestions}
-          icon={<HelpCircle className="h-3.5 w-3.5" />}
+          icon={<HelpCircle className="size-3.5" />}
           emphasis={insights.openQuestions > 0 ? "warn" : "default"}
           testid="insight-open-questions"
         />
         <InsightTile
           label="Recent learnings"
           value={insights.recentLearnings}
-          icon={<ScrollText className="h-3.5 w-3.5" />}
+          icon={<ScrollText className="size-3.5" />}
           testid="insight-recent-learnings"
         />
         <InsightTile
           label="Linked repos"
           value={insights.linkedRepos}
-          icon={<FolderGit2 className="h-3.5 w-3.5" />}
+          icon={<FolderGit2 className="size-3.5" />}
           testid="insight-linked-repos"
         />
       </div>
@@ -194,7 +132,7 @@ export function BoardInsightsBanner({
         data-testid="insights-source-footer"
         title="Counts are computed from agent_orchestrator.* Postgres tables (SoT)."
       >
-        <Database className="h-3 w-3" />
+        <Database className="size-3" />
         <span>
           source:{" "}
           <span className="feel-tabular">agent_orchestrator.* Postgres</span>

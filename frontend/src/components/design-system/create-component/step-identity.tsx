@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 
 import type { WizardState } from "./wizard-state";
 
-export const CATEGORIES: ReadonlyArray<ComponentCategory> = [
+const CATEGORIES: ReadonlyArray<ComponentCategory> = [
   "form",
   "navigation",
   "feedback",
@@ -88,14 +88,15 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
     const myId = ++probeIdRef.current;
     onChange({ slugAvailability: { state: "checking" } });
     const handle = setTimeout(() => {
-      void (async () => {
-        try {
-          const free = await checkSlugAvailable(slug);
+      if (myId !== probeIdRef.current) return;
+      void checkSlugAvailable(slug)
+        .then((free) => {
           if (myId !== probeIdRef.current) return;
           onChange({
             slugAvailability: { state: free ? "free" : "taken" },
           });
-        } catch (err) {
+        })
+        .catch((err: unknown) => {
           if (myId !== probeIdRef.current) return;
           onChange({
             slugAvailability: {
@@ -103,8 +104,7 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
               message: err instanceof Error ? err.message : "Lookup failed",
             },
           });
-        }
-      })();
+        });
     }, DEBOUNCE_MS);
     return () => clearTimeout(handle);
     // We intentionally exclude ``onChange`` from the deps — it would
@@ -118,11 +118,12 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
 
   return (
     <div className="flex flex-col gap-5" data-testid="step-identity">
-      <label className="flex flex-col gap-1.5">
+      <label htmlFor="step-identity-name" className="flex flex-col gap-1.5">
         <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
           Name <span className="text-destructive">*</span>
         </span>
         <Input
+          id="step-identity-name"
           value={state.name}
           onChange={(e) => onNameChange(e.target.value)}
           placeholder="Action button"
@@ -154,17 +155,17 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
           <div className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2">
             {state.slugAvailability.state === "checking" ? (
               <Loader2
-                className="h-4 w-4 animate-spin text-muted-foreground"
+                className="size-4 animate-spin text-muted-foreground"
                 data-testid="step-identity-slug-checking"
               />
             ) : state.slugAvailability.state === "free" ? (
               <Check
-                className="h-4 w-4 text-emerald-500"
+                className="size-4 text-emerald-500"
                 data-testid="step-identity-slug-free"
               />
             ) : state.slugAvailability.state === "taken" ? (
               <AlertCircle
-                className="h-4 w-4 text-destructive"
+                className="size-4 text-destructive"
                 data-testid="step-identity-slug-taken"
               />
             ) : null}
@@ -177,7 +178,7 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
             data-testid="step-identity-slug-syntax-error"
           >
             Must match <code className="font-mono">^[a-z][a-z0-9-]*$</code>:
-            lowercase letters, digits, and dashes only — first char a letter.
+            lowercase letters, digits, and dashes only; first char a letter.
           </span>
         ) : state.slugAvailability.state === "taken" ? (
           <span

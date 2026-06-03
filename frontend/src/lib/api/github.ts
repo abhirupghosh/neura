@@ -6,8 +6,8 @@
 //
 // Backend contract (frozen, phases 2-5 ship the implementation):
 //   GET  /api/projects/{project_id}/prs?state=...&limit=...&cursor=...
-//   GET  /api/projects/{project_id}/prs/{pr_number}
-//   GET  /api/projects/{project_id}/prs/{pr_number}/comments
+//   GET  /api/projects/{project_id}/prs/{pr_number}?repo=...
+//   GET  /api/projects/{project_id}/prs/{pr_number}/comments?repo&kind&limit&cursor
 //   POST /api/github/sync/{project_id}
 //
 // Org-wide repos dashboard (NEURA-XXX, see backend agent in parallel):
@@ -16,8 +16,10 @@
 
 import type {
   GitHubPR,
+  GitHubPRCommentKind,
   GitHubPRCommentsResponse,
   GitHubPRListResponse,
+  GitHubPRSummaryListResponse,
   GitHubPRState,
   RepoSummary,
   RepoListResponse,
@@ -49,37 +51,73 @@ export interface ListPRsOptions {
   state?: GitHubPRState | "all";
   cursor?: string;
   limit?: number;
+  view?: "full" | "summary";
 }
 
+export function listPRs(
+  projectId: string,
+  opts: ListPRsOptions & { view: "summary" }
+): Promise<GitHubPRSummaryListResponse>;
+export function listPRs(
+  projectId: string,
+  opts?: ListPRsOptions
+): Promise<GitHubPRListResponse>;
 export async function listPRs(
   projectId: string,
   opts: ListPRsOptions = {}
-): Promise<GitHubPRListResponse> {
+): Promise<GitHubPRListResponse | GitHubPRSummaryListResponse> {
   const params = new URLSearchParams();
   if (opts.state) params.set("state", opts.state);
   if (opts.cursor) params.set("cursor", opts.cursor);
   if (opts.limit) params.set("limit", String(opts.limit));
+  if (opts.view) params.set("view", opts.view);
   const qs = params.toString();
-  return ghFetch<GitHubPRListResponse>(
+  return ghFetch<GitHubPRListResponse | GitHubPRSummaryListResponse>(
     `/api/projects/${encodeURIComponent(projectId)}/prs${qs ? `?${qs}` : ""}`
   );
 }
 
+export interface GetPROptions {
+  repo?: string;
+}
+
 export async function getPR(
   projectId: string,
-  prNumber: number
+  prNumber: number,
+  opts: GetPROptions = {}
 ): Promise<GitHubPR> {
+  const params = new URLSearchParams();
+  if (opts.repo) params.set("repo", opts.repo);
+  const qs = params.toString();
   return ghFetch<GitHubPR>(
-    `/api/projects/${encodeURIComponent(projectId)}/prs/${prNumber}`
+    `/api/projects/${encodeURIComponent(projectId)}/prs/${prNumber}${
+      qs ? `?${qs}` : ""
+    }`
   );
+}
+
+export interface GetPRCommentsOptions {
+  repo?: string;
+  kind?: GitHubPRCommentKind | "all";
+  cursor?: string;
+  limit?: number;
 }
 
 export async function getPRComments(
   projectId: string,
-  prNumber: number
+  prNumber: number,
+  opts: GetPRCommentsOptions = {}
 ): Promise<GitHubPRCommentsResponse> {
+  const params = new URLSearchParams();
+  if (opts.repo) params.set("repo", opts.repo);
+  if (opts.kind) params.set("kind", opts.kind);
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
   return ghFetch<GitHubPRCommentsResponse>(
-    `/api/projects/${encodeURIComponent(projectId)}/prs/${prNumber}/comments`
+    `/api/projects/${encodeURIComponent(projectId)}/prs/${prNumber}/comments${
+      qs ? `?${qs}` : ""
+    }`
   );
 }
 
@@ -105,17 +143,27 @@ export interface ListAllPRsOptions {
   author?: string;
   cursor?: string;
   limit?: number;
+  view?: "full" | "summary";
 }
 
+export function listAllPRs(
+  opts: ListAllPRsOptions & { view: "summary" }
+): Promise<GitHubPRSummaryListResponse>;
+export function listAllPRs(
+  opts?: ListAllPRsOptions
+): Promise<GitHubPRListResponse>;
 export async function listAllPRs(
   opts: ListAllPRsOptions = {}
-): Promise<GitHubPRListResponse> {
+): Promise<GitHubPRListResponse | GitHubPRSummaryListResponse> {
   const params = new URLSearchParams();
   if (opts.state) params.set("state", opts.state);
   if (opts.repo) params.set("repo", opts.repo);
   if (opts.author) params.set("author", opts.author);
   if (opts.cursor) params.set("cursor", opts.cursor);
   if (opts.limit) params.set("limit", String(opts.limit));
+  if (opts.view) params.set("view", opts.view);
   const qs = params.toString();
-  return ghFetch<GitHubPRListResponse>(`/api/repos/prs${qs ? `?${qs}` : ""}`);
+  return ghFetch<GitHubPRListResponse | GitHubPRSummaryListResponse>(
+    `/api/repos/prs${qs ? `?${qs}` : ""}`
+  );
 }

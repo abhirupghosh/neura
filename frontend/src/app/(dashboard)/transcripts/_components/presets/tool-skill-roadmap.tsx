@@ -9,7 +9,7 @@
  * Batches the per-tool and per-skill rollups into a single
  * `useTelemetryAggBatch` call (NEURA-655), then computes a
  * week-over-week growth percentage per series and surfaces the top
- * three growers with a star — the "worth investing more in" signal
+ * three growers with a star, the "worth investing more in" signal
  * from the wireframe.
  */
 
@@ -208,7 +208,7 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
         />
       </div>
 
-      <GrowthRail rows={toolGrowth} title="Tool adoption — week-over-week" />
+      <GrowthRail rows={toolGrowth} title="Tool adoption, week-over-week" />
 
       <div>
         <header className="mb-2">
@@ -252,7 +252,7 @@ function GrowthRail({
           {title}
         </h4>
       ) : null}
-      <ul role="list" className={cn("space-y-1.5", compact ? "text-xs" : "text-sm")}>
+      <ul className={cn("space-y-1.5", compact ? "text-xs" : "text-sm")}>
         {rows.slice(0, compact ? 8 : 10).map((r) => (
           <li
             key={r.key}
@@ -280,7 +280,7 @@ function GrowthRail({
             <GrowthBadge growthPct={r.growthPct} />
             {starKeys.has(r.key) ? (
               <span
-                title="High growth — worth investing more in"
+                title="High growth, worth investing more in"
                 className="inline-flex items-center gap-1 text-amber-600"
               >
                 <Sparkles aria-hidden className="size-3" />
@@ -298,9 +298,7 @@ function GrowthRail({
 function GrowthBadge({ growthPct }: { growthPct: number | null }) {
   if (growthPct === null || !Number.isFinite(growthPct)) {
     return (
-      <span className="text-xs text-muted-foreground" aria-label="No prior data">
-        —
-      </span>
+      <span className="text-xs text-muted-foreground" aria-label="No prior data">, </span>
     );
   }
   const positive = growthPct > 1;

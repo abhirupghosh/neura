@@ -26,7 +26,7 @@ export function TokensFamilyBar({ active, onChange, counts }: Props) {
         const isActive = f.id === active;
         const count = counts[f.id] ?? 0;
         return (
-          <button
+          <button type="button"
             key={f.id}
             role="tab"
             aria-selected={isActive}

@@ -85,13 +85,13 @@ export function TokenColorPicker({
       >
         <span
           aria-hidden
-          className="inline-block h-4 w-4 rounded border border-input"
+          className="inline-block size-4 rounded border border-input"
           style={{ background: value || "transparent" }}
         />
         <span className="flex-1 truncate text-left font-mono">
           {value || label}
         </span>
-        <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+        <ChevronDown className="size-3.5 opacity-60" />
       </button>
 
       {open ? (
@@ -101,6 +101,7 @@ export function TokenColorPicker({
         >
           <input
             type="search"
+            aria-label="Search color tokens"
             placeholder="Search color tokens…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -145,7 +146,7 @@ export function TokenColorPicker({
                         >
                           <span
                             aria-hidden
-                            className="inline-block h-3 w-3 rounded border border-input"
+                            className="inline-block size-3 rounded border border-input"
                             style={{ background: colorValue || "transparent" }}
                           />
                           <span className="truncate font-mono">
@@ -163,6 +164,7 @@ export function TokenColorPicker({
           <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
             <input
               type="text"
+              aria-label="Custom color value"
               placeholder="#hex or rgb()"
               value={customValue}
               onChange={(e) => setCustomValue(e.target.value)}

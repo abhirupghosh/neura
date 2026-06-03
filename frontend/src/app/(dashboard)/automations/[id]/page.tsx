@@ -51,7 +51,7 @@ function RunRow({ run }: { run: AutomationRun }) {
         data-testid="run-status-dot"
         data-run-status={run.status}
         className={
-          "h-2 w-2 shrink-0 rounded-full " +
+          "size-2 shrink-0 rounded-full " +
           (run.status === "succeeded"
             ? "bg-emerald-500"
             : run.status === "failed"
@@ -88,7 +88,7 @@ function RunRow({ run }: { run: AutomationRun }) {
           data-testid="run-chat-link"
           className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
         >
-          Open chat <ExternalLink className="h-3 w-3" aria-hidden />
+          Open chat <ExternalLink className="size-3" aria-hidden />
         </Link>
       ) : (
         <span className="text-xs text-muted-foreground">no chat yet</span>
@@ -176,7 +176,7 @@ export default function AutomationDetailPage() {
           onClick={() => router.push("/automations")}
           className="-ml-2"
         >
-          <ArrowLeft className="mr-1 h-4 w-4" />
+          <ArrowLeft className="mr-1 size-4" />
           All automations
         </Button>
       </div>
@@ -220,7 +220,7 @@ export default function AutomationDetailPage() {
                 >
                   <RefreshCw
                     className={
-                      "mr-1 h-3.5 w-3.5 " + (busy === "run" ? "animate-spin" : "")
+                      "mr-1 size-3.5 " + (busy === "run" ? "animate-spin" : "")
                     }
                     aria-hidden
                   />
@@ -235,18 +235,18 @@ export default function AutomationDetailPage() {
                 >
                   {automation.paused ? (
                     <>
-                      <Play className="mr-1 h-3.5 w-3.5" aria-hidden />
+                      <Play className="mr-1 size-3.5" aria-hidden />
                       Resume
                     </>
                   ) : (
                     <>
-                      <Pause className="mr-1 h-3.5 w-3.5" aria-hidden />
+                      <Pause className="mr-1 size-3.5" aria-hidden />
                       Pause
                     </>
                   )}
                 </Button>
                 <Button variant="outline" size="sm" disabled data-testid="edit-button">
-                  <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden />
+                  <Pencil className="mr-1 size-3.5" aria-hidden />
                   Edit
                 </Button>
               </>

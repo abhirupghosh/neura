@@ -32,6 +32,25 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "bc10fe778f9614d970d414c5b20edaed88b56b48988a3fc87772610775c3da69",
+      "doc_id": "api.agent-orchestrator",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-02",
+      "metadata_quality": {
+        "inferred_from": [
+          "src/neura/server/api_agent_orchestrator.py"
+        ],
+        "review_required_fields": [
+          "owners"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-07-02"
+    },
+    {
       "content_hash": "355ed219597a47f36f9f6de3682ce2fad3a4cb086ac79b9944026ee66617efe3",
       "doc_id": "api.artifacts",
       "embedding_coverage": {
@@ -182,13 +201,33 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "8abf24b843dc586bdc7c2a8c906523d87dd586aa1fb52c2a2bce5bc26affea20",
+      "content_hash": "00bcf63f950b26b82afc100fe2ba44965a5f6591ef25ba0e5de672c5754e32e5",
+      "doc_id": "api.github-prs",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-02",
+      "metadata_quality": {
+        "inferred_from": [
+          "src/neura/server/api_github.py",
+          "src/neura/server/api_repos.py"
+        ],
+        "review_required_fields": [
+          "owners"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-07-02"
+    },
+    {
+      "content_hash": "c4079f1bc37adc299868e55079c34e519507b451615adf911258c41518606ff3",
       "doc_id": "api.linear",
       "embedding_coverage": {
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "last_reviewed_at": "2026-05-23",
+      "last_reviewed_at": "2026-06-02",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -227,13 +266,13 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "162b6fc5733dc9ab420078e2a5e763db6c11d0981734fd9581ce0bd380f3c996",
+      "content_hash": "9f947d9d6aafeb78dbe990bc292d87d0d6cfab755ff437fb28020e09ed6671ef",
       "doc_id": "api.projects",
       "embedding_coverage": {
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "last_reviewed_at": "2026-05-23",
+      "last_reviewed_at": "2026-06-02",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -242,7 +281,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "964f53b9faf39b00dcd053389721deaf6d8f2fdcd7619119b452b1d0e0ed6323",
+      "content_hash": "181741dcfeea0338c2ba088c5c67dad64290701a45b20c963f524d33a6065ee7",
       "doc_id": "api.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2263,6 +2302,49 @@
       "review_due_at": "2026-06-28"
     },
     {
+      "content_hash": "827c576679885e1e188564d61ac1e6929ee4154bfe6e3ee51ca2424e43b7c4d9",
+      "doc_id": "projects.017-react-score-and-page-efficiency",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-02",
+      "metadata_quality": {
+        "inferred_from": [
+          "react-doctor diagnostics gathered 2026-06-02",
+          "subagent bucket reports for accessibility, array keys, state, maintainability, and payload efficiency"
+        ],
+        "review_required_fields": [
+          "owners",
+          "related_docs",
+          "exit_criteria_targets"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-07-02"
+    },
+    {
+      "content_hash": "050fb991e988fdf802c6458593e579cd3a3ce3c918d74b634d87eb66403d4bd6",
+      "doc_id": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-02",
+      "metadata_quality": {
+        "inferred_from": [
+          "Project 017 implementation state on 2026-06-02",
+          "subagent bucket requests for telemetry, React score, payload efficiency, and Railway routing"
+        ],
+        "review_required_fields": [
+          "owners",
+          "exit_criteria_targets"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-07-02"
+    },
+    {
       "content_hash": "6cfb4538c05754e943f41882c5578d0a0f2d57bd30c6aed1d92425f959ed9508",
       "doc_id": "projects.router",
       "embedding_coverage": {
@@ -3188,6 +3270,28 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "ea3dfde8950476f18ab6907e2cf9fa44005f61bc1cd9abcb22f039713ae389a6",
+      "doc_id": "runbooks.railway-private-networking",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-02",
+      "metadata_quality": {
+        "inferred_from": [
+          "Railway private networking docs checked 2026-06-02",
+          "frontend/src/app/api/proxy/[...path]/route.ts",
+          "frontend/next.config.ts",
+          "frontend/Dockerfile"
+        ],
+        "review_required_fields": [
+          "owners"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-07-02"
+    },
+    {
       "content_hash": "8b021c119c832b8bf23fd871c43ca13aba440754a1ddedc2bb5f8ad7742cc17f",
       "doc_id": "runbooks.rls-verification",
       "embedding_coverage": {
@@ -3203,7 +3307,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "c2f6ee282742dee9097d5c0a7d6e152f028949dc2fae52d815fdfb3afba34cca",
+      "content_hash": "1beba6f9af59f89146b2d257384a8f863758ff05891bd6594aa12f7fabf5e324",
       "doc_id": "runbooks.router",
       "embedding_coverage": {
         "expected_chunks": 1,

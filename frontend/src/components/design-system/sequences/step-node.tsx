@@ -63,7 +63,7 @@ export function StepNode({ step, index, selected, onSelect }: StepNodeProps) {
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-          <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[10px] font-semibold text-foreground">
+          <span className="inline-flex size-5 items-center justify-center rounded-full bg-muted text-[10px] font-semibold text-foreground">
             {index}
           </span>
           step
@@ -90,7 +90,7 @@ export function StepNode({ step, index, selected, onSelect }: StepNodeProps) {
 
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-1.5 text-sm font-medium">
-          <Icon className="h-3.5 w-3.5 shrink-0 text-primary" />
+          <Icon className="size-3.5 shrink-0 text-primary" />
           <span className="truncate">{actionLabel}</span>
         </div>
         <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
@@ -109,7 +109,7 @@ export function StepNode({ step, index, selected, onSelect }: StepNodeProps) {
           )}
           title={signal.description}
         >
-          <Zap className="h-2.5 w-2.5" aria-hidden />
+          <Zap className="size-2.5" aria-hidden />
           {signal.label}
         </span>
       ) : null}

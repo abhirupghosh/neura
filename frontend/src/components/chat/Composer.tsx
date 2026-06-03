@@ -16,6 +16,8 @@ const SLASH_COMMANDS = [
   { command: "/decide", label: "/decide {question}" },
 ];
 
+const EMPTY_SELECTED_ARTIFACTS: Artifact[] = [];
+
 export function Composer({
   value,
   onChange,
@@ -25,7 +27,7 @@ export function Composer({
   onModelChange,
   onReasoningEffortChange,
   projectId = null,
-  selectedArtifacts = [],
+  selectedArtifacts = EMPTY_SELECTED_ARTIFACTS,
   onSelectedArtifactsChange,
   disabled = false,
 }: {
@@ -157,12 +159,12 @@ export function Composer({
           <Button
             type="button"
             size="icon"
-            className="h-9 w-9 md:h-8 md:w-8"
+            className="size-9 md:size-8"
             disabled={disabled || !value.trim()}
             onClick={onSubmit}
             aria-label="Send message"
           >
-            <Send className="h-4 w-4" />
+            <Send className="size-4" />
           </Button>
         </div>
       </div>

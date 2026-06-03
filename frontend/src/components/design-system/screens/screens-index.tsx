@@ -61,7 +61,7 @@ export function ScreensIndex() {
             Skeleton previews assembled from the live{" "}
             <code className="font-mono">screen_full</code> and{" "}
             <code className="font-mono">section_full</code> payloads. Each
-            preview is rendered 1:1 against the schema — junction
+            preview is rendered 1:1 against the schema, with junction
             overrides, slot names, and shell areas included.
           </p>
         </div>

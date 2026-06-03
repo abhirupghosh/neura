@@ -29,25 +29,19 @@ import { cn } from "@/lib/utils";
 
 import { ChartEmptyState } from "./chart-empty-state";
 import { ERROR_COLOR, GRID_STROKE, LABEL_FILL, seriesColor } from "./chart-shared";
+import {
+  GANTT_MAX_DEPTH,
+  buildGanttRows,
+  getGanttRowTypeIndex,
+  type GanttEventInput,
+} from "./gantt-rows";
 import { useResizeWidth } from "./use-resize-width";
 
 // ---------------------------------------------------------------------------
 // Public input shape
 // ---------------------------------------------------------------------------
 
-/**
- * Minimal event view the Gantt needs. Matches the `TelemetryEvent`
- * shape from `lib/api/telemetry.ts` but accepts an open-ended
- * `payload` so we can pull `parentUuid` / `tool_name` / `is_error`
- * without forcing the caller to flatten upstream.
- */
-export interface GanttEventInput {
-  id: string;
-  seq: number;
-  type: string;
-  occurred_at: string;
-  payload: Record<string, unknown>;
-}
+export type { GanttEventInput } from "./gantt-rows";
 
 export interface GanttChartProps {
   /** Chronological event slice; `seq` is the canonical order. */
@@ -57,196 +51,6 @@ export interface GanttChartProps {
   /** Optional click handler — fires the offending event id. */
   onErrorClick?: (eventId: string) => void;
   className?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Tree walk
-// ---------------------------------------------------------------------------
-
-interface GanttRow {
-  /** Stable row id (event-type or `event-type::subagentTag`). */
-  id: string;
-  /** Display label. */
-  label: string;
-  /** Indentation depth (0 = root, capped at 4). */
-  depth: number;
-  /** Bars to draw in this row. */
-  bars: GanttBar[];
-}
-
-interface GanttBar {
-  eventId: string;
-  startMs: number;
-  endMs: number;
-  /** True if the underlying event was an error (red marker drawn). */
-  isError: boolean;
-  /** Tooltip text. */
-  title: string;
-}
-
-const ROW_TYPES = [
-  "user_message",
-  "assistant_message",
-  "system_message",
-  "tool_call",
-  "tool_result",
-  "subagent_spawn",
-  "interruption",
-  "hook_event",
-  "tool_denial",
-  "permission_mode_change",
-  "plan_update",
-  "agent_question",
-] as const;
-
-const ROW_LABEL: Record<string, string> = {
-  user_message: "User message",
-  assistant_message: "Assistant",
-  tool_call: "Tool call",
-  tool_result: "Tool result",
-  subagent_spawn: "Subagent",
-  interruption: "Interruption",
-  hook_event: "Hook",
-  tool_denial: "Tool denial",
-  permission_mode_change: "Permission",
-  plan_update: "Plan",
-  agent_question: "Agent question",
-  system_message: "System",
-};
-
-/**
- * Walk events and emit one row per (event_type, subagent depth).
- *
- * Depth is computed by following `parentUuid` chains: when the parent
- * event is a `subagent_spawn`, the child sits one level deeper.
- *
- * The tree walk is bounded by `MAX_DEPTH` so a pathological chain
- * never blows our render budget.
- */
-const MAX_DEPTH = 4;
-
-function buildRows(events: GanttEventInput[]): {
-  rows: GanttRow[];
-  minMs: number;
-  maxMs: number;
-  errorCount: number;
-} {
-  if (events.length === 0) {
-    return { rows: [], minMs: 0, maxMs: 0, errorCount: 0 };
-  }
-
-  // Map every event id -> depth via a single forward pass.
-  const depthById = new Map<string, number>();
-  const eventById = new Map<string, GanttEventInput>();
-  for (const e of events) eventById.set(e.id, e);
-
-  function depthOf(e: GanttEventInput): number {
-    const cached = depthById.get(e.id);
-    if (cached !== undefined) return cached;
-    const parentUuid =
-      (e.payload?.parentUuid as string | null | undefined) ?? null;
-    const parent = parentUuid ? eventById.get(parentUuid) : undefined;
-    if (!parent) {
-      depthById.set(e.id, 0);
-      return 0;
-    }
-    const parentDepth = depthOf(parent);
-    // A subagent_spawn parent contributes a new depth level; any
-    // other parent inherits the parent's depth.
-    const inc = parent.type === "subagent_spawn" ? 1 : 0;
-    const d = Math.min(MAX_DEPTH, parentDepth + inc);
-    depthById.set(e.id, d);
-    return d;
-  }
-
-  let minMs = Infinity;
-  let maxMs = -Infinity;
-  let errorCount = 0;
-  const byRowKey = new Map<string, GanttRow>();
-
-  // First pass: time bounds.
-  for (const e of events) {
-    const t = new Date(e.occurred_at).getTime();
-    if (Number.isFinite(t)) {
-      if (t < minMs) minMs = t;
-      if (t > maxMs) maxMs = t;
-    }
-  }
-  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) {
-    return { rows: [], minMs: 0, maxMs: 0, errorCount: 0 };
-  }
-  if (minMs === maxMs) maxMs = minMs + 1000; // avoid 0-width
-
-  // Second pass: assign every event to a (type, depth) row.
-  for (let i = 0; i < events.length; i++) {
-    const e = events[i];
-    const t = new Date(e.occurred_at).getTime();
-    if (!Number.isFinite(t)) continue;
-    const depth = depthOf(e);
-
-    // Each "bar" spans from this event's time to the next event in
-    // the same type+depth bucket (or end of session for the last).
-    // Tool calls + tool results get a special pairing below.
-    const next = events
-      .slice(i + 1)
-      .find((n) => n.type === e.type && depthOf(n) === depth);
-    const nextT = next
-      ? new Date(next.occurred_at).getTime()
-      : Math.min(maxMs, t + 5000);
-    const endMs = Math.max(t + 200, Math.min(nextT, maxMs));
-
-    const isError =
-      e.type === "tool_denial" ||
-      e.type === "interruption" ||
-      Boolean(e.payload?.is_error) ||
-      Boolean(e.payload?.error) ||
-      (e.type === "hook_event" && e.payload?.outcome === "blocked");
-    if (isError) errorCount++;
-
-    const rowKey = `${e.type}@${depth}`;
-    let row = byRowKey.get(rowKey);
-    if (!row) {
-      row = {
-        id: rowKey,
-        label: ROW_LABEL[e.type] ?? e.type,
-        depth,
-        bars: [],
-      };
-      byRowKey.set(rowKey, row);
-    }
-
-    row.bars.push({
-      eventId: e.id,
-      startMs: t,
-      endMs,
-      isError,
-      title: makeBarTitle(e, isError),
-    });
-  }
-
-  // Sort rows: ROW_TYPES order first, then by depth, then by label.
-  const rows = Array.from(byRowKey.values()).sort((a, b) => {
-    const aType = a.id.split("@")[0];
-    const bType = b.id.split("@")[0];
-    const ai = ROW_TYPES.indexOf(aType as (typeof ROW_TYPES)[number]);
-    const bi = ROW_TYPES.indexOf(bType as (typeof ROW_TYPES)[number]);
-    if (ai !== bi) return ai - bi;
-    return a.depth - b.depth;
-  });
-
-  return { rows, minMs, maxMs, errorCount };
-}
-
-function makeBarTitle(e: GanttEventInput, isError: boolean): string {
-  const toolName =
-    (e.payload?.tool_name as string | undefined) ??
-    (e.payload?.name as string | undefined);
-  const skillName = e.payload?.skill_name as string | undefined;
-  const ts = new Date(e.occurred_at).toISOString();
-  const prefix = isError ? "ERROR " : "";
-  if (toolName) return `${prefix}${e.type}: ${toolName} @ ${ts}`;
-  if (skillName) return `${prefix}${e.type}: ${skillName} @ ${ts}`;
-  return `${prefix}${e.type} @ ${ts}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +67,7 @@ export function GanttChart({
   const [hovered, setHovered] = useState<string | null>(null);
 
   const { rows, minMs, maxMs, errorCount } = useMemo(
-    () => buildRows(events),
+    () => buildGanttRows(events),
     [events],
   );
 
@@ -279,7 +83,7 @@ export function GanttChart({
   // Per-depth indent unit. The Tailwind text classes default to 14px
   // base so 12px feels right at depth 1.
   const indentUnit = 12;
-  const labelGutter = 168 + MAX_DEPTH * 4;
+  const labelGutter = 168 + GANTT_MAX_DEPTH * 4;
   const innerWidth = Math.max(0, width - labelGutter);
   const spanMs = maxMs - minMs || 1;
   const height = rows.length * rowHeight + 32;
@@ -339,7 +143,7 @@ export function GanttChart({
                 const h = rowHeight - 8;
                 const baseColor = bar.isError
                   ? ERROR_COLOR
-                  : seriesColor(ROW_TYPES.indexOf(row.id.split("@")[0] as (typeof ROW_TYPES)[number]));
+                  : seriesColor(getGanttRowTypeIndex(row.id));
                 const isHovered = hovered === bar.eventId;
                 return (
                   <g
@@ -421,6 +225,3 @@ export function GanttChart({
     </div>
   );
 }
-
-// Test-only re-export.
-export { buildRows as __buildGanttRows };

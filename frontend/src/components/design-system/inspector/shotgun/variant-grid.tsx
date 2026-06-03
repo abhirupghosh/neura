@@ -20,7 +20,7 @@ interface VariantGridProps {
 export function VariantGrid({ run }: VariantGridProps) {
   const variants = useMemo(
     () =>
-      [...(run.variants ?? [])].sort((a, b) => {
+      (run.variants ?? []).toSorted((a, b) => {
         const ai = a.variant_index ?? 999;
         const bi = b.variant_index ?? 999;
         return ai - bi;
@@ -42,7 +42,7 @@ export function VariantGrid({ run }: VariantGridProps) {
         className="rounded-md border border-dashed bg-muted/30 p-4 text-xs text-muted-foreground"
         data-testid="shotgun-variant-grid-empty"
       >
-        No variants yet — the engine is still working on this run.
+        No variants yet; the engine is still working on this run.
       </div>
     );
   }

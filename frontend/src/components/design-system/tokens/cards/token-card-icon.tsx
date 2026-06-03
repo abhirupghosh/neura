@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
+import Image from "next/image";
 
 import { Input } from "@/components/ui/input";
+import { passthroughAssetImageLoader } from "@/lib/design-system/asset-url";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 interface Props {
   token: Token;
@@ -34,12 +37,7 @@ export function TokenCardIcon({ token, onMutate }: Props) {
     () => (token.value ?? {}) as Record<string, unknown>,
     [token.value],
   );
-  const [fields, setFields] = useState<IconFields>(() => pickIcon(initial));
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    setFields(pickIcon((token.value ?? {}) as Record<string, unknown>));
-  }
+  const [fields, setFields] = useTokenCardDraft(initial, pickIcon);
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
 
   const commit = useCallback(async () => {
@@ -62,11 +60,14 @@ export function TokenCardIcon({ token, onMutate }: Props) {
       <div className="flex flex-col gap-3">
         <div className="flex h-16 items-center justify-center rounded-md border bg-muted/20">
           {fields.sourceUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element -- arbitrary external CDN.
-            <img
+            <Image
               src={fields.sourceUrl}
               alt={fields.name || "icon"}
-              className="h-8 w-8 object-contain"
+              width={32}
+              height={32}
+              loader={passthroughAssetImageLoader}
+              unoptimized
+              className="size-8 object-contain"
               onError={(e) => {
                 (e.target as HTMLImageElement).style.display = "none";
               }}

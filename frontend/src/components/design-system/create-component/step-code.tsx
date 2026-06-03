@@ -13,7 +13,7 @@ import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 
 import { CodeMirrorEditor } from "@/components/design-system/inspector/code-editor/code-mirror-editor";
-import { rowsToPayload, type PropRowType } from "./props-schema-builder";
+import { rowsToPayload, type PropRowType } from "./props-schema-helpers";
 import { DEFAULT_CODE, type WizardState } from "./wizard-state";
 
 interface StepCodeProps {
@@ -80,7 +80,7 @@ export function StepCode({ state, onChange }: StepCodeProps) {
     <div className="flex flex-col gap-3" data-testid="step-code">
       <div className="flex items-center justify-between">
         <p className="text-xs text-muted-foreground">
-          Optional — drop in a starting TSX scaffold. We pre-fill from the
+          Optional: drop in a starting TSX scaffold. We pre-fill from the
           props you declared.
         </p>
         <Button

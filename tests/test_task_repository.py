@@ -348,6 +348,23 @@ async def test_list_by_project_pagination(repo: TaskRepository) -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_by_project_accepts_exact_offset(repo: TaskRepository) -> None:
+    for i in range(8):
+        await repo.create(
+            f"a-{i}",
+            source="api",
+            title=f"a{i}",
+            project_id="proj-a",
+            status="pending",
+        )
+
+    rows, total = await repo.list_by_project("proj-a", page=2, per_page=2, offset=3)
+
+    assert total == 8
+    assert [row["id"] for row in rows] == ["a-4", "a-3"]
+
+
+@pytest.mark.asyncio
 async def test_list_by_project_status_filter(repo: TaskRepository) -> None:
     await repo.create("a-1", source="api", title="t1", project_id="p", status="pending")
     await repo.create("a-2", source="api", title="t2", project_id="p", status="in_progress")

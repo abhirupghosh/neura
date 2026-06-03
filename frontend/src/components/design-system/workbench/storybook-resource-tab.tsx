@@ -112,7 +112,7 @@ export function StorybookResourceTab({ componentSlug }: StorybookResourceTabProp
             aria-label="Refresh story"
             title="Refresh story"
           >
-            <RotateCcw className="h-3 w-3" />
+            <RotateCcw className="size-3" />
             <span className="hidden sm:inline">Refresh</span>
           </Button>
 
@@ -132,7 +132,7 @@ export function StorybookResourceTab({ componentSlug }: StorybookResourceTabProp
                 title="Open in Chromatic (new tab)"
               >
                 <span className="hidden sm:inline">Open in Chromatic</span>
-                <ExternalLink className="h-3 w-3" />
+                <ExternalLink className="size-3" />
               </a>
             </Button>
           ) : null}
@@ -158,10 +158,11 @@ export function StorybookResourceTab({ componentSlug }: StorybookResourceTabProp
             key={`${iframeUrl}#${nonce}`}
             src={iframeUrl}
             title={`Storybook · ${component.name}`}
-            className="absolute inset-0 h-full w-full"
-            loading="lazy"
-            data-testid="storybook-resource-tab-iframe"
-          />
+	            className="absolute inset-0 size-full"
+	            loading="lazy"
+            sandbox="allow-forms allow-popups allow-scripts"
+	            data-testid="storybook-resource-tab-iframe"
+	          />
         ) : (
           <Notice title="Couldn't build iframe URL">
             Story id resolved but the iframe URL came back empty. Check the

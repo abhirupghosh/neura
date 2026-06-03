@@ -109,7 +109,7 @@ export function SectionsTable({ data }: { data: Section[] }) {
               {row.original.shell_area}
             </span>
           ) : (
-            <span className="text-xs text-muted-foreground/60">—</span>
+            <span className="text-xs text-muted-foreground/60">-</span>
           ),
         filterFn: (row, _col, value: string[]) =>
           !value?.length ||
@@ -132,7 +132,7 @@ export function SectionsTable({ data }: { data: Section[] }) {
               {row.original.parent_section_id}
             </code>
           ) : (
-            <span className="text-xs text-muted-foreground/60">—</span>
+            <span className="text-xs text-muted-foreground/60">-</span>
           ),
       },
       {
@@ -203,7 +203,7 @@ export function SectionsTable({ data }: { data: Section[] }) {
         ),
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
-            {row.original.created_by ?? "—"}
+            {row.original.created_by ?? "Not set"}
           </span>
         ),
         filterFn: "includesString",

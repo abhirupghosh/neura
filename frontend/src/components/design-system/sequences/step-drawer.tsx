@@ -156,7 +156,7 @@ function FieldLabel({ name }: { name: string }) {
               aria-label={`Schema doc for ${name}`}
               className="text-muted-foreground/60 hover:text-foreground"
             >
-              <Info className="h-3 w-3" />
+              <Info className="size-3" />
             </button>
           </TooltipTrigger>
           <TooltipContent side="left" className="max-w-xs text-xs">

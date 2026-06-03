@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
@@ -64,7 +65,7 @@ type Toast = { type: "success" | "error"; message: string };
 type ConfirmKind = "rotate" | "revoke";
 
 function formatIssuedAt(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "Not set";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
 
@@ -96,8 +97,7 @@ function ToastBanner({
 }) {
   if (!toast) return null;
   return (
-    <div
-      role="status"
+    <output
       aria-live="polite"
       className={`rounded-md p-4 text-sm ${
         toast.type === "success"
@@ -113,7 +113,7 @@ function ToastBanner({
       >
         dismiss
       </button>
-    </div>
+    </output>
   );
 }
 
@@ -124,12 +124,28 @@ function RevealedTokenDialog({
   minted: MintedApiToken | null;
   onDismiss: () => void;
 }) {
+  if (!minted) return null;
+  return (
+    <RevealedTokenDialogContent
+      key={minted.token}
+      minted={minted}
+      onDismiss={onDismiss}
+    />
+  );
+}
+
+function RevealedTokenDialogContent({
+  minted,
+  onDismiss,
+}: {
+  minted: MintedApiToken;
+  onDismiss: () => void;
+}) {
   const [copied, setCopied] = useState(false);
 
   // Blur the dialog content (visibility-change) so the raw value isn't left
   // sitting on screen if the user tabs away mid-flow.
   useEffect(() => {
-    if (!minted) return;
     const handleVisibility = () => {
       if (document.visibilityState === "hidden") {
         setCopied(false);
@@ -138,10 +154,9 @@ function RevealedTokenDialog({
     document.addEventListener("visibilitychange", handleVisibility);
     return () =>
       document.removeEventListener("visibilitychange", handleVisibility);
-  }, [minted]);
+  }, []);
 
   const handleCopy = useCallback(async () => {
-    if (!minted) return;
     try {
       await navigator.clipboard.writeText(minted.token);
       setCopied(true);
@@ -155,7 +170,7 @@ function RevealedTokenDialog({
 
   return (
     <Dialog
-      open={Boolean(minted)}
+      open={true}
       onOpenChange={(open) => {
         if (!open) onDismiss();
       }}
@@ -168,7 +183,7 @@ function RevealedTokenDialog({
         <DialogHeader>
           <DialogTitle>Your new API token (shown once)</DialogTitle>
           <DialogDescription>
-            Store this somewhere safe. We won&apos;t show it again — only the
+            Store this somewhere safe. We won&apos;t show it again; only the
             short fingerprint remains visible after you close this dialog.
           </DialogDescription>
         </DialogHeader>
@@ -178,14 +193,13 @@ function RevealedTokenDialog({
             data-testid="revealed-token"
             className="rounded-md border bg-muted/40 p-3 font-mono text-xs break-all"
           >
-            {minted?.token ?? ""}
+            {minted.token}
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={handleCopy}
-            disabled={!minted}
           >
             {copied ? (
               <>
@@ -377,7 +391,7 @@ function McpSetupCard({ tokenExists }: { tokenExists: boolean }) {
             data-testid="mcp-setup-hint"
             className="text-xs text-muted-foreground italic pt-1"
           >
-            Generate a token above first — the snippets below show what
+            Generate a token above first; the snippets below show what
             you&apos;ll configure once you have one.
           </p>
         ) : null}
@@ -435,7 +449,7 @@ function McpSetupCard({ tokenExists }: { tokenExists: boolean }) {
           Or, point your agent at the public guide
         </p>
         <p className="text-xs text-muted-foreground">
-          Agents can fetch this URL directly — no auth needed. The page returns
+          Agents can fetch this URL directly, no auth needed. The page returns
           markdown with full client-config snippets for Claude Code, Codex CLI,
           and Cursor.
         </p>
@@ -611,7 +625,7 @@ export default function ApiKeysSettingsPage() {
                     data-testid="token-fingerprint"
                     className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded"
                   >
-                    {data?.fingerprint ?? "—"}
+                    {data?.fingerprint ?? "Not set"}
                   </span>
                 </p>
                 <p className="text-xs text-muted-foreground">
@@ -693,21 +707,21 @@ export default function ApiKeysSettingsPage() {
         <h2 className="text-sm font-semibold">Where to use it</h2>
         <ul className="space-y-2 text-sm text-muted-foreground">
           <li>
-            <span className="font-medium text-foreground">MCP</span> — set{" "}
+            <span className="font-medium text-foreground">MCP</span>: set{" "}
             <code className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded">
               NEURA_API_TOKEN
             </code>{" "}
             in your MCP client config (Claude Code, Codex CLI). See the{" "}
-            <a
+            <Link
               href="/design-system/docs"
               className="underline underline-offset-2"
             >
               design-system docs
-            </a>{" "}
+            </Link>{" "}
             for the full setup.
           </li>
           <li>
-            <span className="font-medium text-foreground">REST API</span> — send
+            <span className="font-medium text-foreground">REST API</span>: send
             it as{" "}
             <code className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded">
               Authorization: Bearer &lt;token&gt;

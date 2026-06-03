@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 
 import { Input } from "@/components/ui/input";
 import type { Token } from "@/lib/design-system/types";
 
 import { TokenCardShell, useTokenValueWriter } from "./token-card-shell";
+import { useTokenCardDraft } from "./use-token-card-draft";
 
 interface Props {
   token: Token;
@@ -34,6 +35,12 @@ function toCss(s: Shadow): string {
   return `${s.x}px ${s.y}px ${s.blur}px ${s.spread}px ${s.color}`;
 }
 
+function pickShadowDraft(v: Record<string, unknown>): Shadow {
+  return Array.isArray(v)
+    ? pickShadow((v as unknown as Record<string, unknown>[])[0] ?? {})
+    : pickShadow(v);
+}
+
 export function TokenCardShadow({ token, onMutate }: Props) {
   const initial = useMemo(
     () => (token.value ?? {}) as Record<string, unknown>,
@@ -41,19 +48,7 @@ export function TokenCardShadow({ token, onMutate }: Props) {
   );
   // Multi-layer arrays are read-only — show first layer for editing.
   const isArray = Array.isArray(initial);
-  const seed = isArray
-    ? pickShadow((initial as unknown as Record<string, unknown>[])[0] ?? {})
-    : pickShadow(initial);
-  const [shadow, setShadow] = useState<Shadow>(seed);
-  const [syncedValue, setSyncedValue] = useState(token.value);
-  if (syncedValue !== token.value) {
-    setSyncedValue(token.value);
-    const v = (token.value ?? {}) as Record<string, unknown>;
-    const next = Array.isArray(v)
-      ? pickShadow((v as unknown as Record<string, unknown>[])[0] ?? {})
-      : pickShadow(v);
-    setShadow(next);
-  }
+  const [shadow, setShadow] = useTokenCardDraft(initial, pickShadowDraft);
   const { save, saving, writeError } = useTokenValueWriter(token, onMutate);
 
   const commit = useCallback(async () => {

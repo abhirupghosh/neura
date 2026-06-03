@@ -144,7 +144,7 @@ function ProseList({
             {label}
           </dt>
           <dd className="mt-1 whitespace-pre-wrap text-sm">
-            {value ?? <span className="italic text-muted-foreground">—</span>}
+            {value ?? <span className="italic text-muted-foreground">Not set</span>}
           </dd>
         </div>
       ))}

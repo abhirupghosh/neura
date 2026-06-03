@@ -57,7 +57,7 @@ export function ComponentCard({ component }: Props) {
             "opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100",
           )}
         >
-          <Eye className="h-3 w-3" />
+          <Eye className="size-3" />
           <span>View</span>
         </div>
 

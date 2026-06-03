@@ -20,52 +20,23 @@
  * the user can still author the value; we log a console warning so
  * developers notice unsupported shapes early.
  *
- * The form is uncontrolled by default (renders defaults from the
- * schema), but the parent can pass a ``value`` to drive it; calls
- * ``onChange`` on every keystroke so the parent's submit button can
- * see the live value.
+ * The form renders the ``value`` provided by its parent and calls
+ * ``onChange`` from field events with a complete inputs object.
+ * Parent components seed schema defaults with ``defaultInputsFromSchema``.
  */
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import type { JSONSchema, JSONSchemaProperty } from "@/types/automations";
 
 export interface InputsFormProps {
   schema: JSONSchema;
-  value?: Record<string, unknown>;
+  value: Record<string, unknown>;
   onChange: (value: Record<string, unknown>) => void;
   className?: string;
   /** ID prefix appended to every field so labels remain unique on the page. */
   idPrefix?: string;
-}
-
-function defaultValueFor(prop: JSONSchemaProperty): unknown {
-  if (prop.default !== undefined) return prop.default;
-  const t = Array.isArray(prop.type) ? prop.type[0] : prop.type;
-  switch (t) {
-    case "integer":
-    case "number":
-      return prop.minimum ?? 0;
-    case "boolean":
-      return false;
-    case "array":
-      return [];
-    case "object":
-      return {};
-    case "string":
-    default:
-      return prop.enum ? prop.enum[0] : "";
-  }
-}
-
-function defaultsFromSchema(schema: JSONSchema): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (!schema.properties) return out;
-  for (const [key, prop] of Object.entries(schema.properties)) {
-    out[key] = defaultValueFor(prop);
-  }
-  return out;
 }
 
 function fieldTitle(key: string, prop: JSONSchemaProperty): string {
@@ -134,11 +105,12 @@ function Field({ schemaKey, prop, value, required, onChange, idPrefix }: FieldPr
       <div className="flex items-center gap-2">
         <input
           id={id}
+          aria-label={label}
           data-testid={`inputs-field-${schemaKey}`}
           type="checkbox"
           checked={Boolean(value)}
           onChange={(e) => onChange(e.target.checked)}
-          className="h-4 w-4 rounded border"
+          className="size-4 rounded border"
         />
         <label htmlFor={id} className="text-sm">
           {label}
@@ -154,6 +126,7 @@ function Field({ schemaKey, prop, value, required, onChange, idPrefix }: FieldPr
         {labelEl}
         <input
           id={id}
+          aria-label={label}
           data-testid={`inputs-field-${schemaKey}`}
           type="number"
           step={type === "integer" ? 1 : "any"}
@@ -189,6 +162,7 @@ function Field({ schemaKey, prop, value, required, onChange, idPrefix }: FieldPr
           {labelEl}
           <textarea
             id={id}
+            aria-label={label}
             data-testid={`inputs-field-${schemaKey}`}
             rows={Math.max(3, stringValue.split("\n").length)}
             required={required}
@@ -245,6 +219,7 @@ function Field({ schemaKey, prop, value, required, onChange, idPrefix }: FieldPr
       {labelEl}
       <input
         id={id}
+        aria-label={label}
         data-testid={`inputs-field-${schemaKey}`}
         type="text"
         required={required}
@@ -318,25 +293,6 @@ function JsonField({ id, value, required, onChange, label, description, schemaKe
 export function InputsForm({ schema, value, onChange, className, idPrefix }: InputsFormProps) {
   const generatedPrefix = useId();
   const prefix = idPrefix ?? generatedPrefix;
-  const defaults = useMemo(() => defaultsFromSchema(schema), [schema]);
-  const [internalValue, setInternalValue] = useState<Record<string, unknown>>(() => ({
-    ...defaults,
-    ...(value ?? {}),
-  }));
-
-  // When the schema changes (user picked a different kind), reset.
-  useEffect(() => {
-    setInternalValue({ ...defaults, ...(value ?? {}) });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schema]);
-
-  // Push defaults to parent on first mount so the submit button has a
-  // payload from the start. Run once on mount.
-  useEffect(() => {
-    onChange(internalValue);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const properties = schema.properties ?? {};
   const required = schema.required ?? [];
 
@@ -348,11 +304,9 @@ export function InputsForm({ schema, value, onChange, className, idPrefix }: Inp
           schemaKey={key}
           prop={prop}
           required={required.includes(key)}
-          value={internalValue[key]}
+          value={value[key]}
           onChange={(next) => {
-            const updated = { ...internalValue, [key]: next };
-            setInternalValue(updated);
-            onChange(updated);
+            onChange({ ...value, [key]: next });
           }}
           idPrefix={prefix}
         />

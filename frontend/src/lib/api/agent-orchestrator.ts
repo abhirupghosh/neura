@@ -20,6 +20,7 @@
 import useSWR from "swr";
 
 const FIFTEEN_SECONDS_MS = 15_000;
+const DEFAULT_BOARD_LIMIT = 100;
 
 // ---------------------------------------------------------------------------
 // Types — mirror the Pydantic response models in api_agent_orchestrator.py
@@ -57,7 +58,7 @@ export interface LinearIssueLite {
   id: string;
   identifier: string;
   title: string;
-  description: string | null;
+  description?: string | null;
   state_id: string;
   state_name: string;
   state_type: string;
@@ -291,13 +292,25 @@ export function binAgentColumns(
 // SWR hooks
 // ---------------------------------------------------------------------------
 
+export function buildProjectAgentBoardPath(projectId: string): string {
+  return `/api/projects/${projectId}/board?view=summary&limit=${DEFAULT_BOARD_LIMIT}`;
+}
+
+export function buildTicketAgentBoardPath(linearIssueId: string): string {
+  return `/api/tickets/${linearIssueId}/board?view=summary&limit=${DEFAULT_BOARD_LIMIT}`;
+}
+
+export function buildTeamBoardPath(teamId: string): string {
+  return `/api/teams/${teamId}/board?view=summary&limit=${DEFAULT_BOARD_LIMIT}`;
+}
+
 /**
  * Fetch the project-scoped board overlay. Polls every 15s while the
  * tab is visible (SWR auto-pauses on hidden tabs).
  */
 export function useProjectAgentBoard(projectId: string | null) {
   return useSWR<ProjectBoardResponse>(
-    projectId ? `/api/projects/${projectId}/board` : null,
+    projectId ? buildProjectAgentBoardPath(projectId) : null,
     fetchJson,
     {
       refreshInterval: FIFTEEN_SECONDS_MS,
@@ -311,7 +324,7 @@ export function useProjectAgentBoard(projectId: string | null) {
  */
 export function useTicketAgentBoard(linearIssueId: string | null) {
   return useSWR<TicketBoardResponse>(
-    linearIssueId ? `/api/tickets/${linearIssueId}/board` : null,
+    linearIssueId ? buildTicketAgentBoardPath(linearIssueId) : null,
     fetchJson,
     {
       refreshInterval: FIFTEEN_SECONDS_MS,
@@ -343,7 +356,7 @@ export function useTeams() {
  */
 export function useTeamBoard(teamId: string | null) {
   return useSWR<TeamBoardResponse>(
-    teamId ? `/api/teams/${teamId}/board` : null,
+    teamId ? buildTeamBoardPath(teamId) : null,
     fetchJson,
     {
       refreshInterval: FIFTEEN_SECONDS_MS,
@@ -419,12 +432,3 @@ export function writeLastTeamId(teamId: string): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(LAST_TEAM_KEY, teamId);
 }
-
-// ---------------------------------------------------------------------------
-// Helpers exposed for tests
-// ---------------------------------------------------------------------------
-
-export const _internal = {
-  AGENT_COLUMN_DEFS,
-  COLUMN_MODE_KEY,
-};

@@ -41,7 +41,7 @@ import { useInspectorToast } from "@/components/design-system/inspector/toast";
 import {
   dragHasTokenPayload,
   parseTokenDragPayload,
-} from "@/components/design-system/inspector/token-chip";
+} from "@/components/design-system/inspector/token-chip-dnd";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
 import {
   componentTokenBindingsKey,
@@ -268,7 +268,7 @@ function SinglePropEditor({
         className="h-7 w-full rounded-md border border-input bg-background px-1.5 text-xs"
         data-testid={`prop-${name}-select`}
       >
-        <option value="">—</option>
+        <option value="">(none)</option>
         {enumValues.map((opt) => (
           <option key={String(opt)} value={String(opt)}>
             {String(opt)}
@@ -294,6 +294,7 @@ function SinglePropEditor({
     control = (
       <input
         type="number"
+        aria-label={`${name} property value`}
         value={value === undefined || value === null ? "" : Number(value)}
         onChange={(e) =>
           onChange(e.target.value === "" ? null : Number(e.target.value))
@@ -337,6 +338,7 @@ function SinglePropEditor({
     control = (
       <input
         type="text"
+        aria-label={`${name} property value`}
         value={value === undefined || value === null ? "" : String(value)}
         onChange={(e) => onChange(e.target.value)}
         className="h-7 w-full rounded-md border border-input bg-background px-1.5 text-xs font-mono"
@@ -401,7 +403,7 @@ function SinglePropEditor({
           {name}
           {schema?.description ? (
             <span className="ml-1 text-muted-foreground">
-              — {String(schema.description)}
+              : {String(schema.description)}
             </span>
           ) : null}
         </label>
@@ -422,7 +424,7 @@ function SinglePropEditor({
               title={`Reset to default: ${JSON.stringify(defaultValue)}`}
               data-testid={`prop-${name}-reset`}
             >
-              <RotateCcw className="inline-block h-3 w-3" />
+              <RotateCcw className="inline-block size-3" />
             </button>
           ) : null}
         </div>
@@ -467,7 +469,7 @@ export function PropsPanel({
         if (err instanceof DesignSystemFetchError) {
           if (err.status === 401 || err.status === 403) {
             showToast(
-              "Sign in to bind tokens — read-only mode active",
+              "Sign in to bind tokens, read-only mode active",
               "warning",
             );
           } else if (err.status === 404) {
@@ -552,7 +554,7 @@ export function PropsPanel({
           onClick={() => void handleCopy()}
           data-testid="props-panel-copy-jsx"
         >
-          <Copy className="mr-1 h-3 w-3" />
+          <Copy className="mr-1 size-3" />
           {copied ? "Copied" : "Copy as JSX"}
         </Button>
       </div>

@@ -1,7 +1,7 @@
 /**
  * Gantt tree-building tests (NEURA-652).
  *
- * Verifies the pure tree-walk logic in `__buildGanttRows`:
+ * Verifies the pure tree-walk logic in `buildGanttRows`:
  *   1. Top-level events all sit at depth 0.
  *   2. A child of `subagent_spawn` is +1 depth.
  *   3. Non-subagent parents are pass-through (same depth).
@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { __buildGanttRows, type GanttEventInput } from "./gantt";
+import { buildGanttRows, type GanttEventInput } from "./gantt-rows";
 
 function evt(
   id: string,
@@ -22,15 +22,15 @@ function evt(
   return { id, seq: Number(id.slice(1)), type, occurred_at, payload };
 }
 
-describe("__buildGanttRows", () => {
+describe("buildGanttRows", () => {
   it("returns empty on empty input", () => {
-    const out = __buildGanttRows([]);
+    const out = buildGanttRows([]);
     expect(out.rows).toEqual([]);
     expect(out.errorCount).toBe(0);
   });
 
   it("places top-level events at depth 0", () => {
-    const out = __buildGanttRows([
+    const out = buildGanttRows([
       evt("e1", "user_message", "2026-05-31T10:00:00Z"),
       evt("e2", "assistant_message", "2026-05-31T10:00:05Z"),
     ]);
@@ -39,7 +39,7 @@ describe("__buildGanttRows", () => {
   });
 
   it("increments depth under a subagent_spawn parent", () => {
-    const out = __buildGanttRows([
+    const out = buildGanttRows([
       evt("e1", "subagent_spawn", "2026-05-31T10:00:00Z"),
       evt("e2", "tool_call", "2026-05-31T10:00:05Z", { parentUuid: "e1" }),
     ]);
@@ -49,7 +49,7 @@ describe("__buildGanttRows", () => {
   });
 
   it("passes through depth on non-subagent parents", () => {
-    const out = __buildGanttRows([
+    const out = buildGanttRows([
       evt("e1", "assistant_message", "2026-05-31T10:00:00Z"),
       evt("e2", "tool_call", "2026-05-31T10:00:05Z", { parentUuid: "e1" }),
     ]);
@@ -68,13 +68,13 @@ describe("__buildGanttRows", () => {
         }),
       );
     }
-    const out = __buildGanttRows(evts);
+    const out = buildGanttRows(evts);
     const deepest = out.rows.reduce((m, r) => Math.max(m, r.depth), 0);
     expect(deepest).toBeLessThanOrEqual(4);
   });
 
   it("flags errors on tool_denial + is_error payload", () => {
-    const out = __buildGanttRows([
+    const out = buildGanttRows([
       evt("e1", "tool_denial", "2026-05-31T10:00:00Z"),
       evt("e2", "tool_result", "2026-05-31T10:00:05Z", { is_error: true }),
       evt("e3", "hook_event", "2026-05-31T10:00:10Z", { outcome: "blocked" }),
@@ -86,7 +86,7 @@ describe("__buildGanttRows", () => {
   });
 
   it("computes the time window across events", () => {
-    const out = __buildGanttRows([
+    const out = buildGanttRows([
       evt("e1", "user_message", "2026-05-31T10:00:00Z"),
       evt("e2", "assistant_message", "2026-05-31T10:01:00Z"),
     ]);

@@ -76,14 +76,14 @@ export default function MemoriesPage() {
         <div className="flex items-center gap-2">
           <Link href="/memories/chats">
             <Button variant="outline" size="sm">
-              <MessageSquare className="mr-2 h-4 w-4" />
+              <MessageSquare className="mr-2 size-4" />
               Chat History
             </Button>
           </Link>
           <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
             <DialogTrigger asChild>
               <Button size="sm">
-                <Plus className="mr-2 h-4 w-4" />
+                <Plus className="mr-2 size-4" />
                 Add Memory
               </Button>
             </DialogTrigger>
@@ -113,10 +113,10 @@ export default function MemoriesPage() {
       </div>
 
       <div className="relative">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           className="pl-10"
-          placeholder="Search memories..."
+          placeholder="Search memories"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -124,11 +124,11 @@ export default function MemoriesPage() {
 
       {!memories ? (
         <div className="py-12 text-center text-muted-foreground">
-          Loading memories...
+          Loading memories
         </div>
       ) : filtered?.length === 0 ? (
         <div className="py-12 text-center text-muted-foreground">
-          <Brain className="mx-auto mb-3 h-10 w-10 opacity-40" />
+          <Brain className="mx-auto mb-3 size-10 opacity-40" />
           <p>No memories yet</p>
           <p className="text-xs mt-1">
             Neura learns about you as you interact
@@ -144,10 +144,10 @@ export default function MemoriesPage() {
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-6 w-6 opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="size-6 opacity-0 group-hover:opacity-100 transition-opacity"
                     onClick={() => handleDelete(mem.key)}
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="size-3" />
                   </Button>
                 </CardTitle>
               </CardHeader>

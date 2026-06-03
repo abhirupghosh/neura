@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import {
@@ -66,14 +66,19 @@ function formatCost(usd: number | null): string {
   return `$${usd.toFixed(4)}`;
 }
 
+function isSessionActive(status: string) {
+  return status === "running" || status === "initializing" || status === "waiting";
+}
+
 export default function CLISessionsPage() {
   const router = useRouter();
   const isMobile = useIsMobile();
+  const newSessionFormId = useId();
   const [toolFilter, setToolFilter] = useState<CLISessionTool | "">("");
   const [statusFilter, setStatusFilter] = useState<CLISessionStatus | "">("");
   const [newOpen, setNewOpen] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
-  const [resumeId, setResumeId] = useState<string | null>(null);
+  const resumeIdRef = useRef<string | null>(null);
   const [confirmDestroyId, setConfirmDestroyId] = useState<string | null>(null);
 
   // Form state
@@ -128,13 +133,14 @@ export default function CLISessionsPage() {
   }
 
   async function handleResume() {
+    const resumeId = resumeIdRef.current;
     if (!resumeId || !resumePrompt.trim() || submitting) return;
     setSubmitting(true);
     try {
       await resumeCLISession(resumeId, { prompt: resumePrompt.trim() });
       setResumeOpen(false);
       setResumePrompt("");
-      setResumeId(null);
+      resumeIdRef.current = null;
       mutate();
       router.push(`/cli-sessions/${resumeId}`);
     } catch (err) {
@@ -154,9 +160,6 @@ export default function CLISessionsPage() {
     }
   }
 
-  const isActive = (status: string) =>
-    status === "running" || status === "initializing" || status === "waiting";
-
   return (
     <div className="flex h-full flex-col gap-4">
       {/* Header */}
@@ -171,7 +174,7 @@ export default function CLISessionsPage() {
           {!isMobile && (
             <DialogTrigger asChild>
               <Button data-testid="cli-session-new">
-                <Plus className="mr-2 h-4 w-4" />
+                <Plus className="mr-2 size-4" />
                 New Session
               </Button>
             </DialogTrigger>
@@ -185,8 +188,14 @@ export default function CLISessionsPage() {
             </DialogHeader>
             <div className="space-y-4 py-2">
               <div>
-                <label className="text-sm font-medium mb-1 block">Prompt</label>
+                <label
+                  htmlFor={`${newSessionFormId}-prompt`}
+                  className="text-sm font-medium mb-1 block"
+                >
+                  Prompt
+                </label>
                 <Textarea
+                  id={`${newSessionFormId}-prompt`}
                   placeholder="Describe the task for the agent..."
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
@@ -195,8 +204,14 @@ export default function CLISessionsPage() {
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="text-sm font-medium mb-1 block">Tool</label>
+                  <label
+                    htmlFor={`${newSessionFormId}-tool`}
+                    className="text-sm font-medium mb-1 block"
+                  >
+                    Tool
+                  </label>
                   <select
+                    id={`${newSessionFormId}-tool`}
                     className="w-full h-9 rounded-md border border-input bg-transparent px-3 text-sm"
                     value={tool}
                     onChange={(e) => setTool(e.target.value as CLISessionTool)}
@@ -209,8 +224,14 @@ export default function CLISessionsPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="text-sm font-medium mb-1 block">Base branch</label>
+                  <label
+                    htmlFor={`${newSessionFormId}-base-branch`}
+                    className="text-sm font-medium mb-1 block"
+                  >
+                    Base branch
+                  </label>
                   <Input
+                    id={`${newSessionFormId}-base-branch`}
                     value={baseBranch}
                     onChange={(e) => setBaseBranch(e.target.value)}
                     placeholder="main"
@@ -218,10 +239,14 @@ export default function CLISessionsPage() {
                 </div>
               </div>
               <div>
-                <label className="text-sm font-medium mb-1 block">
+                <label
+                  htmlFor={`${newSessionFormId}-name`}
+                  className="text-sm font-medium mb-1 block"
+                >
                   Name <span className="text-muted-foreground font-normal">(optional)</span>
                 </label>
                 <Input
+                  id={`${newSessionFormId}-name`}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Auto-generated if empty"
@@ -243,6 +268,7 @@ export default function CLISessionsPage() {
       {/* Filters */}
       <div className="flex gap-3">
         <select
+          aria-label="Filter by tool"
           className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
           value={toolFilter}
           onChange={(e) => setToolFilter(e.target.value as CLISessionTool | "")}
@@ -255,6 +281,7 @@ export default function CLISessionsPage() {
           ))}
         </select>
         <select
+          aria-label="Filter by status"
           className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as CLISessionStatus | "")}
@@ -272,12 +299,12 @@ export default function CLISessionsPage() {
       <ScrollArea className="flex-1">
         {!sessions ? (
           <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
-            Loading...
+            Loading
           </div>
         ) : sessions.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12">
-            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-              <Terminal className="h-8 w-8 text-primary" />
+            <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-primary/10">
+              <Terminal className="size-8 text-primary" />
             </div>
             <p className="text-sm text-muted-foreground">No sessions found</p>
           </div>
@@ -290,12 +317,12 @@ export default function CLISessionsPage() {
                 onRowClick={() => router.push(`/cli-sessions/${s.session_id}`)}
                 onStop={() => handleStop(s.session_id)}
                 onResume={() => {
-                  setResumeId(s.session_id);
+                  resumeIdRef.current = s.session_id;
                   setResumePrompt("");
                   setResumeOpen(true);
                 }}
                 onDestroy={() => setConfirmDestroyId(s.session_id)}
-                isActive={isActive(s.status)}
+                isActive={isSessionActive(s.status)}
                 isMobile={isMobile}
               />
             ))}
@@ -379,27 +406,32 @@ function SessionRow({
 }) {
   return (
     <div
-      className="flex min-h-[44px] items-center gap-4 rounded-lg border p-3 hover:bg-accent/50 transition-colors cursor-pointer"
+      className="flex min-h-[44px] items-center rounded-lg border transition-colors hover:bg-accent/50"
       data-testid="cli-session-row"
-      onClick={onRowClick}
     >
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 mb-1">
-          <span className="text-sm font-medium truncate">
-            {s.name || s.session_id.slice(0, 12)}
-          </span>
-          <Badge variant="secondary" className="text-xs shrink-0">
-            {s.tool}
-          </Badge>
-          <CLISessionStatusBadge status={s.status} />
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-center gap-4 p-3 text-left"
+        onClick={onRowClick}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 flex items-center gap-2">
+            <span className="truncate text-sm font-medium">
+              {s.name || s.session_id.slice(0, 12)}
+            </span>
+            <Badge variant="secondary" className="shrink-0 text-xs">
+              {s.tool}
+            </Badge>
+            <CLISessionStatusBadge status={s.status} />
+          </div>
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="font-mono">{s.branch}</span>
+            <span>{formatCost(s.total_cost_usd)}</span>
+            <span>{formatDuration(s.duration_ms)}</span>
+            <span>{new Date(s.created_at * 1000).toLocaleString()}</span>
+          </div>
         </div>
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="font-mono">{s.branch}</span>
-          <span>{formatCost(s.total_cost_usd)}</span>
-          <span>{formatDuration(s.duration_ms)}</span>
-          <span>{new Date(s.created_at * 1000).toLocaleString()}</span>
-        </div>
-      </div>
+      </button>
 
       {!isMobile && (
         <DropdownMenu>
@@ -407,23 +439,22 @@ function SessionRow({
             <Button
               variant="ghost"
               size="icon"
-              className="h-8 w-8 shrink-0"
-              onClick={(e) => e.stopPropagation()}
+              className="mr-3 size-8 shrink-0"
               data-testid="cli-session-row-actions"
             >
-              <MoreHorizontal className="h-4 w-4" />
+              <MoreHorizontal className="size-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+          <DropdownMenuContent align="end">
             {isActive && (
               <DropdownMenuItem onClick={onStop}>
-                <Square className="mr-2 h-4 w-4" />
+                <Square className="mr-2 size-4" />
                 Stop
               </DropdownMenuItem>
             )}
             {(s.status === "stopped" || s.status === "completed") && (
               <DropdownMenuItem onClick={onResume}>
-                <Play className="mr-2 h-4 w-4" />
+                <Play className="mr-2 size-4" />
                 Resume
               </DropdownMenuItem>
             )}
@@ -432,7 +463,7 @@ function SessionRow({
                 className="text-destructive focus:text-destructive"
                 onClick={onDestroy}
               >
-                <Trash2 className="mr-2 h-4 w-4" />
+                <Trash2 className="mr-2 size-4" />
                 Destroy
               </DropdownMenuItem>
             )}

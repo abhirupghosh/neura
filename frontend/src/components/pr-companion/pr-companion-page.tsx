@@ -305,13 +305,12 @@ function PrCompanionSurfaceInner({
       </header>
 
       {showBackendPendingBanner ? (
-        <div
-          role="status"
+        <output
           className="rounded-md border border-surface-info-border bg-surface-info px-3 py-2 text-sm text-surface-info-foreground"
         >
           Backend payload is not available yet. Showing the PR Companion shell with
           empty states for TODO #2 integration.
-        </div>
+        </output>
       ) : null}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
@@ -476,7 +475,7 @@ export function PrCompanionLoading({ prNumber }: { prNumber: string }) {
     <div className="mx-auto flex w-full flex-col gap-5 lg:max-w-[1480px]">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden />
-        Building your companion...
+        Building your companion
         <span className="text-muted-foreground">PR #{prNumber} timeline scaffold</span>
       </div>
       <div className="h-32 animate-pulse rounded-lg border bg-muted" />
@@ -843,7 +842,7 @@ function GreptileReviewState({ items }: { items: PrCompanionTestMedia[] }) {
 
 function TimelineItem({ event }: { event: PrCompanionTimelineEvent }) {
   return (
-    <li className="rounded-md border bg-background px-3 py-3">
+    <li className="rounded-md border bg-background p-3">
       <p className="text-[11px] font-medium text-muted-foreground">
         {formatDate(event.occurred_at)}
       </p>
@@ -866,7 +865,7 @@ function TimelineItem({ event }: { event: PrCompanionTimelineEvent }) {
 
 function LinkedItemRow({ item }: { item: PrCompanionLinkedItem }) {
   return (
-    <div className="rounded-md border bg-background px-3 py-3">
+    <div className="rounded-md border bg-background p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{item.title}</p>
@@ -889,7 +888,7 @@ function LinkedItemRow({ item }: { item: PrCompanionLinkedItem }) {
 
 function TestMediaRow({ item }: { item: PrCompanionTestMedia }) {
   return (
-    <div className="rounded-md border bg-background px-3 py-3">
+    <div className="rounded-md border bg-background p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{item.title}</p>
@@ -930,7 +929,7 @@ function TestMediaRow({ item }: { item: PrCompanionTestMedia }) {
 
 function DiscussionRow({ discussion }: { discussion: PrCompanionDiscussion }) {
   return (
-    <div className="rounded-md border bg-background px-3 py-3">
+    <div className="rounded-md border bg-background p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{discussion.title}</p>
@@ -967,7 +966,7 @@ function PerAskerAddenda({ addenda }: { addenda: PrCompanionAddendum[] }) {
   return (
     <div
       data-testid="per-asker-addenda"
-      className="mt-6 border-l-4 border-l-surface-success-border bg-surface-personal px-4 py-4"
+      className="mt-6 rounded-md border border-surface-success-border bg-surface-personal p-4"
     >
       <div className="flex flex-wrap items-center gap-2 border-b pb-3">
         <p className="text-[10px] font-semibold tracking-wide text-surface-success-foreground uppercase">
@@ -1167,12 +1166,15 @@ function buildEmptyCompanion(
 function buildSourceRail(companion: PrCompanion): SourceRailData {
   const linkedArtifacts = ensureArray(companion.artifacts).map(linkedItemToRailItem);
   const linkedWork = ensureArray(companion.linked_work);
-  const relatedLinearTickets = linkedWork
-    .filter(isLinearLinkedItem)
-    .map(linkedItemToRailItem);
+  const relatedLinearTickets: SourceRailItem[] = [];
+  const linkedPrItems: SourceRailItem[] = [];
+  for (const item of linkedWork) {
+    if (isLinearLinkedItem(item)) relatedLinearTickets.push(linkedItemToRailItem(item));
+    if (isGithubPrLinkedItem(item)) linkedPrItems.push(linkedItemToRailItem(item));
+  }
   const relatedPrs = uniqueRailItems([
     buildCurrentPrRailItem(companion),
-    ...linkedWork.filter(isGithubPrLinkedItem).map(linkedItemToRailItem),
+    ...linkedPrItems,
     ...linkedArtifacts.filter(isGithubPrRailItem),
     ...collectGithubPrEvidenceItems(companion),
   ]);
@@ -1223,16 +1225,19 @@ function buildCurrentPrRailItem(companion: PrCompanion): SourceRailItem {
 }
 
 function collectGithubPrEvidenceItems(companion: PrCompanion): SourceRailItem[] {
-  return uniqueSources(collectAllSources(companion))
-    .filter((source) => isGithubPrUrl(source.source_url))
-    .map((source) => ({
+  const items: SourceRailItem[] = [];
+  for (const source of uniqueSources(collectAllSources(companion))) {
+    if (!isGithubPrUrl(source.source_url)) continue;
+    items.push({
       id: `source-pr-${source.id}`,
       title: source.metadata || source.source_label || "GitHub PR evidence",
       description: source.excerpt,
       status: source.source_system,
       url: source.source_url || null,
       sources: [source],
-    }));
+    });
+  }
+  return items;
 }
 
 function buildContributorRail(companion: PrCompanion): SourceRailContributor[] {
@@ -1333,12 +1338,14 @@ function formatCount(value: number | null, noun: string) {
   return `${value} ${value === 1 ? noun : `${noun}s`}`;
 }
 
+const PR_COMPANION_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 function formatDate(value: string | null) {
   if (!value) return "timestamp pending";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
+  return PR_COMPANION_DATE_FORMATTER.format(date);
 }

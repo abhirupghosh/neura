@@ -63,7 +63,7 @@ function writeRunIdToUrl(runId: string | null) {
 }
 
 function formatRunStamp(iso: string | null | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return "Not set";
   try {
     return new Date(iso).toLocaleString(undefined, {
       month: "short",
@@ -114,26 +114,39 @@ function LaunchButton({
       data-testid={testId}
       data-shotgun-launch-disabled={disabled ? "true" : "false"}
     >
-      <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+      <Sparkles className="mr-1.5 size-3.5" />
       {label}
     </Button>
   );
 
   if (!disabled) return button;
 
+  const disabledTrigger = (
+    <Button
+      type="button"
+      size={size}
+      variant={variant}
+      aria-disabled="true"
+      className="cursor-not-allowed opacity-50 active:scale-100"
+      onClick={(event) => {
+        event.preventDefault();
+      }}
+      data-testid={testId}
+      data-shotgun-launch-disabled="true"
+    >
+      <Sparkles className="mr-1.5 size-3.5" />
+      {label}
+    </Button>
+  );
+
   return (
     <TooltipProvider delayDuration={120}>
       <Tooltip>
-        {/* Wrap disabled button in a span so the tooltip still fires
-            (Radix Tooltip can't hook directly into a `disabled`
-            <button>). */}
         <TooltipTrigger asChild>
-          <span tabIndex={0} className="inline-flex">
-            {button}
-          </span>
+          {disabledTrigger}
         </TooltipTrigger>
         <TooltipContent side="bottom" className="max-w-xs text-xs">
-          Sign in to launch a shotgun — runs are attributed to the
+          Sign in to launch a shotgun; runs are attributed to the
           authenticated user.{" "}
           <Link
             href="/login"
@@ -197,7 +210,7 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
         data-testid="shotgun-empty"
       >
         <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-muted-foreground" />
+          <Sparkles className="size-4 text-muted-foreground" />
           <p className="font-medium">No prototype runs yet.</p>
         </div>
         <p className="text-xs text-muted-foreground">
@@ -210,7 +223,7 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
             className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
             data-testid="shotgun-empty-auth-warning"
           >
-            Sign in to launch — runs are attributed to the authenticated
+            Sign in to launch; runs are attributed to the authenticated
             user.{" "}
             <Link href="/login" className="font-medium underline underline-offset-2">
               Open sign-in
@@ -250,7 +263,7 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
         data-testid="shotgun-tab-open-main-stage-banner"
         className="flex flex-wrap items-center gap-3 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-[12px]"
       >
-        <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+        <Sparkles className="size-3.5 text-emerald-600" />
         <span>
           Variant cards are bigger on the main stage. Try the new
           canvas for side-by-side review.
@@ -263,14 +276,14 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
           className="ml-auto inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-background px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/10"
         >
           Open in main stage
-          <ExternalLink className="h-3 w-3" />
+          <ExternalLink className="size-3" />
         </Link>
       </div>
 
       {/* Run picker + launch CTA */}
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-          <Sparkles className="h-3.5 w-3.5" />
+          <Sparkles className="size-3.5" />
           Run
           <select
             value={selectedId ?? ""}
@@ -303,7 +316,7 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
           className="flex items-center gap-2 text-xs text-muted-foreground"
           data-testid="shotgun-loading"
         >
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <Loader2 className="size-3.5 animate-spin" />
           Loading runs…
         </div>
       ) : null}

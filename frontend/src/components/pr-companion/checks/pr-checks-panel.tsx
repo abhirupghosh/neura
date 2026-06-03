@@ -95,7 +95,7 @@ export function PrChecksPanel({ owner, repo, prNumber }: PrChecksPanelProps) {
     >
       <header className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2">
-          <ListChecks className="h-4 w-4 text-muted-foreground" aria-hidden />
+          <ListChecks className="size-4 text-muted-foreground" aria-hidden />
           <h2
             id="pr-checks-heading"
             className="text-sm font-semibold text-foreground"
@@ -121,7 +121,7 @@ export function PrChecksPanel({ owner, repo, prNumber }: PrChecksPanelProps) {
             Failed to load CI checks. {error instanceof Error ? error.message : null}
           </p>
         ) : isLoading && runs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Loading checks...</p>
+          <p className="text-sm text-muted-foreground">Loading checks</p>
         ) : groups.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No checks yet for this commit.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import {
   Columns2,
@@ -50,6 +50,56 @@ interface PrDiffViewProps {
   owner: string;
   repo: string;
   prNumber: number;
+}
+
+interface DiffUiState {
+  showResolved: boolean;
+  diffStyleOverride: DiffStyle | null;
+  fileTreeSheetOpen: boolean;
+  themeType: ThemeType;
+  expanded: boolean;
+  activeFileId: string | undefined;
+}
+
+type DiffUiAction =
+  | { type: "show-resolved"; value: boolean }
+  | { type: "diff-style"; value: DiffStyle | null }
+  | { type: "file-tree-sheet"; open: boolean }
+  | { type: "theme"; value: ThemeType }
+  | { type: "toggle-expanded" }
+  | { type: "active-file"; fileId: string | undefined };
+
+const INITIAL_DIFF_UI_STATE: DiffUiState = {
+  showResolved: true,
+  diffStyleOverride: null,
+  fileTreeSheetOpen: false,
+  themeType: "dark",
+  expanded: true,
+  activeFileId: undefined,
+};
+
+function diffUiReducer(state: DiffUiState, action: DiffUiAction): DiffUiState {
+  switch (action.type) {
+    case "show-resolved":
+      return { ...state, showResolved: action.value };
+    case "diff-style":
+      return { ...state, diffStyleOverride: action.value };
+    case "file-tree-sheet":
+      return { ...state, fileTreeSheetOpen: action.open };
+    case "theme":
+      return { ...state, themeType: action.value };
+    case "toggle-expanded":
+      return { ...state, expanded: !state.expanded };
+    case "active-file":
+      return { ...state, activeFileId: action.fileId };
+  }
+}
+
+function fileRefMap(
+  ref: React.MutableRefObject<Map<string, HTMLElement> | null>,
+): Map<string, HTMLElement> {
+  if (!ref.current) ref.current = new Map();
+  return ref.current;
 }
 
 export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
@@ -105,10 +155,18 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
     [owner, repo, prNumber, commentsKey, mutateComments, globalMutate, notify],
   );
 
-  // User-controlled filter: resolved threads show by default because the
-  // ticket requires them to be visible on the diff. Toggling it off mirrors
-  // GitHub's "Show resolved conversations" preference.
-  const [showResolved, setShowResolved] = useState(true);
+  const [uiState, dispatchUi] = useReducer(
+    diffUiReducer,
+    INITIAL_DIFF_UI_STATE,
+  );
+  const {
+    showResolved,
+    diffStyleOverride,
+    fileTreeSheetOpen,
+    themeType,
+    expanded,
+    activeFileId,
+  } = uiState;
 
   // Auto-switch to unified below 900px. The user toggle still wins when set
   // explicitly via the buttons — EXCEPT on phone-class viewports (<768px,
@@ -120,31 +178,25 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
   // bottom Sheet so the diff body can claim full viewport width on tablets
   // and phones. Mirrors the `lg:grid-cols-[260px_1fr]` gate on the layout.
   const isCompactLayout = useMediaQuery("(max-width: 1023px)");
-  const [diffStyleOverride, setDiffStyleOverride] = useState<DiffStyle | null>(null);
   const effectiveDiffStyle: DiffStyle = isPhone
     ? "unified"
     : (diffStyleOverride ?? (isNarrow ? "unified" : "split"));
-  const [fileTreeSheetOpen, setFileTreeSheetOpen] = useState(false);
 
   // App is dark-only (`<html class="dark">` in layout.tsx). Default Pierre to
   // "dark" so its Shadow-DOM `light-dark()` color-scheme resolves to the dark
   // branch — otherwise the diff host renders white on headless Chromium where
   // OS preference is unset. User can still flip via the toolbar.
-  const [themeType, setThemeType] = useState<ThemeType>("dark");
-  const [expanded, setExpanded] = useState(true);
-  const [activeFileId, setActiveFileId] = useState<string | undefined>();
-
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const fileRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const fileRefs = useRef<Map<string, HTMLElement> | null>(null);
 
   const handleSelect = useCallback((fileId: string) => {
-    setActiveFileId(fileId);
+    dispatchUi({ type: "active-file", fileId });
     // Always close the mobile file-tree Sheet after a selection. Cheap on
     // desktop (the Sheet isn't mounted) and prevents the overlay from
     // covering the diff the user just navigated to on phone/tablet.
-    setFileTreeSheetOpen(false);
+    dispatchUi({ type: "file-tree-sheet", open: false });
     const target =
-      fileRefs.current.get(fileId) ??
+      fileRefMap(fileRefs).get(fileId) ??
       (typeof document !== "undefined" ? document.getElementById(fileId) : null);
     if (target) {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -162,21 +214,22 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
           .filter((entry) => entry.isIntersecting)
           .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
         if (visible[0]?.target?.id) {
-          setActiveFileId(visible[0].target.id);
+          dispatchUi({ type: "active-file", fileId: visible[0].target.id });
         }
       },
       { rootMargin: "-40% 0px -55% 0px", threshold: [0, 0.25, 0.5, 1] }
     );
-    fileRefs.current.forEach((node) => observer.observe(node));
+    fileRefMap(fileRefs).forEach((node) => observer.observe(node));
     return () => observer.disconnect();
   }, [data]);
 
   const registerRef = useCallback((fileId: string) => {
     return (node: HTMLElement | null) => {
+      const refs = fileRefMap(fileRefs);
       if (node) {
-        fileRefs.current.set(fileId, node);
+        refs.set(fileId, node);
       } else {
-        fileRefs.current.delete(fileId);
+        refs.delete(fileId);
       }
     };
   }, []);
@@ -278,16 +331,16 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
         </div>
         <DiffToolbar
           diffStyle={effectiveDiffStyle}
-          setDiffStyle={setDiffStyleOverride}
+          setDiffStyle={(value) => dispatchUi({ type: "diff-style", value })}
           // Phase 3: lock the diff-style toggle on phone widths so users
           // can't flip back to a split view that won't render legibly.
           diffStyleLocked={isPhone}
           themeType={themeType}
-          setThemeType={setThemeType}
+          setThemeType={(value) => dispatchUi({ type: "theme", value })}
           expanded={expanded}
-          toggleExpanded={() => setExpanded((prev) => !prev)}
+          toggleExpanded={() => dispatchUi({ type: "toggle-expanded" })}
           showResolved={showResolved}
-          setShowResolved={setShowResolved}
+          setShowResolved={(value) => dispatchUi({ type: "show-resolved", value })}
           hasResolved={summary.resolved > 0}
         />
       </header>
@@ -300,7 +353,10 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
         target file into view.
       */}
       {isCompactLayout ? (
-        <Sheet open={fileTreeSheetOpen} onOpenChange={setFileTreeSheetOpen}>
+        <Sheet
+          open={fileTreeSheetOpen}
+          onOpenChange={(open) => dispatchUi({ type: "file-tree-sheet", open })}
+        >
           <div className="mt-3 flex items-center justify-between gap-2 lg:hidden">
             <SheetTrigger asChild>
               <Button
@@ -414,7 +470,7 @@ function DiffToolbar({
 }: DiffToolbarProps) {
   return (
     <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Diff controls">
-      <div className="inline-flex overflow-hidden rounded-md border" role="group" aria-label="Diff style">
+      <address className="inline-flex overflow-hidden rounded-md border not-italic" aria-label="Diff style">
         <button
           type="button"
           data-testid="diff-style-split"
@@ -448,8 +504,8 @@ function DiffToolbar({
           <Rows3 className="size-3.5" aria-hidden />
           Unified
         </button>
-      </div>
-      <div className="inline-flex overflow-hidden rounded-md border" role="group" aria-label="Theme">
+      </address>
+      <address className="inline-flex overflow-hidden rounded-md border not-italic" aria-label="Theme">
         <ThemeToggleButton
           icon={Sun}
           label="Light"
@@ -470,7 +526,7 @@ function DiffToolbar({
           onClick={() => setThemeType("dark")}
           bordered
         />
-      </div>
+      </address>
       {hasResolved ? (
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs hover:bg-muted">
           <input

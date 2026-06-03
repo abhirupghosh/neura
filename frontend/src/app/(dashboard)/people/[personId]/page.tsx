@@ -109,7 +109,7 @@ export default function PersonProfilePage() {
     return (
       <div className="flex min-h-[320px] items-center justify-center text-sm text-muted-foreground">
         <Loader2 className="mr-2 size-4 animate-spin" aria-hidden />
-        Loading profile...
+        Loading profile
       </div>
     );
   }
@@ -325,12 +325,14 @@ function initialsFor(value: string) {
   return initials || "P";
 }
 
+const PERSON_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 function formatDate(value: string | null) {
   if (!value) return "Not refreshed";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
+  return PERSON_DATE_FORMATTER.format(date);
 }

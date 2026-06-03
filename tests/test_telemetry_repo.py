@@ -18,8 +18,8 @@ Coverage:
     fills in previously-null ``os`` / ``daemon_version``.
 * :class:`TelemetrySessionRepository`:
   - First ``upsert`` inserts a row; second ``upsert`` for the same
-    ``(user_id, tool, external_session_id)`` advances ``last_event_at``
-    via ``GREATEST`` but preserves the original ``started_at``.
+    ``(user_id, tool, external_session_id)`` preserves the earliest
+    ``started_at`` and advances ``last_event_at`` via ``GREATEST``.
   - ``list_for_user`` filters by tool, paginates via the
     ``(last_event_at, id)`` keyset cursor.
 * :class:`TelemetryEventRepository`:
@@ -143,7 +143,10 @@ CREATE TABLE IF NOT EXISTS public.telemetry_events (
         'user_message', 'assistant_message', 'system_message',
         'tool_call', 'tool_result', 'subagent_spawn',
         'permission_mode_change', 'plan_update', 'interruption',
-        'agent_question', 'hook_event', 'tool_denial'
+        'agent_question', 'hook_event', 'tool_denial',
+        'session_meta', 'turn_context', 'mcp_call', 'attachment',
+        'response_item', 'event_msg', 'exec_command_begin',
+        'exec_command_end', 'patch_apply', 'reasoning', 'token_usage'
     )),
     CONSTRAINT uq_telemetry_events_seq UNIQUE (session_id, seq),
     CONSTRAINT uq_telemetry_events_idempotency UNIQUE (idempotency_key)
@@ -394,13 +397,44 @@ class TestSessionUpsert:
             user_id=user_id,
             tool="claude",
             external_session_id="sess-abc",
-            # New started_at would be ignored (COALESCE keeps original).
             started_at=t1,
             last_event_at=t1,
         )
         assert second["id"] == first["id"]
-        assert second["started_at"] == t0  # original preserved
+        assert second["started_at"] == t0
         assert second["last_event_at"] == t1  # GREATEST advanced
+
+    async def test_late_earlier_event_updates_started_at(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(minutes=5)
+        await sessions.upsert(
+            user_id=user_id,
+            tool="codex",
+            external_session_id="sess-late",
+            started_at=t1,
+            last_event_at=t1,
+        )
+
+        second = await sessions.upsert(
+            user_id=user_id,
+            tool="codex",
+            external_session_id="sess-late",
+            started_at=t0,
+            last_event_at=t0,
+        )
+
+        assert second["started_at"] == t0
+        assert second["last_event_at"] == t1
 
     async def test_out_of_order_last_event_at_does_not_regress(
         self,
@@ -463,6 +497,42 @@ class TestSessionListAndPaginate:
         assert len(claude_rows) == 1
         assert claude_rows[0]["tool"] == "claude"
 
+    async def test_summary_view_projects_list_columns_only(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="summary-list",
+            started_at=datetime(2026, 5, 29, 9, 59, tzinfo=UTC),
+            last_event_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+        )
+
+        full_row = (await sessions.list_for_user(user_id=user_id))[0]
+        summary_row = (await sessions.list_for_user(user_id=user_id, view="summary"))[0]
+
+        assert {"device_id", "base_commit", "created_at"}.issubset(full_row)
+        assert set(summary_row) == {
+            "id",
+            "tool",
+            "external_session_id",
+            "started_at",
+            "last_event_at",
+            "cwd",
+            "repo_owner",
+            "repo_name",
+            "branch",
+        }
+        assert summary_row["external_session_id"] == "summary-list"
+
     async def test_list_paginates_via_keyset_cursor(
         self,
         pool: asyncpg.Pool,
@@ -498,6 +568,47 @@ class TestSessionListAndPaginate:
         assert len(page2) == 2
         assert page2[0]["external_session_id"] == "s2"
         assert page2[1]["external_session_id"] == "s1"
+
+
+class TestSessionRepoRollups:
+    async def test_list_repos_includes_unattributed_bucket(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        repo_session = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="repo-session",
+            last_event_at=t0,
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="codex",
+            external_session_id="unattributed-session",
+            last_event_at=t0 - timedelta(minutes=5),
+        )
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE public.telemetry_sessions SET repo_name = $1 WHERE id = $2",
+                "neura",
+                repo_session["id"],
+            )
+
+        rows = await sessions.list_repos_for_user(user_id=user_id)
+
+        assert [row["repo_key"] for row in rows] == ["neura", "__none__"]
+        assert rows[0]["session_count"] == 1
+        assert rows[0]["tools"] == ["claude"]
+        assert rows[1]["session_count"] == 1
+        assert rows[1]["tools"] == ["codex"]
 
 
 # ---------------------------------------------------------------------------
@@ -643,6 +754,70 @@ class TestEventBatchInsert:
         rows = await events_repo.list_for_session(session_id=sid)
         assert rows[0]["payload"] == payload
 
+    async def test_list_for_session_filters_by_tool_class(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "k0",
+                    type="tool_call",
+                    payload={"name": "Bash", "input": {"cmd": "pwd"}},
+                ),
+                _ev(
+                    sid,
+                    "k1",
+                    type="tool_call",
+                    payload={"name": "Edit", "input": {"file_path": "x.py"}},
+                ),
+            ]
+        )
+
+        rows = await events_repo.list_for_session(session_id=sid, tool_class="shell")
+
+        assert [row["idempotency_key"] for row in rows] == ["k0"]
+
+    async def test_list_for_session_tool_class_keeps_derived_event_types(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="codex", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(sid, "k0", type="mcp_call", payload={"payload": {"name": "mcp__figma__use"}}),
+                _ev(sid, "k1", type="plan_update", payload={"payload": {"name": "update_plan"}}),
+                _ev(sid, "k2", type="subagent_spawn", payload={"payload": {"name": "spawn_agent"}}),
+                _ev(sid, "k3", type="tool_call", payload={"payload": {"name": "Bash"}}),
+            ]
+        )
+
+        mcp_rows = await events_repo.list_for_session(session_id=sid, tool_class="mcp")
+        plan_rows = await events_repo.list_for_session(session_id=sid, tool_class="plan")
+        subagent_rows = await events_repo.list_for_session(session_id=sid, tool_class="subagent")
+
+        assert [row["idempotency_key"] for row in mcp_rows] == ["k0"]
+        assert [row["idempotency_key"] for row in plan_rows] == ["k1"]
+        assert [row["idempotency_key"] for row in subagent_rows] == ["k2"]
+
 
 class TestEventListPagination:
     async def test_after_seq_skips_already_seen(
@@ -678,3 +853,33 @@ class TestEventListPagination:
         await events_repo.insert_batch([_ev(sid, f"k{i}") for i in range(5)])
         page = await events_repo.list_for_session(session_id=sid, limit=2)
         assert [r["seq"] for r in page] == [0, 1]
+
+    async def test_event_type_filter_keeps_keyset_order(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(sid, "k0", type="user_message"),
+                _ev(sid, "k1", type="tool_call"),
+                _ev(sid, "k2", type="tool_result"),
+                _ev(sid, "k3", type="tool_call"),
+            ]
+        )
+
+        page = await events_repo.list_for_session(
+            session_id=sid,
+            after_seq=1,
+            event_type="tool_call",
+        )
+
+        assert [r["seq"] for r in page] == [3]

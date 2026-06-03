@@ -9,15 +9,15 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
-last_reviewed_at: '2026-05-23'
+last_updated: '2026-06-02'
+last_reviewed_at: '2026-06-02'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: 'Reference for /api/projects: workspace-scoped project CRUD, integration
-  toggles (Linear / Slack / GitHub), membership lookups via the project_members table.'
+  toggles (Linear / Slack / GitHub), project sessions/tasks, and membership lookups via the project_members table.'
 machine_summary: FastAPI router at /api/projects; bearer or session auth; per-tenant
   project CRUD with integration metadata; lists derived from projects + project_integrations
-  tables.
+  tables; project sessions and project tasks support opt-in summary projections.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -50,6 +50,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Documented project session/task pagination and the opt-in summary projections.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -76,5 +83,13 @@ changelog:
 <body>
 <h1>Projects Router — /api/projects</h1>
 <p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content.</em></p>
+<section aria-labelledby="project-sessions">
+  <h2 id="project-sessions">Project Sessions</h2>
+  <p><code>GET /api/projects/{project_id}/sessions</code> returns paginated project agent sessions. It accepts <code>page</code>, <code>per_page</code>, <code>status</code>, and <code>view=summary</code>. Summary mode returns the list-card fields only: <code>session_id</code>, <code>tool</code>, <code>name</code>, <code>status</code>, <code>branch</code>, and epoch-second <code>created_at</code>.</p>
+</section>
+<section aria-labelledby="project-tasks">
+  <h2 id="project-tasks">Project Tasks</h2>
+  <p><code>GET /api/projects/{project_id}/tasks</code> returns paginated project tasks. It accepts <code>page</code>, <code>per_page</code>, <code>status</code>, <code>include_canceled</code>, and <code>view=summary</code>. Summary mode returns task board fields only: <code>id</code>, <code>title</code>, <code>description</code>, <code>status</code>, <code>assignee</code>, and <code>updated_at</code>.</p>
+</section>
 </body>
 </html>

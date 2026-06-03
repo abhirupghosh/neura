@@ -62,7 +62,7 @@ export function JunctionReorderArrows({
         onClick={() => onMove(-1)}
         className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted-foreground hover:bg-muted/40 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
       >
-        <ChevronUp className="h-4 w-4" />
+        <ChevronUp className="size-4" />
       </button>
       <button
         type="button"
@@ -73,37 +73,8 @@ export function JunctionReorderArrows({
         onClick={() => onMove(1)}
         className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted-foreground hover:bg-muted/40 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
       >
-        <ChevronDown className="h-4 w-4" />
+        <ChevronDown className="size-4" />
       </button>
     </div>
   );
-}
-
-/**
- * Shared keydown handler for Ctrl/Cmd + Arrow Up/Down reorder.
- *
- * Attach to the row's ``onKeyDown``. Returns true if the event was
- * consumed (caller should call ``preventDefault`` / ``stopPropagation``).
- *
- * We bind to Ctrl OR Meta so the shortcut works on both Windows/Linux
- * (Ctrl) and macOS (Cmd). Plain ArrowUp / ArrowDown without a modifier
- * is intentionally left alone — those are the standard text-cursor
- * controls inside the slot / notes inputs that live in the same row.
- */
-export function handleReorderKeydown(
-  e: React.KeyboardEvent,
-  onMove: (delta: -1 | 1) => boolean,
-): void {
-  if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.key === "ArrowUp") {
-    if (onMove(-1)) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  } else if (e.key === "ArrowDown") {
-    if (onMove(1)) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  }
 }

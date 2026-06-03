@@ -53,7 +53,7 @@ export function PageHeader({
     <header className="border-b border-border/60 pb-6">
       <div className="flex flex-wrap items-baseline gap-3">
         <div className="flex items-center gap-2">
-          <BookOpen className="h-5 w-5 text-muted-foreground" aria-hidden />
+          <BookOpen className="size-5 text-muted-foreground" aria-hidden />
           <h1 className="text-3xl font-semibold tracking-tight">
             Design System Schema
           </h1>
@@ -65,7 +65,7 @@ export function PageHeader({
           {schemaVersion}
         </Badge>
         <span className="ml-1 inline-flex items-center gap-1 text-xs text-muted-foreground">
-          <CalendarClock className="h-3 w-3" aria-hidden />
+          <CalendarClock className="size-3" aria-hidden />
           Generated {generatedLabel}
         </span>
       </div>
@@ -73,7 +73,7 @@ export function PageHeader({
       <p className="mt-3 max-w-2xl text-[15px] leading-7 text-muted-foreground">
         The canonical reference for every table, column, and JSON shape in the
         design-system contract. Each section pairs the schema prose with the
-        live rows currently indexed in the database — what the agent actually
+        live rows currently indexed in the database, what the agent actually
         retrieves.
       </p>
 
@@ -82,17 +82,17 @@ export function PageHeader({
         className="mt-5 flex flex-wrap items-center gap-2"
       >
         <Stat
-          icon={<Database className="h-3.5 w-3.5" aria-hidden />}
+          icon={<Database className="size-3.5" aria-hidden />}
           label="tables"
           value={tableCount}
         />
         <Stat
-          icon={<BookOpen className="h-3.5 w-3.5" aria-hidden />}
+          icon={<BookOpen className="size-3.5" aria-hidden />}
           label="fields"
           value={fieldCount}
         />
         <Stat
-          icon={<Activity className="h-3.5 w-3.5" aria-hidden />}
+          icon={<Activity className="size-3.5" aria-hidden />}
           label="live rows"
           value={liveEntityCount}
           tone="live"

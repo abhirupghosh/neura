@@ -17,6 +17,12 @@ class GitHubPRRepository(BaseRepository):
     """CRUD operations for the ``github_prs`` cache table."""
 
     TABLE = "github_prs"
+    SUMMARY_COLUMNS = (
+        "id, project_id, repo_full_name, pr_number, title, state, draft, "
+        "author_login, author_avatar_url, base_branch, head_branch, additions, "
+        "deletions, changed_files, comment_count, review_comment_count, review_count, "
+        "url, created_at_remote, updated_at_remote, merged_at_remote, closed_at_remote"
+    )
 
     async def upsert(
         self,
@@ -135,23 +141,51 @@ class GitHubPRRepository(BaseRepository):
         self,
         project_id: str,
         state: str | None = None,
+        before_updated_at: str | None = None,
+        before_id: str | None = None,
+        limit: int | None = None,
+        summary: bool = False,
     ) -> list[dict]:
         """List cached PRs for *project_id*, newest remote-update first.
 
-        ``state`` filters on ``github_prs.state`` (``open`` / ``closed`` /
-        ``merged``). ``NULLS LAST`` keeps unsynced rows (no remote
-        timestamp yet) at the bottom so the list view leads with fresh
-        activity.
+        ``state`` mirrors the org-wide PR list semantics: ``merged`` means
+        ``merged_at_remote IS NOT NULL``, ``closed`` means closed and not
+        merged, and other values filter ``github_prs.state`` directly.
+        ``NULLS LAST`` keeps unsynced rows (no remote timestamp yet) at the
+        bottom so the list view leads with fresh activity.
         """
-        order = "ORDER BY updated_at_remote DESC NULLS LAST"
-        if state is None:
-            return await self._execute(
-                f"SELECT * FROM {self.TABLE} WHERE project_id = %s {order}",
-                (project_id,),
-            )
+        clauses = ["project_id = %s"]
+        args: list[object] = [project_id]
+        if state is not None:
+            if state == "merged":
+                clauses.append("merged_at_remote IS NOT NULL")
+            elif state == "closed":
+                clauses.append("state = %s AND merged_at_remote IS NULL")
+                args.append("closed")
+            else:
+                clauses.append("state = %s")
+                args.append(state)
+        if before_id is not None:
+            if before_updated_at is None:
+                clauses.append("updated_at_remote IS NULL AND id < %s")
+                args.append(before_id)
+            else:
+                clauses.append(
+                    "(updated_at_remote < %s OR updated_at_remote IS NULL "
+                    "OR (updated_at_remote = %s AND id < %s))"
+                )
+                args.extend([before_updated_at, before_updated_at, before_id])
+        where = " AND ".join(clauses)
+        limit_sql = ""
+        if limit is not None:
+            limit_sql = " LIMIT %s"
+            args.append(limit)
+        columns = self.SUMMARY_COLUMNS if summary else "*"
         return await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE project_id = %s AND state = %s {order}",
-            (project_id, state),
+            f"SELECT {columns} FROM {self.TABLE} WHERE {where} "
+            "ORDER BY updated_at_remote DESC NULLS LAST, id DESC"
+            f"{limit_sql}",
+            tuple(args),
         )
 
     async def bulk_upsert(self, rows: list[dict]) -> None:
@@ -221,6 +255,10 @@ class GitHubPRRepository(BaseRepository):
         state: str | None = None,
         repo_full_name: str | None = None,
         author_login: str | None = None,
+        before_updated_at: str | None = None,
+        before_id: str | None = None,
+        limit: int | None = None,
+        summary: bool = False,
     ) -> list[dict]:
         """List cached PRs across all projects, newest remote-update first.
 
@@ -250,10 +288,26 @@ class GitHubPRRepository(BaseRepository):
         if author_login is not None:
             clauses.append("author_login ILIKE %s")
             args.append(f"%{author_login}%")
+        if before_id is not None:
+            if before_updated_at is None:
+                clauses.append("updated_at_remote IS NULL AND id < %s")
+                args.append(before_id)
+            else:
+                clauses.append(
+                    "(updated_at_remote < %s OR updated_at_remote IS NULL "
+                    "OR (updated_at_remote = %s AND id < %s))"
+                )
+                args.extend([before_updated_at, before_updated_at, before_id])
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        limit_sql = ""
+        if limit is not None:
+            limit_sql = " LIMIT %s"
+            args.append(limit)
+        columns = self.SUMMARY_COLUMNS if summary else "*"
         return await self._execute(
-            f"SELECT * FROM {self.TABLE} {where} "
-            f"ORDER BY updated_at_remote DESC NULLS LAST, id DESC",
+            f"SELECT {columns} FROM {self.TABLE} {where} "
+            f"ORDER BY updated_at_remote DESC NULLS LAST, id DESC"
+            f"{limit_sql}",
             tuple(args),
         )
 

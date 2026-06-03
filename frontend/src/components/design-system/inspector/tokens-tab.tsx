@@ -57,7 +57,7 @@ function explainError(err: unknown): { msg: string; tone: "warning" | "info" } {
   if (err instanceof DesignSystemFetchError) {
     if (err.status === 401 || err.status === 403) {
       return {
-        msg: "Sign in to bind tokens — read-only mode active",
+        msg: "Sign in to bind tokens, read-only mode active",
         tone: "warning",
       };
     }
@@ -217,7 +217,7 @@ export function TokensTab({ component }: TokensTabProps) {
                   data-testid={`binding-unbind-${binding.prop_name}`}
                   title={`Unbind ${binding.prop_name}`}
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="size-3.5" />
                 </button>
               </li>
             ))}
@@ -314,7 +314,7 @@ function AddBindingForm({
       data-testid="add-binding-form"
     >
       <header className="flex items-center gap-1.5">
-        <Plus className="h-3.5 w-3.5 text-muted-foreground" />
+        <Plus className="size-3.5 text-muted-foreground" />
         <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           Add binding
         </h3>
@@ -326,6 +326,7 @@ function AddBindingForm({
           <input
             type="text"
             list="add-binding-prop-options"
+            aria-label="Prop name to bind"
             value={propName}
             onChange={(e) => setPropName(e.target.value)}
             placeholder="e.g. background"
@@ -334,12 +335,12 @@ function AddBindingForm({
           />
           <datalist id="add-binding-prop-options">
             {propNames.map((name) => (
-              <option key={name} value={name} />
+              <option key={name} value={name} label={name} aria-label={name} />
             ))}
           </datalist>
           {propName && boundProps.has(propName.trim()) ? (
             <span className="text-[10px] text-amber-700 dark:text-amber-400">
-              already bound — saving will replace
+              already bound; saving will replace
             </span>
           ) : null}
         </label>
@@ -355,7 +356,7 @@ function AddBindingForm({
             className="h-7 rounded-md border border-input bg-background px-1.5 text-xs"
             data-testid="add-binding-family"
           >
-            <option value="">—</option>
+            <option value="">(none)</option>
             {(families ?? []).map((f) => (
               <option key={f} value={f}>
                 {f}
@@ -376,7 +377,7 @@ function AddBindingForm({
             )}
             data-testid="add-binding-token"
           >
-            <option value="">{family ? "—" : "pick a family first"}</option>
+            <option value="">{family ? "(none)" : "pick a family first"}</option>
             {(tokens ?? []).map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}
@@ -442,7 +443,7 @@ function TokenPaletteFamily({ family }: { family: TokenFamily }) {
     return (
       <div className="text-[10.5px] text-muted-foreground">
         <span className="font-semibold uppercase tracking-wider">{family}</span>{" "}
-        — loading…
+        Loading…
       </div>
     );
   }

@@ -86,7 +86,7 @@ export function TokenSpacingPicker({
       <span className="flex-1 truncate text-left font-mono">
         {displayLabel}
       </span>
-      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+      <ChevronDown className="size-3.5 opacity-60" />
     </button>
   );
 
@@ -94,6 +94,7 @@ export function TokenSpacingPicker({
     <>
       <input
         type="search"
+        aria-label="Search spacing tokens"
         placeholder="Search spacing tokens…"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -158,6 +159,7 @@ export function TokenSpacingPicker({
       <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
         <input
           type="text"
+          aria-label="Custom spacing value"
           placeholder="e.g. 12px, 0.75rem"
           value={customValue}
           onChange={(e) => setCustomValue(e.target.value)}

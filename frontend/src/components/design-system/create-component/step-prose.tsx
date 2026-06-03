@@ -74,7 +74,7 @@ export function StepProse({ state, onChange }: StepProseProps) {
                 title={f.helper}
                 data-testid={`step-prose-${f.key}-tooltip`}
               >
-                <Info className="h-3 w-3" />
+                <Info className="size-3" />
                 {f.helper}
               </span>
             </span>

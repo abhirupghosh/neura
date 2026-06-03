@@ -61,7 +61,7 @@ const GLOBAL_NAV_ITEMS = [
 function NeuraWordmark() {
   return (
     <div className="flex items-center gap-2">
-      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
+      <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
         N
       </div>
       <span className="text-lg font-semibold">Neura</span>
@@ -70,7 +70,7 @@ function NeuraWordmark() {
 }
 
 /**
- * Sidebar nav contents — rendered identically inside the desktop rail and
+ * Sidebar nav contents, rendered identically inside the desktop rail and
  * the mobile Sheet. Receives an `onNavigate` callback so the mobile Sheet
  * can close itself after a link is followed.
  */
@@ -100,7 +100,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       <Separator />
 
       {/* Project Picker */}
-      <div className="px-2 py-2">
+      <div className="p-2">
         <ProjectPicker />
       </div>
 
@@ -126,7 +126,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                 key={item.href}
                 className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-sidebar-foreground/30 cursor-not-allowed"
               >
-                <item.icon className="h-4 w-4" />
+                <item.icon className="size-4" />
                 {item.label}
               </span>
             );
@@ -145,7 +145,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                   : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-accent-foreground"
               )}
             >
-              <item.icon className="h-4 w-4" />
+              <item.icon className="size-4" />
               {item.label}
             </Link>
           );
@@ -172,7 +172,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                   : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-accent-foreground"
               )}
             >
-              <item.icon className="h-4 w-4" />
+              <item.icon className="size-4" />
               {item.label}
             </Link>
           );
@@ -182,8 +182,8 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       <Separator />
 
       {/* User */}
-      <div className="flex shrink-0 items-center gap-2 px-3 py-3 pb-[max(env(safe-area-inset-bottom),0.5rem)]">
-        <Avatar className="h-8 w-8">
+      <div className="flex shrink-0 items-center gap-2 p-3 pb-[max(env(safe-area-inset-bottom),0.5rem)]">
+        <Avatar className="size-8">
           <AvatarFallback className="text-xs">{initials}</AvatarFallback>
         </Avatar>
         <div className="flex-1 truncate">
@@ -195,14 +195,14 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0"
+          className="size-8 shrink-0"
           onClick={async () => {
             await signOut();
             window.location.href = "/login";
           }}
           title="Sign out"
         >
-          <LogOut className="h-4 w-4" />
+          <LogOut className="size-4" />
         </Button>
       </div>
     </>
@@ -233,7 +233,7 @@ function MobileTopBar() {
             aria-label="Open navigation"
             data-testid="mobile-nav-trigger"
           >
-            <Menu className="h-5 w-5" />
+            <Menu className="size-5" />
           </Button>
         </SheetTrigger>
         <SheetContent

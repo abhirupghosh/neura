@@ -30,6 +30,7 @@ import {
   useKinds,
 } from "@/lib/api/automations";
 import { InputsForm } from "@/components/automations/InputsForm";
+import { defaultInputsFromSchema } from "@/components/automations/schema-defaults";
 import { Button } from "@/components/ui/button";
 import type {
   AutomationCreatePayload,
@@ -93,6 +94,10 @@ export default function NewAutomationPage() {
   const mcpServersText =
     overrides.mcp_servers ??
     (defaults?.default_tool_grants.mcp_servers ?? []).join("\n");
+  const inputsWithDefaults = useMemo(
+    () => (defaults ? { ...defaultInputsFromSchema(defaults.inputs_schema), ...inputs } : inputs),
+    [defaults, inputs],
+  );
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -110,7 +115,7 @@ export default function NewAutomationPage() {
           onClick={() => router.push("/automations")}
           className="-ml-2"
         >
-          <ArrowLeft className="mr-1 h-4 w-4" />
+          <ArrowLeft className="mr-1 size-4" />
           Back to automations
         </Button>
         <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
@@ -138,7 +143,7 @@ export default function NewAutomationPage() {
         description: description.trim() || undefined,
         schedule_cron: scheduleCron || undefined,
         schedule_tz: scheduleTz || undefined,
-        inputs,
+        inputs: inputsWithDefaults,
         model_config: modelId
           ? {
               ...(defaults?.default_model_config ?? {}),
@@ -168,7 +173,7 @@ export default function NewAutomationPage() {
           onClick={() => router.push("/automations")}
           className="-ml-2"
         >
-          <ArrowLeft className="mr-1 h-4 w-4" />
+          <ArrowLeft className="mr-1 size-4" />
           All automations
         </Button>
         <h1 className="mt-2 text-2xl font-bold">New automation</h1>
@@ -194,6 +199,7 @@ export default function NewAutomationPage() {
               onChange={(e) => {
                 const [n, v] = e.target.value.split("@");
                 setSelectedKind({ name: n, version: parseInt(v, 10) });
+                setInputs({});
               }}
               className="w-full rounded-md border bg-background px-3 py-2 text-sm"
             >
@@ -263,7 +269,12 @@ export default function NewAutomationPage() {
           {defaultsLoading || !defaults ? (
             <div className="h-20 animate-pulse rounded-md bg-muted/40" />
           ) : (
-            <InputsForm schema={defaults.inputs_schema} value={inputs} onChange={setInputs} />
+            <InputsForm
+              key={`${defaults.kind}@${defaults.version}`}
+              schema={defaults.inputs_schema}
+              value={inputsWithDefaults}
+              onChange={setInputs}
+            />
           )}
         </div>
 

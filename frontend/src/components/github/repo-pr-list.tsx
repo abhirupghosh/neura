@@ -4,10 +4,10 @@ import { ExternalLink } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { formatTimeAgo } from "@/lib/utils/time";
-import type { GitHubPR, GitHubPRState } from "@/lib/types";
+import type { GitHubPRState, GitHubPRSummary } from "@/lib/types";
 
 interface RepoPRListProps {
-  prs: GitHubPR[];
+  prs: GitHubPRSummary[];
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
@@ -48,7 +48,7 @@ export function RepoPRList({
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        <div className="size-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
       </div>
     );
   }
@@ -131,7 +131,7 @@ export function RepoPRList({
 }
 
 interface PRRowProps {
-  pr: GitHubPR;
+  pr: GitHubPRSummary;
 }
 
 function PRRow({ pr }: PRRowProps) {
@@ -156,10 +156,10 @@ function PRRow({ pr }: PRRowProps) {
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Open PR #${pr.pr_number} in GitHub`}
-          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md px-2 py-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
+          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md p-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
         >
           #{pr.pr_number}
-          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          <ExternalLink className="size-3" aria-hidden="true" />
         </a>
       </td>
       <td className="px-4 py-2 text-sm">
@@ -186,7 +186,7 @@ function PRRow({ pr }: PRRowProps) {
       </td>
       <td className="px-4 py-2 text-sm text-muted-foreground">
         <div className="flex items-center gap-2">
-          <Avatar className="h-5 w-5 feel-image-outline">
+          <Avatar className="size-5 feel-image-outline">
             {pr.author_avatar_url ? (
               <AvatarImage src={pr.author_avatar_url} alt="" />
             ) : null}

@@ -55,10 +55,6 @@ export function getTableDocs(tableName: string): SchemaTable | undefined {
   return docs.tables[tableName];
 }
 
-export function listTableNames(): string[] {
-  return Object.keys(docs.tables).sort();
-}
-
 export function getFieldDocs(
   tableName: string,
   fieldName: string,

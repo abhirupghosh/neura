@@ -17,7 +17,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   useTelemetrySessions,
   type SessionListResponse,
-  type TelemetrySession,
+  type TelemetrySessionListRow,
   type TelemetryTool,
 } from "@/lib/api/telemetry";
 import { formatRelative } from "@/components/automations/utils";
@@ -49,44 +49,9 @@ export function SessionsList({
   emptyBody,
 }: SessionsListProps) {
   const [toolFilter, setToolFilter] = useState<TelemetryTool | "">("");
-  // Each "Load more" appends one page; rendered list is the concatenation.
-  const [pages, setPages] = useState<SessionListResponse[]>([]);
-  const [activeCursor, setActiveCursor] = useState<string | undefined>(undefined);
-
-  const { data, error, isLoading } = useTelemetrySessions({
-    tool: toolFilter || undefined,
-    cursor: activeCursor,
-    limit: 50,
-    repoKey,
-  });
 
   // Reset client-side page accumulator when the filter changes.
   const filterKey = `${repoKey ?? "all"}::${toolFilter || "all"}`;
-  const [lastFilterKey, setLastFilterKey] = useState(filterKey);
-  if (lastFilterKey !== filterKey) {
-    setLastFilterKey(filterKey);
-    setPages([]);
-    setActiveCursor(undefined);
-  }
-
-  // Merge the in-flight SWR page with the previously collected pages. The
-  // current page is always the *last* one — SWR re-fetches it when the
-  // cursor changes, so we de-dupe by index, not by id.
-  const sessions: TelemetrySession[] = useMemo(() => {
-    const collected = pages.flatMap((p) => p.sessions);
-    if (data && (pages.length === 0 || pages[pages.length - 1] !== data)) {
-      return [...collected, ...data.sessions];
-    }
-    return collected;
-  }, [pages, data]);
-
-  const nextCursor = data?.next_cursor ?? null;
-
-  function handleLoadMore() {
-    if (!data || !data.next_cursor) return;
-    setPages((prev) => [...prev, data]);
-    setActiveCursor(data.next_cursor);
-  }
 
   return (
     <>
@@ -110,30 +75,82 @@ export function SessionsList({
         ))}
       </div>
 
-      {/* List */}
-      <ScrollArea className="flex-1">
-        {error ? (
-          <ErrorState message={error.message} />
-        ) : isLoading && sessions.length === 0 ? (
-          <ListSkeleton />
-        ) : sessions.length === 0 ? (
-          <EmptyState heading={emptyHeading} body={emptyBody} />
-        ) : (
-          <div className="space-y-2">
-            {sessions.map((s) => (
-              <SessionRow key={s.id} session={s} />
-            ))}
-            {nextCursor && (
-              <div className="flex justify-center pt-3">
-                <Button variant="outline" onClick={handleLoadMore}>
-                  Load more
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </ScrollArea>
+      <SessionsListBody
+        key={filterKey}
+        toolFilter={toolFilter}
+        repoKey={repoKey}
+        emptyHeading={emptyHeading}
+        emptyBody={emptyBody}
+      />
     </>
+  );
+}
+
+function SessionsListBody({
+  toolFilter,
+  repoKey,
+  emptyHeading,
+  emptyBody,
+}: {
+  toolFilter: TelemetryTool | "";
+  repoKey?: string;
+  emptyHeading?: string;
+  emptyBody?: React.ReactNode;
+}) {
+  // Each "Load more" appends one page; rendered list is the concatenation.
+  const [pages, setPages] = useState<SessionListResponse[]>([]);
+  const [activeCursor, setActiveCursor] = useState<string | undefined>(undefined);
+
+  const { data, error, isLoading } = useTelemetrySessions({
+    tool: toolFilter || undefined,
+    cursor: activeCursor,
+    limit: 50,
+    repoKey,
+    view: "summary",
+  });
+
+  // Merge the in-flight SWR page with the previously collected pages. The
+  // current page is always the *last* one, SWR re-fetches it when the
+  // cursor changes, so we de-dupe by index, not by id.
+  const sessions: TelemetrySessionListRow[] = useMemo(() => {
+    const collected = pages.flatMap((p) => p.sessions);
+    if (data && (pages.length === 0 || pages[pages.length - 1] !== data)) {
+      return [...collected, ...data.sessions];
+    }
+    return collected;
+  }, [pages, data]);
+
+  const nextCursor = data?.next_cursor ?? null;
+
+  function handleLoadMore() {
+    if (!data || !data.next_cursor) return;
+    setPages((prev) => [...prev, data]);
+    setActiveCursor(data.next_cursor);
+  }
+
+  return (
+    <ScrollArea className="flex-1">
+      {error ? (
+        <ErrorState message={error.message} />
+      ) : isLoading && sessions.length === 0 ? (
+        <ListSkeleton />
+      ) : sessions.length === 0 ? (
+        <EmptyState heading={emptyHeading} body={emptyBody} />
+      ) : (
+        <div className="space-y-2">
+          {sessions.map((s) => (
+            <SessionRow key={s.id} session={s} />
+          ))}
+          {nextCursor && (
+            <div className="flex justify-center pt-3">
+              <Button variant="outline" onClick={handleLoadMore}>
+                Load more
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </ScrollArea>
   );
 }
 
@@ -141,7 +158,7 @@ export function SessionsList({
 // Row
 // ---------------------------------------------------------------------------
 
-function SessionRow({ session }: { session: TelemetrySession }) {
+function SessionRow({ session }: { session: TelemetrySessionListRow }) {
   const lastEventAt = session.last_event_at
     ? new Date(session.last_event_at)
     : null;
@@ -173,12 +190,12 @@ function SessionRow({ session }: { session: TelemetrySession }) {
           )}
         </div>
       </div>
-      <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+      <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
     </Link>
   );
 }
 
-export function ToolBadge({ tool }: { tool: TelemetryTool }) {
+function ToolBadge({ tool }: { tool: TelemetryTool }) {
   // Colour-code so the eye picks the tool out faster than reading text.
   // Both colours are pulled from the existing palette so dark mode behaves.
   const className =
@@ -192,7 +209,7 @@ export function ToolBadge({ tool }: { tool: TelemetryTool }) {
   );
 }
 
-function formatRepoOrCwd(s: TelemetrySession): string {
+function formatRepoOrCwd(s: TelemetrySessionListRow): string {
   if (s.repo_owner && s.repo_name) {
     const base = `${s.repo_owner}/${s.repo_name}`;
     return s.branch ? `${base}#${s.branch}` : base;
@@ -229,8 +246,8 @@ function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-        <MessageSquareText className="h-8 w-8 text-primary" />
+      <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/10">
+        <MessageSquareText className="size-8 text-primary" />
       </div>
       <h2 className="text-base font-semibold">
         {heading ?? "No transcripts yet"}
@@ -264,7 +281,7 @@ function EmptyState({
 function ErrorState({ message }: { message: string }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-      <Activity className="h-8 w-8 text-destructive" />
+      <Activity className="size-8 text-destructive" />
       <p className="text-sm font-medium">Failed to load transcripts</p>
       <p className="max-w-sm text-xs text-muted-foreground break-all">
         {message}

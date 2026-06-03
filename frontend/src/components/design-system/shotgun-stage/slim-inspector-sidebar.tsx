@@ -53,6 +53,14 @@ const PROSE_FIELDS: Array<{ key: ProseField; label: string }> = [
   { key: "information", label: "Information" },
 ];
 
+const FULL_INSPECTOR_LINKS: Array<{ tab: string; label: string }> = [
+  { tab: "tokens", label: "Tokens" },
+  { tab: "code", label: "Code" },
+  { tab: "relationships", label: "Relationships" },
+  { tab: "revisions", label: "Revisions" },
+  { tab: "prototypes", label: "Prototypes" },
+];
+
 export function SlimInspectorSidebar({
   component,
   slug,
@@ -80,7 +88,7 @@ export function SlimInspectorSidebar({
         data-testid="shotgun-stage-back-to-inspector"
         className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
       >
-        <ArrowLeft className="h-3 w-3" />
+        <ArrowLeft className="size-3" />
         Back to Inspector
       </Link>
 
@@ -106,9 +114,9 @@ export function SlimInspectorSidebar({
             className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
           >
             {copied ? (
-              <Check className="h-3 w-3 text-emerald-500" />
+              <Check className="size-3 text-emerald-500" />
             ) : (
-              <Copy className="h-3 w-3" />
+              <Copy className="size-3" />
             )}
           </button>
         </div>
@@ -191,13 +199,6 @@ export function SlimInspectorSidebar({
  */
 function FullInspectorDisclosure({ slug }: { slug: string }) {
   const [open, setOpen] = useState(false);
-  const links: Array<{ tab: string; label: string }> = [
-    { tab: "tokens", label: "Tokens" },
-    { tab: "code", label: "Code" },
-    { tab: "relationships", label: "Relationships" },
-    { tab: "revisions", label: "Revisions" },
-    { tab: "prototypes", label: "Prototypes" },
-  ];
 
   return (
     <section
@@ -213,7 +214,7 @@ function FullInspectorDisclosure({ slug }: { slug: string }) {
       >
         <ChevronRight
           className={cn(
-            "h-3 w-3 transition-transform",
+            "size-3 transition-transform",
             open && "rotate-90",
           )}
         />
@@ -221,7 +222,7 @@ function FullInspectorDisclosure({ slug }: { slug: string }) {
       </button>
       {open ? (
         <ul className="flex flex-col gap-1 pl-4">
-          {links.map(({ tab, label }) => (
+          {FULL_INSPECTOR_LINKS.map(({ tab, label }) => (
             <li key={tab}>
               <Link
                 href={`/design-system/inspector/${slug}?tab=${tab}`}
@@ -229,7 +230,7 @@ function FullInspectorDisclosure({ slug }: { slug: string }) {
                 className="flex items-center justify-between gap-2 rounded px-1.5 py-1 text-[12px] hover:bg-muted"
               >
                 <span>{label}</span>
-                <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                <ExternalLink className="size-3 text-muted-foreground" />
               </Link>
             </li>
           ))}

@@ -17,11 +17,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
 import {
-  TOKEN_DRAG_MIME,
-  TokenChip,
+  DESIGN_SYSTEM_DND_TYPE,
   dragHasTokenPayload,
   parseTokenDragPayload,
-} from "../token-chip";
+} from "../token-chip-dnd";
+import { TokenChip } from "../token-chip";
 
 // ---------- DOM harness ----------
 
@@ -192,7 +192,7 @@ describe("<TokenChip>", () => {
       chip.dispatchEvent(event);
     });
 
-    const payload = dt.getData(TOKEN_DRAG_MIME);
+    const payload = dt.getData(DESIGN_SYSTEM_DND_TYPE);
     expect(payload).not.toBe("");
     expect(JSON.parse(payload)).toEqual({
       tokenId: "tok-abc",
@@ -209,11 +209,11 @@ describe("<TokenChip>", () => {
 
   it("parseTokenDragPayload returns null for malformed payloads", () => {
     const dt = makeDataTransfer();
-    dt.setData(TOKEN_DRAG_MIME, "not json");
+    dt.setData(DESIGN_SYSTEM_DND_TYPE, "not json");
     expect(parseTokenDragPayload(dt)).toBeNull();
 
     dt.clearData();
-    dt.setData(TOKEN_DRAG_MIME, JSON.stringify({ tokenId: 42 }));
+    dt.setData(DESIGN_SYSTEM_DND_TYPE, JSON.stringify({ tokenId: 42 }));
     expect(parseTokenDragPayload(dt)).toBeNull();
 
     expect(parseTokenDragPayload(null)).toBeNull();
@@ -234,7 +234,7 @@ describe("<TokenChip>", () => {
     await act(async () => {
       chip.dispatchEvent(event);
     });
-    expect(dt.getData(TOKEN_DRAG_MIME)).toBe("");
+    expect(dt.getData(DESIGN_SYSTEM_DND_TYPE)).toBe("");
     expect(event.defaultPrevented).toBe(true);
   });
 });

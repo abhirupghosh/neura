@@ -38,10 +38,12 @@ from neura.redis_keys import repos_installation_list
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.api_github import (
     GitHubPRResponse,
+    GitHubPRSummaryResponse,
     _apply_cursor,
     _decode_cursor,
     _encode_cursor,
     _pr_row_to_response,
+    _pr_row_to_summary_response,
     _ts,
 )
 
@@ -90,6 +92,13 @@ class RepoPRListResponse(BaseModel):
     """Paginated org-wide PR list. Mirrors ``GitHubPRListResponse`` exactly."""
 
     prs: list[GitHubPRResponse]
+    next_cursor: str | None = None
+
+
+class RepoPRSummaryListResponse(BaseModel):
+    """Paginated org-wide compact PR list for ``view=summary`` callers."""
+
+    prs: list[GitHubPRSummaryResponse]
     next_cursor: str | None = None
 
 
@@ -271,7 +280,7 @@ async def list_repos(request: Request) -> RepoListResponse:
     return RepoListResponse(repos=merged)
 
 
-@repos_router.get("/prs", response_model=RepoPRListResponse)
+@repos_router.get("/prs", response_model=RepoPRListResponse | RepoPRSummaryListResponse)
 async def list_repo_prs(
     request: Request,
     state: str = Query("open", pattern="^(open|closed|merged|all)$"),
@@ -279,7 +288,8 @@ async def list_repo_prs(
     author: str | None = Query(None, description="Case-insensitive author login substring"),
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None),
-) -> RepoPRListResponse:
+    view: str = Query("full", pattern="^(full|summary)$"),
+) -> RepoPRListResponse | RepoPRSummaryListResponse:
     """Org-wide paginated PR firehose with optional ``state`` / ``repo`` / ``author`` filters.
 
     Pagination uses the same base64 keyset cursor as
@@ -293,13 +303,18 @@ async def list_repo_prs(
         raise HTTPException(503, "GitHub PR cache not available")
 
     sql_state = state if state != "all" else None
+    decoded = _decode_cursor(cursor) if cursor else None
+    summary = view == "summary"
     rows = await pr_repo.list_all(
         state=sql_state,
         repo_full_name=repo,
         author_login=author,
+        before_updated_at=decoded[0] if decoded else None,
+        before_id=decoded[1] if decoded else None,
+        limit=limit + 1,
+        summary=summary,
     )
 
-    decoded = _decode_cursor(cursor) if cursor else None
     after_cursor = _apply_cursor(rows, decoded)
     page = after_cursor[:limit]
     next_cursor: str | None = None
@@ -307,7 +322,9 @@ async def list_repo_prs(
         last = page[-1]
         next_cursor = _encode_cursor(last.get("updated_at_remote"), last.get("id", ""))
 
-    return RepoPRListResponse(
-        prs=[_pr_row_to_response(r) for r in page],
-        next_cursor=next_cursor,
-    )
+    if summary:
+        return RepoPRSummaryListResponse(
+            prs=[_pr_row_to_summary_response(r) for r in page],
+            next_cursor=next_cursor,
+        )
+    return RepoPRListResponse(prs=[_pr_row_to_response(r) for r in page], next_cursor=next_cursor)

@@ -39,12 +39,13 @@ async function handler(req: NextRequest): Promise<NextResponse> {
   }
 
   try {
-    const upstream = await fetch(targetUrl, {
-      method: req.method,
-      headers,
-      body,
-      redirect: "manual",
-    });
+	    const upstream = await fetch(targetUrl, {
+	      method: req.method,
+	      headers,
+	      body,
+	      cache: "no-store",
+	      redirect: "manual",
+	    });
 
     // Build the response, forwarding status + body
     const resHeaders = new Headers();

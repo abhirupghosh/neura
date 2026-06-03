@@ -84,7 +84,7 @@ export function TokenRadiusPicker({
       <span className="flex-1 truncate text-left font-mono">
         {displayLabel}
       </span>
-      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+      <ChevronDown className="size-3.5 opacity-60" />
     </button>
   );
 
@@ -92,6 +92,7 @@ export function TokenRadiusPicker({
     <>
       <input
         type="search"
+        aria-label="Search radius tokens"
         placeholder="Search radius tokens…"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -131,7 +132,7 @@ export function TokenRadiusPicker({
                         >
                           <span
                             aria-hidden
-                            className="inline-block h-5 w-5 border border-input bg-primary/30"
+                            className="inline-block size-5 border border-input bg-primary/30"
                             style={{ borderRadius: resolved }}
                           />
                           <span className="flex-1 truncate text-left font-mono text-[10px]">
@@ -149,6 +150,7 @@ export function TokenRadiusPicker({
       <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
         <input
           type="text"
+          aria-label="Custom radius value"
           placeholder="e.g. 4px, 50%"
           value={customValue}
           onChange={(e) => setCustomValue(e.target.value)}

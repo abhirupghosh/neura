@@ -336,6 +336,12 @@ def create_app() -> FastAPI:
             # already filtered this, but the pool helper raises on its
             # own contract too. Keep degrading gracefully.
             logger.warning("lifespan.telemetry_db_unconfigured")
+        except Exception as exc:  # noqa: BLE001 - telemetry is optional at app boot
+            logger.warning(
+                "lifespan.telemetry_db_connect_failed",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
 
     @application.on_event("startup")
     async def _start_chat_mcp_servers() -> None:

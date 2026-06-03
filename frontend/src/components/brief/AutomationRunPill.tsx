@@ -60,7 +60,7 @@ export function AutomationRunPill({ runId }: { runId: string }) {
       </span>
 
       <span className="flex items-center gap-1" title={scheduledFor.toLocaleString()}>
-        <Clock className="h-3 w-3" aria-hidden />
+        <Clock className="size-3" aria-hidden />
         <time dateTime={scheduledFor.toISOString()}>
           {formatRelative(scheduledFor)}
         </time>
@@ -76,7 +76,7 @@ export function AutomationRunPill({ runId }: { runId: string }) {
       <span aria-label="Status" className="ml-auto inline-flex items-center gap-1">
         <span
           className={
-            "h-1.5 w-1.5 rounded-full " +
+            "size-1.5 rounded-full " +
             (run.status === "succeeded"
               ? "bg-emerald-500"
               : run.status === "failed"
@@ -97,7 +97,7 @@ export function AutomationRunPill({ runId }: { runId: string }) {
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"
         >
-          Langfuse <ExternalLink className="h-3 w-3" aria-hidden />
+          Langfuse <ExternalLink className="size-3" aria-hidden />
         </a>
       )}
     </div>

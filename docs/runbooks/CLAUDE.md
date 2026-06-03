@@ -82,6 +82,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 | [secret-rotation.md](secret-rotation.md) | You're rotating an API token, webhook secret, or per-user Neura bearer (scheduled or emergency). |
 | [agent-workbench-r2-setup.md](agent-workbench-r2-setup.md) | You're provisioning or repairing the Cloudflare R2 + Infisical setup for Agent Workbench evidence uploads. |
 | [railway-postgres-cutover.md](railway-postgres-cutover.md) | You're wiring or operating Neura's Postgres / pgvector deployment on Railway. |
+| [railway-private-networking.md](railway-private-networking.md) | You're switching server-side frontend-to-backend traffic to Railway private networking or measuring before/after latency. |
 
 ### Database operations
 

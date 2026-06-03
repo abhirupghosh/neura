@@ -78,7 +78,7 @@ vi.mock("@/lib/design-system/hooks", () => ({
 }));
 
 import { PropsPanel } from "../code-editor/props-panel";
-import { TOKEN_DRAG_MIME } from "../token-chip";
+import { DESIGN_SYSTEM_DND_TYPE } from "../token-chip-dnd";
 
 // ---------- DataTransfer stub ----------
 
@@ -86,8 +86,8 @@ function makeDataTransfer(payloadJson?: string): DataTransfer {
   const store = new Map<string, string>();
   const types: string[] = [];
   if (payloadJson) {
-    store.set(TOKEN_DRAG_MIME, payloadJson);
-    types.push(TOKEN_DRAG_MIME);
+    store.set(DESIGN_SYSTEM_DND_TYPE, payloadJson);
+    types.push(DESIGN_SYSTEM_DND_TYPE);
   }
   return {
     setData: (type: string, value: string) => {

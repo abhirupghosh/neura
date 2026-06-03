@@ -18,10 +18,8 @@ import {
 
 import { useInspectorToast } from "../toast";
 import { AddPagePicker } from "./add-page-picker";
-import {
-  JunctionReorderArrows,
-  handleReorderKeydown,
-} from "./junction-reorder-arrows";
+import { JunctionReorderArrows } from "./junction-reorder-arrows";
+import { handleReorderKeydown } from "./junction-reorder-keydown";
 import { useJunctionDrag } from "./use-junction-drag";
 
 export interface FlowPageItem {
@@ -120,19 +118,18 @@ export function FlowPagesList({
                 data-testid={`flow-page-row-${row.id}`}
                 data-position={idx + 1}
                 {...handlers}
-                onKeyDown={(e) =>
-                  handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
-                }
-                tabIndex={0}
                 className="group flex items-center gap-2 rounded-md border bg-background p-3 text-[13px] data-[dragging=true]:opacity-50 data-[drag-over=true]:border-foreground/40 data-[drag-over=true]:ring-1 data-[drag-over=true]:ring-foreground/20"
               >
                 <button
                   type="button"
                   aria-label="Drag to reorder"
                   data-testid="drag-handle"
+                  onKeyDown={(e) =>
+                    handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
+                  }
                   className="cursor-grab text-muted-foreground hover:text-foreground active:cursor-grabbing"
                 >
-                  <GripVertical className="h-4 w-4" />
+                  <GripVertical className="size-4" />
                 </button>
                 <span className="font-mono text-[11px] text-muted-foreground">
                   {String(idx + 1).padStart(2, "0")}
@@ -180,7 +177,7 @@ export function FlowPagesList({
                   data-testid={`delete-${row.id}`}
                   className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className="size-4" />
                 </button>
               </li>
             );

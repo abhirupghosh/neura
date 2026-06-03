@@ -13,6 +13,7 @@ import { useState } from "react";
 
 import { AutomationCard } from "@/components/automations/AutomationCard";
 import { InputsForm } from "@/components/automations/InputsForm";
+import { defaultInputsFromSchema } from "@/components/automations/schema-defaults";
 import { Button } from "@/components/ui/button";
 import type { Automation, AutomationRun, JSONSchema } from "@/types/automations";
 
@@ -154,7 +155,9 @@ const SHIP_BRIEF_SCHEMA: JSONSchema = {
 };
 
 export function AutomationsFixture() {
-  const [inputs, setInputs] = useState<Record<string, unknown>>({});
+  const [inputs, setInputs] = useState<Record<string, unknown>>(() =>
+    defaultInputsFromSchema(SHIP_BRIEF_SCHEMA),
+  );
 
   return (
     <div className="mx-auto max-w-4xl space-y-8 px-6 py-10">
@@ -183,7 +186,7 @@ export function AutomationsFixture() {
         <p className="text-xs text-muted-foreground">
           Rendered from <code>ShipBriefInputs.model_json_schema()</code>.
         </p>
-        <InputsForm schema={SHIP_BRIEF_SCHEMA} onChange={setInputs} />
+        <InputsForm schema={SHIP_BRIEF_SCHEMA} value={inputs} onChange={setInputs} />
         <pre
           data-testid="inputs-preview"
           className="mt-3 overflow-x-auto rounded-md bg-muted/50 p-3 font-mono text-xs"

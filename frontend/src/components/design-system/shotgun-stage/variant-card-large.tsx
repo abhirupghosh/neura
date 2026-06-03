@@ -29,7 +29,8 @@
  */
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { useSWRConfig } from "swr";
 import { Loader2, Star, ThumbsDown, ThumbsUp } from "lucide-react";
 
@@ -42,7 +43,10 @@ import {
   shotgunKey,
   submitPrototypeFeedback,
 } from "@/lib/design-system/shotgun";
-import { rewriteAssetUrl } from "@/lib/design-system/asset-url";
+import {
+  passthroughAssetImageLoader,
+  rewriteAssetUrl,
+} from "@/lib/design-system/asset-url";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
 import type {
   Prototype,
@@ -102,15 +106,9 @@ export function VariantCardLarge({
   // The current user's row isn't tagged in the response, so we start
   // with no local selection and let the user (re-)assert by clicking.
   // Same trade-off the small variant-card makes — see its docstring.
-  const initial = useMemo<PrototypeFeedback | null>(() => null, []);
-
-  const [myVote, setMyVote] = useState<PrototypeVote | null>(
-    initial?.vote ?? null,
-  );
-  const [myRank, setMyRank] = useState<string>(
-    initial?.rank != null ? String(initial.rank) : "",
-  );
-  const [myComment, setMyComment] = useState<string>(initial?.comment ?? "");
+  const [myVote, setMyVote] = useState<PrototypeVote | null>(null);
+  const [myRank, setMyRank] = useState("");
+  const [myComment, setMyComment] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -202,15 +200,8 @@ export function VariantCardLarge({
 
   const { up, down } = summarizeVotes(feedback);
 
-  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">(
-    "loading",
-  );
   const rawSrc = variant.thumbnail_url ?? variant.image_url;
   const resolvedSrc = rewriteAssetUrl(rawSrc);
-  useEffect(() => {
-    if (!resolvedSrc) return;
-    setImgState("loading");
-  }, [resolvedSrc]);
 
   const variantLabel =
     variant.variant_index != null
@@ -239,20 +230,10 @@ export function VariantCardLarge({
        * retain an explicit min-height so they show up before the
        * PNG resolves.
        */}
-      <div
-        role={onExpand ? "button" : undefined}
-        tabIndex={onExpand ? 0 : undefined}
+      <button
+        type="button"
+        disabled={!onExpand}
         onClick={onExpand ? () => onExpand(variant.id) : undefined}
-        onKeyDown={
-          onExpand
-            ? (e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onExpand(variant.id);
-                }
-              }
-            : undefined
-        }
         aria-label={onExpand ? `Expand ${variantLabel}` : undefined}
         className={cn(
           "relative overflow-hidden rounded-md border bg-muted/40",
@@ -261,46 +242,11 @@ export function VariantCardLarge({
         )}
         data-testid={`shotgun-stage-variant-image-${variant.id}`}
       >
-        {resolvedSrc ? (
-          <>
-            {imgState === "loading" ? (
-              <div
-                aria-hidden
-                className="absolute inset-0 min-h-[260px] animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
-              />
-            ) : null}
-            {imgState !== "error" ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={resolvedSrc}
-                alt={`${variantLabel} (run ${runShort})`}
-                loading="lazy"
-                decoding="async"
-                width={1024}
-                height={1024}
-                onLoad={() => setImgState("loaded")}
-                onError={() => setImgState("error")}
-                className={cn(
-                  "block h-auto w-full object-cover transition-opacity duration-200",
-                  imgState === "loaded" ? "opacity-100" : "opacity-0",
-                )}
-              />
-            ) : (
-              <div className="flex min-h-[260px] flex-col items-center justify-center gap-1 px-3 text-center text-[11px] text-muted-foreground">
-                <span className="font-mono uppercase tracking-wider text-muted-foreground/70">
-                  image unavailable
-                </span>
-                <span className="text-muted-foreground/60">
-                  the generated PNG is no longer reachable
-                </span>
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="flex min-h-[260px] items-center justify-center text-[11px] text-muted-foreground">
-            no image
-          </div>
-        )}
+        <VariantStageImage
+          key={resolvedSrc ?? "empty"}
+          src={resolvedSrc}
+          alt={`${variantLabel} (run ${runShort})`}
+        />
         {variant.variant_index != null ? (
           <Badge
             variant="outline"
@@ -314,11 +260,11 @@ export function VariantCardLarge({
             data-testid={`shotgun-stage-canonical-badge-${variant.id}`}
             className="absolute right-2 top-2 bg-emerald-500/90 font-mono text-[10px] uppercase tracking-wider text-white"
           >
-            <Star className="mr-1 h-2.5 w-2.5" />
+            <Star className="mr-1 size-2.5" />
             Canonical
           </Badge>
         ) : null}
-      </div>
+      </button>
 
       {/* Header row — label + prompt preview. */}
       <header className="flex flex-col gap-1">
@@ -346,7 +292,7 @@ export function VariantCardLarge({
           aria-label="thumbs up"
           className="gap-1.5"
         >
-          <ThumbsUp className="h-3.5 w-3.5" />
+          <ThumbsUp className="size-3.5" />
           <span className="font-mono text-[11px]">{up}</span>
         </Button>
         <Button
@@ -359,13 +305,17 @@ export function VariantCardLarge({
           aria-label="thumbs down"
           className="gap-1.5"
         >
-          <ThumbsDown className="h-3.5 w-3.5" />
+          <ThumbsDown className="size-3.5" />
           <span className="font-mono text-[11px]">{down}</span>
         </Button>
 
-        <label className="ml-2 flex items-center gap-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+        <label
+          htmlFor={`shotgun-stage-rank-input-${variant.id}`}
+          className="ml-2 flex items-center gap-1 text-[10px] uppercase tracking-wider text-muted-foreground"
+        >
           rank
           <Input
+            id={`shotgun-stage-rank-input-${variant.id}`}
             type="number"
             value={myRank}
             min={1}
@@ -382,7 +332,7 @@ export function VariantCardLarge({
             checked={useAsBase}
             onChange={(e) => onToggleUseAsBase(e.target.checked)}
             data-testid={`shotgun-stage-use-as-base-${variant.id}`}
-            className="h-3.5 w-3.5 rounded border-input"
+            className="size-3.5 rounded border-input"
           />
           Use as base
         </label>
@@ -397,14 +347,14 @@ export function VariantCardLarge({
             data-testid={`shotgun-stage-promote-${variant.id}`}
             className="gap-1.5 text-[11px]"
           >
-            <Star className="h-3.5 w-3.5" />
+            <Star className="size-3.5" />
             Promote
           </Button>
         ) : null}
 
         {saving ? (
           <Loader2
-            className="h-3.5 w-3.5 animate-spin text-muted-foreground"
+            className="size-3.5 animate-spin text-muted-foreground"
             data-testid={`shotgun-stage-saving-${variant.id}`}
           />
         ) : null}
@@ -428,5 +378,62 @@ export function VariantCardLarge({
         </p>
       ) : null}
     </article>
+  );
+}
+
+function VariantStageImage({
+  src,
+  alt,
+}: {
+  src: string | null | undefined;
+  alt: string;
+}) {
+  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">(
+    "loading",
+  );
+  if (!src) {
+    return (
+      <div className="flex min-h-[260px] items-center justify-center text-[11px] text-muted-foreground">
+        no image
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {imgState === "loading" ? (
+        <div
+          aria-hidden
+          className="absolute inset-0 min-h-[260px] animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
+        />
+      ) : null}
+      {imgState !== "error" ? (
+        <Image
+          src={src}
+          alt={alt}
+          loading="lazy"
+          width={1024}
+          height={1024}
+          loader={passthroughAssetImageLoader}
+          overrideSrc={src}
+          unoptimized
+          onLoad={() => setImgState("loaded")}
+          onError={() => setImgState("error")}
+          className={cn(
+            "block h-auto w-full object-cover transition-opacity duration-200",
+            imgState === "loaded" ? "opacity-100" : "opacity-0",
+          )}
+        />
+      ) : (
+        <div className="flex min-h-[260px] flex-col items-center justify-center gap-1 px-3 text-center text-[11px] text-muted-foreground">
+          <span className="font-mono uppercase tracking-wider text-muted-foreground/70">
+            image unavailable
+          </span>
+          <span className="text-muted-foreground/60">
+            the generated PNG is no longer reachable
+          </span>
+        </div>
+      )}
+    </>
   );
 }

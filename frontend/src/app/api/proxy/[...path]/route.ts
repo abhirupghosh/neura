@@ -11,6 +11,14 @@ import { getSession } from "@/lib/auth/server";
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const OAUTH_BACKEND_URL = process.env.OAUTH_BACKEND_URL || BACKEND_URL;
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
+const BACKEND_MEASUREMENT_HEADERS = [
+  "x-neura-row-count",
+  "x-neura-serialized-bytes",
+  "x-neura-elapsed-ms",
+  "x-neura-projection-mode",
+  "x-neura-cursor-present",
+];
+const PROXY_BACKEND_ROUTE_HEADER = "x-neura-proxy-backend-route";
 // FastAPI routes that require a trailing slash emit a 307 redirect; add the
 // slash proactively for known POST-only collection endpoints to avoid the
 // round-trip. Extend this list if other routes exhibit the same pattern.
@@ -24,6 +32,38 @@ const BACKEND_PROXY_PATHS = new Set(["entities", "meetings", "onboarding", "prs"
 function signUserId(userId: string): string {
   const key = API_AUTH_TOKEN || "no-auth-token";
   return crypto.createHmac("sha256", key).update(userId).digest("hex");
+}
+
+function classifyBackendRoute(baseUrl: string): "local" | "private" | "public" {
+  try {
+    const hostname = new URL(baseUrl).hostname;
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") {
+      return "local";
+    }
+    if (hostname.endsWith(".railway.internal")) {
+      return "private";
+    }
+  } catch {
+    return "public";
+  }
+  return "public";
+}
+
+function buildProxyResponseHeaders(
+  backendRes: Response,
+  proxyBackendRoute: string
+): Headers {
+  const headers = new Headers({
+    "Content-Type": backendRes.headers.get("content-type") || "application/json",
+    [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute,
+  });
+  for (const name of BACKEND_MEASUREMENT_HEADERS) {
+    const value = backendRes.headers.get(name);
+    if (value) {
+      headers.set(name, value);
+    }
+  }
+  return headers;
 }
 
 async function handler(
@@ -50,6 +90,9 @@ async function handler(
     ((path[0] === "linear" && path[1] === "oauth") ||
       (path[0] === "github" && path[1] === "oauth"));
   const backendBaseUrl = isOAuthProxy ? OAUTH_BACKEND_URL : BACKEND_URL;
+  const proxyBackendRoute = isOAuthProxy
+    ? `oauth-${classifyBackendRoute(backendBaseUrl)}`
+    : classifyBackendRoute(backendBaseUrl);
   const url = new URL(backendPath, backendBaseUrl);
   const requestUrl = new URL(req.url);
   const forwardedHost =
@@ -123,6 +166,7 @@ async function handler(
       method: req.method,
       headers,
       body,
+      cache: "no-store",
       redirect: isOAuthCallback ? "manual" : "follow",
     });
 
@@ -170,23 +214,30 @@ async function handler(
           "Cache-Control": "no-cache",
           Connection: "keep-alive",
           "X-Accel-Buffering": "no",
+          [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute,
         },
       });
     }
 
     // For 204 No Content, return empty body
     if (backendRes.status === 204) {
-      return new NextResponse(null, { status: 204 });
+      return new NextResponse(null, {
+        status: 204,
+        headers: buildProxyResponseHeaders(backendRes, proxyBackendRoute),
+      });
     }
 
     const data = await backendRes.text();
     return new NextResponse(data, {
       status: backendRes.status,
-      headers: { "Content-Type": backendRes.headers.get("content-type") || "application/json" },
+      headers: buildProxyResponseHeaders(backendRes, proxyBackendRoute),
     });
   } catch (err) {
     console.error("[proxy] Backend request failed:", err);
-    return NextResponse.json({ error: "Backend unavailable" }, { status: 502 });
+    return NextResponse.json(
+      { error: "Backend unavailable" },
+      { status: 502, headers: { [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute } }
+    );
   }
 }
 

@@ -66,6 +66,7 @@ changelog:
 |---|---|---|
 | [admin-orchestration.md](admin-orchestration.md) | Reference for the admin orchestration router — PRD-to-PR pipeline controls and a | draft |
 | [admin-purge.md](admin-purge.md) | Reference for the /admin/purge router — tenant data purge endpoints for complian | draft |
+| [agent-orchestrator.md](agent-orchestrator.md) | Reference for project, ticket, and team board overlay endpoints with summary payload modes. | current |
 | [artifacts.md](artifacts.md) | Reference for the /api/artifacts router — agent-produced file/image artifacts at | draft |
 | [auth.md](auth.md) | Reference for the Better Auth router — sign-in, sign-up, session, password reset | draft |
 | [browser-tests.md](browser-tests.md) | Reference for the /api/browser-tests router — record/replay browser tests with c | draft |
@@ -76,6 +77,7 @@ changelog:
 | [devin.md](devin.md) | Reference for the /api/devin router — Devin agent session creation and status po | draft |
 | [entities.md](entities.md) | Reference for the /entities router — org-brain entity CRUD, identity resolution, | draft |
 | [github-app.md](github-app.md) | Reference for the /api/github-app router — installation events, repository scopi | draft |
+| [github-prs.md](github-prs.md) | Reference for cached GitHub PR list, detail, summary projection, cursor, and comment pagination endpoints. | current |
 | [linear.md](linear.md) | Reference for the /api/linear router — Linear OAuth callbacks, ticket linkage, w | draft |
 | [me.md](me.md) | Reference for the /api/me router — current-user profile, token operations, setti | draft |
 | [project-members.md](project-members.md) | Reference for the project-members sub-router — adding, removing, role assignment | draft |
@@ -95,4 +97,3 @@ changelog:
 - [Architecture overview](../architecture/overview.md)
 - [Reference root](../reference/CLAUDE.md)
 - [Project 012 spec](../projects/012-documentation-overhaul/spec.md)
-

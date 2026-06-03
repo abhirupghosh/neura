@@ -1,12 +1,12 @@
 /**
- * Mobile carousel — one variant per screen, CSS scroll-snap based.
+ * Mobile carousel, one variant per screen, CSS scroll-snap based.
  *
  * Used at viewport widths < 768px. Each variant occupies a full
  * viewport slide. Page indicators sit at the top; a always-visible
  * drawer handle pokes up from the bottom so users know "feedback
  * lives here" without an extra explainer.
  *
- * No framer-motion / no Embla — the carousel is a plain horizontal
+ * No framer-motion / no Embla, the carousel is a plain horizontal
  * scroller with ``scroll-snap-type: x mandatory``. Swipes use the
  * native touch scroller. We mirror the visible slide back into the
  * ``slideIndex`` state with an ``IntersectionObserver`` so the page
@@ -20,6 +20,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { Drawer } from "vaul";
 import {
   ChevronUp,
@@ -33,7 +34,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { rewriteAssetUrl } from "@/lib/design-system/asset-url";
+import {
+  isAbsoluteAssetUrl,
+  passthroughAssetImageLoader,
+  rewriteAssetUrl,
+} from "@/lib/design-system/asset-url";
 import { submitPrototypeFeedback } from "@/lib/design-system/shotgun";
 import type {
   Prototype,
@@ -45,7 +50,7 @@ interface MobileCarouselProps {
   variants: Prototype[];
   feedbackByPrototype: Record<string, PrototypeFeedback[]>;
   canonicalId: string | null;
-  /** Promote handler — main stage decides what to do with the active variant. */
+  /** Promote handler, main stage decides what to do with the active variant. */
   onPromote: (variantId: string) => void;
   promotingId: string | null;
 }
@@ -64,7 +69,7 @@ export function MobileCarousel({
   // Track which slide is currently in view. IntersectionObserver fires
   // once per visibility transition so we keep CPU work minimal even on
   // long scrolls. Threshold of 0.5 means the slide that's at least half
-  // visible "wins" — works well with mandatory snap.
+  // visible "wins", works well with mandatory snap.
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
@@ -73,6 +78,7 @@ export function MobileCarousel({
         for (const e of entries) {
           if (e.isIntersecting && e.intersectionRatio >= 0.5) {
             const idxAttr = e.target.getAttribute("data-slide-index");
+            // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change -- IntersectionObserver subscription, not prop-derived state.
             if (idxAttr) setActiveIndex(Number(idxAttr));
           }
         }
@@ -80,6 +86,7 @@ export function MobileCarousel({
       { root: track, threshold: [0.5] },
     );
     for (const el of slideRefs.current) {
+      // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change -- IntersectionObserver subscription, not prop-derived state.
       if (el) obs.observe(el);
     }
     return () => obs.disconnect();
@@ -91,7 +98,7 @@ export function MobileCarousel({
         className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground"
         data-testid="shotgun-mobile-empty"
       >
-        No variants yet — the engine is still working.
+        No variants yet, the engine is still working.
       </div>
     );
   }
@@ -121,7 +128,7 @@ export function MobileCarousel({
                 el.scrollIntoView({ behavior: "smooth", inline: "start" });
             }}
             className={cn(
-              "h-2 w-2 rounded-full transition-all",
+              "size-2 rounded-full transition-all",
               i === activeIndex
                 ? "w-6 bg-foreground"
                 : "bg-muted-foreground/40",
@@ -156,6 +163,7 @@ export function MobileCarousel({
       </div>
 
       <BottomDrawer
+        key={activeVariant.id}
         activeVariant={activeVariant}
         activeIndex={activeIndex}
         feedback={feedbackByPrototype[activeVariant.id] ?? []}
@@ -176,6 +184,7 @@ function MobileSlideImage({
 }) {
   const rawSrc = variant.thumbnail_url ?? variant.image_url;
   const resolvedSrc = rewriteAssetUrl(rawSrc);
+  const isAbsoluteImage = isAbsoluteAssetUrl(resolvedSrc);
   const [imgState, setImgState] = useState<"loading" | "loaded" | "error">(
     "loading",
   );
@@ -195,20 +204,23 @@ function MobileSlideImage({
             />
           ) : null}
           {imgState !== "error" ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
+            <Image
               src={resolvedSrc}
               alt={
                 variant.variant_index != null
                   ? `Variant ${variant.variant_index}`
                   : "Variant"
               }
+              fill
+              sizes="100vw"
+              loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
+              unoptimized={isAbsoluteImage}
               loading="lazy"
               decoding="async"
               onLoad={() => setImgState("loaded")}
               onError={() => setImgState("error")}
               className={cn(
-                "absolute inset-0 h-full w-full object-contain transition-opacity duration-200",
+                "object-contain transition-opacity duration-200",
                 imgState === "loaded" ? "opacity-100" : "opacity-0",
               )}
             />
@@ -233,7 +245,7 @@ function MobileSlideImage({
       ) : null}
       {isCanonical ? (
         <Badge className="absolute right-2 top-2 bg-emerald-500/90 font-mono text-[10px] uppercase tracking-wider text-white">
-          <Star className="mr-1 h-2.5 w-2.5" />
+          <Star className="mr-1 size-2.5" />
           Canonical
         </Badge>
       ) : null}
@@ -263,15 +275,6 @@ function BottomDrawer({
   const [myComment, setMyComment] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Reset local input when the active slide changes — each variant's
-  // feedback is its own row, so the drawer should not carry the prior
-  // variant's draft across.
-  useEffect(() => {
-    setMyVote(null);
-    setMyComment("");
-    setError(null);
-  }, [activeVariant.id]);
 
   const ups = feedback.filter((f) => f.vote === "thumbs_up").length;
   const downs = feedback.filter((f) => f.vote === "thumbs_down").length;
@@ -320,7 +323,7 @@ function BottomDrawer({
               👎 {downs}
             </Badge>
           </div>
-          <ChevronUp className="h-4 w-4 text-muted-foreground" />
+          <ChevronUp className="size-4 text-muted-foreground" />
         </button>
       </Drawer.Trigger>
       <Drawer.Portal>
@@ -355,7 +358,7 @@ function BottomDrawer({
               aria-label="thumbs up"
               className="gap-1.5"
             >
-              <ThumbsUp className="h-4 w-4" />
+              <ThumbsUp className="size-4" />
               <span className="font-mono text-[11px]">{ups}</span>
             </Button>
             <Button
@@ -367,7 +370,7 @@ function BottomDrawer({
               aria-label="thumbs down"
               className="gap-1.5"
             >
-              <ThumbsDown className="h-4 w-4" />
+              <ThumbsDown className="size-4" />
               <span className="font-mono text-[11px]">{downs}</span>
             </Button>
             <Button
@@ -380,9 +383,9 @@ function BottomDrawer({
               className="ml-auto gap-1.5"
             >
               {promoting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="size-3.5 animate-spin" />
               ) : (
-                <Star className="h-3.5 w-3.5" />
+                <Star className="size-3.5" />
               )}
               {isCanonical ? "Canonical" : "Promote"}
             </Button>
@@ -399,7 +402,7 @@ function BottomDrawer({
           />
           {saving ? (
             <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Loader2 className="h-3 w-3 animate-spin" />
+              <Loader2 className="size-3 animate-spin" />
               Saving…
             </p>
           ) : null}

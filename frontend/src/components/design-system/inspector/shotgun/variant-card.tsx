@@ -9,7 +9,8 @@
  */
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { useSWRConfig } from "swr";
 import { Loader2, ThumbsDown, ThumbsUp } from "lucide-react";
 
@@ -22,7 +23,10 @@ import {
   shotgunKey,
   submitPrototypeFeedback,
 } from "@/lib/design-system/shotgun";
-import { rewriteAssetUrl } from "@/lib/design-system/asset-url";
+import {
+  passthroughAssetImageLoader,
+  rewriteAssetUrl,
+} from "@/lib/design-system/asset-url";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
 import type {
   PrototypeFeedback,
@@ -70,23 +74,13 @@ export function VariantCard({
   // can change" heuristic: feedback writes always echo back our row, and
   // the latest write is what we display. We store that locally so the
   // UI is instantly responsive.
-  const initialMine = useMemo<PrototypeFeedback | null>(() => {
-    // Best-effort: backend doesn't tag "is_mine"; assume the most
-    // recently updated row is ours after we write. On first paint we
-    // default to no selection — the user discovers their state by
-    // clicking, which is fine for a per-user upsert API.
-    return null;
-  }, []);
-
-  const [myVote, setMyVote] = useState<PrototypeVote | null>(
-    initialMine?.vote ?? null,
-  );
-  const [myRank, setMyRank] = useState<string>(
-    initialMine?.rank != null ? String(initialMine.rank) : "",
-  );
-  const [myComment, setMyComment] = useState<string>(
-    initialMine?.comment ?? "",
-  );
+  // Best-effort: backend doesn't tag "is_mine"; assume the most
+  // recently updated row is ours after we write. On first paint we
+  // default to no selection, the user discovers their state by clicking,
+  // which is fine for a per-user upsert API.
+  const [myVote, setMyVote] = useState<PrototypeVote | null>(null);
+  const [myRank, setMyRank] = useState("");
+  const [myComment, setMyComment] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -189,22 +183,8 @@ export function VariantCard({
 
   const { up, down } = summarizeVotes(feedback);
 
-  // Track image load lifecycle so we can swap between skeleton, image,
-  // and "missing file" placeholder. Ephemeral container filesystems
-  // (Railway redeploys) can wipe the bytes while the DB row survives —
-  // a graceful error beats a silent blank box.
-  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">(
-    "loading",
-  );
   const rawSrc = variant.thumbnail_url ?? variant.image_url;
   const resolvedSrc = rewriteAssetUrl(rawSrc);
-  // Reset the load state if the underlying URL changes (regenerate
-  // overwrites the v<i>.png and the new bytes should re-trigger
-  // skeleton → loaded).
-  useEffect(() => {
-    if (!resolvedSrc) return;
-    setImgState("loading");
-  }, [resolvedSrc]);
 
   const variantLabel =
     variant.variant_index != null
@@ -229,20 +209,10 @@ export function VariantCard({
        * "no image" fallback render a visible block before the PNG
        * resolves.
        */}
-      <div
-        role={onExpand ? "button" : undefined}
-        tabIndex={onExpand ? 0 : undefined}
+      <button
+        type="button"
+        disabled={!onExpand}
         onClick={onExpand ? () => onExpand(variant.id) : undefined}
-        onKeyDown={
-          onExpand
-            ? (e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onExpand(variant.id);
-                }
-              }
-            : undefined
-        }
         aria-label={onExpand ? `Expand ${variantLabel}` : undefined}
         className={cn(
           "relative block w-full overflow-hidden rounded border bg-muted/40 text-left",
@@ -251,53 +221,14 @@ export function VariantCard({
         )}
         data-testid={`shotgun-variant-image-${variant.id}`}
       >
-        {resolvedSrc ? (
-          <>
-            {imgState === "loading" ? (
-              <div
-                aria-hidden
-                className="absolute inset-0 min-h-[120px] animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30"
-                data-testid={`shotgun-variant-skeleton-${variant.id}`}
-              />
-            ) : null}
-            {imgState !== "error" ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={resolvedSrc}
-                alt={`${variantLabel} (run ${runShort})`}
-                loading="lazy"
-                decoding="async"
-                width={1024}
-                height={1024}
-                onLoad={() => setImgState("loaded")}
-                onError={() => setImgState("error")}
-                className={cn(
-                  "block h-auto w-full object-cover transition-opacity duration-200",
-                  imgState === "loaded" ? "opacity-100" : "opacity-0",
-                )}
-              />
-            ) : (
-              <div
-                className="flex min-h-[160px] flex-col items-center justify-center gap-1 px-3 text-center text-[10px] text-muted-foreground"
-                data-testid={`shotgun-variant-missing-${variant.id}`}
-              >
-                <span className="font-mono uppercase tracking-wider text-muted-foreground/70">
-                  image unavailable
-                </span>
-                <span className="text-muted-foreground/60">
-                  the generated PNG is no longer reachable
-                </span>
-              </div>
-            )}
-          </>
-        ) : (
-          <div
-            className="flex min-h-[160px] items-center justify-center text-[10px] text-muted-foreground"
-            data-testid={`shotgun-variant-empty-${variant.id}`}
-          >
-            no image
-          </div>
-        )}
+        <VariantImage
+          key={resolvedSrc ?? "empty"}
+          src={resolvedSrc}
+          alt={`${variantLabel} (run ${runShort})`}
+          variantId={variant.id}
+          minHeightClass="min-h-[160px]"
+          skeletonMinHeightClass="min-h-[120px]"
+        />
         {variant.variant_index != null ? (
           <Badge
             variant="outline"
@@ -306,7 +237,7 @@ export function VariantCard({
             #{variant.variant_index}
           </Badge>
         ) : null}
-      </div>
+      </button>
 
       {/*
        * NEURA-535: ``flex-wrap`` so the vote buttons + rank input shrink
@@ -325,7 +256,7 @@ export function VariantCard({
           aria-pressed={myVote === "thumbs_up"}
           aria-label="thumbs up"
         >
-          <ThumbsUp className="h-3 w-3" />
+          <ThumbsUp className="size-3" />
         </Button>
         <span className="font-mono text-[10px] text-muted-foreground">
           {up}
@@ -340,15 +271,19 @@ export function VariantCard({
           aria-pressed={myVote === "thumbs_down"}
           aria-label="thumbs down"
         >
-          <ThumbsDown className="h-3 w-3" />
+          <ThumbsDown className="size-3" />
         </Button>
         <span className="font-mono text-[10px] text-muted-foreground">
           {down}
         </span>
 
-        <label className="ml-auto flex items-center gap-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+        <label
+          htmlFor={`shotgun-rank-input-${variant.id}`}
+          className="ml-auto flex items-center gap-1 text-[10px] uppercase tracking-wider text-muted-foreground"
+        >
           rank
           <Input
+            id={`shotgun-rank-input-${variant.id}`}
             type="number"
             value={myRank}
             min={1}
@@ -363,7 +298,7 @@ export function VariantCard({
 
         {saving ? (
           <Loader2
-            className="h-3 w-3 animate-spin text-muted-foreground"
+            className="size-3 animate-spin text-muted-foreground"
             data-testid={`shotgun-saving-${variant.id}`}
           />
         ) : null}
@@ -387,5 +322,84 @@ export function VariantCard({
         </p>
       ) : null}
     </article>
+  );
+}
+
+function VariantImage({
+  src,
+  alt,
+  variantId,
+  minHeightClass,
+  skeletonMinHeightClass,
+}: {
+  src: string | null | undefined;
+  alt: string;
+  variantId: string;
+  minHeightClass: string;
+  skeletonMinHeightClass: string;
+}) {
+  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">(
+    "loading",
+  );
+  if (!src) {
+    return (
+      <div
+        className={cn(
+          "flex items-center justify-center text-[10px] text-muted-foreground",
+          minHeightClass,
+        )}
+        data-testid={`shotgun-variant-empty-${variantId}`}
+      >
+        no image
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {imgState === "loading" ? (
+        <div
+          aria-hidden
+          className={cn(
+            "absolute inset-0 animate-pulse bg-gradient-to-br from-muted/30 via-muted/60 to-muted/30",
+            skeletonMinHeightClass,
+          )}
+          data-testid={`shotgun-variant-skeleton-${variantId}`}
+        />
+      ) : null}
+      {imgState !== "error" ? (
+        <Image
+          src={src}
+          alt={alt}
+          loading="lazy"
+          width={1024}
+          height={1024}
+          loader={passthroughAssetImageLoader}
+          overrideSrc={src}
+          unoptimized
+          onLoad={() => setImgState("loaded")}
+          onError={() => setImgState("error")}
+          className={cn(
+            "block h-auto w-full object-cover transition-opacity duration-200",
+            imgState === "loaded" ? "opacity-100" : "opacity-0",
+          )}
+        />
+      ) : (
+        <div
+          className={cn(
+            "flex flex-col items-center justify-center gap-1 px-3 text-center text-[10px] text-muted-foreground",
+            minHeightClass,
+          )}
+          data-testid={`shotgun-variant-missing-${variantId}`}
+        >
+          <span className="font-mono uppercase tracking-wider text-muted-foreground/70">
+            image unavailable
+          </span>
+          <span className="text-muted-foreground/60">
+            the generated PNG is no longer reachable
+          </span>
+        </div>
+      )}
+    </>
   );
 }

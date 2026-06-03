@@ -6,7 +6,7 @@
  */
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useSWRConfig } from "swr";
 import { Loader2, Sparkles } from "lucide-react";
 
@@ -86,20 +86,25 @@ export function LaunchDialog({
   const [imageSize, setImageSize] = useState<ShotgunImageSize>("1024x1024");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const resetKey = open
+    ? `${parentRunId ?? ""}\u0000${initialCount}\u0000${initialFocusPrompt}`
+    : "";
+  const syncedResetKeyRef = useRef(resetKey);
 
   // Reset inputs whenever the dialog opens — both parent-driven
   // (``open`` flipped to true without a Radix close event) and
   // user-driven opens go through this hook, so the form always starts
   // from the parent-supplied defaults instead of carrying state across
   // re-opens.
-  useEffect(() => {
+  if (syncedResetKeyRef.current !== resetKey) {
+    syncedResetKeyRef.current = resetKey;
     if (open) {
       setCount(initialCount);
       setFocusPrompt(initialFocusPrompt);
       setImageSize("1024x1024");
       setError(null);
     }
-  }, [open, initialCount, initialFocusPrompt]);
+  }
 
   const onSubmit = useCallback(async () => {
     const safeCount = Math.min(12, Math.max(1, Math.round(count)));
@@ -196,11 +201,15 @@ export function LaunchDialog({
             </span>
           </label>
 
-          <label className="flex flex-col gap-1">
+          <label
+            htmlFor="shotgun-launch-focus"
+            className="flex flex-col gap-1"
+          >
             <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
               Focus prompt (optional)
             </span>
             <Textarea
+              id="shotgun-launch-focus"
               value={focusPrompt}
               onChange={(e) => setFocusPrompt(e.target.value)}
               placeholder="e.g. emphasize accessibility — large hit targets, high contrast"
@@ -261,12 +270,12 @@ export function LaunchDialog({
           >
             {submitting ? (
               <>
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
                 Launching…
               </>
             ) : (
               <>
-                <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                <Sparkles className="mr-1.5 size-3.5" />
                 Launch
               </>
             )}

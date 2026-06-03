@@ -31,7 +31,7 @@
  * semantics), green not directly adjacent to teal (colourblind
  * separation).
  */
-export const SERIES_PALETTE = [
+const SERIES_PALETTE = [
   "var(--chart-1, oklch(0.62 0.18 250))", // indigo
   "var(--chart-2, oklch(0.66 0.17 200))", // teal
   "var(--chart-3, oklch(0.72 0.16 145))", // green

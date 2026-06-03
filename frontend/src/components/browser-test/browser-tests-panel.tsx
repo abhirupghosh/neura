@@ -73,11 +73,11 @@ export function BrowserTestsPanel() {
 
       {!tests ? (
         <div className="py-12 text-center text-muted-foreground">
-          Loading tests...
+          Loading tests
         </div>
       ) : tests.length === 0 ? (
         <div className="py-12 text-center text-muted-foreground">
-          <Monitor className="mx-auto mb-3 h-10 w-10 opacity-40" />
+          <Monitor className="mx-auto mb-3 size-10 opacity-40" />
           <p>No browser tests yet</p>
           <p className="text-xs mt-1">
             Create your first test to get started

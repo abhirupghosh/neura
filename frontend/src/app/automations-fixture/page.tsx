@@ -1,6 +1,12 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { AutomationsFixture } from "./automations-fixture";
+
+export const metadata: Metadata = {
+  title: "Automations Fixture | Neura",
+  description: "Deterministic automations fixture for visual verification.",
+};
 
 /**
  * Dev-only fixture mirroring the ``/automations`` list page against a

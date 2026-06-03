@@ -65,19 +65,19 @@ export function buildGraph(
 
   // Sort each row deterministically by slug so the layout is stable across
   // re-renders. This also keeps screenshots reproducible for e2e.
-  const sortedComponents = [...input.components].sort((a, b) =>
+  const sortedComponents = input.components.toSorted((a, b) =>
     a.slug.localeCompare(b.slug)
   );
-  const sortedSections = [...input.sections].sort((a, b) =>
+  const sortedSections = input.sections.toSorted((a, b) =>
     a.slug.localeCompare(b.slug)
   );
-  const sortedScreens = [...input.screens].sort((a, b) =>
+  const sortedScreens = input.screens.toSorted((a, b) =>
     a.slug.localeCompare(b.slug)
   );
-  const sortedPages = [...input.pages].sort((a, b) =>
+  const sortedPages = input.pages.toSorted((a, b) =>
     a.slug.localeCompare(b.slug)
   );
-  const sortedFlows = [...input.flows].sort((a, b) => a.slug.localeCompare(b.slug));
+  const sortedFlows = input.flows.toSorted((a, b) => a.slug.localeCompare(b.slug));
 
   // Compute the widest row so every other row aligns to the same width. The
   // components row dominates today (56 vs. 20 sections) but this stays

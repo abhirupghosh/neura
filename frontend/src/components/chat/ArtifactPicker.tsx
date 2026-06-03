@@ -55,11 +55,11 @@ export function ArtifactPicker({
       type="button"
       variant="ghost"
       size="icon"
-      className="h-9 w-9 shrink-0 md:h-8 md:w-8"
+      className="size-9 shrink-0 md:size-8"
       aria-label="Attach artifact"
       disabled={disabled}
     >
-      <Plus className="h-4 w-4" />
+      <Plus className="size-4" />
     </Button>
   );
 
@@ -81,9 +81,9 @@ export function ArtifactPicker({
             onClick={() => toggle(artifact)}
           >
             {artifact.kind === "file" ? (
-              <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <FileText className="size-4 shrink-0 text-muted-foreground" />
             ) : (
-              <Library className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <Library className="size-4 shrink-0 text-muted-foreground" />
             )}
             <span className="min-w-0 flex-1">
               <span className="block truncate font-medium text-foreground">
@@ -144,7 +144,7 @@ export function ArtifactPicker({
           onClick={() => toggle(artifact)}
         >
           <span className="truncate">{artifact.name}</span>
-          <X className="h-3 w-3 shrink-0" />
+          <X className="size-3 shrink-0" />
         </button>
       ))}
       {selected.length > 0 && (

@@ -47,7 +47,7 @@ export function RevisionsTab({ component }: RevisionsTabProps) {
           <li className="relative">
             <span
               aria-hidden
-              className="absolute -left-[1.34rem] top-1 grid h-3 w-3 place-items-center rounded-full bg-emerald-500 ring-2 ring-card"
+              className="absolute -left-[1.34rem] top-1 grid size-3 place-items-center rounded-full bg-emerald-500 ring-2 ring-card"
             />
             <div className="flex flex-wrap items-baseline gap-1.5">
               <span className="text-[13px] font-medium">Created</span>
@@ -73,7 +73,7 @@ export function RevisionsTab({ component }: RevisionsTabProps) {
             <li className="relative">
               <span
                 aria-hidden
-                className="absolute -left-[1.34rem] top-1 grid h-3 w-3 place-items-center rounded-full bg-amber-500 ring-2 ring-card"
+                className="absolute -left-[1.34rem] top-1 grid size-3 place-items-center rounded-full bg-amber-500 ring-2 ring-card"
               />
               <div className="flex flex-wrap items-baseline gap-1.5">
                 <span className="text-[13px] font-medium">
@@ -99,7 +99,7 @@ export function RevisionsTab({ component }: RevisionsTabProps) {
         </h3>
         <div className="flex items-start gap-3 rounded-md border border-dashed bg-muted/30 p-3 text-sm">
           <div className="rounded-md bg-background p-2 ring-1 ring-border">
-            <Sparkles className="h-4 w-4 text-muted-foreground" />
+            <Sparkles className="size-4 text-muted-foreground" />
           </div>
           <div className="flex flex-col gap-1">
             <p className="font-medium">No revisions recorded yet.</p>
@@ -109,7 +109,7 @@ export function RevisionsTab({ component }: RevisionsTabProps) {
               they appear here as a vertical timeline.
             </p>
             <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-              <Calendar className="h-3 w-3" />
+              <Calendar className="size-3" />
               UTC stamps. Author = Better Auth user id or agent name.
             </p>
           </div>

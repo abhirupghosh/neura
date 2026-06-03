@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Line chart with optional "ghost" overlay — used by the Team
+ * Line chart with optional "ghost" overlay, used by the Team
  * productivity preset for "sessions / day" and by the Per-engineer
  * coaching preset where the per-user line floats above a dashed
  * org-P50 baseline.
@@ -55,6 +55,17 @@ export function LineChart({
   const [hovered, setHovered] = useState<string | null>(null);
 
   const { xLabels, series } = data;
+  const { ghostSeries, liveSeries } = useMemo(() => {
+    const split: { ghostSeries: ChartSeries[]; liveSeries: ChartSeries[] } = {
+      ghostSeries: [],
+      liveSeries: [],
+    };
+    for (const item of series) {
+      if (item.ghost) split.ghostSeries.push(item);
+      else split.liveSeries.push(item);
+    }
+    return split;
+  }, [series]);
 
   const max = useMemo(() => {
     let m = 0;
@@ -121,9 +132,7 @@ export function LineChart({
 
           {/* Ghost series first (behind live ones). */}
           <g transform={`translate(${CHART_MARGIN.left},${CHART_MARGIN.top})`}>
-            {series
-              .filter((s) => s.ghost)
-              .map((s) => (
+            {ghostSeries.map((s) => (
                 <path
                   key={s.key}
                   d={pointPath(s)}
@@ -138,9 +147,7 @@ export function LineChart({
 
           {/* Live series on top. */}
           <g transform={`translate(${CHART_MARGIN.left},${CHART_MARGIN.top})`}>
-            {series
-              .filter((s) => !s.ghost)
-              .map((s, si) => {
+            {liveSeries.map((s, si) => {
                 const color = seriesColor(si, s.color);
                 const dim = hovered !== null && hovered !== s.key ? 0.35 : 1;
                 return (
@@ -206,7 +213,6 @@ export function LineChart({
 
       <ul
         className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-xs"
-        role="list"
         aria-label="Chart legend"
       >
         {series.map((s, i) => {

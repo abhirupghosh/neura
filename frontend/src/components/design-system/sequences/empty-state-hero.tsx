@@ -41,7 +41,7 @@ export function EmptyStateHero() {
         <p className="text-base leading-relaxed text-muted-foreground">
           A <strong className="font-semibold text-foreground">sequence</strong>{" "}
           is the design-time blueprint of how a user moves through the product
-          to accomplish a goal — branching at decision points, gated by
+          to accomplish a goal: branching at decision points, gated by
           confidence, emitting learning signals on the way. Today, none have
           been authored. This lens lets you read the proposal, hand the seed
           brief to an LLM, and review the resulting tree when it lands.
@@ -55,8 +55,8 @@ export function EmptyStateHero() {
         <ProposalDialog>
           <Card className="group cursor-pointer transition-all hover:border-primary/40 hover:shadow-md">
             <CardHeader className="pb-3">
-              <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-md bg-primary/10 text-primary">
-                <BookOpen className="h-4 w-4" />
+              <div className="mb-2 flex size-9 items-center justify-center rounded-md bg-primary/10 text-primary">
+                <BookOpen className="size-4" />
               </div>
               <CardTitle className="text-lg font-semibold">
                 Read the proposal
@@ -70,7 +70,7 @@ export function EmptyStateHero() {
             <CardContent className="pt-0">
               <div className="flex items-center gap-1.5 text-sm font-medium text-primary group-hover:gap-2.5 group-hover:transition-all">
                 Open explainer
-                <ArrowRight className="h-3.5 w-3.5" />
+                <ArrowRight className="size-3.5" />
               </div>
             </CardContent>
           </Card>
@@ -79,8 +79,8 @@ export function EmptyStateHero() {
         <SeedHandoffDialog>
           <Card className="group cursor-pointer transition-all hover:border-primary/40 hover:shadow-md">
             <CardHeader className="pb-3">
-              <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-md bg-primary/10 text-primary">
-                <Sparkles className="h-4 w-4" />
+              <div className="mb-2 flex size-9 items-center justify-center rounded-md bg-primary/10 text-primary">
+                <Sparkles className="size-4" />
               </div>
               <CardTitle className="text-lg font-semibold">
                 Seed the first sequence
@@ -97,7 +97,7 @@ export function EmptyStateHero() {
             <CardContent className="pt-0">
               <div className="flex items-center gap-1.5 text-sm font-medium text-primary group-hover:gap-2.5 group-hover:transition-all">
                 Open seed brief
-                <ArrowRight className="h-3.5 w-3.5" />
+                <ArrowRight className="size-3.5" />
               </div>
             </CardContent>
           </Card>

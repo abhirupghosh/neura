@@ -7,7 +7,7 @@
  */
 
 import type { ComponentCategory } from "@/lib/design-system/types";
-import type { PropRow } from "./props-schema-builder";
+import type { PropRow } from "./props-schema-helpers";
 
 export type SlugAvailability =
   | { state: "idle" }

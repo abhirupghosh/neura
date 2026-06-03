@@ -15,6 +15,7 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
 import { useEffect, useRef } from "react";
 import { useSyncExternalStore } from "react";
 
@@ -27,33 +28,19 @@ import {
   type WorkspaceTabsState,
   type WorkspaceId,
 } from "@/lib/design-system/workbench-tabs";
+import { resolveWorkspaceFromPath } from "./workspace-path";
 
 const EMPTY_WORKSPACE_TABS_STATE: WorkspaceTabsState = { tabs: [], activeKey: null };
 
-export function resolveWorkspaceFromPath(pathname: string): WorkspaceId | null {
-  // Matches `/design-system/<workspace>(/...)?`
-  const match = pathname.match(/^\/design-system\/([^/?#]+)/);
-  if (!match) return null;
-  const seg = match[1];
-  switch (seg) {
-    case "catalog":
-    case "inspector":
-    case "shotgun":
-    case "code":
-    case "storybook":
-    case "tokens":
-    case "screens":
-    case "sequences":
-    case "graph":
-    case "docs":
-    case "table":
-      return seg;
-    default:
-      return null;
-  }
+export function WorkbenchUrlSync() {
+  return (
+    <Suspense fallback={null}>
+      <WorkbenchUrlSyncInner />
+    </Suspense>
+  );
 }
 
-export function WorkbenchUrlSync() {
+function WorkbenchUrlSyncInner() {
   const pathname = usePathname() ?? "";
   const router = useRouter();
   const searchParams = useSearchParams();

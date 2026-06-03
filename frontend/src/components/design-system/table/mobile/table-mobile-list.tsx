@@ -137,7 +137,7 @@ function buildComponentRow(c: DSComponent): MobileTableRow {
             {c.category.replace(/_/g, " ")}
           </span>
         ) : (
-          <span className="text-muted-foreground/60">—</span>
+          <span className="text-muted-foreground/60">-</span>
         ),
       },
       { label: "Version", value: `v${c.version}` },

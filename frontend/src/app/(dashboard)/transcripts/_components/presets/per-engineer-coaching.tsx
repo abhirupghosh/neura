@@ -68,7 +68,7 @@ function computeP50Ghost(
     perUser.set(userId, row.metrics.sessions ?? 0);
   }
   const values = xLabels.map((b) => {
-    const samples = [...(buckets.get(b)?.values() ?? [])].sort((a, b) => a - b);
+    const samples = [...(buckets.get(b)?.values() ?? [])].toSorted((a, b) => a - b);
     if (samples.length === 0) return 0;
     const mid = Math.floor(samples.length / 2);
     return samples.length % 2 === 0
@@ -91,14 +91,14 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
 
   // NEURA-655: three sequential SWR hooks → one batched POST.
   //
-  // Slot 0 — sessions (un-filtered by user) so the org-P50 ghost has
+  // Slot 0, sessions (un-filtered by user) so the org-P50 ghost has
   //   a proper population. The focused-user filter is applied
   //   client-side at chart-pivot time, exactly as before.
-  // Slot 1 — tools filtered to the focused user.
-  // Slot 2 — tools un-filtered (org-wide) for the mix-comparison.
+  // Slot 1, tools filtered to the focused user.
+  // Slot 2, tools un-filtered (org-wide) for the mix-comparison.
   //
   // Note: we don't pass `user_id` into slot 0 even when focusUser is
-  // set — that's intentional. The P50 ghost is meaningless without
+  // set, that's intentional. The P50 ghost is meaningless without
   // every user's per-bucket sample.
   const batchQueries = useMemo<BatchAggQuery[]>(
     () => [
@@ -109,8 +109,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
           from: window.from,
           to: window.to,
           repo_name: state.filters.repo,
-          // Per-engineer coaching is intrinsically grouped by user —
-          // the P50 ghost is meaningless without per-user breakdown.
+          // Per-engineer coaching is intrinsically grouped by user, // the P50 ghost is meaningless without per-user breakdown.
           group_by: groupBy === "user" ? "user" : "user",
         },
       },
@@ -159,7 +158,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     if (rows.length === 0) return { xLabels: [], series: [] };
 
     // x: sorted bucket set across all rows.
-    const xLabels = [...new Set(rows.map((r) => r.bucket))].sort();
+    const xLabels = [...new Set(rows.map((r) => r.bucket))].toSorted();
     const xIndex = new Map(xLabels.map((b, i) => [b, i]));
 
     // Build per-user series. If focusUser is set, only its series
@@ -189,7 +188,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     } else {
       // Show the top-3 most active users so the chart isn't cluttered.
       series = [...perUserSeries.values()]
-        .sort((a, b) => {
+        .toSorted((a, b) => {
           const ta = a.values.reduce((acc, v) => acc + v, 0);
           const tb = b.values.reduce((acc, v) => acc + v, 0);
           return tb - ta;
@@ -223,14 +222,17 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     const mine = totalByTool(myRows);
     const org = totalByTool(orgRows);
     const allTools = new Set([...mine.m.keys(), ...org.m.keys()]);
-    return [...allTools]
-      .map((name) => ({
+    const rows: Array<{ name: string; mine: number; org: number }> = [];
+    for (const name of allTools) {
+      const row = {
         name,
         mine: (mine.m.get(name) ?? 0) / (mine.sum || 1),
         org: (org.m.get(name) ?? 0) / (org.sum || 1),
-      }))
-      .filter((r) => r.mine + r.org > 0.005)
-      .sort((a, b) => b.mine - a.mine)
+      };
+      if (row.mine + row.org > 0.005) rows.push(row);
+    }
+    return rows
+      .toSorted((a, b) => b.mine - a.mine)
       .slice(0, 6);
   }, [toolsData, orgToolsData]);
 
@@ -259,8 +261,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
       <section>
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
-            {focusUser ? `${focusUser.slice(0, 8)}…` : "Top users"} —
-            sessions per {state.bucket}{" "}
+            {focusUser ? `${focusUser.slice(0, 8)}…` : "Top users"}, sessions per {state.bucket}{" "}
             <span className="text-xs font-normal text-muted-foreground">
               (org P50 dashed)
             </span>
@@ -295,13 +296,13 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
         <header className="mb-3">
           <h3 className="text-sm font-medium [text-wrap:balance]">Tool mix</h3>
           <p className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
-            Top tools by share of calls — your distribution next to the org average.
+            Top tools by share of calls, your distribution next to the org average.
           </p>
         </header>
         {toolMix.length === 0 ? (
           <ChartEmptyState variant="empty" message="No tool calls in this window." />
         ) : (
-          <ul role="list" className="divide-y rounded-lg border">
+          <ul className="divide-y rounded-lg border">
             {toolMix.map((row) => {
               const diff = row.mine - row.org;
               const direction = Math.abs(diff) < 0.01 ? "flat" : diff > 0 ? "more" : "less";
@@ -363,11 +364,11 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
                 {r.mine - r.org > 0.05
                   ? `you use ${r.name} more than P50 (${formatMetricLabel(
                       (r.mine - r.org) * 100,
-                    )}pp) — keep`
+                    )}pp), keep`
                   : r.org - r.mine > 0.05
                     ? `you use ${r.name} less than P50 (${formatMetricLabel(
                         (r.org - r.mine) * 100,
-                      )}pp) — try it on big tasks`
+                      )}pp), try it on big tasks`
                     : `${r.name} usage is at P50`}
               </li>
             ))}

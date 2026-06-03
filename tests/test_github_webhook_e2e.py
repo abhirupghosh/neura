@@ -124,6 +124,11 @@ class FakePRRepo:
         self,
         project_id: str,
         state: str | None = None,
+        *,
+        before_updated_at: datetime | None = None,
+        before_id: str | None = None,
+        limit: int = 51,
+        summary: bool = False,
     ) -> list[dict[str, Any]]:
         out = [
             dict(row)
@@ -136,7 +141,37 @@ class FakePRRepo:
             key=lambda r: (r.get("updated_at_remote") or "", r.get("id", "")),
             reverse=True,
         )
-        return out
+        if before_updated_at is not None and before_id is not None:
+            out = [
+                row
+                for row in out
+                if (
+                    row.get("updated_at_remote") or "",
+                    row.get("id") or "",
+                )
+                < (before_updated_at, before_id)
+            ]
+        if summary:
+            out = [
+                {
+                    key: row.get(key)
+                    for key in (
+                        "id",
+                        "project_id",
+                        "repo_full_name",
+                        "pr_number",
+                        "title",
+                        "state",
+                        "author_login",
+                        "updated_at_remote",
+                        "comment_count",
+                        "review_comment_count",
+                        "review_count",
+                    )
+                }
+                for row in out
+            ]
+        return out[:limit]
 
     async def recount(self, pr_id: str) -> None:
         """Recompute the three denormalized counts from the comment store."""
@@ -183,8 +218,32 @@ class FakeCommentRepo:
         self.rows.append(new_row)
         return dict(new_row)
 
-    async def list_by_pr(self, pr_id: str) -> list[dict[str, Any]]:
-        return [dict(r) for r in self.rows if r["pr_id"] == pr_id]
+    async def list_by_pr(
+        self,
+        pr_id: str,
+        *,
+        kind: str | None = None,
+        after_created_at: datetime | None = None,
+        after_id: str | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        rows = [
+            dict(row)
+            for row in self.rows
+            if row["pr_id"] == pr_id and (kind is None or row["kind"] == kind)
+        ]
+        rows.sort(key=lambda r: (r.get("created_at") or "", r.get("id", "")))
+        if after_created_at is not None and after_id is not None:
+            rows = [
+                row
+                for row in rows
+                if (
+                    row.get("created_at") or "",
+                    row.get("id") or "",
+                )
+                > (after_created_at, after_id)
+            ]
+        return rows[:limit] if limit is not None else rows
 
     async def delete(self, github_comment_id: int, kind: str) -> None:
         self.rows = [

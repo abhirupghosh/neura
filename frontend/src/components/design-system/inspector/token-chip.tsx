@@ -34,65 +34,10 @@
  */
 "use client";
 
-import type { DragEvent, KeyboardEvent } from "react";
+import type { DragEvent, KeyboardEvent, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
-
-/**
- * Custom MIME type for our drag payload. Picked to avoid colliding with
- * any browser-native type — "application/json" would be ambiguous, and
- * "text/plain" would be picked up by random drop zones (browser address
- * bar included).
- */
-export const TOKEN_DRAG_MIME = "application/x-design-system-token";
-
-export interface TokenDragPayload {
-  tokenId: string;
-  family: string;
-  name: string;
-}
-
-/**
- * Parse the `dataTransfer` payload set by a <TokenChip> drag source.
- * Returns `null` for anything malformed — drop handlers should treat
- * `null` as "not our payload, ignore the drop".
- */
-export function parseTokenDragPayload(
-  dt: DataTransfer | null,
-): TokenDragPayload | null {
-  if (!dt) return null;
-  const raw = dt.getData(TOKEN_DRAG_MIME);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<TokenDragPayload>;
-    if (
-      typeof parsed?.tokenId === "string" &&
-      typeof parsed?.family === "string" &&
-      typeof parsed?.name === "string"
-    ) {
-      return { tokenId: parsed.tokenId, family: parsed.family, name: parsed.name };
-    }
-  } catch {
-    /* swallow */
-  }
-  return null;
-}
-
-/**
- * Cheap predicate for drop handlers: "is a TokenChip currently being
- * dragged?". Avoids parsing the payload (browsers only expose
- * `getData()` on `drop` for security reasons, but `types` is readable
- * during `dragover`/`dragenter`).
- */
-export function dragHasTokenPayload(dt: DataTransfer | null): boolean {
-  if (!dt) return false;
-  // `DataTransferItemList` doesn't implement `.includes()` in every
-  // browser/JSDOM; iterate defensively.
-  for (let i = 0; i < dt.types.length; i++) {
-    if (dt.types[i] === TOKEN_DRAG_MIME) return true;
-  }
-  return false;
-}
+import { DESIGN_SYSTEM_DND_TYPE, type TokenDragPayload } from "./token-chip-dnd";
 
 export interface TokenChipProps {
   /** Token family (e.g. ``color``). Drives icon/colour. */
@@ -173,13 +118,13 @@ export function TokenChip({
       return;
     }
     const payload: TokenDragPayload = { tokenId, family, name };
-    ev.dataTransfer.setData(TOKEN_DRAG_MIME, JSON.stringify(payload));
+    ev.dataTransfer.setData(DESIGN_SYSTEM_DND_TYPE, JSON.stringify(payload));
     // ``move`` makes the cursor render as an arrow with a "+" hint, which
     // matches the bind/swap semantics on the props panel side.
     ev.dataTransfer.effectAllowed = "copyMove";
   };
 
-  const handleKeyDown = (ev: KeyboardEvent<HTMLSpanElement>) => {
+  const handleKeyDown = (ev: KeyboardEvent<HTMLElement>) => {
     if (!clickable) return;
     if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
@@ -187,14 +132,63 @@ export function TokenChip({
     }
   };
 
+  const chipClassName = cn(
+    "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] leading-4",
+    "transition-colors select-none",
+    clickable &&
+      "cursor-pointer hover:ring-1 hover:ring-ring focus:outline-none focus:ring-2 focus:ring-ring",
+    draggable && "cursor-grab active:cursor-grabbing",
+    compact && "px-1.5 py-0 text-[10px]",
+    FAMILY_TONE[family] ?? DEFAULT_TONE,
+    className,
+  );
+
+  const chipContent: ReactNode = (
+    <>
+      {swatchValue ? (
+        <span
+          aria-hidden
+          className="inline-block size-2.5 shrink-0 rounded-full border border-black/10 dark:border-white/10"
+          style={{ background: swatchValue }}
+        />
+      ) : (
+        <span
+          aria-hidden
+          className="inline-block size-1.5 shrink-0 rounded-full bg-current opacity-60"
+        />
+      )}
+      <span className="text-muted-foreground/80">{family}</span>
+      <span className="text-foreground/70">·</span>
+      <span className="truncate">{name}</span>
+    </>
+  );
+
+  if (clickable) {
+    return (
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        onClick={onClick}
+        onKeyDown={handleKeyDown}
+        draggable={draggable && Boolean(tokenId)}
+        onDragStart={draggable ? handleDragStart : undefined}
+        data-testid={testId}
+        data-token-id={tokenId ?? undefined}
+        data-token-family={family}
+        data-token-name={name}
+        data-draggable={draggable ? "true" : undefined}
+        className={chipClassName}
+      >
+        {chipContent}
+      </button>
+    );
+  }
+
   return (
     <span
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
       aria-label={label}
       title={label}
-      onClick={onClick}
-      onKeyDown={handleKeyDown}
       draggable={draggable && Boolean(tokenId)}
       onDragStart={draggable ? handleDragStart : undefined}
       data-testid={testId}
@@ -202,32 +196,9 @@ export function TokenChip({
       data-token-family={family}
       data-token-name={name}
       data-draggable={draggable ? "true" : undefined}
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] leading-4",
-        "transition-colors select-none",
-        clickable &&
-          "cursor-pointer hover:ring-1 hover:ring-ring focus:outline-none focus:ring-2 focus:ring-ring",
-        draggable && "cursor-grab active:cursor-grabbing",
-        compact && "px-1.5 py-0 text-[10px]",
-        FAMILY_TONE[family] ?? DEFAULT_TONE,
-        className,
-      )}
+      className={chipClassName}
     >
-      {swatchValue ? (
-        <span
-          aria-hidden
-          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-black/10 dark:border-white/10"
-          style={{ background: swatchValue }}
-        />
-      ) : (
-        <span
-          aria-hidden
-          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-60"
-        />
-      )}
-      <span className="text-muted-foreground/80">{family}</span>
-      <span className="text-foreground/70">·</span>
-      <span className="truncate">{name}</span>
+      {chipContent}
     </span>
   );
 }

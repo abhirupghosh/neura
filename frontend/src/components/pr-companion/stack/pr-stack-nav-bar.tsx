@@ -77,8 +77,7 @@ export function PRStackNavBar() {
   if (!prev && !next) return null;
 
   return (
-    <div
-      role="navigation"
+    <nav
       aria-label="Stacked PR navigation"
       data-testid="pr-stack-nav-bar"
       className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card/95 px-3 py-2 text-card-foreground shadow-sm backdrop-blur"
@@ -136,6 +135,6 @@ export function PRStackNavBar() {
           <span aria-hidden />
         )}
       </div>
-    </div>
+    </nav>
   );
 }

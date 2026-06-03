@@ -31,17 +31,17 @@ export function ChatSidebar({
     >
       <div className="flex h-14 items-center justify-between border-b px-3">
         <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <PanelLeft className="h-4 w-4" />
+          <PanelLeft className="size-4" />
           Chats
         </div>
-        <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={onNew}>
-          <MessageSquarePlus className="h-4 w-4" />
+        <Button type="button" variant="ghost" size="icon" className="size-8" onClick={onNew}>
+          <MessageSquarePlus className="size-4" />
         </Button>
       </div>
       <nav className="space-y-1 p-2" aria-label="Chat conversations">
         {conversations.length === 0 ? (
           <div className="rounded-md border border-dashed bg-card px-3 py-6 text-center">
-            <MessageSquare className="mx-auto mb-2 h-4 w-4 text-muted-foreground" />
+            <MessageSquare className="mx-auto mb-2 size-4 text-muted-foreground" />
             <p className="text-xs font-medium text-muted-foreground">No chats yet</p>
             <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
               Start a message to create one.

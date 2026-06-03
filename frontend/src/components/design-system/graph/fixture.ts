@@ -163,12 +163,3 @@ export const FIXTURE_SECTIONS_FULL: SectionFull[] = FIXTURE_SECTIONS.map(
       .filter((c): c is Component => Boolean(c)),
   })
 );
-
-export const FIXTURE_TOTALS = {
-  components: FIXTURE_COMPONENTS.length,
-  sections: FIXTURE_SECTIONS.length,
-  edges: FIXTURE_SECTIONS.reduce(
-    (acc, s) => acc + (s.component_slugs?.length ?? 0),
-    0
-  ),
-};

@@ -6,10 +6,16 @@
 "use client";
 
 import { useMemo } from "react";
+import Image from "next/image";
 import { Camera, Check } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  isAbsoluteAssetUrl,
+  passthroughAssetImageLoader,
+  rewriteAssetUrl,
+} from "@/lib/design-system/asset-url";
 import { cn } from "@/lib/utils";
 import type { DSComponent, Prototype } from "@/lib/design-system/types";
 import { useInspectorToast } from "./toast";
@@ -23,7 +29,7 @@ export function PrototypesTab({ component, prototypes }: PrototypesTabProps) {
   const { showToast } = useInspectorToast();
   const sorted = useMemo(() => {
     if (!prototypes) return [];
-    return [...prototypes].sort((a, b) => {
+    return prototypes.toSorted((a, b) => {
       if (a.is_live_rendition !== b.is_live_rendition) {
         return a.is_live_rendition ? -1 : 1;
       }
@@ -37,7 +43,7 @@ export function PrototypesTab({ component, prototypes }: PrototypesTabProps) {
         className="flex items-start gap-3 rounded-md border border-dashed bg-muted/30 p-4 text-sm"
         data-testid="inspector-tab-prototypes"
       >
-        <Camera className="mt-0.5 h-4 w-4 text-muted-foreground" />
+        <Camera className="mt-0.5 size-4 text-muted-foreground" />
         <div className="flex flex-col gap-1">
           <p className="font-medium">No prototypes yet.</p>
           <p className="text-xs text-muted-foreground">
@@ -56,6 +62,8 @@ export function PrototypesTab({ component, prototypes }: PrototypesTabProps) {
     >
       {sorted.map((p) => {
         const isCanonical = p.id === component.canonical_prototype_id;
+        const imageSrc = rewriteAssetUrl(p.thumbnail_url ?? p.image_url);
+        const isAbsoluteImage = isAbsoluteAssetUrl(imageSrc);
         return (
           <li
             key={p.id}
@@ -69,12 +77,15 @@ export function PrototypesTab({ component, prototypes }: PrototypesTabProps) {
                 "relative h-12 w-16 shrink-0 overflow-hidden rounded border bg-muted/40",
               )}
             >
-              {p.image_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={p.thumbnail_url ?? p.image_url}
+              {imageSrc ? (
+                <Image
+                  src={imageSrc}
                   alt={p.source}
-                  className="absolute inset-0 h-full w-full object-contain"
+                  fill
+                  sizes="64px"
+                  loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
+                  unoptimized={isAbsoluteImage}
+                  className="object-contain"
                   loading="lazy"
                 />
               ) : null}
@@ -126,7 +137,7 @@ export function PrototypesTab({ component, prototypes }: PrototypesTabProps) {
             >
               {isCanonical ? (
                 <>
-                  <Check className="mr-1 h-3 w-3" />
+                  <Check className="mr-1 size-3" />
                   canonical
                 </>
               ) : (

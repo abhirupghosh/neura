@@ -13,7 +13,9 @@ interface Props<TData> {
   labels?: Record<string, string>;
 }
 
-export function ColumnVisibility<TData>({ table, labels = {} }: Props<TData>) {
+const EMPTY_LABELS: Record<string, string> = {};
+
+export function ColumnVisibility<TData>({ table, labels = EMPTY_LABELS }: Props<TData>) {
   const hidableCols = table
     .getAllLeafColumns()
     .filter((c) => c.getCanHide());

@@ -133,7 +133,7 @@ export function EmbeddedPreview({ entityKey }: EmbeddedPreviewProps) {
             className="inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-2 hover:underline"
           >
             View all ({total})
-            <ArrowRight className="h-3 w-3" />
+            <ArrowRight className="size-3" />
           </Link>
         ) : null
       }
@@ -157,7 +157,7 @@ function PreviewCard({
   row: PreviewRow;
   entityKey: EntityKey;
 }) {
-  const slug = row.slug ?? "—";
+  const slug = row.slug ?? "Not set";
   const name = row.name ?? slug;
   const status = row.status ?? null;
 
@@ -219,7 +219,7 @@ function LivePanel({
           variant="outline"
           className="gap-1.5 border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
         >
-          <Sparkles className="h-3 w-3" />
+          <Sparkles className="size-3" />
           {label}
         </Badge>
         {action}
@@ -235,9 +235,9 @@ function EmptyCallout({ entityKey }: { entityKey: EntityKey }) {
       data-testid={`empty-callout-${entityKey}`}
       className="my-5 flex items-center gap-3 rounded-xl border border-dashed bg-muted/20 px-4 py-3 text-sm text-muted-foreground"
     >
-      <CircleDashed className="h-4 w-4 shrink-0" aria-hidden />
+      <CircleDashed className="size-4 shrink-0" aria-hidden />
       <span>
-        <strong className="font-medium text-foreground">0 rows today</strong> —
+        <strong className="font-medium text-foreground">0 rows today</strong>:
         awaiting seed. Schema is wired through; nothing to preview yet.
       </span>
     </div>

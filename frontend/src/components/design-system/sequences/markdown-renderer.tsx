@@ -1,11 +1,11 @@
 "use client";
 
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 
 /**
  * Tiny markdown renderer for the proposal + seed-handoff docs.
  *
- * We deliberately avoid pulling in `react-markdown` here — the docs we render
+ * We deliberately avoid pulling in `react-markdown` here - the docs we render
  * are authored by the design-system team and use a controlled subset of
  * markdown. Supporting that subset directly keeps the bundle lean and the
  * rendering deterministic for Playwright assertions.
@@ -17,7 +17,7 @@ import { Fragment } from "react";
  *   - Inline code (`foo`)
  *   - Bold (**foo**), italics (*foo*)
  *   - Bulleted lists (`- ` or `* `)
- *   - Numbered lists (`1. `, `2. `, …)
+ *   - Numbered lists (`1. `, `2. `, ...)
  *   - Block quotes (`> `)
  *   - Horizontal rules (`---`)
  *   - Inline links (`[text](url)`)
@@ -86,7 +86,7 @@ function tokenize(source: string): Token[] {
       continue;
     }
 
-    // Quote — collapse contiguous '> ' lines
+    // Quote - collapse contiguous '> ' lines
     if (line.startsWith("> ")) {
       const buf: string[] = [];
       while (i < lines.length && lines[i].startsWith("> ")) {
@@ -148,7 +148,7 @@ function tokenize(source: string): Token[] {
       continue;
     }
 
-    // Paragraph — accumulate non-blank, non-special lines
+    // Paragraph - accumulate non-blank, non-special lines
     const para: string[] = [line];
     let j = i + 1;
     while (
@@ -172,7 +172,7 @@ function tokenize(source: string): Token[] {
 }
 
 /**
- * Render a fragment of inline markdown — bold, italic, code, links.
+ * Render a fragment of inline markdown - bold, italic, code, links.
  * The order matters: we match longer constructs first to keep regex naive
  * but unambiguous. Anything we don't match falls through as text.
  */
@@ -228,6 +228,11 @@ function renderInline(text: string, keyBase: string): React.ReactNode {
   return parts.length === 0 ? text : parts;
 }
 
+function InlineMarkdown({ text, slot }: { text: string; slot: string }) {
+  const content = useMemo(() => renderInline(text, slot), [slot, text]);
+  return <>{content}</>;
+}
+
 export function MarkdownRenderer({ source, className }: MarkdownProps) {
   const tokens = tokenize(source);
 
@@ -254,14 +259,14 @@ export function MarkdownRenderer({ source, className }: MarkdownProps) {
                 key={key}
                 className={`${sizes[tok.level]} mt-3 first:mt-0`}
               >
-                {renderInline(tok.text, key)}
+                <InlineMarkdown text={tok.text} slot={key} />
               </Tag>
             );
           }
           case "paragraph":
             return (
               <p key={key} className="text-sm text-foreground/90">
-                {renderInline(tok.text, key)}
+                <InlineMarkdown text={tok.text} slot={key} />
               </p>
             );
           case "ul":
@@ -271,7 +276,9 @@ export function MarkdownRenderer({ source, className }: MarkdownProps) {
                 className="ml-5 list-disc space-y-1.5 text-sm text-foreground/90"
               >
                 {tok.items.map((it, j) => (
-                  <li key={`${key}-${j}`}>{renderInline(it, `${key}-${j}`)}</li>
+                  <li key={`${key}-${j}`}>
+                    <InlineMarkdown text={it} slot={`${key}-${j}`} />
+                  </li>
                 ))}
               </ul>
             );
@@ -282,7 +289,9 @@ export function MarkdownRenderer({ source, className }: MarkdownProps) {
                 className="ml-5 list-decimal space-y-1.5 text-sm text-foreground/90"
               >
                 {tok.items.map((it, j) => (
-                  <li key={`${key}-${j}`}>{renderInline(it, `${key}-${j}`)}</li>
+                  <li key={`${key}-${j}`}>
+                    <InlineMarkdown text={it} slot={`${key}-${j}`} />
+                  </li>
                 ))}
               </ol>
             );
@@ -305,7 +314,7 @@ export function MarkdownRenderer({ source, className }: MarkdownProps) {
                 key={key}
                 className="border-l-2 border-primary/40 bg-primary/5 px-3 py-2 text-sm italic text-foreground/80"
               >
-                {renderInline(tok.text, key)}
+                <InlineMarkdown text={tok.text} slot={key} />
               </blockquote>
             );
           case "hr":

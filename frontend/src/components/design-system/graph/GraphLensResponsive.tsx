@@ -41,7 +41,7 @@ export function GraphLensResponsive() {
           </div>
           <h1 className="text-2xl font-semibold">Graph</h1>
           <p className="text-sm text-muted-foreground">
-            Flows, pages, screens, sections, and components — browse the
+            Flows, pages, screens, sections, and components: browse the
             full hierarchy as cards. Tap any row to open it in the
             Inspector.
           </p>

@@ -33,7 +33,7 @@ export function CreateComponentButton({
         className={className}
         data-testid="create-component-button"
       >
-        <Plus className="mr-1.5 h-3.5 w-3.5" />
+        <Plus className="mr-1.5 size-3.5" />
         Create component
       </Button>
 

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { listPRs, syncRepo } from "@/lib/api/github";
 import { formatTimeAgo } from "@/lib/utils/time";
-import type { GitHubPR, GitHubPRState } from "@/lib/types";
+import type { GitHubPRState, GitHubPRSummary } from "@/lib/types";
 import { PRDetail } from "./pr-detail";
 
 interface PRListProps {
@@ -24,26 +24,47 @@ const STATE_BADGE: Record<GitHubPRState, string> = {
   merged: "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/30",
   closed: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
 };
+const PR_PAGE_LIMIT = 50;
 
 export function PRList({ projectId }: PRListProps) {
-  const [prs, setPrs] = useState<GitHubPR[]>([]);
+  const [prs, setPrs] = useState<GitHubPRSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedPR, setSelectedPR] = useState<GitHubPR | null>(null);
+  const [selectedPR, setSelectedPR] = useState<GitHubPRSummary | null>(null);
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  const fetchPRs = useCallback(() => {
-    setLoading(true);
+  const fetchPRs = useCallback((cursor?: string) => {
+    if (cursor) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
-    listPRs(projectId, { state: stateFilter })
-      .then((res) => setPrs(res.prs))
+    listPRs(projectId, {
+      state: stateFilter,
+      view: "summary",
+      limit: PR_PAGE_LIMIT,
+      cursor,
+    })
+      .then((res) => {
+        setPrs((current) => (cursor ? [...current, ...res.prs] : res.prs));
+        setNextCursor(res.next_cursor);
+      })
       .catch((err) => {
         setError(err instanceof Error ? err.message : "Failed to load PRs");
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (cursor) {
+          setLoadingMore(false);
+        } else {
+          setLoading(false);
+        }
+      });
   }, [projectId, stateFilter]);
 
   useEffect(() => {
@@ -85,7 +106,7 @@ export function PRList({ projectId }: PRListProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        <div className="size-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
       </div>
     );
   }
@@ -95,7 +116,7 @@ export function PRList({ projectId }: PRListProps) {
       <div className="flex flex-col items-center justify-center py-12 text-center">
         <h3 className="text-lg font-medium text-red-600">Error loading PRs</h3>
         <p className="mt-1 text-sm text-muted-foreground">{error}</p>
-        <Button onClick={fetchPRs} className="mt-4" size="sm">
+        <Button onClick={() => fetchPRs()} className="mt-4" size="sm">
           Retry
         </Button>
       </div>
@@ -117,7 +138,8 @@ export function PRList({ projectId }: PRListProps) {
         </select>
         <input
           type="text"
-          placeholder="Search PRs..."
+          aria-label="Search pull requests"
+          placeholder="Search PRs"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="h-10 flex-1 rounded-md border px-3 text-sm"
@@ -130,14 +152,14 @@ export function PRList({ projectId }: PRListProps) {
           className="feel-press h-10"
         >
           <span
-            className="feel-icon-twin mr-2 h-4 w-4"
+            className="feel-icon-twin mr-2 size-4"
             aria-hidden="true"
           >
             <span data-icon-state={syncing ? "active" : "inactive"}>
-              <RefreshCw className="h-4 w-4 animate-spin" />
+              <RefreshCw className="size-4 animate-spin" />
             </span>
             <span data-icon-state={syncing ? "inactive" : "active"}>
-              <RefreshCw className="h-4 w-4" />
+              <RefreshCw className="size-4" />
             </span>
           </span>
           Sync now
@@ -189,6 +211,20 @@ export function PRList({ projectId }: PRListProps) {
         </div>
       )}
 
+      {nextCursor && (
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => fetchPRs(nextCursor)}
+            disabled={loadingMore}
+          >
+            {loadingMore ? "Loading..." : "Load more"}
+          </Button>
+        </div>
+      )}
+
       {selectedPR && (
         <PRDetail
           pr={selectedPR}
@@ -201,7 +237,7 @@ export function PRList({ projectId }: PRListProps) {
 }
 
 interface PRRowProps {
-  pr: GitHubPR;
+  pr: GitHubPRSummary;
   onSelect: () => void;
 }
 
@@ -224,10 +260,10 @@ function PRRow({ pr, onSelect }: PRRowProps) {
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}
           aria-label={`Open PR #${pr.pr_number} in GitHub`}
-          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md px-2 py-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
+          className="-mx-2 -my-2 inline-flex min-h-10 min-w-10 items-center gap-1 rounded-md p-2 [transition:color_150ms_ease-out] hover:text-foreground hover:underline"
         >
           #{pr.pr_number}
-          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          <ExternalLink className="size-3" aria-hidden="true" />
         </a>
       </td>
       <td className="px-4 py-2 text-sm">
@@ -249,7 +285,7 @@ function PRRow({ pr, onSelect }: PRRowProps) {
       </td>
       <td className="px-4 py-2 text-sm text-muted-foreground">
         <div className="flex items-center gap-2">
-          <Avatar className="h-5 w-5 feel-image-outline">
+          <Avatar className="size-5 feel-image-outline">
             {pr.author_avatar_url ? (
               <AvatarImage src={pr.author_avatar_url} alt="" />
             ) : null}

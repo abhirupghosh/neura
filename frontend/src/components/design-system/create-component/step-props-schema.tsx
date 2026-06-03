@@ -13,11 +13,8 @@ import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
 
-import {
-  PropsSchemaBuilder,
-  rowsToPayload,
-  makeEmptyRow,
-} from "./props-schema-builder";
+import { PropsSchemaBuilder } from "./props-schema-builder";
+import { rowsToPayload, makeEmptyRow } from "./props-schema-helpers";
 import type { WizardState } from "./wizard-state";
 
 interface StepPropsSchemaProps {
@@ -47,7 +44,7 @@ export function StepPropsSchema({ state, onChange }: StepPropsSchemaProps) {
       <div className="flex min-w-0 flex-col gap-3">
         <div className="flex items-center justify-between">
           <p className="text-xs text-muted-foreground">
-            Declare each prop the component should accept. Optional — skip to
+            Declare each prop the component should accept. Optional; skip to
             create a no-prop component.
           </p>
           <Button

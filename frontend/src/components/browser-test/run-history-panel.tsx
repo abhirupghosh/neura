@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,6 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import type { BrowserTestRun } from "@/lib/types";
 import { getBrowserTestVideoUrl, getBrowserTestScreenshotUrl } from "@/lib/api";
 import { VideoPlayer } from "./video-player";
+import { BROWSER_TEST_STATUS_COLOR } from "./status-colors";
 
 interface RunHistoryPanelProps {
   runs: BrowserTestRun[];
@@ -14,15 +16,6 @@ interface RunHistoryPanelProps {
 
 export function RunHistoryPanel({ runs }: RunHistoryPanelProps) {
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
-
-  const statusColor: Record<string, string> = {
-    passed: "bg-green-500/10 text-green-500",
-    failed: "bg-red-500/10 text-red-500",
-    errored: "bg-red-500/10 text-red-500",
-    running: "bg-blue-500/10 text-blue-500",
-    pending: "bg-yellow-500/10 text-yellow-500",
-    cancelled: "bg-gray-500/10 text-gray-500",
-  };
 
   if (runs.length === 0) {
     return (
@@ -39,7 +32,7 @@ export function RunHistoryPanel({ runs }: RunHistoryPanelProps) {
           <div key={run.id} className="rounded border p-2 text-xs space-y-2">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Badge className={statusColor[run.status] || ""}>
+                <Badge className={BROWSER_TEST_STATUS_COLOR[run.status] || ""}>
                   {run.status}
                 </Badge>
                 <span className="text-muted-foreground">{run.trigger}</span>
@@ -72,8 +65,11 @@ export function RunHistoryPanel({ runs }: RunHistoryPanelProps) {
                   <div>
                     <p className="font-medium mb-1">Assertions</p>
                     <ul className="space-y-1">
-                      {run.report.assertions.map((a, i) => (
-                        <li key={i} className="flex items-center gap-1">
+                      {run.report.assertions.map((a) => (
+                        <li
+                          key={`${a.assertion}-${a.passed ? "passed" : "failed"}`}
+                          className="flex items-center gap-1"
+                        >
                           <span>{a.passed ? "\u2713" : "\u2717"}</span>
                           <span
                             className={
@@ -101,12 +97,15 @@ export function RunHistoryPanel({ runs }: RunHistoryPanelProps) {
                   <div>
                     <p className="font-medium mb-1">Screenshots</p>
                     <div className="grid grid-cols-3 gap-2">
-                      {run.screenshots.map((_, idx) => (
-                        <img
-                          key={idx}
+                      {run.screenshots.map((screenshot, idx) => (
+                        <Image
+                          key={screenshot}
                           src={getBrowserTestScreenshotUrl(run.id, idx)}
                           alt={`Step ${idx}`}
-                          className="rounded border w-full"
+                          width={320}
+                          height={180}
+                          unoptimized
+                          className="h-auto w-full rounded border"
                         />
                       ))}
                     </div>

@@ -204,12 +204,15 @@ describe("<FlowFlowsList>", () => {
     expect(lastDown.getAttribute("tabindex")).toBe("-1");
   });
 
-  it("Cmd+ArrowDown on a focused row moves it down", async () => {
+  it("Cmd+ArrowDown on the focused drag handle moves the row down", async () => {
     await mount(
       <FlowFlowsList parentFlowSlug="parent-flow" items={tripleItems} />,
     );
     const row = container.querySelector(
       "[data-testid='flow-flow-row-ff-a']",
+    ) as HTMLElement;
+    const dragHandle = row.querySelector(
+      "[data-testid='drag-handle']",
     ) as HTMLElement;
     await act(async () => {
       const evt = new KeyboardEvent("keydown", {
@@ -218,7 +221,7 @@ describe("<FlowFlowsList>", () => {
         key: "ArrowDown",
         metaKey: true,
       });
-      row.dispatchEvent(evt);
+      dragHandle.dispatchEvent(evt);
     });
     await act(async () => {
       await Promise.resolve();

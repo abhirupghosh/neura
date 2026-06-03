@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useReducer, useState } from "react";
 import { KeyRound, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,36 @@ interface CredentialManagerProps {
   onRefresh: () => void;
 }
 
+interface CredentialFormState {
+  name: string;
+  domain: string;
+  username: string;
+  password: string;
+}
+
+type CredentialFormAction =
+  | { type: "field"; field: keyof CredentialFormState; value: string }
+  | { type: "reset" };
+
+const EMPTY_CREDENTIAL_FORM: CredentialFormState = {
+  name: "",
+  domain: "",
+  username: "",
+  password: "",
+};
+
+function credentialFormReducer(
+  state: CredentialFormState,
+  action: CredentialFormAction,
+): CredentialFormState {
+  switch (action.type) {
+    case "field":
+      return { ...state, [action.field]: action.value };
+    case "reset":
+      return EMPTY_CREDENTIAL_FORM;
+  }
+}
+
 export function CredentialManager(props: CredentialManagerProps) {
   const isMobile = useIsMobile();
   // Browser-test credentials store passwords plaintext-then-encrypted at rest
@@ -36,7 +66,7 @@ export function CredentialManager(props: CredentialManagerProps) {
         title="Credential management is desktop-only — open on a screen >=768px wide"
         data-testid="browser-test-credentials-mobile-block"
       >
-        <KeyRound className="mr-2 h-4 w-4" />
+        <KeyRound className="mr-2 size-4" />
         Credentials (desktop)
       </Button>
     );
@@ -48,21 +78,18 @@ function CredentialManagerInner({
   credentials,
   onRefresh,
 }: CredentialManagerProps) {
-
-  const [name, setName] = useState("");
-  const [domain, setDomain] = useState("");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
+  const [form, dispatchForm] = useReducer(
+    credentialFormReducer,
+    EMPTY_CREDENTIAL_FORM,
+  );
   const [submitting, setSubmitting] = useState(false);
+  const { name, domain, username, password } = form;
 
   async function handleCreate() {
     setSubmitting(true);
     try {
       await createCredential({ name, domain, username, password });
-      setName("");
-      setDomain("");
-      setUsername("");
-      setPassword("");
+      dispatchForm({ type: "reset" });
       onRefresh();
     } finally {
       setSubmitting(false);
@@ -78,7 +105,7 @@ function CredentialManagerInner({
     <Sheet>
       <SheetTrigger asChild>
         <Button size="sm" variant="outline">
-          <KeyRound className="mr-2 h-4 w-4" />
+          <KeyRound className="mr-2 size-4" />
           Credentials
         </Button>
       </SheetTrigger>
@@ -90,23 +117,47 @@ function CredentialManagerInner({
           <div className="space-y-2">
             <Input
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) =>
+                dispatchForm({
+                  type: "field",
+                  field: "name",
+                  value: e.target.value,
+                })
+              }
               placeholder="Credential name"
             />
             <Input
               value={domain}
-              onChange={(e) => setDomain(e.target.value)}
+              onChange={(e) =>
+                dispatchForm({
+                  type: "field",
+                  field: "domain",
+                  value: e.target.value,
+                })
+              }
               placeholder="Domain (e.g. app.example.com)"
             />
             <Input
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) =>
+                dispatchForm({
+                  type: "field",
+                  field: "username",
+                  value: e.target.value,
+                })
+              }
               placeholder="Username / email"
             />
             <Input
               type="password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) =>
+                dispatchForm({
+                  type: "field",
+                  field: "password",
+                  value: e.target.value,
+                })
+              }
               placeholder="Password"
             />
             <Button
@@ -137,7 +188,7 @@ function CredentialManagerInner({
                     variant="ghost"
                     onClick={() => handleDelete(cred.id)}
                   >
-                    <Trash2 className="h-4 w-4 text-muted-foreground" />
+                    <Trash2 className="size-4 text-muted-foreground" />
                   </Button>
                 </div>
               ))}

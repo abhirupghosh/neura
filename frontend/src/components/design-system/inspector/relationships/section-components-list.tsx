@@ -34,10 +34,8 @@ import {
 
 import { useInspectorToast } from "../toast";
 import { AddComponentPicker } from "./add-component-picker";
-import {
-  JunctionReorderArrows,
-  handleReorderKeydown,
-} from "./junction-reorder-arrows";
+import { JunctionReorderArrows } from "./junction-reorder-arrows";
+import { handleReorderKeydown } from "./junction-reorder-keydown";
 import { PropsOverrideDialog } from "./props-override-dialog";
 import { useJunctionDrag } from "./use-junction-drag";
 
@@ -155,20 +153,19 @@ export function SectionComponentsList({
                 data-testid={`section-component-row-${row.id}`}
                 data-position={idx + 1}
                 {...handlers}
-                onKeyDown={(e) =>
-                  handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
-                }
-                tabIndex={0}
                 className="group flex flex-col gap-2 rounded-md border bg-background p-3 text-[13px] data-[dragging=true]:opacity-50 data-[drag-over=true]:border-foreground/40 data-[drag-over=true]:ring-1 data-[drag-over=true]:ring-foreground/20"
               >
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    aria-label="Drag to reorder"
-                    data-testid="drag-handle"
+                    aria-label={`Drag to reorder ${row.component.name}`}
+                    data-testid={`drag-handle-${row.id}`}
+                    onKeyDown={(e) =>
+                      handleReorderKeydown(e, (delta) => moveBy(row.id, delta))
+                    }
                     className="cursor-grab text-muted-foreground hover:text-foreground active:cursor-grabbing"
                   >
-                    <GripVertical className="h-4 w-4" />
+                    <GripVertical className="size-4" />
                   </button>
                   <Link
                     href={`/design-system/inspector/${row.component.slug}`}
@@ -194,7 +191,7 @@ export function SectionComponentsList({
                     className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                     data-testid={`edit-props-${row.id}`}
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="size-3" />
                     Edit JSON
                   </button>
                   <button
@@ -205,7 +202,7 @@ export function SectionComponentsList({
                     data-testid={`delete-${row.id}`}
                     className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 className="size-4" />
                   </button>
                 </div>
 

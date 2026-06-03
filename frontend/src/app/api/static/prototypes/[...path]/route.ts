@@ -63,11 +63,12 @@ async function handler(
   if (ims) upstreamHeaders["If-Modified-Since"] = ims;
 
   try {
-    const backendRes = await fetch(url.toString(), {
-      method: "GET",
-      headers: upstreamHeaders,
-      redirect: "follow",
-    });
+	    const backendRes = await fetch(url.toString(), {
+	      method: "GET",
+	      headers: upstreamHeaders,
+	      cache: "no-store",
+	      redirect: "follow",
+	    });
 
     const responseHeaders = new Headers();
     backendRes.headers.forEach((value, key) => {

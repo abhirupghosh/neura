@@ -38,7 +38,7 @@ export function PRStackSidebar() {
   // Display tip → root so the "newest" PR (the tip) is at the top of
   // the column; matches Graphite and how engineers describe stacks
   // ("PR on top of PR on top of PR").
-  const ordered = [...stack.entries].sort((a, b) => b.position - a.position);
+  const ordered = stack.entries.toSorted((a, b) => b.position - a.position);
 
   const headerInner = (
     <div className="flex items-center justify-between gap-2 border-b pb-2">

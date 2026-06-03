@@ -4,7 +4,11 @@ import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Bot, LayoutGrid, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getLinearBoard, moveLinearIssue, syncLinearProject } from "@/lib/api";
-import type { LinearBoardColumn, LinearBoardResponse, LinearIssue } from "@/lib/types";
+import type {
+  LinearBoardSummaryColumn,
+  LinearBoardSummaryResponse,
+  LinearIssueSummary,
+} from "@/lib/types";
 import {
   binAgentColumns,
   readColumnMode,
@@ -21,6 +25,7 @@ import { CreateIssueDialog } from "./create-issue-dialog";
 interface KanbanBoardProps {
   projectId: string;
 }
+const BOARD_COLUMN_LIMIT = 50;
 
 /**
  * Synthetic ``LinearWorkflowState`` for the five Agent-activity columns.
@@ -38,11 +43,11 @@ function agentStateFor(
 }
 
 export function KanbanBoard({ projectId }: KanbanBoardProps) {
-  const [board, setBoard] = useState<LinearBoardResponse | null>(null);
+  const [board, setBoard] = useState<LinearBoardSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedIssue, setSelectedIssue] = useState<LinearIssue | null>(null);
+  const [selectedIssue, setSelectedIssue] = useState<LinearIssueSummary | null>(null);
   const [activeColumnIndex, setActiveColumnIndex] = useState(0);
   // Lazy-init from localStorage. The initializer fires once per mount;
   // SSR falls back to ``linear_states`` so the markup stays
@@ -72,7 +77,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const fetchBoard = useCallback(async () => {
     try {
       setError(null);
-      const data = await getLinearBoard(projectId);
+      const data = await getLinearBoard(projectId, {
+        view: "summary",
+        perColumnLimit: BOARD_COLUMN_LIMIT,
+      });
       setBoard(data);
       if (data.syncing) {
         setSyncing(true);
@@ -93,7 +101,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     if (!syncing) return;
     const interval = setInterval(async () => {
       try {
-        const data = await getLinearBoard(projectId);
+        const data = await getLinearBoard(projectId, {
+          view: "summary",
+          perColumnLimit: BOARD_COLUMN_LIMIT,
+        });
         setBoard(data);
         if (!data.syncing) {
           setSyncing(false);
@@ -151,7 +162,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        <div className="size-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
       </div>
     );
   }
@@ -176,7 +187,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
           Connect a Linear team in project settings and sync to see the board.
         </p>
         <Button onClick={handleSync} className="mt-4" size="sm" disabled={syncing}>
-          <RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          <RefreshCw className={`mr-2 size-4 ${syncing ? "animate-spin" : ""}`} />
           {syncing ? "Syncing..." : "Sync Now"}
         </Button>
       </div>
@@ -188,16 +199,15 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   // buckets. Both shapes converge on ``LinearBoardColumn`` so the
   // existing KanbanColumn / MobileKanbanCarousel components don't need
   // to know which mode they're in.
-  const columnsToRender: LinearBoardColumn[] =
+  const columnsToRender: LinearBoardSummaryColumn[] =
     columnMode === "agent_activity" && agentBoard
       ? binAgentColumns(agentBoard.issues).map((c, i) => ({
           state: agentStateFor(c.id, c.name, c.color, i),
           issues: c.issues.map(
-            (r): LinearIssue => ({
+            (r): LinearIssueSummary => ({
               id: r.issue.id,
               identifier: r.issue.identifier,
               title: r.issue.title,
-              description: r.issue.description,
               state_id: r.issue.state_id,
               state_name: r.issue.state_name,
               state_type: r.issue.state_type,
@@ -221,12 +231,11 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">Board</h2>
         <div className="flex items-center gap-2">
-          <div
+          <fieldset
             className="inline-flex rounded-md border bg-muted/40 p-0.5"
-            role="group"
-            aria-label="Board column mode"
             data-testid="kanban-column-mode-toggle"
           >
+            <legend className="sr-only">Board column mode</legend>
             <button
               type="button"
               onClick={() => handleColumnModeChange("linear_states")}
@@ -239,7 +248,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
               }`}
               title="Group by Linear workflow states"
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
+              <LayoutGrid className="size-3.5" />
               Linear
             </button>
             <button
@@ -254,10 +263,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
               }`}
               title="Group by agent activity (Open / Claimed / In Progress / Awaiting Human / Done)"
             >
-              <Bot className="h-3.5 w-3.5" />
+              <Bot className="size-3.5" />
               Agents
             </button>
-          </div>
+          </fieldset>
           <CreateIssueDialog projectId={projectId} onCreated={() => fetchBoard()} />
           <Button
             variant="outline"
@@ -265,7 +274,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
             onClick={handleSync}
             disabled={syncing}
           >
-            <RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+            <RefreshCw className={`mr-2 size-4 ${syncing ? "animate-spin" : ""}`} />
             {syncing ? "Syncing..." : "Sync"}
           </Button>
         </div>
@@ -283,7 +292,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
         />
       ) : (
         <div className="flex gap-4 overflow-x-auto pb-4">
-          {columnsToRender.map((col: LinearBoardColumn) => (
+          {columnsToRender.map((col) => (
             <KanbanColumn
               key={col.state.id}
               state={col.state}
@@ -291,6 +300,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
               onIssueClick={setSelectedIssue}
               onDrop={handleDrop}
               overlays={overlays}
+              total={col.total}
             />
           ))}
         </div>
@@ -309,10 +319,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
 }
 
 interface MobileKanbanCarouselProps {
-  columns: LinearBoardColumn[];
+  columns: LinearBoardSummaryColumn[];
   activeIndex: number;
   onActiveIndexChange: (index: number) => void;
-  onIssueClick: (issue: LinearIssue) => void;
+  onIssueClick: (issue: LinearIssueSummary) => void;
   onDrop: (issueId: string, stateId: string) => void;
   scrollerRef: React.RefObject<HTMLDivElement | null>;
   overlays?: Record<string, IssueOverlay>;
@@ -362,6 +372,10 @@ function MobileKanbanCarousel({
       >
         {columns.map((col, i) => {
           const active = i === activeIndex;
+          const visibleCount = col.issues.length;
+          const totalCount = col.total ?? visibleCount;
+          const countLabel =
+            totalCount > visibleCount ? `${visibleCount}/${totalCount}` : String(visibleCount);
           return (
             <button
               key={col.state.id}
@@ -379,12 +393,12 @@ function MobileKanbanCarousel({
               <span className="flex items-center gap-1.5">
                 {col.state.color && (
                   <span
-                    className="inline-block h-2 w-2 rounded-full"
+                    className="inline-block size-2 rounded-full"
                     style={{ backgroundColor: col.state.color }}
                   />
                 )}
                 <span>{col.state.name}</span>
-                <span className="opacity-70">({col.issues.length})</span>
+                <span className="opacity-70">({countLabel})</span>
               </span>
             </button>
           );
@@ -420,6 +434,7 @@ function MobileKanbanCarousel({
               onDrop={onDrop}
               fullWidth
               overlays={overlays}
+              total={col.total}
             />
           </div>
         ))}

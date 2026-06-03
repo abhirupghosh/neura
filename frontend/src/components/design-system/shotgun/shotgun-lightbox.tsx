@@ -46,7 +46,14 @@
  */
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+} from "react";
+import Image from "next/image";
 import {
   ExternalLink,
   Loader2,
@@ -64,7 +71,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { rewriteAssetUrl } from "@/lib/design-system/asset-url";
+import {
+  isAbsoluteAssetUrl,
+  passthroughAssetImageLoader,
+  rewriteAssetUrl,
+} from "@/lib/design-system/asset-url";
 import {
   promotePrototypeToCanonical,
   shotgunKey,
@@ -164,41 +175,42 @@ export function ShotgunLightbox({
   // variants side-by-side or zoom into pixel-level detail.
   const [showDetails, setShowDetails] = useState(true);
 
+  const onLightboxKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    // Don't hijack typing inside the details summary / future
+    // inputs the lightbox may grow.
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      onPrev();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      onNext();
+    } else if (e.key === "i" || e.key === "I") {
+      // Plain ``i`` toggles the side panel. Skip if a modifier is
+      // held so we don't fight browser shortcuts (Cmd+I italics in
+      // a future inline editor, etc).
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      e.preventDefault();
+      setShowDetails((prev) => !prev);
+    }
+  });
+
   // Keyboard nav — bound only while the lightbox is open. Radix
   // Dialog handles Esc → close on its own; we only need Left/Right
   // and ``i`` for the details toggle (NEURA-549).
   useEffect(() => {
     if (!activeId) return;
-    const handler = (e: KeyboardEvent) => {
-      // Don't hijack typing inside the details summary / future
-      // inputs the lightbox may grow.
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        onPrev();
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        onNext();
-      } else if (e.key === "i" || e.key === "I") {
-        // Plain ``i`` toggles the side panel. Skip if a modifier is
-        // held so we don't fight browser shortcuts (Cmd+I italics in
-        // a future inline editor, etc).
-        if (e.metaKey || e.ctrlKey || e.altKey) return;
-        e.preventDefault();
-        setShowDetails((prev) => !prev);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [activeId, onNext, onPrev]);
+    window.addEventListener("keydown", onLightboxKeyDown);
+    return () => window.removeEventListener("keydown", onLightboxKeyDown);
+  }, [activeId]);
 
   const [promoting, setPromoting] = useState(false);
   const [promoteError, setPromoteError] = useState<string | null>(null);
@@ -251,6 +263,7 @@ export function ShotgunLightbox({
   const resolvedSrc = rewriteAssetUrl(
     variant.thumbnail_url ?? variant.image_url,
   );
+  const isAbsoluteImage = isAbsoluteAssetUrl(resolvedSrc);
   const rawImageSrc = rewriteAssetUrl(variant.image_url);
   const variantShort = variant.id.slice(0, 8);
   const runShort = runId.slice(0, 8);
@@ -277,7 +290,7 @@ export function ShotgunLightbox({
         )}
       >
         <DialogTitle className="sr-only">
-          Variant {variant.variant_index ?? "?"} — run {runShort}
+          Variant {variant.variant_index ?? "?"}, run {runShort}
         </DialogTitle>
         <DialogDescription className="sr-only">
           Full-size preview with metadata side panel. Use the left and
@@ -305,19 +318,24 @@ export function ShotgunLightbox({
             className="absolute right-3 top-3 z-10 bg-background/85 backdrop-blur"
           >
             {showDetails ? (
-              <PanelRightClose aria-hidden className="h-4 w-4" />
+              <PanelRightClose aria-hidden className="size-4" />
             ) : (
-              <PanelRightOpen aria-hidden className="h-4 w-4" />
+              <PanelRightOpen aria-hidden className="size-4" />
             )}
           </Button>
           {resolvedSrc ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={resolvedSrc}
-              alt={`Variant ${variant.variant_index ?? "?"} (run ${runShort})`}
-              className="max-h-full max-w-full object-contain"
-              data-testid={`shotgun-lightbox-image-${variant.id}`}
-            />
+            <div className="relative size-full min-h-[320px]">
+              <Image
+                src={resolvedSrc}
+                alt={`Variant ${variant.variant_index ?? "?"} (run ${runShort})`}
+                fill
+                sizes="100vw"
+                loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
+                unoptimized={isAbsoluteImage}
+                className="object-contain"
+                data-testid={`shotgun-lightbox-image-${variant.id}`}
+              />
+            </div>
           ) : (
             <div className="text-sm text-muted-foreground">no image</div>
           )}
@@ -382,10 +400,10 @@ export function ShotgunLightbox({
           </header>
 
           <Section title="Generation">
-            <KV label="model" value={variant.model ?? "—"} />
-            <KV label="source" value={variant.source} />
+            <KeyValue label="model" value={variant.model ?? "Not set"} />
+            <KeyValue label="source" value={variant.source} />
             {promptParams.seed != null ? (
-              <KV label="seed" value={String(promptParams.seed)} mono />
+              <KeyValue label="seed" value={String(promptParams.seed)} mono />
             ) : null}
             {variant.prompt ? (
               <details className="text-[12px]">
@@ -400,7 +418,7 @@ export function ShotgunLightbox({
                 </p>
               </details>
             ) : (
-              <KV label="prompt" value="—" />
+              <KeyValue label="prompt" value="Not set" />
             )}
           </Section>
 
@@ -422,7 +440,7 @@ export function ShotgunLightbox({
                     data-testid="shotgun-lightbox-rank-summary"
                   >
                     {[...summary.rankCounts.entries()]
-                      .sort((a, b) => a[0] - b[0])
+                      .toSorted((a, b) => a[0] - b[0])
                       .map(([rank, count]) =>
                         count > 1 ? `${rank}×${count}` : `${rank}`,
                       )
@@ -460,9 +478,9 @@ export function ShotgunLightbox({
           </Section>
 
           <Section title="Prototype">
-            <KV label="prototype id" value={variant.id} mono small />
+            <KeyValue label="prototype id" value={variant.id} mono small />
             {variant.created_at ? (
-              <KV
+              <KeyValue
                 label="created"
                 value={new Date(variant.created_at).toLocaleString()}
               />
@@ -486,9 +504,9 @@ export function ShotgunLightbox({
                 className="gap-1.5"
               >
                 {promoting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin" />
                 ) : (
-                  <Star className="h-3.5 w-3.5" />
+                  <Star className="size-3.5" />
                 )}
                 Promote to canonical
               </Button>
@@ -509,7 +527,7 @@ export function ShotgunLightbox({
                 data-testid="shotgun-lightbox-open-raw"
                 className="inline-flex items-center justify-center gap-1.5 rounded-md border bg-background px-3 py-1.5 text-[12px] font-medium text-foreground hover:bg-accent"
               >
-                <ExternalLink className="h-3.5 w-3.5" />
+                <ExternalLink className="size-3.5" />
                 Open raw image
               </a>
             ) : null}
@@ -537,7 +555,7 @@ function Section({
   );
 }
 
-function KV({
+function KeyValue({
   label,
   value,
   mono,

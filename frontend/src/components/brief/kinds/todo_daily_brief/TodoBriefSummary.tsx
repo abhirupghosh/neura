@@ -28,18 +28,18 @@ export function TodoBriefSummary({ block }: { block: TodoBriefSummaryBlock }) {
       </p>
       <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-foreground">
         <Stat
-          icon={<CheckCircle2 className="h-4 w-4" aria-hidden />}
+          icon={<CheckCircle2 className="size-4" aria-hidden />}
           label="Open"
         >
           {block.open_count}
         </Stat>
         <Stat
-          icon={<AlarmClock className="h-4 w-4" aria-hidden />}
+          icon={<AlarmClock className="size-4" aria-hidden />}
           label="Overdue"
         >
           {block.overdue_count}
         </Stat>
-        <Stat icon={<Sparkles className="h-4 w-4" aria-hidden />} label="New">
+        <Stat icon={<Sparkles className="size-4" aria-hidden />} label="New">
           {block.captured_today_count}
         </Stat>
       </dl>

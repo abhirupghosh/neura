@@ -361,7 +361,7 @@ describe("<SectionComponentsList>", () => {
     expect(downBtn.getAttribute("tabindex")).toBe("-1");
   });
 
-  it("Cmd+ArrowDown on a focused row moves it down", async () => {
+  it("Cmd+ArrowDown on a focused drag handle moves its row down", async () => {
     const onMutated = vi.fn().mockResolvedValue(undefined);
     await mount(
       <SectionComponentsList
@@ -370,10 +370,10 @@ describe("<SectionComponentsList>", () => {
         onMutated={onMutated}
       />,
     );
-    const rowA = container.querySelector(
-      "[data-testid='section-component-row-j-a']",
+    const handleA = container.querySelector(
+      "[data-testid='drag-handle-j-a']",
     ) as HTMLElement;
-    expect(rowA).toBeTruthy();
+    expect(handleA).toBeTruthy();
     await act(async () => {
       const evt = new KeyboardEvent("keydown", {
         bubbles: true,
@@ -381,7 +381,7 @@ describe("<SectionComponentsList>", () => {
         key: "ArrowDown",
         metaKey: true,
       });
-      rowA.dispatchEvent(evt);
+      handleA.dispatchEvent(evt);
     });
     await act(async () => {
       await Promise.resolve();

@@ -72,15 +72,15 @@ export function FieldsTable({
         )}
       >
         <span className="flex items-center gap-2 text-sm font-medium">
-          <Table2 className="h-4 w-4 text-muted-foreground" aria-hidden />
+          <Table2 className="size-4 text-muted-foreground" aria-hidden />
           Fields ({fields.length})
           <span className="text-xs font-normal text-muted-foreground">
-            — {tableName}
+            ({tableName})
           </span>
         </span>
         <ChevronRight
           className={cn(
-            "h-4 w-4 text-muted-foreground transition-transform",
+            "size-4 text-muted-foreground transition-transform",
             open && "rotate-90",
           )}
           aria-hidden
@@ -132,12 +132,12 @@ export function FieldsTable({
                       <span className="font-medium">{f.field_name}</span>
                       {copied === f.field_name ? (
                         <Check
-                          className="h-3 w-3 text-emerald-600"
+                          className="size-3 text-emerald-600"
                           aria-hidden
                         />
                       ) : (
                         <Copy
-                          className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60"
+                          className="size-3 opacity-0 transition-opacity group-hover:opacity-60"
                           aria-hidden
                         />
                       )}
@@ -152,7 +152,7 @@ export function FieldsTable({
                         variant="outline"
                         className="gap-1 border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
                       >
-                        <Lock className="h-2.5 w-2.5" aria-hidden />
+                        <Lock className="size-2.5" aria-hidden />
                         required
                       </Badge>
                     ) : (
@@ -174,12 +174,12 @@ export function FieldsTable({
                         ))}
                       </div>
                     ) : (
-                      <span className="text-xs text-muted-foreground">—</span>
+                      <span className="text-xs text-muted-foreground">-</span>
                     )}
                   </td>
                   <td className="px-3 py-2 text-[13px] text-foreground/80">
                     {f.description || (
-                      <span className="text-muted-foreground">—</span>
+                      <span className="text-muted-foreground">-</span>
                     )}
                   </td>
                 </tr>

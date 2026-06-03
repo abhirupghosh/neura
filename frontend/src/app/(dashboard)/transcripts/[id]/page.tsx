@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * `/transcripts/[id]` — event timeline for one telemetry session
+ * `/transcripts/[id]`, event timeline for one telemetry session
  * (NEURA-651). The header surfaces session-level metadata; the body is a
  * chronological stream of the events the daemon shipped, rendered with a
  * permissive type-aware fallback so even unknown shapes are inspectable.
@@ -14,47 +14,60 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, ChevronDown } from "lucide-react";
+import {
+  ArrowLeft,
+  Bot,
+  ChevronDown,
+  FileText,
+  Globe,
+  Monitor,
+  Network,
+  Pencil,
+  Search,
+  Terminal,
+  Users,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  useTelemetryEventPayload,
   useTelemetryEvents,
-  useTelemetrySessions,
+  useTelemetrySession,
   type EventListResponse,
   type TelemetryEvent,
-  type TelemetryEventType,
   type TelemetrySession,
   type TelemetryTool,
+  type TelemetryToolClass,
 } from "@/lib/api/telemetry";
 import { formatRelative } from "@/components/automations/utils";
 import { cn } from "@/lib/utils";
 
-import { GanttChart, type GanttEventInput } from "../_components/charts";
+import { GanttChart, type GanttEventInput } from "../_components/charts/gantt";
 
 export default function TranscriptDetailPage() {
   const params = useParams<{ id: string }>();
   const sessionId = params?.id;
 
-  // Pull the session row from the list endpoint and pluck the match —
-  // there's no dedicated GET-by-id route yet, but the list page caches
-  // the same shape so this is usually a free hit. The events fetch will
-  // surface 404 if the session truly isn't ours.
-  //
-  // Note: this can miss for sessions further down the cursor; in that
-  // case the header degrades gracefully and we still render events.
-  const { data: list } = useTelemetrySessions({ limit: 50 });
-  const session: TelemetrySession | null = useMemo(() => {
-    if (!list) return null;
-    return list.sessions.find((s) => s.id === sessionId) ?? null;
-  }, [list, sessionId]);
+  // Pull the session row from the list endpoint and pluck the match.
+  // Use the exact lookup route so deep sessions are not missed when
+  // they are outside the first list page.
+  const { data: sessionData, error: sessionError } = useTelemetrySession(sessionId);
+  const session: TelemetrySession | null = sessionData ?? null;
 
   const [pages, setPages] = useState<EventListResponse[]>([]);
   const [afterSeq, setAfterSeq] = useState<number | undefined>(undefined);
+  const [toolClassFilter, setToolClassFilter] = useState<TelemetryToolClass | "all">(
+    "all",
+  );
   const { data, error, isLoading } = useTelemetryEvents(sessionId, {
     afterSeq,
     limit: 200,
+    payloadMode: "summary",
+    toolClass: toolClassFilter === "all" ? undefined : toolClassFilter,
   });
 
   const events: TelemetryEvent[] = useMemo(() => {
@@ -65,6 +78,10 @@ export default function TranscriptDetailPage() {
     return collected;
   }, [pages, data]);
 
+  const toolClassCounts = useMemo(
+    () => buildToolClassCounts(events, session?.tool ?? "unknown"),
+    [events, session?.tool],
+  );
   const nextAfterSeq = data?.next_after_seq ?? null;
 
   function handleLoadMore() {
@@ -73,8 +90,15 @@ export default function TranscriptDetailPage() {
     setAfterSeq(data.next_after_seq);
   }
 
+  function handleToolClassFilterChange(next: TelemetryToolClass | "all") {
+    if (next === toolClassFilter) return;
+    setPages([]);
+    setAfterSeq(undefined);
+    setToolClassFilter(next);
+  }
+
   // 404: session belongs to a different user (or doesn't exist).
-  if (error?.status === 404) {
+  if (sessionError?.status === 404 || error?.status === 404) {
     return <NotFoundState />;
   }
 
@@ -84,13 +108,20 @@ export default function TranscriptDetailPage() {
         href="/transcripts"
         className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
       >
-        <ArrowLeft className="h-3 w-3" />
+        <ArrowLeft className="size-3" />
         Back to transcripts
       </Link>
 
       <SessionHeader session={session} sessionId={sessionId ?? ""} />
 
       <SessionGantt events={events} loading={isLoading && events.length === 0} />
+
+      <ToolClassFilterBar
+        value={toolClassFilter}
+        counts={toolClassCounts}
+        totalCount={events.length}
+        onChange={handleToolClassFilterChange}
+      />
 
       <ScrollArea className="flex-1">
         {error ? (
@@ -203,7 +234,7 @@ function SessionHeader({
 }
 
 // ---------------------------------------------------------------------------
-// Session Gantt — NEURA-652 commit G
+// Session Gantt, NEURA-652 commit G
 //
 // The Gantt receives the accumulated `events` array (built from
 // paginated fetches) and walks the `payload.parentUuid` chain to
@@ -273,7 +304,7 @@ function SessionGantt({
 // Event row
 // ---------------------------------------------------------------------------
 
-const EVENT_TYPE_LABEL: Record<TelemetryEventType, string> = {
+const EVENT_TYPE_LABEL: Record<string, string> = {
   user_message: "user",
   assistant_message: "assistant",
   system_message: "system",
@@ -286,6 +317,17 @@ const EVENT_TYPE_LABEL: Record<TelemetryEventType, string> = {
   agent_question: "question",
   hook_event: "hook",
   tool_denial: "denial",
+  session_meta: "session",
+  turn_context: "context",
+  mcp_call: "mcp",
+  attachment: "attachment",
+  response_item: "response",
+  event_msg: "event",
+  exec_command_begin: "exec begin",
+  exec_command_end: "exec end",
+  patch_apply: "patch",
+  reasoning: "reasoning",
+  token_usage: "tokens",
 };
 
 function EventRow({
@@ -341,19 +383,50 @@ function EventBody({
           </pre>
         );
       }
-      return <RawDetails payload={payload} />;
+      return <RawDetails event={event} />;
     }
     case "tool_call": {
       const { name, input } = extractToolCall(payload, tool);
+      const displayInput = normalizeToolInput(input);
+      const toolClass = classifyToolName(name);
+      const summary = summarizeToolInput(displayInput, toolClass.key);
       return (
-        <div className="space-y-1">
-          <div className="text-sm">
-            <span className="text-muted-foreground">Tool:</span>{" "}
-            <span className="font-mono">{name ?? "(unknown)"}</span>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ToolClassBadge toolClass={toolClass} />
+            <span className="font-mono text-sm">{name ?? "(unknown)"}</span>
           </div>
-          {input !== undefined && (
-            <CollapsibleJson label="Input" value={input} />
+          {summary ? (
+            <div className="rounded-md bg-muted/40 px-2 py-1 font-mono text-xs leading-relaxed text-foreground/90 break-words">
+              {summary}
+            </div>
+          ) : null}
+          {displayInput !== undefined && (
+            <CollapsibleJson
+              label="Input"
+              value={displayInput}
+              event={event}
+              resolveFullValue={(fullPayload) =>
+                normalizeToolInput(extractToolCall(fullPayload, tool).input)
+              }
+            />
           )}
+        </div>
+      );
+    }
+    case "mcp_call":
+    case "exec_command_begin":
+    case "exec_command_end":
+    case "patch_apply": {
+      const name = extractMetaLabel(payload, tool) ?? type;
+      const toolClass = classifyToolName(name);
+      return (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ToolClassBadge toolClass={toolClass} />
+            <span className="font-mono text-sm">{name}</span>
+          </div>
+          <RawDetails event={event} />
         </div>
       );
     }
@@ -362,7 +435,7 @@ function EventBody({
       if (text) {
         return <TruncatedOutput text={text} />;
       }
-      return <RawDetails payload={payload} />;
+      return <RawDetails event={event} />;
     }
     default: {
       const meta = extractMetaLabel(payload, tool);
@@ -373,7 +446,7 @@ function EventBody({
               {meta}
             </Badge>
           )}
-          <RawDetails payload={payload} />
+          <RawDetails event={event} />
         </div>
       );
     }
@@ -383,6 +456,361 @@ function EventBody({
 // ---------------------------------------------------------------------------
 // Payload extractors
 // ---------------------------------------------------------------------------
+
+type ToolClassKey =
+  TelemetryToolClass;
+
+type ToolClassCounts = Record<ToolClassKey, number>;
+
+interface ToolClassInfo {
+  key: ToolClassKey;
+  label: string;
+  Icon: LucideIcon;
+  className: string;
+}
+
+const TOOL_CLASSES: Record<ToolClassKey, ToolClassInfo> = {
+  shell: {
+    key: "shell",
+    label: "Shell",
+    Icon: Terminal,
+    className:
+      "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  },
+  file_read: {
+    key: "file_read",
+    label: "File read",
+    Icon: FileText,
+    className:
+      "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  },
+  file_edit: {
+    key: "file_edit",
+    label: "File edit",
+    Icon: Pencil,
+    className:
+      "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  },
+  file_write: {
+    key: "file_write",
+    label: "File write",
+    Icon: Pencil,
+    className:
+      "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  },
+  search: {
+    key: "search",
+    label: "Search",
+    Icon: Search,
+    className:
+      "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
+  },
+  subagent: {
+    key: "subagent",
+    label: "Subagent",
+    Icon: Users,
+    className:
+      "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  },
+  plan: {
+    key: "plan",
+    label: "Plan",
+    Icon: Bot,
+    className:
+      "border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300",
+  },
+  mcp: {
+    key: "mcp",
+    label: "MCP",
+    Icon: Network,
+    className:
+      "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+  },
+  browser: {
+    key: "browser",
+    label: "Browser",
+    Icon: Monitor,
+    className:
+      "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300",
+  },
+  network: {
+    key: "network",
+    label: "Network",
+    Icon: Globe,
+    className:
+      "border-teal-500/30 bg-teal-500/10 text-teal-700 dark:text-teal-300",
+  },
+  other: {
+    key: "other",
+    label: "Other",
+    Icon: Wrench,
+    className:
+      "border-border bg-muted text-muted-foreground",
+  },
+};
+
+const FILTER_TOOL_CLASS_KEYS: readonly Exclude<ToolClassKey, "other">[] = [
+  "shell",
+  "file_read",
+  "file_edit",
+  "file_write",
+  "search",
+  "subagent",
+  "plan",
+  "mcp",
+  "browser",
+  "network",
+];
+
+const EMPTY_TOOL_CLASS_COUNTS: ToolClassCounts = {
+  shell: 0,
+  file_read: 0,
+  file_edit: 0,
+  file_write: 0,
+  search: 0,
+  subagent: 0,
+  plan: 0,
+  mcp: 0,
+  browser: 0,
+  network: 0,
+  other: 0,
+};
+
+function ToolClassFilterBar({
+  value,
+  counts,
+  totalCount,
+  onChange,
+}: {
+  value: TelemetryToolClass | "all";
+  counts: ToolClassCounts;
+  totalCount: number;
+  onChange: (value: TelemetryToolClass | "all") => void;
+}) {
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2 border-b pb-3"
+      aria-label="Filter events by tool class"
+    >
+      <Button
+        type="button"
+        variant={value === "all" ? "secondary" : "outline"}
+        size="sm"
+        className="h-8 gap-1.5 px-3 text-xs"
+        onClick={() => onChange("all")}
+      >
+        <span>All</span>
+        <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+          {totalCount}
+        </span>
+      </Button>
+      {FILTER_TOOL_CLASS_KEYS.map((key) => {
+        const toolClass = TOOL_CLASSES[key];
+        const Icon = toolClass.Icon;
+        const count = counts[key];
+        return (
+          <Button
+            key={key}
+            type="button"
+            variant={value === key ? "secondary" : "outline"}
+            size="sm"
+            className={cn(
+              "h-8 gap-1.5 px-2.5 text-xs",
+              value === key && toolClass.className,
+            )}
+            onClick={() => onChange(key)}
+          >
+            <Icon className="size-3" aria-hidden />
+            <span>{toolClass.label}</span>
+            <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+              {count}
+            </span>
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ToolClassBadge({ toolClass }: { toolClass: ToolClassInfo }) {
+  const Icon = toolClass.Icon;
+  return (
+    <Badge
+      variant="outline"
+      className={cn("gap-1 text-[10px] font-medium", toolClass.className)}
+    >
+      <Icon className="size-3" aria-hidden />
+      {toolClass.label}
+    </Badge>
+  );
+}
+
+function classifyToolName(name: string | null): ToolClassInfo {
+  if (!name) return TOOL_CLASSES.other;
+  const raw = name.trim();
+  const lower = raw.toLowerCase();
+
+  if (
+    raw === "Bash" ||
+    lower === "bash" ||
+    lower === "exec_command" ||
+    lower === "write_stdin" ||
+    lower === "send_input"
+  ) {
+    return TOOL_CLASSES.shell;
+  }
+  if (lower === "read" || lower === "view_image") return TOOL_CLASSES.file_read;
+  if (lower === "edit" || lower === "multiedit" || lower === "apply_patch") {
+    return TOOL_CLASSES.file_edit;
+  }
+  if (lower === "write") return TOOL_CLASSES.file_write;
+  if (
+    lower === "grep" ||
+    lower === "glob" ||
+    lower === "tool_search" ||
+    lower === "search_query" ||
+    lower === "image_query"
+  ) {
+    return TOOL_CLASSES.search;
+  }
+  if (
+    lower === "task" ||
+    lower === "taskcreate" ||
+    lower.includes("agent") ||
+    lower === "wait_agent" ||
+    lower === "close_agent"
+  ) {
+    return TOOL_CLASSES.subagent;
+  }
+  if (
+    lower === "todowrite" ||
+    lower === "enterplanmode" ||
+    lower === "exitplanmode" ||
+    lower === "update_plan"
+  ) {
+    return TOOL_CLASSES.plan;
+  }
+  if (lower.startsWith("mcp__") || lower.includes("mcp_") || lower === "mcp_call") {
+    return TOOL_CLASSES.mcp;
+  }
+  if (lower.startsWith("browser_") || lower.includes("playwright")) {
+    return TOOL_CLASSES.browser;
+  }
+  if (
+    lower === "webfetch" ||
+    lower === "websearch" ||
+    lower === "web" ||
+    lower === "weather" ||
+    lower === "finance" ||
+    lower === "sports"
+  ) {
+    return TOOL_CLASSES.network;
+  }
+  return TOOL_CLASSES.other;
+}
+
+function classifyEventToolClass(
+  event: TelemetryEvent,
+  tool: TelemetryTool | "unknown",
+): ToolClassInfo {
+  if (event.type === "tool_call") {
+    return classifyToolName(extractToolCall(event.payload, tool).name);
+  }
+  if (
+    event.type === "mcp_call" ||
+    event.type === "exec_command_begin" ||
+    event.type === "exec_command_end" ||
+    event.type === "patch_apply"
+  ) {
+    return classifyToolName(extractMetaLabel(event.payload, tool) ?? event.type);
+  }
+  return TOOL_CLASSES.other;
+}
+
+function buildToolClassCounts(
+  events: TelemetryEvent[],
+  tool: TelemetryTool | "unknown",
+): ToolClassCounts {
+  const counts = { ...EMPTY_TOOL_CLASS_COUNTS };
+  for (const event of events) {
+    counts[classifyEventToolClass(event, tool).key] += 1;
+  }
+  return counts;
+}
+
+function normalizeToolInput(input: unknown): unknown {
+  if (typeof input !== "string") return input;
+  const trimmed = input.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return input;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return input;
+  }
+}
+
+function summarizeToolInput(input: unknown, key: ToolClassKey): string | null {
+  const record = asRecord(input);
+  if (!record) {
+    return typeof input === "string" ? truncateInline(input, 180) : null;
+  }
+
+  if (key === "shell") {
+    return readString(record, "command", "cmd", "chars");
+  }
+  if (key === "file_read" || key === "file_edit" || key === "file_write") {
+    const path = readString(record, "file_path", "path", "filename");
+    const oldString = readString(record, "old_string");
+    const newString = readString(record, "new_string", "content");
+    if (path && oldString && newString) {
+      return `${path} · ${truncateInline(oldString, 64)} -> ${truncateInline(newString, 64)}`;
+    }
+    if (path) return path;
+  }
+  if (key === "search") {
+    const query = readString(record, "query", "pattern", "q");
+    const path = readString(record, "path", "include", "glob");
+    if (query && path) return `${query} · ${path}`;
+    return query ?? path;
+  }
+  if (key === "subagent") {
+    return readString(record, "description", "prompt", "message", "target");
+  }
+  if (key === "plan") {
+    const plan = record.plan;
+    if (Array.isArray(plan)) return `${plan.length} plan items`;
+    return readString(record, "step", "status");
+  }
+  if (key === "mcp") {
+    return readString(record, "server", "tool", "resource", "uri", "query");
+  }
+  if (key === "browser" || key === "network") {
+    return readString(record, "url", "location", "q", "query", "ref_id");
+  }
+  return readString(record, "name", "type", "id");
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readString(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): string | null {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) {
+      return truncateInline(value.trim(), 180);
+    }
+    if (typeof value === "number" || typeof value === "boolean") {
+      return String(value);
+    }
+  }
+  return null;
+}
 
 function inferTool(event: TelemetryEvent): TelemetryTool | "unknown" {
   const p = event.payload as Record<string, unknown>;
@@ -404,6 +832,9 @@ function extractMessageText(
   payload: Record<string, unknown>,
   tool: TelemetryTool | "unknown",
 ): string | null {
+  if (isSummaryPayload(payload)) {
+    return readString(payload, "text", "message", "content");
+  }
   if (tool === "claude" || tool === "unknown") {
     const message = (payload as { message?: unknown }).message;
     if (message && typeof message === "object") {
@@ -448,6 +879,12 @@ function extractToolCall(
   payload: Record<string, unknown>,
   tool: TelemetryTool | "unknown",
 ): { name: string | null; input: unknown } {
+  if (isSummaryPayload(payload)) {
+    return {
+      name: readString(payload, "name", "tool", "tool_name", "type"),
+      input: payload.input_summary,
+    };
+  }
   // Claude tool_use blocks live inside `message.content`; older Claude
   // lines also expose them at the top level for `tool_call` events.
   if (tool === "claude" || tool === "unknown") {
@@ -495,6 +932,9 @@ function extractToolResult(
   payload: Record<string, unknown>,
   tool: TelemetryTool | "unknown",
 ): string | null {
+  if (isSummaryPayload(payload)) {
+    return readString(payload, "text", "output", "content");
+  }
   if (tool === "codex" || tool === "unknown") {
     const inner = (payload as { payload?: unknown }).payload;
     if (inner && typeof inner === "object") {
@@ -544,6 +984,9 @@ function extractMetaLabel(
   payload: Record<string, unknown>,
   tool: TelemetryTool | "unknown",
 ): string | null {
+  if (isSummaryPayload(payload)) {
+    return readString(payload, "type", "name", "status");
+  }
   if (tool === "claude" || tool === "unknown") {
     const att = (payload as { attachment?: unknown }).attachment;
     if (att && typeof att === "object") {
@@ -559,6 +1002,10 @@ function extractMetaLabel(
     }
   }
   return null;
+}
+
+function isSummaryPayload(payload: Record<string, unknown>): boolean {
+  return payload._summary === true;
 }
 
 // ---------------------------------------------------------------------------
@@ -590,29 +1037,65 @@ function TruncatedOutput({ text }: { text: string }) {
   );
 }
 
-function CollapsibleJson({ label, value }: { label: string; value: unknown }) {
+function CollapsibleJson({
+  label,
+  value,
+  event,
+  resolveFullValue,
+}: {
+  label: string;
+  value: unknown;
+  event?: TelemetryEvent;
+  resolveFullValue?: (payload: Record<string, unknown>) => unknown;
+}) {
+  const [open, setOpen] = useState(false);
+  const shouldFetchFull = open && event?.payload_mode === "summary";
+  const { data, isLoading } = useTelemetryEventPayload(
+    event?.session_id,
+    event?.seq,
+    shouldFetchFull,
+  );
+  const fullPayload = data?.events[0]?.payload;
+  const displayValue =
+    fullPayload && resolveFullValue ? resolveFullValue(fullPayload) : (fullPayload ?? value);
+
   return (
-    <details className="group rounded-md border bg-muted/30 px-2 py-1 text-xs">
+    <details
+      className="group rounded-md border bg-muted/30 px-2 py-1 text-xs"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary className="flex cursor-pointer items-center gap-1 text-muted-foreground">
-        <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
+        <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
         {label}
       </summary>
       <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-        {prettyJson(value)}
+        {isLoading ? "Loading full payload..." : prettyJson(displayValue)}
       </pre>
     </details>
   );
 }
 
-function RawDetails({ payload }: { payload: unknown }) {
+function RawDetails({ event }: { event: TelemetryEvent }) {
+  const [open, setOpen] = useState(false);
+  const shouldFetchFull = open && event.payload_mode === "summary";
+  const { data, isLoading } = useTelemetryEventPayload(
+    event.session_id,
+    event.seq,
+    shouldFetchFull,
+  );
+  const payload = data?.events[0]?.payload ?? event.payload;
+
   return (
-    <details className="group rounded-md border bg-muted/30 px-2 py-1 text-xs">
+    <details
+      className="group rounded-md border bg-muted/30 px-2 py-1 text-xs"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary className="flex cursor-pointer items-center gap-1 text-muted-foreground">
-        <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
+        <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
         Raw payload
       </summary>
       <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-        {prettyJson(payload)}
+        {isLoading ? "Loading full payload..." : prettyJson(payload)}
       </pre>
     </details>
   );
@@ -624,7 +1107,7 @@ function NotFoundState() {
       <h2 className="text-lg font-semibold">Session not found</h2>
       <p className="max-w-sm text-sm text-muted-foreground">
         This transcript either doesn&apos;t exist or belongs to a different
-        user. Telemetry is scoped per-user — only the daemon&apos;s
+        user. Telemetry is scoped per-user, only the daemon&apos;s
         authenticated owner can read it.
       </p>
       <Link

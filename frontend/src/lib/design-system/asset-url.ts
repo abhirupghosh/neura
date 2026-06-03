@@ -20,20 +20,34 @@
  * branch on missingness without a second guard.
  */
 
+import type { ImageLoaderProps } from "next/image";
+
 const STATIC_PROTOTYPES_PREFIX = "/static/prototypes/";
 const PROXY_PREFIX = "/api/static/prototypes/";
+const ABSOLUTE_URL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+export function isAbsoluteAssetUrl(
+  url: string | null | undefined,
+): boolean {
+  return Boolean(url && ABSOLUTE_URL_RE.test(url));
+}
+
+export function passthroughAssetImageLoader({ src }: ImageLoaderProps): string {
+  return src;
+}
 
 export function rewriteAssetUrl<T extends string | null | undefined>(
   url: T,
 ): T {
   if (!url) return url;
+  const value = url as string;
   // Absolute URLs (http://, https://) are emitted by future S3/R2
   // backends and must reach the browser unchanged so signed query
   // params survive.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) return url;
-  if (url.startsWith(PROXY_PREFIX)) return url;
-  if (url.startsWith(STATIC_PROTOTYPES_PREFIX)) {
-    return (PROXY_PREFIX + url.slice(STATIC_PROTOTYPES_PREFIX.length)) as T;
+  if (isAbsoluteAssetUrl(value)) return url;
+  if (value.startsWith(PROXY_PREFIX)) return url;
+  if (value.startsWith(STATIC_PROTOTYPES_PREFIX)) {
+    return (PROXY_PREFIX + value.slice(STATIC_PROTOTYPES_PREFIX.length)) as T;
   }
   return url;
 }

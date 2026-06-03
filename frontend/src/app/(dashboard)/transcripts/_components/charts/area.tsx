@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * Area chart — same data shape as the line chart but with a filled
+ * Area chart, same data shape as the line chart but with a filled
  * area underneath. Used for "token consumption over time" on the
  * Team productivity preset where the magnitude matters more than the
  * per-point variation.
  *
- * Built as a thin wrapper over the line geometry — the polyline is
+ * Built as a thin wrapper over the line geometry, the polyline is
  * extended with two extra points (bottom-left, bottom-right) to
  * close the path, and filled with a 25% alpha of the series color.
  */
@@ -174,7 +174,6 @@ export function AreaChart({
 
       <ul
         className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-xs"
-        role="list"
         aria-label="Chart legend"
       >
         {series.map((s, i) => {

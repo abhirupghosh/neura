@@ -25,6 +25,13 @@
     },
     {
       "doc_ids": [
+        "api.agent-orchestrator"
+      ],
+      "id": "2ff349178ce1d1e8",
+      "question": "What should I read before changing agent-orchestrator?"
+    },
+    {
+      "doc_ids": [
         "decisions.0001-agent-workbench-mcp",
         "decisions.0003-mcp-transport-streamable-http",
         "decisions.0008-cloudflare-r2-for-agent-evidence",
@@ -93,6 +100,7 @@
       "doc_ids": [
         "api.admin-orchestration",
         "api.admin-purge",
+        "api.agent-orchestrator",
         "api.artifacts",
         "api.auth",
         "api.browser-tests",
@@ -103,6 +111,7 @@
         "api.devin",
         "api.entities",
         "api.github-app",
+        "api.github-prs",
         "api.linear",
         "api.me",
         "api.project-members",
@@ -179,6 +188,15 @@
       ],
       "id": "4156db8371632cef",
       "question": "What should I read before changing automations?"
+    },
+    {
+      "doc_ids": [
+        "projects.017-react-score-and-page-efficiency",
+        "projects.017-react-score-and-page-efficiency.orchestration-plan",
+        "runbooks.railway-private-networking"
+      ],
+      "id": "aa302fbd76750e14",
+      "question": "What should I read before changing backend?"
     },
     {
       "doc_ids": [
@@ -422,6 +440,8 @@
         "encyclopedia.router",
         "encyclopedia.template",
         "projects.000-template",
+        "projects.017-react-score-and-page-efficiency",
+        "projects.017-react-score-and-page-efficiency.orchestration-plan",
         "projects.router",
         "reference.agents.router",
         "reference.db.router",
@@ -506,8 +526,11 @@
         "projects.004-mobile-first",
         "projects.014-automations",
         "projects.016-neura-todo-layer",
+        "projects.017-react-score-and-page-efficiency",
+        "projects.017-react-score-and-page-efficiency.orchestration-plan",
         "runbooks.agent-e2e-testing",
-        "runbooks.mobile-e2e-execution"
+        "runbooks.mobile-e2e-execution",
+        "runbooks.railway-private-networking"
       ],
       "id": "9a6bed72316c23b5",
       "question": "What should I read before changing frontend?"
@@ -521,6 +544,7 @@
     },
     {
       "doc_ids": [
+        "api.github-prs",
         "decisions.0016-github-app-auth-model",
         "runbooks.greptile-review-loop"
       ],
@@ -605,6 +629,7 @@
     },
     {
       "doc_ids": [
+        "api.agent-orchestrator",
         "architecture.agent-orchestration"
       ],
       "id": "fcd95cb6b08874ad",
@@ -798,6 +823,15 @@
     },
     {
       "doc_ids": [
+        "api.agent-orchestrator",
+        "api.github-prs",
+        "runbooks.railway-private-networking"
+      ],
+      "id": "f853c7f27bb6afed",
+      "question": "What should I read before changing payload-efficiency?"
+    },
+    {
+      "doc_ids": [
         "decisions.0001-agent-workbench-mcp"
       ],
       "id": "b84ece6a3f80acc2",
@@ -861,6 +895,8 @@
         "decisions.0013-postgres-cutover-from-mysql",
         "projects.001-postgres-cutover",
         "projects.001-postgres-cutover.changelog",
+        "projects.017-react-score-and-page-efficiency",
+        "projects.017-react-score-and-page-efficiency.orchestration-plan",
         "reviews.pr.69-railway-ssl",
         "runbooks.infisical-railway-sync",
         "runbooks.production-deploy",
@@ -868,6 +904,7 @@
         "runbooks.railway-postgres-cutover",
         "runbooks.railway-preview-envs",
         "runbooks.railway-preview-postgres-seeding",
+        "runbooks.railway-private-networking",
         "runbooks.secret-rotation",
         "runbooks.seed-preview-postgres"
       ],
@@ -990,6 +1027,14 @@
     },
     {
       "doc_ids": [
+        "projects.017-react-score-and-page-efficiency",
+        "projects.017-react-score-and-page-efficiency.orchestration-plan"
+      ],
+      "id": "ad19f0156b74312c",
+      "question": "What should I read before changing telemetry?"
+    },
+    {
+      "doc_ids": [
         "decisions.0005-postgres-with-rls-for-multitenancy"
       ],
       "id": "3e20522cf2b369dc",
@@ -1055,6 +1100,13 @@
       ],
       "id": "31e3166ed033c84e",
       "question": "Explain Admin Purge Router \u2014 /admin/purge."
+    },
+    {
+      "doc_ids": [
+        "api.agent-orchestrator"
+      ],
+      "id": "009d916c277cf182",
+      "question": "Explain Agent Orchestrator Router - board overlays."
     },
     {
       "doc_ids": [
@@ -1125,6 +1177,13 @@
       ],
       "id": "19eb7816d25cea2f",
       "question": "Explain GitHub App Router \u2014 /api/github-app."
+    },
+    {
+      "doc_ids": [
+        "api.github-prs"
+      ],
+      "id": "63d2e0b5c4b5b831",
+      "question": "Explain GitHub PR Cache Router - cached PR lists and comments."
     },
     {
       "doc_ids": [
@@ -2052,6 +2111,20 @@
     },
     {
       "doc_ids": [
+        "projects.017-react-score-and-page-efficiency"
+      ],
+      "id": "4abb47d658ed2273",
+      "question": "Explain 017 - React Score And Page Efficiency."
+    },
+    {
+      "doc_ids": [
+        "projects.017-react-score-and-page-efficiency.orchestration-plan"
+      ],
+      "id": "41391538344f8736",
+      "question": "Explain 017 - Orchestration Plan."
+    },
+    {
+      "doc_ids": [
         "projects.router"
       ],
       "id": "f726a2eb9eb68a59",
@@ -2462,6 +2535,13 @@
       ],
       "id": "ae2871e66466293b",
       "question": "Explain Runbook \u2014 Railway Preview Postgres Seeding."
+    },
+    {
+      "doc_ids": [
+        "runbooks.railway-private-networking"
+      ],
+      "id": "7c8b072eef58ccd9",
+      "question": "Explain Railway Private Backend Routing."
     },
     {
       "doc_ids": [

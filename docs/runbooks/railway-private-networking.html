@@ -1,0 +1,332 @@
+<!---
+doc_id: runbooks.railway-private-networking
+title: Railway Private Backend Routing
+section: runbooks
+type: runbook
+doc_kind: operational_runbook
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-06-02'
+last_updated: '2026-06-02'
+last_reviewed_at: '2026-06-02'
+review_due_at: '2026-07-02'
+review_cadence: 90d
+human_summary: Procedure for switching Neura frontend server-side backend calls to Railway private networking, measuring before/after latency, and rolling back.
+machine_summary: "Runbook for setting neura-frontend BACKEND_URL to http://neura-api.railway.internal:8080, keeping browser/OAuth URLs public, setting UVICORN_HOST=:: only when IPv6 private networking requires it, measuring payload route latency with shared route metadata and exact capture-time readback validation, and rolling back to the public backend URL."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- operator
+- agent
+systems:
+- railway
+- frontend
+- backend
+- payload-efficiency
+related_docs:
+  implements:
+  - projects.017-react-score-and-page-efficiency
+  depends_on:
+  - runbooks.production-deploy
+  - runbooks.infisical-railway-sync
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - api.projects
+  - api.github-prs
+  - api.linear
+  - api.agent-orchestrator
+disclosure_group: operations
+source_paths:
+  md: docs/runbooks/railway-private-networking.md
+  html: docs/runbooks/railway-private-networking.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - Railway private networking docs checked 2026-06-02
+  - frontend/src/app/api/proxy/[...path]/route.ts
+  - frontend/next.config.ts
+  - frontend/Dockerfile
+  review_required_fields:
+  - owners
+changelog:
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added stdout-only readiness and route-plan preflight mode for no-artifact production audits.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required strict production captures to verify Better Auth session proof and record only an auth user-id hash.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added readiness artifact readback fields and redacted input templates for missing production measurement inputs.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required comparison artifacts to prove public-before-private capture chronology and actual full-to-summary byte reductions.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required strict production captures to avoid saved response bodies and required non-empty telemetry summary row proof.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required telemetry summary metric headers in frontend proxy measurement gates.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Hardened frontend proxy measurements to validate route class and byte reduction across every iteration.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required Railway readback source provenance in strict frontend proxy measurement artifacts.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added backend metric columns to frontend proxy measurement artifacts.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required runtime proxy backend-route header proof in public/private measurements.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Documented the shared frontend proxy route metadata used by capture and comparison scripts.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Documented capture-time public/private Railway readback validation.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required production origin, cookie-present, and Railway readback metadata for public/private comparisons.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required representative IDs and cookie source metadata in public/private comparison artifacts.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added a no-network readiness preflight for representative IDs and cookie source presence.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required require-all comparison artifacts and status-history validation for rollout proof.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added public/private capture metadata to comparison artifacts for rollout auditability.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Required strict production captures to use the production frontend base URL and private cookie-file permissions.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added same-origin, require-reductions, and iteration-count validation to the public/private artifact comparison step.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added OAuth callback redirect pass-through and blocking proof for private BACKEND_URL rollout safety.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added route-plan preflight and canonical route-set comparison guards to the rollout procedure.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Tightened the default Railway comparison command to allow zero latency regressions.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Documented sensitive response-header redaction in measurement artifacts.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added public/private phase and forbidden response text validation to the comparison gate.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added the default measurement-harness guard that fails if browser-visible responses contain railway.internal.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added the focused proxy route test that proves OAuth callbacks stay public when BACKEND_URL is private.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added public/private measurement comparison output as a rollout verification artifact.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added the strict --require-reductions guard to public/private measurement commands.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added the required public OAUTH_BACKEND_URL production variable for private BACKEND_URL rollout.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Pointed public/private measurement steps at the authenticated proxy measurement script.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Updated Railway CLI variable commands and bounded board measurement paths.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: updated
+  summary: Added UVICORN_HOST preflight, production API port guidance, and Better Auth cookie measurement flow.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-06-02'
+  author: codex
+  change_type: created
+  summary: Added production change, rollback, and measurement procedure for Railway private backend routing.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Railway Private Backend Routing</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Railway Private Backend Routing</h1>
+<p><em>Companion HTML for the Markdown runbook. See the paired Markdown for the authoritative procedure.</em></p>
+<section aria-labelledby="railway-private-summary">
+  <h2 id="railway-private-summary">Summary</h2>
+  <p>Production currently reads back <code>BACKEND_URL=https://api.neura.abhirupghosh.com</code> and <code>OAUTH_BACKEND_URL</code> is unset. With explicit authorization, set <code>neura-frontend</code> server-side <code>OAUTH_BACKEND_URL</code> to <code>https://api.neura.abhirupghosh.com</code> and <code>BACKEND_URL</code> to <code>http://neura-api.railway.internal:8080</code>, keep browser-visible URLs public, redeploy the frontend, measure proxy route latency before and after with <code>scripts/measure_frontend_proxy_payloads.py --print-route-plan</code> and <code>--check-readiness</code> followed by <code>--require-all --require-reductions</code> plus a Better Auth cookie, representative <code>PROJECT_ID</code>, <code>SESSION_ID</code>, <code>TEAM_ID</code>, <code>LINEAR_ISSUE_ID</code>, <code>PR_NUMBER</code>, and Railway <code>BACKEND_URL</code>/<code>OAUTH_BACKEND_URL</code> readback metadata, compare the two artifacts with <code>scripts/compare_frontend_proxy_measurements.py</code> for public/private phase labels, canonical route rows with recorded paths, production frontend <code>base_url</code>, matching route paths, matching iteration counts, representative ID metadata, authenticated cookie source metadata, <code>cookie_present=true</code>, expected Railway readbacks, runtime <code>x-neura-proxy-backend-route</code> proof, telemetry metric-header proof, non-empty telemetry row-count proof, <code>save_bodies=false</code>, required <code>--require-all</code> and <code>--require-reductions</code> capture settings, full/summary 2xx route health across every iteration, forbidden response text, and summary p50 latency, and roll back by restoring the previous public backend URL. The route-plan and readiness preflights can run with <code>--stdout-only</code> for dry audits that print Markdown, preserve non-zero validation, and do not create output directories; without that flag they write redacted artifacts without making network requests or writing the cookie value. Strict readiness/capture rejects non-production <code>--base-url</code> values, group/world-readable cookie files, or <code>--save-bodies</code> before route sampling. The comparison JSON records public/private capture metadata for phase, <code>base_url</code>, iteration count, require-all guard, reduction guard, forbidden-text guard, present IDs, cookie source, cookie-present proof, Railway readbacks, <code>save_bodies=false</code>, and measurement timestamp. The measurement harness fails if a measured browser-visible response contains <code>railway.internal</code>, rejects redirects or transient non-2xx samples so login responses cannot satisfy authenticated proof, redacts credential-bearing response headers from header artifacts, requires public artifacts to show <code>x-neura-proxy-backend-route=public</code> and private artifacts to show <code>x-neura-proxy-backend-route=private</code>, surfaces backend row-count, serialized-byte, and projection-mode headers in <code>measurements.md</code> when present, requires telemetry summary rows to include those three metric headers with parseable row counts of at least 1 across every recorded iteration, and the comparison gate rejects artifacts that record forbidden text hits, duplicate route names, missing route paths, incomplete canonical route sets, missing representative ID metadata, missing authenticated cookie source metadata, missing cookie-present proof, missing <code>railway.internal</code> forbidden-response guard, missing expected Railway readbacks, missing runtime proxy route-class proof, missing telemetry summary metric-header proof, missing non-empty telemetry row-count proof, missing <code>save_bodies=false</code>, non-production <code>base_url</code>, mismatched iteration counts, missing <code>--require-all</code> or <code>--require-reductions</code> capture settings, non-2xx status histories, or mismatched route paths. Capture and comparison scripts share route names, paths, required IDs, Railway URL constants, and telemetry summary header requirements through <code>scripts/frontend_proxy_route_metadata.py</code>. A focused proxy route test covers the split between private ordinary API traffic and public GitHub/Linear OAuth callbacks, allowed app-origin redirect pass-through, non-302 3xx status preservation, invalid or unexpected redirect blocking, and non-secret route-class headers. If the Railway environment requires IPv6 private listeners, set <code>UVICORN_HOST=::</code> on <code>neura-api</code> and verify public <code>/health</code> before changing frontend routing.</p>
+</section>
+<section aria-labelledby="railway-private-verification">
+  <h2 id="railway-private-verification">Verification</h2>
+  <ul>
+    <li>Frontend health remains green.</li>
+    <li>Representative proxy calls return <code>status=200</code>.</li>
+    <li>Public/private artifacts include the full canonical production route set.</li>
+    <li>Public/private readiness preflights pass without making network requests or writing the cookie value; dry audits can use <code>--stdout-only</code> to avoid writing readiness or route-plan artifacts.</li>
+    <li>Public/private readiness artifacts record <code>require_all</code>, Railway readback values, readback sources, and redacted placeholder exports for missing IDs and cookie source.</li>
+    <li>Public/private artifacts record the full representative ID set and a non-empty authenticated cookie source.</li>
+    <li>Public/private artifacts record <code>auth_session_verified=true</code> and a non-empty <code>auth_user_id_hash</code>, proving the cookie resolved to a Better Auth session without exposing the raw user ID or cookie.</li>
+    <li>Public/private artifacts record timezone-aware <code>generated_at</code> values, and the private capture is later than the public baseline.</li>
+    <li>Public/private artifacts record <code>cookie_present=true</code>, production frontend origin, expected Railway readbacks, and non-empty readback source fields; capture commands with <code>--require-all</code> reject non-production <code>--base-url</code>, insecure cookie files, missing or mismatched readbacks, or missing source provenance before route sampling.</li>
+    <li>Public/private artifacts record <code>save_bodies=false</code>; strict capture commands reject <code>--save-bodies</code> before route sampling.</li>
+    <li>Public/private artifacts have the same frontend <code>base_url</code>, the same iteration count, <code>require_all=true</code>, and <code>require_reductions=true</code>.</li>
+    <li>Each summary proxy route is smaller than its paired full route.</li>
+    <li>No browser-visible response contains <code>railway.internal</code>; the measurement harness checks this when <code>--require-all</code> is enabled.</li>
+    <li>Public/private artifacts record <code>x-neura-proxy-backend-route=public</code> for the public baseline and <code>x-neura-proxy-backend-route=private</code> for the private capture on every recorded route sample.</li>
+    <li>Public/private artifacts record per-iteration byte counts, and every recorded summary sample is smaller than its paired full sample when <code>require_reductions=true</code>.</li>
+    <li>The comparison step independently validates the recorded full-to-summary byte reductions for both artifacts, rather than trusting only the <code>require_reductions=true</code> metadata.</li>
+    <li>Measurement Markdown artifacts surface backend row-count, serialized-byte, and projection-mode headers when routes emit them.</li>
+    <li>Telemetry session and event summary artifacts include <code>x-neura-row-count</code>, <code>x-neura-serialized-bytes</code>, and <code>x-neura-projection-mode</code> in every recorded summary header sample, with parseable telemetry row counts of at least 1.</li>
+    <li>The public/private comparison artifact passes with a <code>phase=public</code> input for <code>--public</code>, a <code>phase=private</code> input for <code>--private</code>, and zero default regressed routes unless an exception is explicitly documented.</li>
+    <li>Backend health remains green if <code>UVICORN_HOST=::</code> is needed for private-network IPv6 compatibility.</li>
+    <li>Before/after measurements are recorded in the Project 017 spec.</li>
+  </ul>
+</section>
+</body>
+</html>

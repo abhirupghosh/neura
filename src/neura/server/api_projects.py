@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, model_validator
 
 from neura.projects.integrations import (
@@ -755,7 +757,9 @@ async def list_project_sessions(
     request: Request,
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=100),
+    cursor: str | None = Query(default=None),
     status: str = Query(default=""),
+    view: Literal["summary"] | None = Query(default=None),
 ) -> dict[str, Any]:
     """List agent sessions scoped to a project with pagination."""
     await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
@@ -769,7 +773,19 @@ async def list_project_sessions(
     if not db_pool:
         raise HTTPException(503, "Database not available")
 
-    offset = (page - 1) * per_page
+    if cursor is not None and page != 1:
+        raise HTTPException(400, "Use either cursor or page, not both")
+    if cursor is not None:
+        try:
+            offset = int(cursor)
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid cursor") from exc
+        if offset < 0:
+            raise HTTPException(400, "Invalid cursor")
+        response_page = offset // per_page + 1
+    else:
+        offset = (page - 1) * per_page
+        response_page = page
 
     # Build query with optional status filter
     where_clauses = ["project_id = %s"]
@@ -786,8 +802,19 @@ async def list_project_sessions(
     )
     total = count_rows[0]["total"] if count_rows else 0
 
+    select_sql = "*"
+    if view == "summary":
+        select_sql = (
+            "id AS session_id, "
+            "tool, "
+            "agent_name AS name, "
+            "status, "
+            "branch_name AS branch, "
+            "CAST(EXTRACT(EPOCH FROM created_at) AS BIGINT) AS created_at"
+        )
+
     rows = await db_pool.execute(
-        f"SELECT * FROM agent_sessions WHERE {where_sql} "
+        f"SELECT {select_sql} FROM agent_sessions WHERE {where_sql} "
         f"ORDER BY created_at DESC LIMIT %s OFFSET %s",
         (*params, per_page, offset),
     )
@@ -795,8 +822,10 @@ async def list_project_sessions(
     return {
         "items": rows,
         "total": total,
-        "page": page,
+        "page": response_page,
         "per_page": per_page,
+        "cursor": cursor,
+        "next_cursor": str(offset + per_page) if offset + len(rows) < total else None,
     }
 
 
@@ -806,9 +835,11 @@ async def list_project_tasks(
     request: Request,
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=100),
+    cursor: str | None = Query(default=None),
     status: str = Query(default=""),
     include_canceled: bool = Query(default=False),
-) -> TaskListResponse:
+    view: Literal["summary"] | None = Query(default=None),
+) -> TaskListResponse | JSONResponse:
     """List tasks scoped to a project with pagination.
 
     ``include_canceled`` defaults to ``False`` so tasks whose Linear
@@ -824,19 +855,58 @@ async def list_project_tasks(
     if not project:
         raise HTTPException(404, "Project not found")
 
+    if cursor is not None and page != 1:
+        raise HTTPException(400, "Use either cursor or page, not both")
+    if cursor is not None:
+        try:
+            offset = int(cursor)
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid cursor") from exc
+        if offset < 0:
+            raise HTTPException(400, "Invalid cursor")
+        response_page = offset // per_page + 1
+    else:
+        offset = (page - 1) * per_page
+        response_page = page
+
     task_repo = _get_task_repo(request)
+    if view == "summary" and hasattr(task_repo, "list_summaries_by_project"):
+        rows, total = await task_repo.list_summaries_by_project(
+            project_id,
+            status=status or None,
+            include_canceled=include_canceled,
+            page=response_page,
+            per_page=per_page,
+            offset=offset if cursor is not None else None,
+        )
+        return JSONResponse(
+            content=jsonable_encoder(
+                {
+                    "items": rows,
+                    "total": total,
+                    "page": response_page,
+                    "per_page": per_page,
+                    "cursor": cursor,
+                    "next_cursor": str(offset + per_page) if offset + len(rows) < total else None,
+                }
+            )
+        )
+
     rows, total = await task_repo.list_by_project(
         project_id,
         status=status or None,
         include_canceled=include_canceled,
-        page=page,
+        page=response_page,
         per_page=per_page,
+        offset=offset if cursor is not None else None,
     )
     return TaskListResponse(
         items=[TaskResponse.model_validate(r) for r in rows],
         total=total,
-        page=page,
+        page=response_page,
         per_page=per_page,
+        cursor=cursor,
+        next_cursor=str(offset + per_page) if offset + len(rows) < total else None,
     )
 
 

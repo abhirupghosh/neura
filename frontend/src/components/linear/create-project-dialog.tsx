@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useReducer, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,89 +42,173 @@ const STEPS = [
   { label: "GitHub", description: "Repository" },
 ];
 
+interface FormState {
+  step: number;
+  projectSlug: string;
+  projectName: string;
+  projectDescription: string;
+  bindingMode: BindingMode;
+  linearProjectName: string;
+  linearProjectDescription: string;
+  selectedTeamId: string;
+  selectedLinearProjectId: string;
+  teams: LinearTeam[];
+  linearProjects: LinearProject[];
+  linearConnected: boolean;
+  linearMetadataLoading: boolean;
+  githubConnected: boolean;
+  githubRepos: GitHubRepo[];
+  selectedRepo: GitHubRepo | null;
+  repoSearch: string;
+  githubLoading: boolean;
+  loading: boolean;
+  error: string;
+}
+
+const INITIAL_FORM_STATE: FormState = {
+  step: 0,
+  projectSlug: "",
+  projectName: "",
+  projectDescription: "",
+  bindingMode: "none",
+  linearProjectName: "",
+  linearProjectDescription: "",
+  selectedTeamId: "",
+  selectedLinearProjectId: "",
+  teams: [],
+  linearProjects: [],
+  linearConnected: false,
+  linearMetadataLoading: false,
+  githubConnected: false,
+  githubRepos: [],
+  selectedRepo: null,
+  repoSearch: "",
+  githubLoading: false,
+  loading: false,
+  error: "",
+};
+
+type FormAction =
+  | { type: "patch"; patch: Partial<FormState> }
+  | { type: "reset" };
+
+function formReducer(state: FormState, action: FormAction): FormState {
+  switch (action.type) {
+    case "patch":
+      return { ...state, ...action.patch };
+    case "reset":
+      return INITIAL_FORM_STATE;
+  }
+}
+
 export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
+  const idPrefix = useId();
   const [open, setOpen] = useState(false);
-  const [step, setStep] = useState(0);
-
-  // Step 1: Project info
-  const [projectSlug, setProjectSlug] = useState("");
-  const [projectName, setProjectName] = useState("");
-  const [projectDescription, setProjectDescription] = useState("");
-
-  // Step 2: Linear
-  const [bindingMode, setBindingMode] = useState<BindingMode>("none");
-  const [linearProjectName, setLinearProjectName] = useState("");
-  const [linearProjectDescription, setLinearProjectDescription] = useState("");
-  const [selectedTeamId, setSelectedTeamId] = useState("");
-  const [selectedLinearProjectId, setSelectedLinearProjectId] = useState("");
-  const [teams, setTeams] = useState<LinearTeam[]>([]);
-  const [linearProjects, setLinearProjects] = useState<LinearProject[]>([]);
-  const [linearConnected, setLinearConnected] = useState(false);
-  const [linearMetadataLoading, setLinearMetadataLoading] = useState(false);
-
-  // Step 3: GitHub
-  const [githubConnected, setGithubConnected] = useState(false);
-  const [githubRepos, setGithubRepos] = useState<GitHubRepo[]>([]);
-  const [selectedRepo, setSelectedRepo] = useState<GitHubRepo | null>(null);
-  const [repoSearch, setRepoSearch] = useState("");
-  const [githubLoading, setGithubLoading] = useState(false);
-
-  // Shared
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [form, dispatchForm] = useReducer(formReducer, INITIAL_FORM_STATE);
+  const {
+    step,
+    projectSlug,
+    projectName,
+    projectDescription,
+    bindingMode,
+    linearProjectName,
+    linearProjectDescription,
+    selectedTeamId,
+    selectedLinearProjectId,
+    teams,
+    linearProjects,
+    linearConnected,
+    linearMetadataLoading,
+    githubConnected,
+    githubRepos,
+    selectedRepo,
+    repoSearch,
+    githubLoading,
+    loading,
+    error,
+  } = form;
+  const patchForm = useCallback(
+    (patch: Partial<FormState>) => dispatchForm({ type: "patch", patch }),
+    [],
+  );
 
   // Load Linear metadata when dialog opens
   useEffect(() => {
     if (!open) return;
 
-    setLinearMetadataLoading(true);
+    let cancelled = false;
+    patchForm({ linearMetadataLoading: true });
     // Per-user Linear OAuth was retired; Linear is reachable whenever the
     // org-wide token yields teams. Treat a non-empty team list as connected.
     getLinearTeams()
       .then((fetchedTeams) => {
-        setLinearConnected(fetchedTeams.length > 0);
-        setTeams(fetchedTeams);
+        if (cancelled) return;
+        patchForm({
+          linearConnected: fetchedTeams.length > 0,
+          teams: fetchedTeams,
+          linearMetadataLoading: false,
+        });
       })
       .catch(() => {
-        setLinearConnected(false);
-        setTeams([]);
-      })
-      .finally(() => setLinearMetadataLoading(false));
-  }, [open]);
+        if (cancelled) return;
+        patchForm({
+          linearConnected: false,
+          teams: [],
+          linearMetadataLoading: false,
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, patchForm]);
 
   // Load Linear projects when team changes
   useEffect(() => {
     if (!open || bindingMode !== "attach" || !selectedTeamId) {
-      setLinearProjects([]);
-      setSelectedLinearProjectId("");
+      patchForm({ linearProjects: [], selectedLinearProjectId: "" });
       return;
     }
 
-    setSelectedLinearProjectId("");
+    let cancelled = false;
+    patchForm({ selectedLinearProjectId: "" });
     getLinearProjects(selectedTeamId)
-      .then(setLinearProjects)
-      .catch(() => setLinearProjects([]));
-  }, [bindingMode, open, selectedTeamId]);
+      .then((projects) => {
+        if (!cancelled) patchForm({ linearProjects: projects });
+      })
+      .catch(() => {
+        if (!cancelled) patchForm({ linearProjects: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bindingMode, open, patchForm, selectedTeamId]);
 
   // Load GitHub data when entering step 3
   useEffect(() => {
     if (!open || step !== 2) return;
 
-    setGithubLoading(true);
+    let cancelled = false;
+    patchForm({ githubLoading: true });
     Promise.all([
       listGitHubAppInstallations().catch(() => []),
       listGitHubRepos().catch(() => []),
     ])
       .then(([installations, repos]) => {
-        setGithubConnected(installations.length > 0);
-        setGithubRepos(repos);
-      })
-      .finally(() => setGithubLoading(false));
-  }, [open, step]);
+        if (cancelled) return;
+        patchForm({
+          githubConnected: installations.length > 0,
+          githubRepos: repos,
+          githubLoading: false,
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, patchForm, step]);
 
   const defaultLinearProjectName = useMemo(
     () => linearProjectName || projectName.trim() || projectSlug.trim(),
-    [linearProjectName, projectName, projectSlug]
+    [linearProjectName, projectName, projectSlug],
   );
 
   const filteredRepos = useMemo(() => {
@@ -133,7 +217,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
     return githubRepos.filter(
       (r) =>
         r.full_name.toLowerCase().includes(q) ||
-        r.name.toLowerCase().includes(q)
+        r.name.toLowerCase().includes(q),
     );
   }, [githubRepos, repoSearch]);
 
@@ -145,32 +229,26 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
       Boolean(selectedTeamId) &&
       (bindingMode === "create" || Boolean(selectedLinearProjectId)));
 
-  const canProceed = step === 0 ? isStep1Valid : step === 1 ? isStep2Valid : true;
+  const canProceed =
+    step === 0 ? isStep1Valid : step === 1 ? isStep2Valid : true;
   const canSubmit = isStep1Valid && isStep2Valid;
+  const projectSlugId = `${idPrefix}-project-slug`;
+  const projectNameId = `${idPrefix}-project-name`;
+  const projectDescriptionId = `${idPrefix}-project-description`;
+  const bindingModeId = `${idPrefix}-binding-mode`;
+  const selectedTeamIdId = `${idPrefix}-selected-team-id`;
+  const linearProjectNameId = `${idPrefix}-linear-project-name`;
+  const linearProjectDescriptionId = `${idPrefix}-linear-project-description`;
+  const selectedLinearProjectIdId = `${idPrefix}-selected-linear-project-id`;
+  const repoSearchId = `${idPrefix}-repo-search`;
 
   const resetForm = () => {
-    setStep(0);
-    setProjectSlug("");
-    setProjectName("");
-    setProjectDescription("");
-    setBindingMode("none");
-    setLinearProjectName("");
-    setLinearProjectDescription("");
-    setSelectedTeamId("");
-    setSelectedLinearProjectId("");
-    setLinearProjects([]);
-    setSelectedRepo(null);
-    setRepoSearch("");
-    setGithubRepos([]);
-    setLinearConnected(false);
-    setGithubConnected(false);
-    setError("");
+    dispatchForm({ type: "reset" });
   };
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
-    setLoading(true);
-    setError("");
+    patchForm({ loading: true, error: "" });
     try {
       const payload: Parameters<typeof createProject>[0] = {
         project_slug: projectSlug.trim(),
@@ -202,11 +280,11 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
       setOpen(false);
       resetForm();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to create project"
-      );
+      patchForm({
+        error: err instanceof Error ? err.message : "Failed to create project",
+      });
     } finally {
-      setLoading(false);
+      patchForm({ loading: false });
     }
   };
 
@@ -220,7 +298,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
     >
       <DialogTrigger asChild>
         <Button size="sm">
-          <Plus className="mr-2 h-4 w-4" />
+          <Plus className="mr-2 size-4" />
           New Project
         </Button>
       </DialogTrigger>
@@ -240,27 +318,29 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           {STEPS.map((s, i) => (
             <div key={s.label} className="flex items-center gap-2">
               <button
+                type="button"
+                aria-label={`Go to ${s.label} step`}
                 className={cn(
-                  "flex h-8 w-8 items-center justify-center rounded-full text-xs font-medium transition-colors",
+                  "flex size-8 items-center justify-center rounded-full text-xs font-medium transition-colors",
                   i < step
                     ? "bg-primary text-primary-foreground"
                     : i === step
                       ? "border-2 border-primary text-primary"
-                      : "border-2 border-muted text-muted-foreground"
+                      : "border-2 border-muted text-muted-foreground",
                 )}
                 onClick={() => {
-                  if (i < step) setStep(i);
+                  if (i < step) patchForm({ step: i });
                 }}
                 disabled={i > step}
               >
-                {i < step ? <Check className="h-4 w-4" /> : i + 1}
+                {i < step ? <Check className="size-4" /> : i + 1}
               </button>
               <span
                 className={cn(
                   "hidden text-xs sm:inline",
                   i === step
                     ? "font-medium text-foreground"
-                    : "text-muted-foreground"
+                    : "text-muted-foreground",
                 )}
               >
                 {s.label}
@@ -269,7 +349,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                 <div
                   className={cn(
                     "mx-1 h-px w-8",
-                    i < step ? "bg-primary" : "bg-muted"
+                    i < step ? "bg-primary" : "bg-muted",
                   )}
                 />
               )}
@@ -282,12 +362,13 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           {step === 0 && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">
+                <label htmlFor={projectSlugId} className="text-sm font-medium">
                   Project slug <span className="text-destructive">*</span>
                 </label>
                 <Input
+                  id={projectSlugId}
                   value={projectSlug}
-                  onChange={(e) => setProjectSlug(e.target.value)}
+                  onChange={(e) => patchForm({ projectSlug: e.target.value })}
                   placeholder="roadmap-automation"
                   disabled={loading}
                 />
@@ -298,20 +379,31 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Project name</label>
+                <label htmlFor={projectNameId} className="text-sm font-medium">
+                  Project name
+                </label>
                 <Input
+                  id={projectNameId}
                   value={projectName}
-                  onChange={(e) => setProjectName(e.target.value)}
+                  onChange={(e) => patchForm({ projectName: e.target.value })}
                   placeholder="Roadmap Automation"
                   disabled={loading}
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Description</label>
+                <label
+                  htmlFor={projectDescriptionId}
+                  className="text-sm font-medium"
+                >
+                  Description
+                </label>
                 <Textarea
+                  id={projectDescriptionId}
                   value={projectDescription}
-                  onChange={(e) => setProjectDescription(e.target.value)}
+                  onChange={(e) =>
+                    patchForm({ projectDescription: e.target.value })
+                  }
                   placeholder="What is this project about?"
                   rows={3}
                   disabled={loading}
@@ -324,14 +416,15 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           {step === 1 && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">
+                <label htmlFor={bindingModeId} className="text-sm font-medium">
                   Linear integration
                 </label>
                 <select
+                  id={bindingModeId}
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                   value={bindingMode}
                   onChange={(e) =>
-                    setBindingMode(e.target.value as BindingMode)
+                    patchForm({ bindingMode: e.target.value as BindingMode })
                   }
                   disabled={loading}
                 >
@@ -352,8 +445,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                 </div>
               ) : linearMetadataLoading ? (
                 <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Loading Linear workspace details...
+                  <Loader2 className="size-4 animate-spin" />
+                  Loading Linear workspace details
                 </div>
               ) : !linearConnected ? (
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
@@ -367,13 +460,19 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
               ) : (
                 <>
                   <div className="space-y-2">
-                    <label className="text-sm font-medium">
+                    <label
+                      htmlFor={selectedTeamIdId}
+                      className="text-sm font-medium"
+                    >
                       Linear team <span className="text-destructive">*</span>
                     </label>
                     <select
+                      id={selectedTeamIdId}
                       className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                       value={selectedTeamId}
-                      onChange={(e) => setSelectedTeamId(e.target.value)}
+                      onChange={(e) =>
+                        patchForm({ selectedTeamId: e.target.value })
+                      }
                       disabled={loading}
                     >
                       <option value="">Select a team</option>
@@ -388,13 +487,17 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                   {bindingMode === "create" ? (
                     <>
                       <div className="space-y-2">
-                        <label className="text-sm font-medium">
+                        <label
+                          htmlFor={linearProjectNameId}
+                          className="text-sm font-medium"
+                        >
                           Linear project name
                         </label>
                         <Input
+                          id={linearProjectNameId}
                           value={linearProjectName}
                           onChange={(e) =>
-                            setLinearProjectName(e.target.value)
+                            patchForm({ linearProjectName: e.target.value })
                           }
                           placeholder={
                             projectName.trim() ||
@@ -405,13 +508,19 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                         />
                       </div>
                       <div className="space-y-2">
-                        <label className="text-sm font-medium">
+                        <label
+                          htmlFor={linearProjectDescriptionId}
+                          className="text-sm font-medium"
+                        >
                           Linear project description
                         </label>
                         <Textarea
+                          id={linearProjectDescriptionId}
                           value={linearProjectDescription}
                           onChange={(e) =>
-                            setLinearProjectDescription(e.target.value)
+                            patchForm({
+                              linearProjectDescription: e.target.value,
+                            })
                           }
                           placeholder="Optional project summary for Linear"
                           rows={3}
@@ -421,15 +530,21 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                     </>
                   ) : (
                     <div className="space-y-2">
-                      <label className="text-sm font-medium">
+                      <label
+                        htmlFor={selectedLinearProjectIdId}
+                        className="text-sm font-medium"
+                      >
                         Existing Linear project{" "}
                         <span className="text-destructive">*</span>
                       </label>
                       <select
+                        id={selectedLinearProjectIdId}
                         className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
                         value={selectedLinearProjectId}
                         onChange={(e) =>
-                          setSelectedLinearProjectId(e.target.value)
+                          patchForm({
+                            selectedLinearProjectId: e.target.value,
+                          })
                         }
                         disabled={loading || !selectedTeamId}
                       >
@@ -457,8 +572,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
             <div className="space-y-4">
               {githubLoading ? (
                 <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Loading repos...
+                  <Loader2 className="size-4 animate-spin" />
+                  Loading repos
                 </div>
               ) : !githubConnected ? (
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
@@ -471,13 +586,17 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
               ) : (
                 <>
                   <div className="space-y-2">
-                    <label className="text-sm font-medium">
+                    <label
+                      htmlFor={repoSearchId}
+                      className="text-sm font-medium"
+                    >
                       GitHub repository
                     </label>
                     <Input
-                      placeholder="Search repositories..."
+                      id={repoSearchId}
+                      placeholder="Search repositories"
                       value={repoSearch}
-                      onChange={(e) => setRepoSearch(e.target.value)}
+                      onChange={(e) => patchForm({ repoSearch: e.target.value })}
                       disabled={loading}
                     />
                   </div>
@@ -492,29 +611,27 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                     ) : (
                       <div className="p-1">
                         {filteredRepos.map((repo) => {
-                          const isSelected =
-                            selectedRepo?.id === repo.id;
+                          const isSelected = selectedRepo?.id === repo.id;
                           return (
                             <button
+                              type="button"
                               key={repo.id}
                               className={cn(
                                 "flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left text-sm transition-colors",
                                 isSelected
                                   ? "bg-accent text-accent-foreground"
-                                  : "hover:bg-accent/50"
+                                  : "hover:bg-accent/50",
                               )}
                               onClick={() =>
-                                setSelectedRepo(
-                                  isSelected ? null : repo
-                                )
+                                patchForm({
+                                  selectedRepo: isSelected ? null : repo,
+                                })
                               }
                             >
                               <Check
                                 className={cn(
-                                  "h-4 w-4 shrink-0",
-                                  isSelected
-                                    ? "opacity-100"
-                                    : "opacity-0"
+                                  "size-4 shrink-0",
+                                  isSelected ? "opacity-100" : "opacity-0",
                                 )}
                               />
                               <div className="min-w-0 flex-1">
@@ -566,11 +683,11 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           <div>
             {step > 0 && (
               <Button
-                variant="outline"
-                onClick={() => setStep((s) => s - 1)}
+	                variant="outline"
+	                onClick={() => patchForm({ step: step - 1 })}
                 disabled={loading}
               >
-                <ChevronLeft className="mr-1 h-4 w-4" />
+                <ChevronLeft className="mr-1 size-4" />
                 Back
               </Button>
             )}
@@ -578,22 +695,22 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           <div className="flex gap-2">
             <Button
               variant="outline"
-              onClick={() => setOpen(false)}
+	                onClick={() => setOpen(false)}
               disabled={loading}
             >
               Cancel
             </Button>
             {step < STEPS.length - 1 ? (
               <Button
-                onClick={() => setStep((s) => s + 1)}
+	                onClick={() => patchForm({ step: step + 1 })}
                 disabled={!canProceed}
               >
                 Next
-                <ChevronRight className="ml-1 h-4 w-4" />
+                <ChevronRight className="ml-1 size-4" />
               </Button>
             ) : (
               <Button onClick={handleSubmit} disabled={!canSubmit || loading}>
-                {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {loading && <Loader2 className="mr-2 size-4 animate-spin" />}
                 {loading ? "Creating..." : "Create project"}
               </Button>
             )}

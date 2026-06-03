@@ -46,8 +46,7 @@ export function CompiledTruthStaleBanner({
   }
 
   return (
-    <div
-      role="status"
+    <output
       aria-live="polite"
       className={cn(
         "rounded-md border border-surface-info-border bg-surface-info px-3 py-2",
@@ -56,27 +55,27 @@ export function CompiledTruthStaleBanner({
         className
       )}
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RefreshCw
           className="size-4 shrink-0 motion-safe:animate-spin motion-reduce:animate-none"
           aria-hidden="true"
         />
-        <div className="min-w-0 flex-1">
-          <p className="font-medium">
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">
             Updating from new signals - last refresh {lastRefreshDuration} ago
-          </p>
-        </div>
+          </span>
+        </span>
         <span className="text-xs font-medium tabular-nums">
           Refresh starts in {remainingSeconds}s
         </span>
-      </div>
-      <div className="mt-2 h-1 overflow-hidden rounded-full bg-background/70">
-        <div
-          className="h-full rounded-full bg-surface-info-foreground transition-[width] duration-100 motion-reduce:transition-none"
+      </span>
+      <span className="mt-2 block h-1 overflow-hidden rounded-full bg-background/70">
+        <span
+          className="block h-full rounded-full bg-surface-info-foreground transition-[width] duration-100 motion-reduce:transition-none"
           style={{ width: `${progress}%` }}
         />
-      </div>
-    </div>
+      </span>
+    </output>
   );
 }
 

@@ -34,10 +34,11 @@ import asyncio
 import base64
 import json
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Any, Literal
+from time import perf_counter
+from typing import Annotated, Any, Literal, get_args
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from neura.db.repositories.telemetry_repo import EventInput
@@ -68,6 +69,24 @@ MAX_BATCH_SIZE = 1000
 # (≤50 visible rows; SWR refreshes every 5s).
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
+MAX_SUMMARY_TEXT_CHARS = 500
+
+TelemetryToolClass = Literal[
+    "shell",
+    "file_read",
+    "file_edit",
+    "file_write",
+    "search",
+    "subagent",
+    "plan",
+    "mcp",
+    "browser",
+    "network",
+    "other",
+]
+SessionListView = Literal["full", "summary"]
+_SessionViewParam = Annotated[SessionListView, Query()]
+_ToolClassParam = Annotated[TelemetryToolClass | None, Query()]
 
 # Write surface (POST /events, POST /devices/register) — strict 100/60s
 # limiter. The daemon batches ≤500 events per call so this is more than
@@ -111,9 +130,9 @@ class DeviceResponse(BaseModel):
 
 
 class EventUpload(BaseModel):
-    external_session_id: str = Field(..., min_length=1, max_length=255)
+    external_session_id: str | None = Field(default=None, max_length=255)
     tool: str  # validated against telemetry_sessions CHECK at insert time
-    type: str  # validated against telemetry_events CHECK at insert time
+    type: str  # known values insert directly; unknown values normalize to event_msg
     occurred_at: datetime
     idempotency_key: str = Field(..., min_length=32, max_length=128)
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -131,6 +150,11 @@ class BatchUploadResponse(BaseModel):
     # session UUIDs so the daemon can cache the mapping and short-circuit
     # the session UPSERT on future batches.
     sessions: dict[str, str]
+    # Tool-qualified mapping for collision-safe clients. The legacy
+    # ``sessions`` map is keyed only by external_session_id; if Claude
+    # and Codex ever emit the same external id in one user account, the
+    # old response shape cannot represent both rows.
+    session_keys: dict[str, str] = Field(default_factory=dict)
 
 
 class SessionRow(BaseModel):
@@ -149,8 +173,20 @@ class SessionRow(BaseModel):
     created_at: datetime
 
 
+class SessionSummaryRow(BaseModel):
+    id: str
+    tool: str
+    external_session_id: str
+    started_at: datetime | None
+    last_event_at: datetime | None
+    cwd: str | None
+    repo_owner: str | None
+    repo_name: str | None
+    branch: str | None
+
+
 class SessionListResponse(BaseModel):
-    sessions: list[SessionRow]
+    sessions: list[SessionRow | SessionSummaryRow]
     next_cursor: str | None
 
 
@@ -160,6 +196,7 @@ class EventRow(BaseModel):
     seq: int
     type: str
     payload: dict[str, Any]
+    payload_mode: Literal["summary", "full"] = "full"
     occurred_at: datetime
     ingested_at: datetime
 
@@ -180,6 +217,46 @@ class RepoSummary(BaseModel):
 
 class RepoListResponse(BaseModel):
     repos: list[RepoSummary]
+
+
+TelemetryEventType = Literal[
+    "user_message",
+    "assistant_message",
+    "system_message",
+    "tool_call",
+    "tool_result",
+    "subagent_spawn",
+    "permission_mode_change",
+    "plan_update",
+    "interruption",
+    "agent_question",
+    "hook_event",
+    "tool_denial",
+    "session_meta",
+    "turn_context",
+    "mcp_call",
+    "attachment",
+    "response_item",
+    "event_msg",
+    "exec_command_begin",
+    "exec_command_end",
+    "patch_apply",
+    "reasoning",
+    "token_usage",
+]
+_KNOWN_TELEMETRY_EVENT_TYPES = frozenset(get_args(TelemetryEventType))
+_MISSING_EXTERNAL_SESSION_ID_VALUES = {
+    "",
+    "none",
+    "null",
+    "undefined",
+    "unknown",
+    "__none__",
+    "__unknown__",
+    "missing",
+    "no-session",
+    "no_session",
+}
 
 
 # Phase 5 (NEURA-651) — parallelism + transitions response shapes. Kept in
@@ -382,6 +459,32 @@ def _decode_cursor(cursor: str) -> tuple[datetime | None, str]:
     return last_event_at, row_id
 
 
+def _set_route_metrics_headers(
+    http_response: Response,
+    body: SessionListResponse | EventListResponse,
+    *,
+    started_at: float,
+    row_count: int,
+    projection_mode: str,
+    cursor_present: bool,
+) -> None:
+    elapsed_ms = round((perf_counter() - started_at) * 1000, 3)
+    serialized_bytes = len(body.model_dump_json().encode("utf-8"))
+    http_response.headers["X-Neura-Row-Count"] = str(row_count)
+    http_response.headers["X-Neura-Serialized-Bytes"] = str(serialized_bytes)
+    http_response.headers["X-Neura-Elapsed-Ms"] = str(elapsed_ms)
+    http_response.headers["X-Neura-Projection-Mode"] = projection_mode
+    http_response.headers["X-Neura-Cursor-Present"] = "true" if cursor_present else "false"
+    log.info(
+        "telemetry.route_metrics",
+        row_count=row_count,
+        serialized_bytes=serialized_bytes,
+        elapsed_ms=elapsed_ms,
+        projection_mode=projection_mode,
+        cursor_present=cursor_present,
+    )
+
+
 def _row_to_session(row: dict[str, Any]) -> SessionRow:
     return SessionRow(
         id=str(row["id"]),
@@ -400,15 +503,235 @@ def _row_to_session(row: dict[str, Any]) -> SessionRow:
     )
 
 
-def _row_to_event(row: dict[str, Any]) -> EventRow:
+def _row_to_session_summary(row: dict[str, Any]) -> SessionSummaryRow:
+    return SessionSummaryRow(
+        id=str(row["id"]),
+        tool=row["tool"],
+        external_session_id=row["external_session_id"],
+        started_at=row.get("started_at"),
+        last_event_at=row.get("last_event_at"),
+        cwd=row.get("cwd"),
+        repo_owner=row.get("repo_owner"),
+        repo_name=row.get("repo_name"),
+        branch=row.get("branch"),
+    )
+
+
+def _row_to_event(
+    row: dict[str, Any],
+    *,
+    payload_mode: Literal["summary", "full"] = "full",
+) -> EventRow:
+    payload = row.get("payload") or {}
+    if payload_mode == "summary":
+        payload = _summarize_event_payload(row["type"], payload)
     return EventRow(
         id=str(row["id"]),
         session_id=str(row["session_id"]),
         seq=int(row["seq"]),
         type=row["type"],
-        payload=row.get("payload") or {},
+        payload=payload,
+        payload_mode=payload_mode,
         occurred_at=row["occurred_at"],
         ingested_at=row["ingested_at"],
+    )
+
+
+def _truncate_summary_text(value: str, max_chars: int = MAX_SUMMARY_TEXT_CHARS) -> str:
+    if len(value) <= max_chars:
+        return value
+    return value[: max_chars - 3] + "..."
+
+
+def _summary_string(value: Any) -> str | None:
+    if isinstance(value, str):
+        text = value.strip()
+        return _truncate_summary_text(text) if text else None
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return None
+
+
+def _summary_record(value: Any) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) else None
+
+
+def _first_summary_string(record: dict[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = _summary_string(record.get(key))
+        if value:
+            return value
+    return None
+
+
+def _summarize_content_blocks(blocks: Any) -> str | None:
+    if isinstance(blocks, str):
+        return _summary_string(blocks)
+    if not isinstance(blocks, list):
+        return None
+    parts: list[str] = []
+    for block in blocks:
+        if isinstance(block, str):
+            parts.append(block)
+            continue
+        record = _summary_record(block)
+        if not record:
+            continue
+        if record.get("type") == "text":
+            text = _summary_string(record.get("text"))
+            if text:
+                parts.append(text)
+        elif record.get("type") == "tool_use":
+            name = _summary_string(record.get("name")) or "tool"
+            parts.append(f"[tool_use {name}]")
+        elif record.get("type") == "tool_result":
+            text = _summary_string(record.get("content"))
+            parts.append(f"[tool_result] {text}" if text else "[tool_result]")
+    joined = "\n\n".join(p for p in parts if p)
+    return _truncate_summary_text(joined) if joined else None
+
+
+def _summarize_tool_input(value: Any) -> str | None:
+    if isinstance(value, str):
+        return _summary_string(value)
+    if isinstance(value, dict):
+        parts: list[str] = []
+        for key in ("cmd", "command", "path", "file_path", "pattern", "query", "q", "url"):
+            text = _summary_string(value.get(key))
+            if text:
+                parts.append(f"{key}={text}")
+        if parts:
+            return _truncate_summary_text(" ".join(parts))
+        return _truncate_summary_text(json.dumps(value, separators=(",", ":"), default=str))
+    if value is None:
+        return None
+    return _truncate_summary_text(json.dumps(value, separators=(",", ":"), default=str))
+
+
+def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a compact, renderer-friendly payload summary.
+
+    The raw payload can contain large tool outputs, command logs, and
+    message blocks. Summary mode keeps the fields the transcript UI
+    needs for scanning while making full JSON an explicit expansion.
+    """
+    summary: dict[str, Any] = {"_summary": True}
+    message = _summary_record(payload.get("message"))
+    if message:
+        text = _summarize_content_blocks(message.get("content"))
+        if text:
+            summary["text"] = text
+        role = _summary_string(message.get("role"))
+        if role:
+            summary["role"] = role
+
+    inner = _summary_record(payload.get("payload"))
+    if inner:
+        for key in ("text", "message", "content"):
+            text = _summary_string(inner.get(key))
+            if text:
+                summary.setdefault("text", text)
+                break
+        for key in ("type", "name", "tool", "status"):
+            text = _summary_string(inner.get(key))
+            if text:
+                summary[key] = text
+
+    tool_name = _first_summary_string(payload, "name", "tool", "tool_name")
+    tool_input = payload.get("input") or payload.get("params") or payload.get("arguments")
+    if message and isinstance(message.get("content"), list):
+        for block in message["content"]:
+            record = _summary_record(block)
+            if record and record.get("type") == "tool_use":
+                tool_name = _summary_string(record.get("name")) or tool_name
+                tool_input = record.get("input")
+                break
+    if tool_name:
+        summary["name"] = tool_name
+    input_summary = _summarize_tool_input(tool_input)
+    if input_summary:
+        summary["input_summary"] = input_summary
+
+    if event_type == "tool_result":
+        output = _first_summary_string(payload, "content", "text", "output", "stdout", "stderr")
+        if output:
+            summary["text"] = output
+
+    meta = _first_summary_string(payload, "type", "status", "event", "subtype")
+    if meta:
+        summary.setdefault("type", meta)
+    return summary
+
+
+def _normalize_upload_event(ev: EventUpload) -> EventUpload:
+    """Map unsupported raw event classes onto a persistable generic event.
+
+    The telemetry daemon tails evolving code-agent JSONL streams. One
+    newly-added raw event type should not violate the database CHECK
+    constraint and reject an otherwise valid batch, so unknown classes
+    land as ``event_msg`` with the original class preserved for later
+    extractor or backfill work.
+    """
+    if ev.type in _KNOWN_TELEMETRY_EVENT_TYPES:
+        return ev
+
+    payload = dict(ev.payload)
+    payload.setdefault("type", ev.type)
+    payload["_neura_original_type"] = ev.type
+    return ev.model_copy(update={"type": "event_msg", "payload": payload})
+
+
+def _clean_external_session_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    if normalized.lower() in _MISSING_EXTERNAL_SESSION_ID_VALUES:
+        return None
+    if len(normalized) > 255:
+        return None
+    return normalized
+
+
+def _payload_session_id_candidates(payload: dict[str, Any]) -> list[Any]:
+    candidates: list[Any] = [
+        payload.get("sessionId"),
+        payload.get("session_id"),
+    ]
+
+    nested_payload = payload.get("payload")
+    if isinstance(nested_payload, dict):
+        candidates.extend(
+            [
+                nested_payload.get("sessionId"),
+                nested_payload.get("session_id"),
+            ]
+        )
+
+    session_meta = payload.get("session_meta")
+    if isinstance(session_meta, dict):
+        candidates.extend(
+            [
+                session_meta.get("sessionId"),
+                session_meta.get("session_id"),
+            ]
+        )
+
+    return candidates
+
+
+def _canonicalize_upload_session_id(ev: EventUpload) -> EventUpload:
+    submitted = _clean_external_session_id(ev.external_session_id)
+    if submitted is not None:
+        return ev.model_copy(update={"external_session_id": submitted})
+
+    for candidate in _payload_session_id_candidates(ev.payload):
+        recovered = _clean_external_session_id(candidate)
+        if recovered is not None:
+            return ev.model_copy(update={"external_session_id": recovered})
+
+    raise HTTPException(
+        status_code=422,
+        detail="external_session_id is required unless payload contains sessionId or session_id",
     )
 
 
@@ -458,6 +781,20 @@ async def upload_events(
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
     events_repo = _events_repo(request)
+    unknown_event_types = sorted(
+        {ev.type for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES}
+    )
+    unknown_event_type_count = sum(
+        1 for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES
+    )
+    canonicalized_events = [_canonicalize_upload_session_id(ev) for ev in body.events]
+    recovered_session_id_count = sum(
+        1
+        for original, canonicalized in zip(body.events, canonicalized_events, strict=True)
+        if _clean_external_session_id(original.external_session_id) is None
+        and canonicalized.external_session_id is not None
+    )
+    normalized_events = [_normalize_upload_event(ev) for ev in canonicalized_events]
 
     # Validate device_id (if supplied) belongs to this user — otherwise
     # treat as None and proceed. We don't 403 because a stale daemon
@@ -474,23 +811,26 @@ async def upload_events(
     #    Collect the external→internal mapping so we can stamp it onto every event
     #    and return it in the response.
     session_mapping: dict[tuple[str, str], dict[str, Any]] = {}
-    for ev in body.events:
-        key = (ev.tool, ev.external_session_id)
+    for ev in normalized_events:
+        external_session_id = ev.external_session_id
+        if external_session_id is None:
+            raise HTTPException(422, "external_session_id could not be resolved")
+        key = (ev.tool, external_session_id)
         if key in session_mapping:
             continue
         # last_event_at for the upsert: max occurred_at across events for this session.
         latest = max(
-            (e.occurred_at for e in body.events if (e.tool, e.external_session_id) == key),
+            (e.occurred_at for e in normalized_events if (e.tool, e.external_session_id) == key),
             default=None,
         )
         started = min(
-            (e.occurred_at for e in body.events if (e.tool, e.external_session_id) == key),
+            (e.occurred_at for e in normalized_events if (e.tool, e.external_session_id) == key),
             default=None,
         )
         session_row = await sessions_repo.upsert(
             user_id=user_id,
             tool=ev.tool,
-            external_session_id=ev.external_session_id,
+            external_session_id=external_session_id,
             device_id=device_id,
             started_at=started,
             last_event_at=latest,
@@ -499,8 +839,11 @@ async def upload_events(
 
     # 2. Build EventInput list with internal session_id stamped in.
     event_inputs: list[EventInput] = []
-    for ev in body.events:
-        session_row = session_mapping[(ev.tool, ev.external_session_id)]
+    for ev in normalized_events:
+        external_session_id = ev.external_session_id
+        if external_session_id is None:
+            raise HTTPException(422, "external_session_id could not be resolved")
+        session_row = session_mapping[(ev.tool, external_session_id)]
         event_inputs.append(
             EventInput(
                 session_id=str(session_row["id"]),
@@ -521,6 +864,9 @@ async def upload_events(
         sessions=len(session_mapping),
         accepted=result.accepted,
         deduped=result.deduped,
+        unknown_event_type_count=unknown_event_type_count,
+        unknown_event_types=unknown_event_types,
+        recovered_session_id_count=recovered_session_id_count,
     )
 
     return BatchUploadResponse(
@@ -529,6 +875,10 @@ async def upload_events(
         sessions={
             ext_id: str(session_row["id"])
             for (_tool, ext_id), session_row in session_mapping.items()
+        },
+        session_keys={
+            f"{tool}:{ext_id}": str(session_row["id"])
+            for (tool, ext_id), session_row in session_mapping.items()
         },
     )
 
@@ -540,6 +890,7 @@ async def upload_events(
 )
 async def list_sessions(
     request: Request,
+    response: Response,
     tool: str | None = Query(default=None),
     repo_key: str | None = Query(
         default=None,
@@ -550,8 +901,10 @@ async def list_sessions(
         ),
     ),
     cursor: str | None = Query(default=None),
+    view: _SessionViewParam = "full",
     limit: int = Query(default=50, ge=1, le=MAX_SESSIONS_LIMIT),
 ) -> SessionListResponse:
+    started_at = perf_counter()
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
 
@@ -577,6 +930,7 @@ async def list_sessions(
         repo_name_is_null=repo_name_is_null,
         before_last_event_at=before_lea,
         before_id=before_id,
+        view=view,
         # Over-fetch one to know whether there's a next page.
         limit=limit + 1,
     )
@@ -591,10 +945,21 @@ async def list_sessions(
             row_id=str(last["id"]),
         )
 
-    return SessionListResponse(
-        sessions=[_row_to_session(r) for r in page],
+    body = SessionListResponse(
+        sessions=[
+            _row_to_session_summary(r) if view == "summary" else _row_to_session(r) for r in page
+        ],
         next_cursor=next_cursor,
     )
+    _set_route_metrics_headers(
+        response,
+        body,
+        started_at=started_at,
+        row_count=len(page),
+        projection_mode=f"sessions:{view}",
+        cursor_present=next_cursor is not None,
+    )
+    return body
 
 
 @telemetry_read_router.get(
@@ -612,8 +977,8 @@ async def list_repos(request: Request) -> RepoListResponse:
     timestamp, and the distinct set of tools observed in that repo.
 
     Sessions whose repo couldn't be derived (``repo_name IS NULL``) are
-    excluded from this rollup — they remain reachable from the
-    ``/sessions?repo_key=__none__`` filter on the list endpoint.
+    grouped under the ``__none__`` sentinel so the landing page can link
+    users to the same ``/sessions?repo_key=__none__`` filtered view.
     """
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
@@ -632,16 +997,38 @@ async def list_repos(request: Request) -> RepoListResponse:
 
 
 @telemetry_read_router.get(
+    "/sessions/{session_id}",
+    response_model=SessionRow,
+    summary="Fetch one authenticated user's telemetry session by id.",
+)
+async def get_session(
+    request: Request,
+    session_id: str,
+) -> SessionRow:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+    return _row_to_session(session_row)
+
+
+@telemetry_read_router.get(
     "/sessions/{session_id}/events",
     response_model=EventListResponse,
     summary="Paginated event stream for one session (seq ASC).",
 )
 async def list_session_events(
     request: Request,
+    response: Response,
     session_id: str,
     after_seq: int = Query(default=-1, ge=-1),
+    event_type: str | None = Query(default=None),
+    tool_class: _ToolClassParam = None,
+    payload_mode: Literal["summary", "full"] = Query(default="full"),
     limit: int = Query(default=200, ge=1, le=MAX_EVENTS_LIMIT),
 ) -> EventListResponse:
+    started_at = perf_counter()
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
     events_repo = _events_repo(request)
@@ -654,6 +1041,8 @@ async def list_session_events(
     rows = await events_repo.list_for_session(
         session_id=session_id,
         after_seq=after_seq,
+        event_type=event_type,
+        tool_class=tool_class,
         # Over-fetch one to detect more.
         limit=limit + 1,
     )
@@ -664,10 +1053,19 @@ async def list_session_events(
     if has_more and page:
         next_after_seq = int(page[-1]["seq"])
 
-    return EventListResponse(
-        events=[_row_to_event(r) for r in page],
+    body = EventListResponse(
+        events=[_row_to_event(r, payload_mode=payload_mode) for r in page],
         next_after_seq=next_after_seq,
     )
+    _set_route_metrics_headers(
+        response,
+        body,
+        started_at=started_at,
+        row_count=len(page),
+        projection_mode=f"events:{payload_mode}",
+        cursor_present=next_after_seq is not None,
+    )
+    return body
 
 
 # ---------------------------------------------------------------------------

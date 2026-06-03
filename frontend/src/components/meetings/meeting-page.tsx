@@ -72,7 +72,7 @@ export function MeetingPage() {
   return <MeetingSurface meeting={data} onRefresh={() => mutate()} />;
 }
 
-export function MeetingSurface({
+function MeetingSurface({
   meeting,
   onRefresh,
 }: {
@@ -352,14 +352,16 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+const MEETING_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
 function formatDate(value?: string) {
   if (!value) return "Starting soon";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "Starting soon";
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
+  return MEETING_DATE_FORMATTER.format(date);
 }

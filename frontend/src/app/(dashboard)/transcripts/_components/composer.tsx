@@ -87,13 +87,16 @@ interface PickerProps<T extends string> {
   disabledOptions?: readonly T[];
 }
 
+const EMPTY_DISABLED_OPTIONS: readonly string[] = [];
+const EMPTY_REPO_OPTIONS: string[] = [];
+
 function Picker<T extends string>({
   label,
   value,
   options,
   optionLabels,
   onChange,
-  disabledOptions = [],
+  disabledOptions = EMPTY_DISABLED_OPTIONS as readonly T[],
 }: PickerProps<T>) {
   return (
     <div className="flex min-w-0 items-center gap-2">
@@ -159,7 +162,7 @@ export function Composer({
   state,
   onChange,
   onSavePreset,
-  repoOptions = [],
+  repoOptions = EMPTY_REPO_OPTIONS,
   className,
 }: ComposerProps) {
   const [copied, setCopied] = useState(false);

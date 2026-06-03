@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter, useParams, usePathname } from "next/navigation";
 import { Check, ChevronsUpDown, FolderKanban, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(0);
+  const listboxId = useId();
   const searchRef = useRef<HTMLInputElement>(null);
 
   const currentProjectId = params.projectId as string | undefined;
@@ -117,7 +118,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
 
   const displayName = currentProject
     ? currentProject.name || currentProject.project_slug
-    : "Select a project...";
+    : "Select a project";
   const displaySub = currentProject ? getRepoName(currentProject) : null;
 
   return (
@@ -126,11 +127,13 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
         <Button
           variant="ghost"
           role="combobox"
+          aria-controls={listboxId}
           aria-expanded={open}
+          aria-haspopup="listbox"
           className="w-full justify-between gap-2 px-3 py-2 h-auto"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <FolderKanban className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <FolderKanban className="size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 text-left">
               <p className="truncate text-sm font-medium">{displayName}</p>
               {displaySub && (
@@ -140,15 +143,15 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
               )}
             </div>
           </div>
-          <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
+          <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64 p-0" align="start">
         <div className="flex items-center gap-2 border-b px-3 py-2">
-          <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <Search className="size-4 shrink-0 text-muted-foreground" />
           <Input
             ref={searchRef}
-            placeholder="Search projects..."
+            placeholder="Search projects"
             value={search}
             onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -158,21 +161,23 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
         <ScrollArea className="max-h-60">
           {loading ? (
             <div className="py-6 text-center text-sm text-muted-foreground">
-              Loading projects...
+              Loading projects
             </div>
           ) : filtered.length === 0 ? (
             <div className="py-6 text-center text-sm text-muted-foreground">
               {search ? "No projects match your search." : "No projects yet. Create one to get started."}
             </div>
           ) : (
-            <div className="p-1">
+            <div id={listboxId} role="listbox" className="p-1">
               {filtered.map((project, index) => {
                 const repoName = getRepoName(project);
                 const isSelected = project.project_id === currentProjectId;
                 const isHighlighted = index === highlightIndex;
                 return (
-                  <button
+                  <button type="button"
                     key={project.project_id}
+                    role="option"
+                    aria-selected={isSelected}
                     className={cn(
                       "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors",
                       isHighlighted && "bg-accent text-accent-foreground",
@@ -183,7 +188,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
                   >
                     <Check
                       className={cn(
-                        "h-4 w-4 shrink-0",
+                        "size-4 shrink-0",
                         isSelected ? "opacity-100" : "opacity-0"
                       )}
                     />
@@ -205,7 +210,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
         </ScrollArea>
         <Separator />
         <div className="p-1">
-          <button
+          <button type="button"
             className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent/50 transition-colors"
             onClick={() => {
               setOpen(false);
@@ -216,7 +221,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
               }
             }}
           >
-            <Plus className="h-4 w-4 shrink-0" />
+            <Plus className="size-4 shrink-0" />
             <span>New Project</span>
           </button>
         </div>

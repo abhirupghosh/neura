@@ -1,25 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { ArrowLeft, ExternalLink, X } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { code } from "@streamdown/code";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-is-mobile";
-import { getPRComments } from "@/lib/api/github";
+import { getPR, getPRComments } from "@/lib/api/github";
 import { formatTimeAgo } from "@/lib/utils/time";
 import type {
   GitHubPR,
   GitHubPRComment,
+  GitHubPRCommentKind,
   GitHubPRCommentsResponse,
   GitHubPRReview,
   GitHubPRState,
+  GitHubPRSummary,
   GitHubReviewState,
 } from "@/lib/types";
 
 interface PRDetailProps {
-  pr: GitHubPR;
+  pr: GitHubPR | GitHubPRSummary;
   projectId: string;
   onClose: () => void;
 }
@@ -40,56 +42,223 @@ const REVIEW_STATE_BADGE: Record<GitHubReviewState, string> = {
 type CommentTab = "issue_comments" | "review_comments" | "reviews";
 
 const STREAMDOWN_PLUGINS = { code };
+const COMMENT_PAGE_LIMIT = 50;
+
+const EMPTY_COMMENTS: GitHubPRCommentsResponse = {
+  issue_comments: [],
+  review_comments: [],
+  reviews: [],
+  next_cursor: null,
+};
+
+const COMMENT_TAB_KIND: Record<CommentTab, GitHubPRCommentKind> = {
+  issue_comments: "issue_comment",
+  review_comments: "review_comment",
+  reviews: "review",
+};
+
+interface PRDetailState {
+  fullPR: GitHubPR | null;
+  fullPRError: string | null;
+  comments: GitHubPRCommentsResponse;
+  loadingComments: boolean;
+  commentsError: string | null;
+  loadedTabs: Record<CommentTab, boolean>;
+  nextCursorByTab: Record<CommentTab, string | null>;
+}
+
+type PRDetailAction =
+  | { type: "full-pr-loading" }
+  | { type: "full-pr-loaded"; pr: GitHubPR }
+  | { type: "full-pr-error"; message: string }
+  | { type: "comments-loading" }
+  | {
+      type: "comments-loaded";
+      tab: CommentTab;
+      response: GitHubPRCommentsResponse;
+      append: boolean;
+    }
+  | { type: "comments-error"; message: string };
+
+const INITIAL_LOADED_TABS: Record<CommentTab, boolean> = {
+  issue_comments: false,
+  review_comments: false,
+  reviews: false,
+};
+
+const INITIAL_NEXT_CURSORS: Record<CommentTab, string | null> = {
+  issue_comments: null,
+  review_comments: null,
+  reviews: null,
+};
+
+const INITIAL_DETAIL_STATE: PRDetailState = {
+  fullPR: null,
+  fullPRError: null,
+  comments: EMPTY_COMMENTS,
+  loadingComments: true,
+  commentsError: null,
+  loadedTabs: INITIAL_LOADED_TABS,
+  nextCursorByTab: INITIAL_NEXT_CURSORS,
+};
+
+function prDetailReducer(
+  state: PRDetailState,
+  action: PRDetailAction,
+): PRDetailState {
+  switch (action.type) {
+    case "full-pr-loading":
+      return { ...state, fullPRError: null };
+    case "full-pr-loaded":
+      return { ...state, fullPR: action.pr };
+    case "full-pr-error":
+      return { ...state, fullPRError: action.message };
+    case "comments-loading":
+      return { ...state, loadingComments: true, commentsError: null };
+    case "comments-loaded": {
+      const comments = mergeComments(
+        state.comments,
+        action.tab,
+        action.response,
+        action.append,
+      );
+      return {
+        ...state,
+        comments,
+        loadingComments: false,
+        nextCursorByTab: {
+          ...state.nextCursorByTab,
+          [action.tab]: action.response.next_cursor ?? null,
+        },
+        loadedTabs: { ...state.loadedTabs, [action.tab]: true },
+      };
+    }
+    case "comments-error":
+      return {
+        ...state,
+        loadingComments: false,
+        commentsError: action.message,
+      };
+  }
+}
+
+function mergeComments(
+  previous: GitHubPRCommentsResponse,
+  tab: CommentTab,
+  response: GitHubPRCommentsResponse,
+  append: boolean,
+): GitHubPRCommentsResponse {
+  if (tab === "issue_comments") {
+    return {
+      ...previous,
+      issue_comments: append
+        ? [...previous.issue_comments, ...response.issue_comments]
+        : response.issue_comments,
+    };
+  }
+  if (tab === "review_comments") {
+    return {
+      ...previous,
+      review_comments: append
+        ? [...previous.review_comments, ...response.review_comments]
+        : response.review_comments,
+    };
+  }
+  return {
+    ...previous,
+    reviews: append ? [...previous.reviews, ...response.reviews] : response.reviews,
+  };
+}
 
 export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
-  const [comments, setComments] = useState<GitHubPRCommentsResponse | null>(
-    null
-  );
-  const [loadingComments, setLoadingComments] = useState(true);
-  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [state, dispatch] = useReducer(prDetailReducer, INITIAL_DETAIL_STATE);
   const [tab, setTab] = useState<CommentTab>("issue_comments");
   const isMobile = useIsMobile();
+  const {
+    fullPR,
+    fullPRError,
+    comments,
+    loadingComments,
+    commentsError,
+    loadedTabs,
+    nextCursorByTab,
+  } = state;
+  const displayPR = fullPR ?? pr;
 
-  const fetchComments = useCallback(() => {
-    setLoadingComments(true);
-    setCommentsError(null);
-    getPRComments(projectId, pr.pr_number)
-      .then(setComments)
-      .catch((err) => {
-        setCommentsError(
-          err instanceof Error ? err.message : "Failed to load comments"
-        );
+  const fetchComments = useCallback((cursor?: string) => {
+    const currentTab = tab;
+    dispatch({ type: "comments-loading" });
+    getPRComments(projectId, pr.pr_number, {
+      repo: pr.repo_full_name,
+      kind: COMMENT_TAB_KIND[currentTab],
+      limit: COMMENT_PAGE_LIMIT,
+      cursor,
+    })
+      .then((res) => {
+        dispatch({
+          type: "comments-loaded",
+          tab: currentTab,
+          response: res,
+          append: Boolean(cursor),
+        });
       })
-      .finally(() => setLoadingComments(false));
-  }, [projectId, pr.pr_number]);
+      .catch((err) => {
+        dispatch({
+          type: "comments-error",
+          message:
+            err instanceof Error ? err.message : "Failed to load comments",
+        });
+      });
+  }, [projectId, pr.pr_number, pr.repo_full_name, tab]);
+
+  const fetchFullPR = useCallback(() => {
+    dispatch({ type: "full-pr-loading" });
+    getPR(projectId, pr.pr_number, { repo: pr.repo_full_name })
+      .then((nextPR) => dispatch({ type: "full-pr-loaded", pr: nextPR }))
+      .catch((err) => {
+        dispatch({
+          type: "full-pr-error",
+          message:
+            err instanceof Error ? err.message : "Failed to load PR details",
+        });
+      });
+  }, [projectId, pr.pr_number, pr.repo_full_name]);
 
   useEffect(() => {
     // Defer the fetch to the next tick so we avoid setState-in-effect
     // lint errors (mirrors `issue-list.tsx`).
     const timeoutId = window.setTimeout(() => {
+      void fetchFullPR();
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [fetchFullPR]);
+
+  useEffect(() => {
+    if (loadedTabs[tab]) return;
+    const timeoutId = window.setTimeout(() => {
       void fetchComments();
     }, 0);
     return () => window.clearTimeout(timeoutId);
-  }, [fetchComments]);
+  }, [fetchComments, loadedTabs, tab]);
 
   const labels = useMemo(() => {
-    if (!pr.labels_json) return [];
+    if (!fullPR?.labels_json) return [];
     try {
-      return JSON.parse(pr.labels_json) as { name: string; color: string }[];
+      return JSON.parse(fullPR.labels_json) as { name: string; color: string }[];
     } catch {
       return [];
     }
-  }, [pr.labels_json]);
+  }, [fullPR]);
 
   const tabCounts = useMemo(
     () => ({
-      issue_comments: comments?.issue_comments.length ?? pr.comment_count,
-      review_comments:
-        comments?.review_comments.length ?? pr.review_comment_count,
-      reviews: comments?.reviews.length ?? pr.review_count,
+      issue_comments: pr.comment_count,
+      review_comments: pr.review_comment_count,
+      reviews: pr.review_count,
     }),
-    [comments, pr.comment_count, pr.review_comment_count, pr.review_count]
+    [pr.comment_count, pr.review_comment_count, pr.review_count]
   );
+  const nextCommentCursor = nextCursorByTab[tab];
 
   return (
     <div
@@ -102,7 +271,9 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
       data-mobile={isMobile ? "true" : "false"}
     >
       {!isMobile && (
-        <div
+        <button
+          type="button"
+          aria-label="Close PR details"
           className="flex-1 bg-black/20"
           onClick={onClose}
           data-testid="pr-detail-backdrop"
@@ -124,40 +295,40 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
                 type="button"
                 onClick={onClose}
                 aria-label="Back"
-                className="feel-press -ml-2 flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+                className="feel-press -ml-2 flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
               >
-                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+                <ArrowLeft className="size-5" aria-hidden="true" />
               </button>
             )}
             <span className="text-sm text-muted-foreground truncate">
-              {pr.repo_full_name}
+              {displayPR.repo_full_name}
             </span>
             <a
-              href={pr.url}
+              href={displayPR.url}
               target="_blank"
               rel="noopener noreferrer"
               className="text-sm font-medium feel-tabular hover:underline"
             >
-              #{pr.pr_number}
+              #{displayPR.pr_number}
             </a>
           </div>
           <div className="flex items-center gap-2">
             <a
-              href={pr.url}
+              href={displayPR.url}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Open in GitHub"
-              className="feel-press flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+              className="feel-press flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
             >
-              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              <ExternalLink className="size-4" aria-hidden="true" />
             </a>
             {!isMobile && (
-              <button
+              <button type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="feel-press flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+                className="feel-press flex size-10 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
               >
-                <X className="h-4 w-4" aria-hidden="true" />
+                <X className="size-4" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -165,51 +336,51 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
 
         <div className="p-4 space-y-4">
           <div className="space-y-2">
-            <h2 className="text-lg font-semibold">{pr.title}</h2>
+            <h2 className="text-lg font-semibold">{displayPR.title}</h2>
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[pr.state]}`}
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[displayPR.state]}`}
               >
-                {pr.state}
+                {displayPR.state}
               </span>
-              {pr.draft && (
+              {displayPR.draft && (
                 <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                   Draft
                 </span>
               )}
               <span className="text-xs text-muted-foreground">
                 <code className="rounded bg-muted px-1 py-0.5">
-                  {pr.head_branch}
+                  {displayPR.head_branch}
                 </code>
                 <span className="mx-1">→</span>
                 <code className="rounded bg-muted px-1 py-0.5">
-                  {pr.base_branch}
+                  {displayPR.base_branch}
                 </code>
               </span>
             </div>
 
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Avatar className="h-5 w-5 feel-image-outline">
-                {pr.author_avatar_url ? (
-                  <AvatarImage src={pr.author_avatar_url} alt="" />
+              <Avatar className="size-5 feel-image-outline">
+                {displayPR.author_avatar_url ? (
+                  <AvatarImage src={displayPR.author_avatar_url} alt="" />
                 ) : null}
                 <AvatarFallback className="text-[9px]">
-                  {pr.author_login.slice(0, 2).toUpperCase()}
+                  {displayPR.author_login.slice(0, 2).toUpperCase()}
                 </AvatarFallback>
               </Avatar>
-              <span>{pr.author_login}</span>
-              {pr.updated_at_remote && (
-                <span>· updated {formatTimeAgo(pr.updated_at_remote)}</span>
+              <span>{displayPR.author_login}</span>
+              {displayPR.updated_at_remote && (
+                <span>· updated {formatTimeAgo(displayPR.updated_at_remote)}</span>
               )}
             </div>
 
             <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
               <span className="feel-tabular">
-                <span className="text-green-600">+{pr.additions}</span>{" "}
-                <span className="text-red-600">-{pr.deletions}</span>
+                <span className="text-green-600">+{displayPR.additions}</span>{" "}
+                <span className="text-red-600">-{displayPR.deletions}</span>
               </span>
               <span className="feel-tabular">
-                {pr.changed_files} file{pr.changed_files === 1 ? "" : "s"}
+                {displayPR.changed_files} file{displayPR.changed_files === 1 ? "" : "s"}
               </span>
             </div>
 
@@ -233,14 +404,18 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
             )}
           </div>
 
-          {pr.body && (
+          {fullPR?.body && (
             <div className="rounded-md border p-3">
               <div className="prose prose-sm dark:prose-invert max-w-none">
                 <Streamdown plugins={STREAMDOWN_PLUGINS}>
-                  {pr.body}
+                  {fullPR.body}
                 </Streamdown>
               </div>
             </div>
+          )}
+
+          {fullPRError && (
+            <p className="text-sm text-red-600">{fullPRError}</p>
           )}
 
           <div className="space-y-2">
@@ -267,25 +442,35 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
 
             {loadingComments ? (
               <div className="flex items-center justify-center py-8">
-                <div className="h-6 w-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+                <div className="size-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
               </div>
             ) : commentsError ? (
               <p className="py-4 text-sm text-red-600">{commentsError}</p>
             ) : (
               <div className="space-y-3">
                 {tab === "issue_comments" &&
-                  renderCommentList(comments?.issue_comments ?? [])}
+                  renderCommentList(comments.issue_comments)}
                 {tab === "review_comments" &&
-                  renderCommentList(comments?.review_comments ?? [])}
-                {tab === "reviews" &&
-                  renderReviewList(comments?.reviews ?? [])}
+                  renderCommentList(comments.review_comments)}
+                {tab === "reviews" && renderReviewList(comments.reviews)}
+                {nextCommentCursor && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => fetchComments(nextCommentCursor)}
+                    disabled={loadingComments}
+                  >
+                    Load more
+                  </Button>
+                )}
               </div>
             )}
           </div>
 
           <div className="flex gap-2">
             <Button variant="outline" size="sm" asChild>
-              <a href={pr.url} target="_blank" rel="noopener noreferrer">
+              <a href={displayPR.url} target="_blank" rel="noopener noreferrer">
                 Open in GitHub
               </a>
             </Button>
@@ -341,7 +526,7 @@ function CommentCard({ comment }: { comment: GitHubPRComment }) {
   return (
     <div className="rounded-md border p-3">
       <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-        <Avatar className="h-5 w-5 feel-image-outline">
+        <Avatar className="size-5 feel-image-outline">
           {comment.author_avatar_url ? (
             <AvatarImage src={comment.author_avatar_url} alt="" />
           ) : null}
@@ -386,7 +571,7 @@ function ReviewCard({ review }: { review: GitHubPRReview }) {
   return (
     <div className="rounded-md border p-3">
       <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-        <Avatar className="h-5 w-5 feel-image-outline">
+        <Avatar className="size-5 feel-image-outline">
           {review.author_avatar_url ? (
             <AvatarImage src={review.author_avatar_url} alt="" />
           ) : null}
@@ -420,7 +605,7 @@ function ReviewCard({ review }: { review: GitHubPRReview }) {
         </div>
       ) : (
         <p className="text-xs italic text-muted-foreground">
-          No review body — state only.
+          No review body, state only.
         </p>
       )}
     </div>

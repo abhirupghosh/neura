@@ -188,9 +188,9 @@ function CodeHeader({
         aria-label="Copy source"
       >
         {copied ? (
-          <Check className="h-3.5 w-3.5" aria-hidden />
+          <Check className="size-3.5" aria-hidden />
         ) : (
-          <Copy className="h-3.5 w-3.5" aria-hidden />
+          <Copy className="size-3.5" aria-hidden />
         )}
       </Button>
       <Button
@@ -203,7 +203,7 @@ function CodeHeader({
         aria-label="Refresh source"
       >
         <RefreshCw
-          className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+          className={cn("size-3.5", loading && "animate-spin")}
           aria-hidden
         />
       </Button>
@@ -321,9 +321,9 @@ function ColumnsLegend({ schema }: ColumnsLegendProps) {
         data-testid="code-resource-columns-toggle"
       >
         {open ? (
-          <ChevronDown className="h-3 w-3" aria-hidden />
+          <ChevronDown className="size-3" aria-hidden />
         ) : (
-          <ChevronRight className="h-3 w-3" aria-hidden />
+          <ChevronRight className="size-3" aria-hidden />
         )}
         <span className="font-mono uppercase tracking-wider">
           {schema.columns.length} columns

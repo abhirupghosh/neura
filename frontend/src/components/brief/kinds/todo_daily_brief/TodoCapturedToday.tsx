@@ -23,7 +23,7 @@ export function TodoCapturedToday({ block }: { block: TodoCapturedTodayBlock }) 
     >
       <header className="flex items-center justify-between">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <Sparkles className="h-4 w-4 text-primary" aria-hidden />
+          <Sparkles className="size-4 text-primary" aria-hidden />
           Captured today
         </h3>
         <span className="text-xs text-muted-foreground tabular-nums">
