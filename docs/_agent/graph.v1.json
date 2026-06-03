@@ -49,6 +49,24 @@
       "type": "related_to"
     },
     {
+      "from": "api.agent-orchestrator",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.agent-orchestrator",
+      "target_state": "known",
+      "to": "api.projects",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.agent-orchestrator",
+      "target_state": "known",
+      "to": "projects.017-react-score-and-page-efficiency",
+      "type": "related_to"
+    },
+    {
       "from": "api.artifacts",
       "target_state": "known",
       "to": "encyclopedia.db.artifacts",
@@ -280,6 +298,24 @@
       "from": "api.github-app",
       "target_state": "known",
       "to": "reference.mcp.consumed-github",
+      "type": "related_to"
+    },
+    {
+      "from": "api.github-prs",
+      "target_state": "known",
+      "to": "api.github-app",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.github-prs",
+      "target_state": "known",
+      "to": "api.projects",
+      "type": "depends_on"
+    },
+    {
+      "from": "api.github-prs",
+      "target_state": "known",
+      "to": "projects.017-react-score-and-page-efficiency",
       "type": "related_to"
     },
     {
@@ -2749,6 +2785,108 @@
       "type": "related_to"
     },
     {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "api.cli-sessions",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "api.github-app",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "api.cli-sessions",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "api.github-app",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "api.projects",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "projects.004-mobile-first",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "projects.014-automations",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency",
+      "target_state": "known",
+      "to": "runbooks.railway-private-networking",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "target_state": "known",
+      "to": "api.agent-orchestrator",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "target_state": "known",
+      "to": "api.github-prs",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "target_state": "known",
+      "to": "runbooks.railway-private-networking",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "target_state": "known",
+      "to": "projects.017-react-score-and-page-efficiency",
+      "type": "implements"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "target_state": "known",
+      "to": "architecture.agent-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "target_state": "known",
+      "to": "projects.011-prd-orchestration",
+      "type": "related_to"
+    },
+    {
       "from": "projects.router",
       "target_state": "known",
       "to": "decisions.0006-paired-md-html-docs",
@@ -3643,6 +3781,54 @@
       "type": "related_to"
     },
     {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "runbooks.infisical-railway-sync",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "runbooks.production-deploy",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "projects.017-react-score-and-page-efficiency",
+      "type": "implements"
+    },
+    {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "api.agent-orchestrator",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "api.github-prs",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "api.linear",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "api.projects",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.railway-private-networking",
+      "target_state": "known",
+      "to": "projects.017-react-score-and-page-efficiency",
+      "type": "related_to"
+    },
+    {
       "from": "runbooks.rls-verification",
       "target_state": "known",
       "to": "runbooks.migration-rollback",
@@ -3747,6 +3933,15 @@
       "title": "Admin Purge Router \u2014 /admin/purge"
     },
     {
+      "doc_id": "api.agent-orchestrator",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/agent-orchestrator.html",
+        "md": "docs/api/agent-orchestrator.md"
+      },
+      "title": "Agent Orchestrator Router - board overlays"
+    },
+    {
       "doc_id": "api.artifacts",
       "section": "api",
       "source_paths": {
@@ -3835,6 +4030,15 @@
         "md": "docs/api/github-app.md"
       },
       "title": "GitHub App Router \u2014 /api/github-app"
+    },
+    {
+      "doc_id": "api.github-prs",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/github-prs.html",
+        "md": "docs/api/github-prs.md"
+      },
+      "title": "GitHub PR Cache Router - cached PR lists and comments"
     },
     {
       "doc_id": "api.linear",
@@ -5025,6 +5229,24 @@
       "title": "016 \u2014 Neura To-Do Layer"
     },
     {
+      "doc_id": "projects.017-react-score-and-page-efficiency",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/017-react-score-and-page-efficiency/spec.html",
+        "md": "docs/projects/017-react-score-and-page-efficiency/spec.md"
+      },
+      "title": "017 - React Score And Page Efficiency"
+    },
+    {
+      "doc_id": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/017-react-score-and-page-efficiency/orchestration-plan.html",
+        "md": "docs/projects/017-react-score-and-page-efficiency/orchestration-plan.md"
+      },
+      "title": "017 - Orchestration Plan"
+    },
+    {
       "doc_id": "projects.router",
       "section": "projects",
       "source_paths": {
@@ -5554,6 +5776,15 @@
         "md": "docs/runbooks/railway-preview-postgres-seeding.md"
       },
       "title": "Runbook \u2014 Railway Preview Postgres Seeding"
+    },
+    {
+      "doc_id": "runbooks.railway-private-networking",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/railway-private-networking.html",
+        "md": "docs/runbooks/railway-private-networking.md"
+      },
+      "title": "Railway Private Backend Routing"
     },
     {
       "doc_id": "runbooks.rls-verification",

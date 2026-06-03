@@ -129,6 +129,72 @@
         "agent"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/api.agent-orchestrator.jsonl",
+      "chunk_hashes": [
+        "bd42ca756908c328e2f276ffa283643c3f3632e073dc03adc77a09b79e3c77b4"
+      ],
+      "content_hash": "bc10fe778f9614d970d414c5b20edaed88b56b48988a3fc87772610775c3da69",
+      "disclosure_group": "reference",
+      "doc_id": "api.agent-orchestrator",
+      "doc_kind": "api_reference",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Agent Orchestrator Router board overlays Companion HTML: The agent orchestrator board endpoints combine cached Linear issues with agent activity overlays such as claims, latest progress, open questions, linked repositories, and recent learnings. Routes Route Query Payload note GET /api/projects/{project id}/board view=summary, limit optional Project scoped flat issue list with overlays. Summary mode uses projected Li",
+      "last_reviewed_at": "2026-06-02",
+      "last_updated": "2026-06-02",
+      "machine_summary": "Documents /api/projects/{id}/board, /api/tickets/{id}/board, /api/teams/board, and /api/teams/{id}/board; board detail endpoints support view=summary and limit to omit heavy Linear issue descriptions and cap polling payloads.",
+      "metadata_quality": {
+        "inferred_from": [
+          "src/neura/server/api_agent_orchestrator.py"
+        ],
+        "review_required_fields": [
+          "owners"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "api.linear",
+          "api.projects"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.017-react-score-and-page-efficiency"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-07-02",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/agent-orchestrator.html",
+        "md": "docs/api/agent-orchestrator.md"
+      },
+      "status": "current",
+      "systems": [
+        "api",
+        "linear",
+        "agent-orchestrator",
+        "payload-efficiency"
+      ],
+      "title": "Agent Orchestrator Router - board overlays",
+      "type": "api-route"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/api.artifacts.jsonl",
       "chunk_hashes": [
         "15c59be5bfd3ac62b571544898df8b70b5021b018adc1181cadec3aedac34725"
@@ -742,11 +808,77 @@
         "agent"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/api.github-prs.jsonl",
+      "chunk_hashes": [
+        "0666a48b2689b12105e8d4abc05fb0a780e292eed53d612a11efb999332c86ff"
+      ],
+      "content_hash": "00bcf63f950b26b82afc100fe2ba44965a5f6591ef25ba0e5de672c5754e32e5",
+      "disclosure_group": "reference",
+      "doc_id": "api.github-prs",
+      "doc_kind": "api_reference",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "GitHub PR Cache Router cached PR lists and comments Companion HTML: Cached PR endpoints read from the local GitHub PR cache. They are optimized for dashboard list pages: callers can use cursor pagination and opt into compact summary rows when the UI does not need full PR bodies or comment payloads. Routes Route Query Payload note GET /api/projects/{project id}/prs state=open\\ closed\\ merged\\ all, limit=1..200, cursor",
+      "last_reviewed_at": "2026-06-02",
+      "last_updated": "2026-06-02",
+      "machine_summary": "Documents project-scoped and org-wide cached GitHub PR APIs; list endpoints support keyset cursor pagination and view=summary; PR comments support kind filters and cursors.",
+      "metadata_quality": {
+        "inferred_from": [
+          "src/neura/server/api_github.py",
+          "src/neura/server/api_repos.py"
+        ],
+        "review_required_fields": [
+          "owners"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "api.github-app",
+          "api.projects"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.017-react-score-and-page-efficiency"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-07-02",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/github-prs.html",
+        "md": "docs/api/github-prs.md"
+      },
+      "status": "current",
+      "systems": [
+        "api",
+        "github",
+        "payload-efficiency"
+      ],
+      "title": "GitHub PR Cache Router - cached PR lists and comments",
+      "type": "api-route"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/api.linear.jsonl",
       "chunk_hashes": [
         "b6b43f4680d98015cd01452b88fb2d6b42e17c33fc8ff476d952595acec34b7c"
       ],
-      "content_hash": "8abf24b843dc586bdc7c2a8c906523d87dd586aa1fb52c2a2bce5bc26affea20",
+      "content_hash": "c4079f1bc37adc299868e55079c34e519507b451615adf911258c41518606ff3",
       "disclosure_group": "reference",
       "doc_id": "api.linear",
       "doc_kind": "api_reference",
@@ -755,9 +887,9 @@
         "stored_chunks": 1
       },
       "excerpt": "Linear Router \u2014 /api/linear Companion HTML: Linear integration surface: per user OAuth, admin controlled OAuth client config, and authenticated proxy reads/writes against Linear's GraphQL API for teams, projects, users, labels, workflow states, issues, and a synthesized board view. Mount Field Value Prefix /api/linear Source [src/neura/server/api linear.py][src] Auth bearer/session (most); admin role required for /ad",
-      "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "FastAPI router at /api/linear; bearer or session auth; OAuth start/confirm/disconnect/admin-config plus authenticated proxy reads over Linear's GraphQL API; issue create/update/state-move backed by user_linear_tokens.",
+      "last_reviewed_at": "2026-06-02",
+      "last_updated": "2026-06-02",
+      "machine_summary": "FastAPI router at /api/linear; bearer or session auth; OAuth start/confirm/disconnect/admin-config plus authenticated proxy reads over Linear's GraphQL API; issue create/update/state-move backed by user_linear_tokens; cached project issues and boards support filters, cursors, per-column limits, and view=summary.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -936,7 +1068,7 @@
       "chunk_hashes": [
         "a06f17fa598af42239d7a0a8192945e7b2c1aa790d6524a677086ae48a3ebf3c"
       ],
-      "content_hash": "162b6fc5733dc9ab420078e2a5e763db6c11d0981734fd9581ce0bd380f3c996",
+      "content_hash": "9f947d9d6aafeb78dbe990bc292d87d0d6cfab755ff437fb28020e09ed6671ef",
       "disclosure_group": "reference",
       "doc_id": "api.projects",
       "doc_kind": "api_reference",
@@ -945,9 +1077,9 @@
         "stored_chunks": 1
       },
       "excerpt": "Projects Router \u2014 /api/projects Companion HTML: Workspace scoped project CRUD plus integration toggles. A \"project\" is a unit of work that ties together a Linear team, a Slack workspace/channel, one or more GitHub repos, and member access. Mount Field Value Prefix /api/projects Source [src/neura/server/api projects.py][src] Auth bearer (API AUTH TOKEN) OR session cookie Audience engineer, agent Routes The router expo",
-      "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "FastAPI router at /api/projects; bearer or session auth; per-tenant project CRUD with integration metadata; lists derived from projects + project_integrations tables.",
+      "last_reviewed_at": "2026-06-02",
+      "last_updated": "2026-06-02",
+      "machine_summary": "FastAPI router at /api/projects; bearer or session auth; per-tenant project CRUD with integration metadata; lists derived from projects + project_integrations tables; project sessions and project tasks support opt-in summary projections.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -1000,7 +1132,7 @@
       "chunk_hashes": [
         "c6d1eea18ffb924d5c399c85fecb72ca32acc80068b1f693a847bda342222b9d"
       ],
-      "content_hash": "964f53b9faf39b00dcd053389721deaf6d8f2fdcd7619119b452b1d0e0ed6323",
+      "content_hash": "181741dcfeea0338c2ba088c5c67dad64290701a45b20c963f524d33a6065ee7",
       "disclosure_group": "reference",
       "doc_id": "api.router",
       "doc_kind": "encyclopedia_index",
@@ -1008,7 +1140,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "API \u2014 Router Reference Read when: an agent or engineer needs to navigate or file work under docs/api/. Files in this directory Doc Read when\u2026 Status Reference for the admin orchestration router \u2014 PRD to PR pipeline controls and a draft Reference for the /admin/purge router \u2014 tenant data purge endpoints for complian draft Reference for the /api/artifacts router \u2014 agent produced file/image artifacts at draft Reference ",
+      "excerpt": "API \u2014 Router Reference Read when: an agent or engineer needs to navigate or file work under docs/api/. Files in this directory Doc Read when\u2026 Status Reference for the admin orchestration router \u2014 PRD to PR pipeline controls and a draft Reference for the /admin/purge router \u2014 tenant data purge endpoints for complian draft Reference for project, ticket, and team board overlay endpoints with summary payload modes. curre",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Agent router for docs/api/. Indexes per-router reference docs and filing rules.",
@@ -8708,6 +8840,153 @@
         "agent"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/projects.017-react-score-and-page-efficiency.jsonl",
+      "chunk_hashes": [
+        "083248b9fb53c8de6b77d1a07c4c2bd6e00c72362a0dc56414d0437781479c65"
+      ],
+      "content_hash": "827c576679885e1e188564d61ac1e6929ee4154bfe6e3ee51ca2424e43b7c4d9",
+      "disclosure_group": "overview",
+      "doc_id": "projects.017-react-score-and-page-efficiency",
+      "doc_kind": "project_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "017 React Score And Page Efficiency Companion HTML: Status: implementing. The active thread goal authorizes execution against this plan. Problem The current frontend has a React Doctor score of 56/100 even after the warning only view reports 100/100. The default diagnostics remain broad enough that ad hoc cleanup risks spending time on low value warnings while leaving user facing page efficiency unchanged. The starti",
+      "last_reviewed_at": "2026-06-02",
+      "last_updated": "2026-06-02",
+      "machine_summary": "Implementing project spec. Goal: raise React Doctor score and reduce payload bloat. Current verified slices: telemetry exact session lookup, summary event payload mode, event type and tool_class filtering, unknown event-type normalization to event_msg, payload-derived telemetry session ID recovery, transcript detail tool-class filter/count strip, lowercase tool taxonomy alignment, unattributed telemetry repo rollup, route metrics headers, session-list summary projection opt-in, lazy full-payload expansion, project task status-scoped fetches, project task summary projection and exact-offset cursor pagination, project tasks page summary fetch-contract proof, project session cursor pagination, project session summary projection, GitHub PR SQL keyset limits, GitHub PR summary projections, GitHub PR UI summary/state/cursor proof, GitHub PR detail/comment repo-disambiguation UI proof, GitHub comment kind/cursor pagination, Linear issue SQL filters and frontend page opt-in, Linear issue-list summary search/cursor UI proof, Linear board/list summary projections, Linear board summary polling UI proof, non-telemetry fixture row/projection metric derivation, Linear SQL summary projections for project issue list and board summary views, Linear board per-column polling limits, agent-orchestrator Linear board summary projections and polling limits, API docs for GitHub PR, Linear, and agent-orchestrator summary modes, Railway private-networking runbook, UVICORN_HOST deploy-time listener knob, capture-time Railway readback validation, shared frontend proxy route metadata, template-derived route-plan required IDs, runtime proxy route-class measurement header, accessibility cleanup in selected dialogs, stable keys in selected renderers, markdown renderer stable keys, ChatWorkspace reducer cleanup, CreateIssueDialog and IssueDetailPanel reducer cleanup, repos page SWR pagination cleanup, CLI session detail split, inspector picker native dialog cleanup, brief registry stable keys, PRDetail reducer cleanup, PrDiffView reducer cleanup, settings route query-derived GitHub remount cleanup, login route metadata/client split, ProjectSettings state cleanup, CodeTab reducer/state reset cleanup, unused library export pruning, dead internal export pruning, unused wrapper/barrel deletion, token-card barrel export pruning, scalar token-card preview component cleanup, generic token-card draft sync cleanup, SectionComponentsList drag-handle keyboard cleanup, TableToolbar fieldset semantics cleanup, Linear board fieldset toggle cleanup, repo filter listbox option cleanup, PR write cache helper extraction, token-chip DnD helper extraction, junction reorder keydown helper extraction, Gantt row helper extraction, design-system prototype image conversion to next/image, browser-test screenshot image conversion, browser-test video accessibility cleanup, variant-card keyed next/image cleanup, local-only helper export pruning, component helper module extraction, InputsForm controlled schema-defaults cleanup, token-card reducer-backed draft state, small form reducer cleanup, PromoteBar keyed reducer cleanup, browser-test status map and assertion key cleanup, fetch retry recursive backoff cleanup, low-risk Intl formatter hoisting, Storybook iframe sandboxing, table toast context/live-region cleanup, display-text punctuation cleanup, safe semantic-tag cleanup, server-page metadata exports, immutable sort cleanup, combine-iteration cleanup, residual control-label cleanup, code-editor picker labels, issue-detail labels, redundant Tailwind padding-axis cleanup, Shotgun lightbox effect-event cleanup, API key reveal state reset cleanup, transcript repo empty-state stabilization, and local Suspense wrappers for useSearchParams consumers. Remaining lanes: authorized Railway env mutation, authenticated production payload measurements, and latency measurement.",
+      "metadata_quality": {
+        "inferred_from": [
+          "react-doctor diagnostics gathered 2026-06-02",
+          "subagent bucket reports for accessibility, array keys, state, maintainability, and payload efficiency"
+        ],
+        "review_required_fields": [
+          "owners",
+          "related_docs",
+          "exit_criteria_targets"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "api.cli-sessions",
+          "api.linear",
+          "api.github-app"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.004-mobile-first",
+          "projects.014-automations"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-07-02",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/017-react-score-and-page-efficiency/spec.html",
+        "md": "docs/projects/017-react-score-and-page-efficiency/spec.md"
+      },
+      "status": "implementing",
+      "systems": [
+        "frontend",
+        "backend",
+        "telemetry",
+        "railway",
+        "docs-governance"
+      ],
+      "title": "017 - React Score And Page Efficiency",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.017-react-score-and-page-efficiency.orchestration-plan.jsonl",
+      "chunk_hashes": [
+        "90a54106d6c20452291867fb6961736582c722ef76b743e8f98d46fed848ea1d"
+      ],
+      "content_hash": "050fb991e988fdf802c6458593e579cd3a3ce3c918d74b634d87eb66403d4bd6",
+      "disclosure_group": "overview",
+      "doc_id": "projects.017-react-score-and-page-efficiency.orchestration-plan",
+      "doc_kind": "project_plan",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "017 Orchestration Plan Companion HTML: Run this plan from the Project 017 worktree, not the main checkout. Goal statement Complete Project 017 by coordinating specialist subagents to improve code agent telemetry completeness, preserve or raise the React Doctor baseline from 88/100, make top tool classes easier to inspect, prove smaller backend backed payloads on telemetry/GitHub/Linear/project pages, and validate Rai",
+      "last_reviewed_at": "2026-06-02",
+      "last_updated": "2026-06-02",
+      "machine_summary": "Project 017 orchestration plan. Current baseline: React Doctor 88/100 with 73 diagnostics. Run with specialist subagents across telemetry ingestion completeness, industry practice research, React cleanup buckets, frontend tool-class readability, backend summary/filter/cursor contracts, payload measurement, Railway private networking, and verification/docs. Production Railway mutation is gated by explicit authorization and authenticated public/private measurement evidence.",
+      "metadata_quality": {
+        "inferred_from": [
+          "Project 017 implementation state on 2026-06-02",
+          "subagent bucket requests for telemetry, React score, payload efficiency, and Railway routing"
+        ],
+        "review_required_fields": [
+          "owners",
+          "exit_criteria_targets"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "runbooks.railway-private-networking",
+          "api.linear",
+          "api.github-prs",
+          "api.agent-orchestrator"
+        ],
+        "governed_by": [],
+        "implements": [
+          "projects.017-react-score-and-page-efficiency"
+        ],
+        "related_to": [
+          "projects.011-prd-orchestration",
+          "architecture.agent-orchestration"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-07-02",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/017-react-score-and-page-efficiency/orchestration-plan.html",
+        "md": "docs/projects/017-react-score-and-page-efficiency/orchestration-plan.md"
+      },
+      "status": "implementing",
+      "systems": [
+        "frontend",
+        "backend",
+        "telemetry",
+        "railway",
+        "docs-governance"
+      ],
+      "title": "017 - Orchestration Plan",
+      "type": "plan"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/projects.router.jsonl",
       "chunk_hashes": [
         "1204a227a7f7de5c3932f7acbac02ba945d15f066d329d4a84c7ecab99d3db7c"
@@ -12222,6 +12501,81 @@
     {
       "audiences": [
         "engineer",
+        "operator",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.railway-private-networking.jsonl",
+      "chunk_hashes": [
+        "72677636c7a09c918ef8bee9050670333f1da8cf3161b023897eead39a0cf938"
+      ],
+      "content_hash": "ea3dfde8950476f18ab6907e2cf9fa44005f61bc1cd9abcb22f039713ae389a6",
+      "disclosure_group": "operations",
+      "doc_id": "runbooks.railway-private-networking",
+      "doc_kind": "operational_runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Railway Private Backend Routing Companion HTML: Use this when moving neura frontend server side backend traffic from the public API URL to Railway private networking. Do not expose .railway.internal domains to browser side JavaScript. Prerequisites Railway access to the platform neura project and production environment. Permission to change variables on neura frontend. The current public backend URL value for rollbac",
+      "last_reviewed_at": "2026-06-02",
+      "last_updated": "2026-06-02",
+      "machine_summary": "Runbook for setting neura-frontend BACKEND_URL to http://neura-api.railway.internal:8080, keeping browser/OAuth URLs public, setting UVICORN_HOST=:: only when IPv6 private networking requires it, measuring payload route latency with shared route metadata and exact capture-time readback validation, and rolling back to the public backend URL.",
+      "metadata_quality": {
+        "inferred_from": [
+          "Railway private networking docs checked 2026-06-02",
+          "frontend/src/app/api/proxy/[...path]/route.ts",
+          "frontend/next.config.ts",
+          "frontend/Dockerfile"
+        ],
+        "review_required_fields": [
+          "owners"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "runbooks.production-deploy",
+          "runbooks.infisical-railway-sync"
+        ],
+        "governed_by": [],
+        "implements": [
+          "projects.017-react-score-and-page-efficiency"
+        ],
+        "related_to": [
+          "api.projects",
+          "api.github-prs",
+          "api.linear",
+          "api.agent-orchestrator"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-07-02",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/railway-private-networking.html",
+        "md": "docs/runbooks/railway-private-networking.md"
+      },
+      "status": "draft",
+      "systems": [
+        "railway",
+        "frontend",
+        "backend",
+        "payload-efficiency"
+      ],
+      "title": "Railway Private Backend Routing",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent",
         "operator"
       ],
@@ -12291,7 +12645,7 @@
       "chunk_hashes": [
         "8060279cc24bd9f97c85979fece4abc5ad3b744181bfa7cb618aa603f62a6dfe"
       ],
-      "content_hash": "c2f6ee282742dee9097d5c0a7d6e152f028949dc2fae52d815fdfb3afba34cca",
+      "content_hash": "1beba6f9af59f89146b2d257384a8f863758ff05891bd6594aa12f7fabf5e324",
       "disclosure_group": "reference",
       "doc_id": "runbooks.router",
       "doc_kind": "encyclopedia_index",
@@ -12597,7 +12951,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 209
+    "stored_rows": 214
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

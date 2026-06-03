@@ -236,3 +236,49 @@ def test_db_lifespan_runs_when_flag_unset(monkeypatch: pytest.MonkeyPatch) -> No
         )
     finally:
         get_settings.cache_clear()
+
+
+def test_telemetry_lifespan_degrades_when_configured_pool_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured but unreachable telemetry DB must not fail app startup.
+
+    Railway preview envs can receive ``TELEMETRY_DATABASE_URL`` before the
+    sibling telemetry DB service has an active deployment. In that state the
+    API should still boot and let telemetry routes degrade through their repo
+    guards instead of failing the global ``/health`` check.
+    """
+    from neura.config import get_settings
+    from neura.main import create_app
+
+    monkeypatch.delenv("NEURA_SKIP_DB_LIFESPAN", raising=False)
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    monkeypatch.setenv(
+        "TELEMETRY_DATABASE_URL",
+        "postgresql+asyncpg://user:pass@telemetry.invalid:5432/neura_telemetry",
+    )
+    get_settings.cache_clear()
+
+    async def _failing_telemetry_pool() -> object:
+        raise OSError("telemetry unavailable")
+
+    monkeypatch.setattr("neura.main.get_telemetry_pool", _failing_telemetry_pool)
+
+    try:
+        app = create_app()
+        lifespan = app.router.lifespan_context
+        fn = getattr(lifespan, "__wrapped__", lifespan)
+        closure = getattr(fn, "__closure__", None) or ()
+        handlers: list[object] = []
+        for cell in closure:
+            value = cell.cell_contents
+            if isinstance(value, list):
+                handlers.extend(value)
+
+        telemetry_handler = next(
+            h for h in handlers if getattr(h, "__name__", "") == "_connect_telemetry_pool"
+        )
+
+        asyncio.run(telemetry_handler())
+    finally:
+        get_settings.cache_clear()
