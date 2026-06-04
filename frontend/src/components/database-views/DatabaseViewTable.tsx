@@ -1427,8 +1427,22 @@ function RowDetailDrawer({
   ) => Promise<void> | void;
   onClose: () => void;
 }) {
-  const visible = visibleFields.length > 0 ? visibleFields : fields.slice(0, 8);
   const open = Boolean(row);
+  // Keep the last row + evidence so the drawer retains its content while the
+  // Sheet plays its exit animation, instead of flashing an empty panel for
+  // ~300ms when `row` is nulled on close. Held in state (not a render-time ref)
+  // to satisfy the lint rule against accessing refs during render; `row` is
+  // used directly while open so there's no one-frame flash on open either.
+  const [retained, setRetained] = React.useState<{
+    row: DatabaseRow;
+    evidence: DatabaseRowEvidence | undefined;
+  } | null>(null);
+  React.useEffect(() => {
+    if (row) setRetained({ row, evidence });
+  }, [row, evidence]);
+  const displayRow = row ?? retained?.row ?? null;
+  const displayEvidence = row ? evidence : retained?.evidence;
+  const visible = visibleFields.length > 0 ? visibleFields : fields.slice(0, 8);
   return (
     <Sheet open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
       <SheetContent
@@ -1437,15 +1451,15 @@ function RowDetailDrawer({
         className="w-full gap-0 p-0 sm:max-w-xl"
         aria-label="Row detail"
       >
-        {row ? (
+        {displayRow ? (
           <>
             <SheetHeader className="flex flex-row items-start justify-between gap-3 space-y-0 border-b px-4 py-3">
               <div className="min-w-0">
                 <SheetTitle className="truncate text-sm">
-                  {formatValue(row.values.name_or_id)}
+                  {formatValue(displayRow.values.name_or_id)}
                 </SheetTitle>
                 <SheetDescription className="text-xs">
-                  {formatResourceFamilyLabel(row.resource_family)}
+                  {formatResourceFamilyLabel(displayRow.resource_family)}
                 </SheetDescription>
               </div>
               <Button
@@ -1470,21 +1484,21 @@ function RowDetailDrawer({
                     <span className="truncate text-muted-foreground">{field.label}</span>
                     {field.edit_policy === "annotation" ? (
                       <AnnotationValueEditor
-                        key={`${row.id}:${field.slug}:${formatEditableValue(row.values[field.slug])}`}
+                        key={`${displayRow.id}:${field.slug}:${formatEditableValue(displayRow.values[field.slug])}`}
                         field={field}
-                        value={row.values[field.slug]}
-                        onChange={(value) => onAnnotationValueChange?.(row, field, value)}
+                        value={displayRow.values[field.slug]}
+                        onChange={(value) => onAnnotationValueChange?.(displayRow, field, value)}
                       />
                     ) : (
                       <span className="min-w-0 break-words">
-                        {formatFieldValue(field, row.values[field.slug])}
+                        {formatFieldValue(field, displayRow.values[field.slug])}
                       </span>
                     )}
                   </div>
                 ))}
               </div>
               <div className="border-t pt-4">
-                <RowEvidence evidence={evidence} loading={loading} />
+                <RowEvidence evidence={displayEvidence} loading={loading} />
               </div>
             </div>
           </>
