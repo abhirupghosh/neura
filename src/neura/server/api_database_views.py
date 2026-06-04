@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from neura.database_views.field_catalog import (
@@ -14,9 +14,14 @@ from neura.database_views.field_catalog import (
     validate_view_config,
 )
 from neura.db.repositories.database_views import reject_source_field_write
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import get_current_user_id, require_project_role_for_request
 
-database_view_router = APIRouter(prefix="/api", tags=["database-views"])
+database_view_router = APIRouter(
+    prefix="/api",
+    tags=["database-views"],
+    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
 RESOURCE_FAMILIES_QUERY = Query(default=[])
 
 
