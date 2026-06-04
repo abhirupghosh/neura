@@ -1,0 +1,278 @@
+"""Pure unit tests for the database-view SQL query compiler."""
+
+from __future__ import annotations
+
+import pytest
+
+from neura.database_views.field_catalog import (
+    FieldValidationError,
+    annotation_field_slug,
+    catalog_map,
+)
+from neura.database_views.query_compiler import (
+    CompiledClause,
+    compile_filter_tree,
+    compile_order_by,
+    references_annotation,
+)
+
+# A catalog spanning code sessions + telemetry sessions covers every value
+# type exercised below: text, enum, datetime, currency, duration, number,
+# json, url, relation, artifact_list.
+_CATALOG = catalog_map(["code_session", "telemetry_session", "agent_action"])
+
+_ANNOTATION_FIELDS = [
+    {
+        "id": "f1",
+        "resource_family": "code_session",
+        "slug": "review_note",
+        "label": "Review Note",
+        "value_type": "text",
+    }
+]
+_ANNOTATION_CATALOG = catalog_map(["code_session"], annotation_fields=_ANNOTATION_FIELDS)
+
+
+def _compile(tree: dict, *, json_column: str = "row_values") -> CompiledClause:
+    return compile_filter_tree(tree, _CATALOG, json_column=json_column)
+
+
+def test_empty_tree_compiles_to_true() -> None:
+    clause = compile_filter_tree({}, _CATALOG)
+    assert clause.sql == "TRUE"
+    assert clause.params == []
+
+
+def test_none_tree_compiles_to_true() -> None:
+    clause = compile_filter_tree(None, _CATALOG)
+    assert clause.sql == "TRUE"
+    assert clause.params == []
+
+
+def test_eq_is_null_safe_text() -> None:
+    clause = _compile({"field": "status", "op": "eq", "value": "failed"})
+    assert clause.sql == "((row_values->>'status') IS NOT DISTINCT FROM %s)"
+    assert clause.params == ["failed"]
+
+
+def test_neq_uses_is_distinct_from() -> None:
+    clause = _compile({"field": "status", "op": "neq", "value": "done"})
+    assert clause.sql == "((row_values->>'status') IS DISTINCT FROM %s)"
+    assert clause.params == ["done"]
+
+
+def test_eq_numeric_casts_both_sides() -> None:
+    # Typed casts bind the param as text-on-the-wire (`%s::text`) and stringify
+    # the value, so asyncpg never infers (and rejects) a typed placeholder.
+    clause = _compile({"field": "cost_usd", "op": "eq", "value": 1.5})
+    assert clause.sql == (
+        "((row_values->>'cost_usd')::numeric IS NOT DISTINCT FROM (%s::text)::numeric)"
+    )
+    assert clause.params == ["1.5"]
+
+
+def test_datetime_ordered_after_casts_to_timestamptz() -> None:
+    clause = _compile({"field": "started_at", "op": "after", "value": "2026-01-01T00:00:00Z"})
+    assert clause.sql == (
+        "((row_values->>'started_at')::timestamptz IS NOT NULL "
+        "AND (row_values->>'started_at')::timestamptz > (%s::text)::timestamptz)"
+    )
+    assert clause.params == ["2026-01-01T00:00:00Z"]
+
+
+def test_numeric_gte_uses_numeric_cast() -> None:
+    clause = _compile({"field": "cost_usd", "op": "gte", "value": 10})
+    assert clause.sql == (
+        "((row_values->>'cost_usd')::numeric IS NOT NULL "
+        "AND (row_values->>'cost_usd')::numeric >= (%s::text)::numeric)"
+    )
+    assert clause.params == ["10"]
+
+
+def test_contains_uses_ilike_wildcards() -> None:
+    clause = _compile({"field": "branch", "op": "contains", "value": "main"})
+    assert clause.sql == "((row_values->>'branch') ILIKE %s ESCAPE '\\')"
+    assert clause.params == ["%main%"]
+
+
+def test_contains_escapes_like_metacharacters() -> None:
+    # ``%``, ``_`` and ``\`` in the value must match literally (parity with the
+    # Python ``str(expected).lower() in str(actual).lower()`` substring match),
+    # not act as wildcards.
+    clause = _compile({"field": "branch", "op": "contains", "value": "100%_x\\y"})
+    assert clause.sql == "((row_values->>'branch') ILIKE %s ESCAPE '\\')"
+    assert clause.params == ["%100\\%\\_x\\\\y%"]
+
+
+def test_contains_none_value_matches_literal_none() -> None:
+    # Python stringifies expected via ``str(None)`` -> ``"none"``; mirror that
+    # instead of binding NULL.
+    clause = _compile({"field": "branch", "op": "contains", "value": None})
+    assert clause.params == ["%none%"]
+
+
+def test_in_uses_any_text_array() -> None:
+    clause = _compile({"field": "status", "op": "in", "value": ["a", "b"]})
+    assert clause.sql == "((row_values->>'status') = ANY(%s::text[]))"
+    assert clause.params == [["a", "b"]]
+
+
+def test_not_in_is_null_safe() -> None:
+    clause = _compile({"field": "status", "op": "not_in", "value": ["x"]})
+    assert clause.sql == (
+        "((row_values->>'status') IS NULL OR (row_values->>'status') <> ALL(%s::text[]))"
+    )
+    assert clause.params == [["x"]]
+
+
+def test_in_non_list_compiles_to_false() -> None:
+    clause = _compile({"field": "status", "op": "in", "value": "oops"})
+    assert clause.sql == "FALSE"
+    assert clause.params == []
+
+
+def test_is_empty_covers_null_array_object_and_blank() -> None:
+    clause = _compile({"field": "error", "op": "is_empty"})
+    assert clause.sql == (
+        "((row_values->'error') IS NULL "
+        "OR (row_values->'error') = 'null'::jsonb "
+        "OR (row_values->'error') = '[]'::jsonb "
+        "OR (row_values->'error') = '{}'::jsonb "
+        "OR (row_values->>'error') = '')"
+    )
+    assert clause.params == []
+
+
+def test_is_not_empty_negates_empty_clause() -> None:
+    clause = _compile({"field": "error", "op": "is_not_empty"})
+    assert clause.sql.startswith("(NOT (")
+    assert "(row_values->'error') IS NULL" in clause.sql
+    assert clause.params == []
+
+
+def test_artifact_list_contains_uses_text_projection() -> None:
+    clause = _compile({"field": "evidence_links", "op": "contains", "value": "pr"})
+    assert clause.sql == "((row_values->>'evidence_links') ILIKE %s ESCAPE '\\')"
+    assert clause.params == ["%pr%"]
+
+
+def test_nested_and_or_combines_with_correct_param_order() -> None:
+    tree = {
+        "and": [
+            {"field": "status", "op": "eq", "value": "failed"},
+            {
+                "or": [
+                    {"field": "branch", "op": "contains", "value": "main"},
+                    {"field": "cost_usd", "op": "gt", "value": 5},
+                ]
+            },
+        ]
+    }
+    clause = compile_filter_tree(tree, _CATALOG)
+    assert clause.sql == (
+        "(((row_values->>'status') IS NOT DISTINCT FROM %s) AND "
+        "(((row_values->>'branch') ILIKE %s ESCAPE '\\') OR "
+        "((row_values->>'cost_usd')::numeric IS NOT NULL "
+        "AND (row_values->>'cost_usd')::numeric > (%s::text)::numeric)))"
+    )
+    assert clause.params == ["failed", "%main%", "5"]
+
+
+def test_empty_and_is_true_empty_or_is_false() -> None:
+    assert compile_filter_tree({"and": []}, _CATALOG).sql == "TRUE"
+    assert compile_filter_tree({"or": []}, _CATALOG).sql == "FALSE"
+
+
+def test_custom_json_column_threads_through() -> None:
+    clause = _compile({"field": "status", "op": "eq", "value": "x"}, json_column="c.row_values")
+    assert clause.sql == "((c.row_values->>'status') IS NOT DISTINCT FROM %s)"
+
+
+def test_unknown_field_raises() -> None:
+    with pytest.raises(FieldValidationError, match="not allowed"):
+        _compile({"field": "nope", "op": "eq", "value": "x"})
+
+
+def test_disallowed_op_raises() -> None:
+    # ``error`` is json: gt is not in its filter_ops.
+    with pytest.raises(FieldValidationError, match="not allowed"):
+        _compile({"field": "error", "op": "gt", "value": 1})
+
+
+def test_bad_param_style_raises() -> None:
+    with pytest.raises(FieldValidationError, match="param style"):
+        compile_filter_tree({}, _CATALOG, param_style="$1")
+
+
+# --- compile_order_by ---------------------------------------------------
+
+
+def test_order_by_appends_stable_tiebreaker() -> None:
+    order = compile_order_by([], _CATALOG)
+    assert order == "resource_family ASC, resource_id ASC"
+
+
+def test_order_by_multi_level_with_casts_and_nulls_last() -> None:
+    order = compile_order_by(
+        [
+            {"field": "cost_usd", "direction": "desc"},
+            {"field": "started_at", "direction": "asc"},
+            {"field": "status", "direction": "asc"},
+        ],
+        _CATALOG,
+    )
+    assert order == (
+        "(row_values->>'cost_usd')::numeric DESC NULLS LAST, "
+        "(row_values->>'started_at')::timestamptz ASC NULLS LAST, "
+        "(row_values->>'status') ASC NULLS LAST, "
+        "resource_family ASC, resource_id ASC"
+    )
+
+
+def test_order_by_rejects_unsortable_field() -> None:
+    with pytest.raises(FieldValidationError, match="not sortable"):
+        compile_order_by([{"field": "error", "direction": "asc"}], _CATALOG)
+
+
+def test_order_by_rejects_bad_direction() -> None:
+    with pytest.raises(FieldValidationError, match="direction"):
+        compile_order_by([{"field": "status", "direction": "sideways"}], _CATALOG)
+
+
+# --- references_annotation ----------------------------------------------
+
+
+def test_references_annotation_detects_prefixed_filter_slug() -> None:
+    slug = annotation_field_slug("f1")
+    tree = {"field": slug, "op": "eq", "value": "x"}
+    assert references_annotation(tree, None, None, _ANNOTATION_CATALOG) is True
+
+
+def test_references_annotation_detects_edit_policy() -> None:
+    # f1 has edit_policy == "annotation" in the dynamic catalog; reference it
+    # through a sort instead of a filter to exercise the sort path.
+    slug = annotation_field_slug("f1")
+    assert references_annotation(None, [{"field": slug}], None, _ANNOTATION_CATALOG) is True
+
+
+def test_references_annotation_via_grouping() -> None:
+    slug = annotation_field_slug("f1")
+    assert references_annotation(None, None, {"field": slug}, _ANNOTATION_CATALOG) is True
+
+
+def test_references_annotation_false_for_source_fields() -> None:
+    tree = {
+        "and": [
+            {"field": "status", "op": "eq", "value": "failed"},
+            {"field": "cost_usd", "op": "gt", "value": 1},
+        ]
+    }
+    assert (
+        references_annotation(
+            tree,
+            [{"field": "started_at"}],
+            {"field": "status"},
+            _CATALOG,
+        )
+        is False
+    )
