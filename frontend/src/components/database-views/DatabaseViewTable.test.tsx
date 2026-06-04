@@ -191,6 +191,39 @@ function changeInput(label: string, value: string): void {
   });
 }
 
+/** Opens the active-tab `⋯` dropdown (radix opens on pointerdown). */
+function openViewMenu(): void {
+  const trigger = document.body.querySelector(
+    '[data-testid="database-view-menu-trigger"]',
+  ) as HTMLButtonElement | null;
+  if (!trigger) throw new Error("view menu trigger not found");
+  act(() => {
+    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+/** Selects a radix menu item by test id (radix items fire on pointerup). */
+function selectMenuItem(testId: string): void {
+  const item = document.body.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+  if (!item) throw new Error(`menu item not found: ${testId}`);
+  act(() => {
+    item.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    item.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+/** Clicks an element by exact data-testid (used for dialog action buttons). */
+function clickTestId(testId: string): void {
+  const node = document.body.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+  if (!node) throw new Error(`element not found: ${testId}`);
+  act(() => {
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
 describe("DatabaseViewTable", () => {
   it("infers default columns and separates personal/project saved views", async () => {
     await mount(
@@ -288,6 +321,201 @@ describe("DatabaseViewTable", () => {
     clickButton("Failed runs");
 
     expect(onViewChange).toHaveBeenCalledWith("project-view");
+  });
+
+  it("reorders visible columns from the Properties reorder list", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    clickButton("Properties");
+    // The reorder list mirrors the visible default columns in display order.
+    const items = Array.from(
+      document.body.querySelectorAll('[data-testid="database-column-reorder-item"]'),
+    ).map((node) => node.getAttribute("data-slug"));
+    expect(items).toEqual(["resource", "name_or_id", "status"]);
+
+    // Moving "name_or_id" up swaps it ahead of "resource" in field_order.
+    clickButton("Move Name up");
+    const latest = onConfigChange.mock.calls.at(-1)![0];
+    expect(latest.display.field_order).toEqual(["name_or_id", "resource", "status"]);
+
+    // The flat table re-renders headers in the new order.
+    const headerText = Array.from(document.body.querySelectorAll("th"))
+      .map((th) => th.textContent?.trim())
+      .filter(Boolean);
+    expect(headerText.slice(0, 2)).toEqual(["Name", "Resource"]);
+  });
+
+  it("persists a column width from the header resize handle", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    // Double-click resets to the default width, exercising the persisted path
+    // without needing synthetic pointer-drag geometry in happy-dom.
+    const handle = document.body.querySelector(
+      '[data-testid="database-column-resize"]',
+    ) as HTMLButtonElement;
+    expect(handle).not.toBeNull();
+    act(() => {
+      handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    const latest = onConfigChange.mock.calls.at(-1)![0];
+    // First visible column is "resource"; the default width lands in field_widths.
+    expect(latest.display.field_widths.resource).toBe(180);
+  });
+
+  it("widens a column via the keyboard resize handle", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    const handle = document.body.querySelector(
+      '[data-testid="database-column-resize"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    const latest = onConfigChange.mock.calls.at(-1)![0];
+    // Default 180 + 8px step.
+    expect(latest.display.field_widths.resource).toBe(188);
+  });
+
+  it("shows an Edited indicator and wires Save/Reset", async () => {
+    const onSaveEdits = vi.fn();
+    const onResetEdits = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        isEdited
+        onSaveEdits={onSaveEdits}
+        onResetEdits={onResetEdits}
+      />,
+    );
+
+    expect(document.body.querySelector('[data-testid="database-view-edited"]')).not.toBeNull();
+    clickButton("Save view edits");
+    expect(onSaveEdits).toHaveBeenCalled();
+    clickButton("Discard view edits");
+    expect(onResetEdits).toHaveBeenCalled();
+  });
+
+  it("renames the active view through the tab menu dialog", async () => {
+    const onRenameView = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onRenameView={onRenameView}
+      />,
+    );
+
+    openViewMenu();
+    selectMenuItem("database-view-rename");
+    changeInput("View name", "Renamed view");
+    clickTestId("database-view-rename-save");
+
+    expect(onRenameView).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "personal-view" }),
+      "Renamed view",
+    );
+  });
+
+  it("duplicates the active view from the tab menu", async () => {
+    const onDuplicateView = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onDuplicateView={onDuplicateView}
+      />,
+    );
+
+    openViewMenu();
+    selectMenuItem("database-view-duplicate");
+    expect(onDuplicateView).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "personal-view" }),
+    );
+  });
+
+  it("confirms before deleting the active view", async () => {
+    const onDeleteView = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onDeleteView={onDeleteView}
+      />,
+    );
+
+    openViewMenu();
+    selectMenuItem("database-view-delete");
+    // Delete is gated behind a confirmation dialog — nothing fires yet.
+    expect(onDeleteView).not.toHaveBeenCalled();
+    clickTestId("database-view-delete-confirm");
+    expect(onDeleteView).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "personal-view" }),
+    );
+  });
+
+  it("offers Reset to shared default only for overridden project views", async () => {
+    const onResetOverride = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session", "browser_run"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="project-view"
+        projectViewsAllowed
+        hasOverride
+        onResetOverride={onResetOverride}
+      />,
+    );
+
+    openViewMenu();
+    selectMenuItem("database-view-reset-override");
+    expect(onResetOverride).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "project-view" }),
+    );
   });
 
   it("lets enum filter values be picked from valid row values", async () => {
