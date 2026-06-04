@@ -118,7 +118,7 @@ const ROW: DatabaseRow = {
 };
 
 function clickButton(label: string): void {
-  const button = Array.from(container.querySelectorAll("button")).find(
+  const button = Array.from(document.body.querySelectorAll("button")).find(
     (item) => item.getAttribute("aria-label") === label || item.textContent?.includes(label),
   );
   if (!button) throw new Error(`button not found: ${label}`);
@@ -127,19 +127,8 @@ function clickButton(label: string): void {
   });
 }
 
-function changeSelect(label: string, value: string): void {
-  const select = Array.from(container.querySelectorAll("select")).find(
-    (item) => item.getAttribute("aria-label") === label,
-  ) as HTMLSelectElement | undefined;
-  if (!select) throw new Error(`select not found: ${label}`);
-  act(() => {
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-}
-
 function changeInput(label: string, value: string): void {
-  const input = Array.from(container.querySelectorAll("input")).find(
+  const input = Array.from(document.body.querySelectorAll("input")).find(
     (item) => item.getAttribute("aria-label") === label,
   ) as HTMLInputElement | undefined;
   if (!input) throw new Error(`input not found: ${label}`);
@@ -170,8 +159,11 @@ describe("DatabaseViewTable", () => {
     expect(container.textContent).toContain("Name");
     expect(container.textContent).toContain("Status");
     expect(container.textContent).not.toContain("Cost");
-    expect(container.querySelector('optgroup[label="Personal"]')).not.toBeNull();
-    expect(container.querySelector('optgroup[label="Project shared"]')).not.toBeNull();
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(
+      "Mine",
+    );
+    expect(container.textContent).toContain("Failed runs");
+    expect(container.textContent).toContain("Shared");
   });
 
   it("emits display overrides when a field is toggled", async () => {
@@ -187,8 +179,8 @@ describe("DatabaseViewTable", () => {
       />,
     );
 
-    clickButton("Fields");
-    const costCheckbox = Array.from(container.querySelectorAll("label")).find((label) =>
+    clickButton("Properties");
+    const costCheckbox = Array.from(document.body.querySelectorAll("label")).find((label) =>
       label.textContent?.includes("Cost"),
     )!.querySelector("input")!;
     act(() => {
@@ -214,18 +206,21 @@ describe("DatabaseViewTable", () => {
     );
 
     clickButton("Filters");
-    clickButton("Add filter");
+    clickButton("Add filter Resource");
     expect(onConfigChange.mock.calls.at(-1)![0].filters.field).toBe("resource");
+    expect(onConfigChange.mock.calls.at(-1)![0].filters.value).toBe("Code Session");
+    expect(document.body.textContent).toContain("Resource is Code Session");
 
     clickButton("Sort");
-    clickButton("Add sort");
+    clickButton("Add sort Resource");
     expect(onConfigChange.mock.calls.at(-1)![0].sorts[0]).toEqual({
       field: "resource",
       direction: "asc",
     });
 
     clickButton("Group");
-    changeSelect("Group field", "status");
+    clickButton("Group field");
+    clickButton("Status");
     expect(onConfigChange.mock.calls.at(-1)![0].grouping).toEqual({ field: "status" });
   });
 
@@ -242,9 +237,35 @@ describe("DatabaseViewTable", () => {
       />,
     );
 
-    changeSelect("Saved view", "project-view");
+    clickButton("Failed runs");
 
     expect(onViewChange).toHaveBeenCalledWith("project-view");
+  });
+
+  it("lets enum filter values be picked from valid row values", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    clickButton("Filters");
+    clickButton("Add filter Status");
+    clickButton("Filter value");
+    clickButton("running");
+
+    expect(onConfigChange.mock.calls.at(-1)![0].filters).toEqual({
+      field: "status",
+      op: "eq",
+      value: "running",
+    });
+    expect(document.body.textContent).toContain("Status is running");
   });
 
   it("opens the row drawer and requests lazy evidence", async () => {
@@ -289,8 +310,8 @@ describe("DatabaseViewTable", () => {
       />,
     );
 
-    clickButton("Fields");
-    const noteCheckbox = Array.from(container.querySelectorAll("label")).find((label) =>
+    clickButton("Properties");
+    const noteCheckbox = Array.from(document.body.querySelectorAll("label")).find((label) =>
       label.textContent?.includes("Review Note"),
     )!.querySelector("input")!;
     act(() => {
@@ -319,7 +340,7 @@ describe("DatabaseViewTable", () => {
       />,
     );
 
-    clickButton("Fields");
+    clickButton("Properties");
     changeInput("Annotation field label", "QA Note");
     clickButton("Add annotation field");
     await act(async () => {

@@ -16,9 +16,9 @@ const EXECUTION_RESOURCE_FAMILIES: DatabaseResourceFamily[] = [
 
 export default function AllTranscriptsPage() {
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div>
-        <nav className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <header className="flex shrink-0 items-center justify-between gap-3">
+        <nav className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Link
             href="/transcripts"
             className="hover:text-foreground hover:underline underline-offset-4"
@@ -28,11 +28,8 @@ export default function AllTranscriptsPage() {
           <span aria-hidden>›</span>
           <span className="text-foreground">All sessions</span>
         </nav>
-        <h1 className="text-xl font-semibold">All runs</h1>
-        <p className="text-sm text-muted-foreground">
-          Telemetry sessions and browser harness runs, newest first.
-        </p>
-      </div>
+        <h1 className="text-sm font-medium text-foreground">All runs</h1>
+      </header>
       <DatabaseViewSurface
         resourceFamilies={EXECUTION_RESOURCE_FAMILIES}
         defaultViewName="Execution runs"

@@ -115,7 +115,7 @@ function RepoCard({ repo }: { repo: TelemetryRepo }) {
       <CardHeader className="pb-2">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <FolderGit2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0">
               {isCanonical && repo.repo_owner ? (
                 <span className="block truncate text-[11px] leading-tight text-muted-foreground">
@@ -149,12 +149,12 @@ function RepoCard({ repo }: { repo: TelemetryRepo }) {
                   transitionDuration: "120ms",
                 }}
               >
-                <ExternalLink aria-hidden className="h-3.5 w-3.5" />
+                <ExternalLink aria-hidden className="size-3.5" />
               </a>
             ) : (
               <UnmatchedBadge ambiguous={repo.ambiguous} />
             )}
-            <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/card:opacity-100" />
+            <ArrowRight className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/card:opacity-100" />
           </div>
         </div>
       </CardHeader>

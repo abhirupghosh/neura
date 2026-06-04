@@ -321,6 +321,7 @@ export function DatabaseViewSurface({
       savedViews={tableViews}
       activeViewId={activeView?.id ?? activeViewId ?? tableViews[0]?.id ?? null}
       isLoading={loadingRows || personalViews.isLoading || projectViews.isLoading || catalog.isLoading}
+      projectViewsAllowed={Boolean(projectId)}
       evidenceByRowId={evidenceState.byRowId}
       loadingEvidenceRowId={evidenceState.loadingRowId}
       onViewChange={handleViewChange}

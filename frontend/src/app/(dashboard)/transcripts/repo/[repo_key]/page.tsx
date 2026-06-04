@@ -82,7 +82,7 @@ export default function RepoTranscriptsPage() {
                 transitionDuration: "120ms",
               }}
             >
-              <ExternalLink aria-hidden className="h-4 w-4" />
+              <ExternalLink aria-hidden className="size-4" />
             </a>
           ) : !isUnattributed && repo ? (
             <Badge

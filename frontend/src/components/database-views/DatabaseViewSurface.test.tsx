@@ -197,7 +197,7 @@ async function flush(): Promise<void> {
 }
 
 function clickButton(label: string): void {
-  const button = Array.from(container.querySelectorAll("button")).find(
+  const button = Array.from(document.body.querySelectorAll("button")).find(
     (item) => item.getAttribute("aria-label") === label || item.textContent?.includes(label),
   );
   if (!button) throw new Error(`button not found: ${label}`);
@@ -207,7 +207,7 @@ function clickButton(label: string): void {
 }
 
 function changeInput(label: string, value: string): void {
-  const input = Array.from(container.querySelectorAll("input")).find(
+  const input = Array.from(document.body.querySelectorAll("input")).find(
     (item) => item.getAttribute("aria-label") === label,
   ) as HTMLInputElement | undefined;
   if (!input) throw new Error(`input not found: ${label}`);
@@ -273,8 +273,11 @@ describe("DatabaseViewSurface", () => {
       <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
     );
 
-    expect(container.textContent).toContain("Cost");
-    expect(container.textContent).not.toContain("Status");
+    const headers = Array.from(container.querySelectorAll("th")).map((header) =>
+      header.textContent?.trim(),
+    );
+    expect(headers).toContain("Cost");
+    expect(headers).not.toContain("Status");
   });
 
   it("persists config changes as user overrides for saved views", async () => {
@@ -288,8 +291,8 @@ describe("DatabaseViewSurface", () => {
       <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
     );
 
-    clickButton("Fields");
-    const costCheckbox = Array.from(container.querySelectorAll("label")).find((label) =>
+    clickButton("Properties");
+    const costCheckbox = Array.from(document.body.querySelectorAll("label")).find((label) =>
       label.textContent?.includes("Cost"),
     )!.querySelector("input")!;
     await act(async () => {
@@ -316,7 +319,8 @@ describe("DatabaseViewSurface", () => {
       />,
     );
 
-    clickButton("Project");
+    clickButton("Save view");
+    clickButton("Project shared view");
     await flush();
 
     expect(api.createProjectDatabaseView).toHaveBeenCalledWith(
@@ -391,7 +395,7 @@ describe("DatabaseViewSurface", () => {
   it("creates annotation fields and makes the new column visible", async () => {
     await mount(<DatabaseViewSurface resourceFamilies={["code_session"]} projectId="p1" />);
 
-    clickButton("Fields");
+    clickButton("Properties");
     changeInput("Annotation field label", "QA Note");
     clickButton("Add annotation field");
     await flush();
