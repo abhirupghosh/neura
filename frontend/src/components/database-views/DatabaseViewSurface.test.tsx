@@ -245,6 +245,35 @@ describe("DatabaseViewSurface", () => {
     expect(container.textContent).toContain("Code Session");
   });
 
+  it("threads server facets from the API response into the filter value picker", async () => {
+    api.queryDatabaseRows.mockResolvedValue({
+      ...ROWS,
+      facets: {
+        status: [
+          { value: "queued", label: "queued", count: 12 },
+          { value: "failed", label: "failed", count: 4 },
+        ],
+      },
+    });
+
+    await mount(
+      <DatabaseViewSurface
+        resourceFamilies={["code_session", "browser_run"]}
+        projectId="p1"
+        defaultViewName="Harness runs"
+      />,
+    );
+
+    clickButton("Filters");
+    clickButton("Add filter Status");
+    clickButton("Filter value");
+
+    // The loaded row only carries status "running"; "queued"/"failed" can only
+    // come from the server facets being threaded through to the table.
+    expect(document.body.textContent).toContain("queued");
+    expect(document.body.textContent).toContain("failed");
+  });
+
   it("executes the preferred project saved view when one exists", async () => {
     api.useProjectDatabaseViews.mockReturnValue({
       data: { views: [PROJECT_VIEW] },

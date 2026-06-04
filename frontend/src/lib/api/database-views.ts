@@ -139,12 +139,27 @@ export interface DatabaseGroupSummary {
   count: number;
 }
 
+/**
+ * One server-computed facet bucket for a field. Value pickers prefer these
+ * over client-derived options because the server counts across the whole
+ * result set, not just the rows that happened to load into the current page.
+ */
+export interface DatabaseFacetValue {
+  value: string | number | boolean | null;
+  label: string;
+  count: number;
+}
+
+/** Server-computed facets keyed by field slug (Phase 1, A4). */
+export type DatabaseFacets = Record<string, DatabaseFacetValue[]>;
+
 export interface DatabaseRowsResponse {
   rows: DatabaseRow[];
   total: number;
   groups: DatabaseGroupSummary[];
   field_catalog: DatabaseFieldDefinition[];
   annotation_fields?: DatabaseAnnotationField[];
+  facets?: DatabaseFacets;
   view?: DatabaseSavedView;
 }
 

@@ -4,8 +4,6 @@ import * as React from "react";
 import {
   ArrowDownAZ,
   ArrowDownZA,
-  Check,
-  ChevronDown,
   Columns3,
   Filter,
   Group,
@@ -38,6 +36,7 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import type {
+  DatabaseFacets,
   DatabaseFieldDefinition,
   DatabaseFieldValueType,
   DatabaseGroupSummary,
@@ -50,24 +49,28 @@ import type {
   DatabaseViewDisplayConfig,
   DatabaseViewScope,
 } from "@/lib/api/database-views";
+import { DatabaseFilterBuilder, FieldPickerButton } from "./DatabaseFilterBuilder";
+import {
+  countFilterLeaves,
+  facetsToOptions,
+  flattenFilterChips,
+  formatFilterValue,
+  isFilterPrimitive,
+  operatorLabel,
+  operatorNeedsValue,
+  optionKey,
+  parseFilterTree,
+  removeLeafById,
+  resolveValueOptions,
+  serializeFilterTree,
+  type FilterChip,
+  type FilterGroup,
+  type FilterPrimitive,
+  type FilterValueOption,
+  type FilterValueOptionsByField,
+} from "./filter-tree";
 
 type ToolbarPanel = "fields" | "filters" | "sorts" | "grouping" | "display" | null;
-type FilterPrimitive = string | number | boolean | null;
-type FilterValue = FilterPrimitive | FilterPrimitive[];
-
-interface FilterCondition {
-  field: string;
-  op: string;
-  value?: FilterValue;
-}
-
-interface FilterValueOption {
-  value: FilterPrimitive;
-  label: string;
-  count: number;
-}
-
-type FilterValueOptionsByField = Record<string, FilterValueOption[]>;
 
 const USD_INTEGER_FORMATTER = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -95,6 +98,8 @@ export interface DatabaseViewTableProps {
   savedViews: DatabaseSavedView[];
   activeViewId?: string | null;
   groups?: DatabaseGroupSummary[];
+  /** Server-computed value facets per field slug; preferred over client options. */
+  facets?: DatabaseFacets;
   total?: number;
   isLoading?: boolean;
   projectViewsAllowed?: boolean;
@@ -121,6 +126,7 @@ const EMPTY_CONFIG: DatabaseViewConfig = {
 };
 const EMPTY_GROUPS: DatabaseGroupSummary[] = [];
 const EMPTY_EVIDENCE_BY_ROW_ID: Record<string, DatabaseRowEvidence | undefined> = {};
+const EMPTY_FACETS: DatabaseFacets = {};
 const ANNOTATION_VALUE_TYPES: DatabaseFieldValueType[] = [
   "text",
   "number",
@@ -129,11 +135,6 @@ const ANNOTATION_VALUE_TYPES: DatabaseFieldValueType[] = [
   "url",
   "json",
 ];
-const VALUE_OPTION_TYPES = new Set<DatabaseFieldValueType>([
-  "enum",
-  "relation",
-  "bool",
-]);
 
 export function DatabaseViewTable({
   resourceFamilies,
@@ -142,6 +143,7 @@ export function DatabaseViewTable({
   savedViews,
   activeViewId,
   groups = EMPTY_GROUPS,
+  facets = EMPTY_FACETS,
   total,
   isLoading = false,
   projectViewsAllowed = false,
@@ -164,6 +166,12 @@ export function DatabaseViewTable({
     draftConfig?.key === activeConfigKey ? draftConfig.value : configFromView(activeView);
   const [panel, setPanel] = React.useState<ToolbarPanel>(null);
   const [selectedRow, setSelectedRow] = React.useState<DatabaseRow | null>(null);
+  // The builder owns a live working tree so in-progress groups (which would
+  // collapse on serialize while they hold <2 leaves) survive across edits and
+  // keep stable React keys. It is re-seeded from config when the view changes.
+  const [filterDraft, setFilterDraft] = React.useState<{ key: string; tree: FilterGroup } | null>(
+    null,
+  );
 
   const visibleFieldSlugs = React.useMemo(
     () => inferVisibleFields(fieldCatalog, config.display),
@@ -173,13 +181,34 @@ export function DatabaseViewTable({
     () => orderFields(fieldCatalog, visibleFieldSlugs, config.display),
     [fieldCatalog, visibleFieldSlugs, config.display],
   );
-  const filterConditions = React.useMemo(
-    () => conditionsFromFilter(config.filters),
+  // Use the live working tree while editing the active view; otherwise parse
+  // the serialized config so saved/override filters render on first paint.
+  // Memoize the parse so identical `config.filters` keeps stable node ids
+  // (parseFilterTree mints fresh ids each call) — otherwise unrelated
+  // re-renders would remount query-bar chips and flicker.
+  const parsedFilterTree = React.useMemo(
+    () => parseFilterTree(config.filters),
     [config.filters],
   );
-  const valueOptionsByField = React.useMemo(
+  const filterTree =
+    filterDraft?.key === activeConfigKey ? filterDraft.tree : parsedFilterTree;
+  const filterCount = countFilterLeaves(filterTree);
+
+  // Client-derived options from loaded rows — the fallback when the server
+  // hasn't returned facets for a field yet (transient query / first paint).
+  const derivedOptionsByField = React.useMemo(
     () => deriveFilterValueOptions(fieldCatalog, rows),
     [fieldCatalog, rows],
+  );
+  // Server facets win; map them into the value-option shape pickers consume.
+  const facetOptionsByField = React.useMemo<FilterValueOptionsByField>(() => {
+    const out: FilterValueOptionsByField = {};
+    for (const slug of Object.keys(facets)) out[slug] = facetsToOptions(facets[slug]);
+    return out;
+  }, [facets]);
+  const optionsFor = React.useCallback(
+    (slug: string) => resolveValueOptions(slug, facetOptionsByField, derivedOptionsByField),
+    [facetOptionsByField, derivedOptionsByField],
   );
 
   function commit(next: DatabaseViewConfig) {
@@ -204,36 +233,13 @@ export function DatabaseViewTable({
     });
   }
 
-  function setFilterCondition(index: number, condition: FilterCondition) {
-    const field = fieldCatalog.find((item) => item.slug === condition.field);
-    const next = [...filterConditions];
-    next[index] = field
-      ? normalizeConditionForField(condition, field, valueOptionsByField[field.slug] ?? [])
-      : condition;
-    patchConfig({ filters: filterFromConditions(next) });
+  function setFilterTree(next: FilterGroup) {
+    setFilterDraft({ key: activeConfigKey, tree: next });
+    patchConfig({ filters: serializeFilterTree(next) });
   }
 
-  function removeFilterCondition(index: number) {
-    patchConfig({
-      filters: filterFromConditions(filterConditions.filter((_, i) => i !== index)),
-    });
-  }
-
-  function clearFilters() {
-    patchConfig({ filters: {} });
-  }
-
-  function addFilterCondition(fieldSlug?: string) {
-    const field =
-      fieldCatalog.find((item) => item.slug === fieldSlug && item.filter_ops.length > 0) ??
-      fieldCatalog.find((item) => item.filter_ops.length > 0);
-    if (!field) return;
-    patchConfig({
-      filters: filterFromConditions([
-        ...filterConditions,
-        defaultFilterCondition(field, valueOptionsByField[field.slug] ?? []),
-      ]),
-    });
+  function removeFilterChip(leafId: string) {
+    setFilterTree(removeLeafById(filterTree, leafId));
   }
 
   function setSortRule(index: number, rule: DatabaseSortRule) {
@@ -300,19 +306,16 @@ export function DatabaseViewTable({
           <div className="flex items-center gap-1 overflow-x-auto lg:justify-end">
             <ToolbarPopoverButton
               active={panel === "filters"}
-              count={filterConditions.length}
+              count={filterCount}
               icon={<Filter />}
               label="Filters"
               onOpenChange={(open) => setPanel(open ? "filters" : null)}
             >
-              <FilterPanel
+              <DatabaseFilterBuilder
                 fields={fieldCatalog}
-                conditions={filterConditions}
-                valueOptionsByField={valueOptionsByField}
-                onChange={setFilterCondition}
-                onAdd={addFilterCondition}
-                onRemove={removeFilterCondition}
-                onClear={clearFilters}
+                root={filterTree}
+                optionsFor={optionsFor}
+                onChange={setFilterTree}
               />
             </ToolbarPopoverButton>
             <ToolbarPopoverButton
@@ -378,14 +381,14 @@ export function DatabaseViewTable({
         </div>
 
         <ActiveQueryBar
-          filters={filterConditions}
+          chips={flattenFilterChips(filterTree)}
           sorts={config.sorts}
           grouping={config.grouping}
           fields={fieldCatalog}
-          valueOptionsByField={valueOptionsByField}
+          optionsFor={optionsFor}
           total={total ?? rows.length}
           visibleFieldCount={visibleFields.length}
-          onRemoveFilter={removeFilterCondition}
+          onRemoveChip={removeFilterChip}
           onOpenFilters={() => setPanel("filters")}
         />
       </div>
@@ -400,81 +403,13 @@ export function DatabaseViewTable({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto">
-        <Table className="table-fixed">
-          <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_hsl(var(--border))]">
-            <TableRow className="hover:bg-transparent">
-              {visibleFields.map((field) => (
-                <TableHead
-                  key={field.slug}
-                  className="h-9 w-[180px] max-w-[240px] truncate px-3 text-[11px] font-medium uppercase text-muted-foreground"
-                  title={field.label}
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1">
-                    <span className="truncate">{field.label}</span>
-                    {field.edit_policy === "annotation" && (
-                      <Badge variant="outline" className="px-1 py-0 text-[10px]">
-                        A
-                      </Badge>
-                    )}
-                  </span>
-                </TableHead>
-              ))}
-              <TableHead className="w-11" aria-label="Details" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {isLoading ? (
-              <SkeletonRows columns={visibleFields.length + 1} />
-            ) : rows.length === 0 ? (
-              <TableRow>
-                <TableCell
-                  colSpan={visibleFields.length + 1}
-                  className="h-32 text-center text-sm text-muted-foreground"
-                >
-                  No rows
-                </TableCell>
-              </TableRow>
-            ) : (
-              rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  className="group/row cursor-pointer"
-                  data-testid="database-row"
-                  onClick={() => openRow(row)}
-                >
-                  {visibleFields.map((field) => (
-                    <TableCell
-                      key={`${row.id}:${field.slug}`}
-                      className={cn(
-                        "max-w-[240px] truncate px-3 text-xs",
-                        (config.display.density ?? "compact") === "compact" ? "py-2" : "py-3",
-                      )}
-                      title={formatFieldValue(field, row.values[field.slug])}
-                    >
-                      <CellValue field={field} value={row.values[field.slug]} />
-                    </TableCell>
-                  ))}
-                  <TableCell className="w-11 px-2">
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="Open row detail"
-                      className="size-8 opacity-100 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openRow(row);
-                      }}
-                    >
-                      <PanelRightOpen className="size-4" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </div>
+      <DatabaseGrid
+        rows={rows}
+        visibleFields={visibleFields}
+        density={config.display.density ?? "compact"}
+        isLoading={isLoading}
+        onOpenRow={openRow}
+      />
 
       {selectedRow && (
         <RowDetailDrawer
@@ -488,6 +423,98 @@ export function DatabaseViewTable({
         />
       )}
     </section>
+  );
+}
+
+function DatabaseGrid({
+  rows,
+  visibleFields,
+  density,
+  isLoading,
+  onOpenRow,
+}: {
+  rows: DatabaseRow[];
+  visibleFields: DatabaseFieldDefinition[];
+  density: "compact" | "comfortable";
+  isLoading: boolean;
+  onOpenRow: (row: DatabaseRow) => void;
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-auto">
+      <Table className="table-fixed">
+        <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_hsl(var(--border))]">
+          <TableRow className="hover:bg-transparent">
+            {visibleFields.map((field) => (
+              <TableHead
+                key={field.slug}
+                className="h-9 w-[180px] max-w-[240px] truncate px-3 text-[11px] font-medium uppercase text-muted-foreground"
+                title={field.label}
+              >
+                <span className="inline-flex min-w-0 items-center gap-1">
+                  <span className="truncate">{field.label}</span>
+                  {field.edit_policy === "annotation" && (
+                    <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                      A
+                    </Badge>
+                  )}
+                </span>
+              </TableHead>
+            ))}
+            <TableHead className="w-11" aria-label="Details" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {isLoading ? (
+            <SkeletonRows columns={visibleFields.length + 1} />
+          ) : rows.length === 0 ? (
+            <TableRow>
+              <TableCell
+                colSpan={visibleFields.length + 1}
+                className="h-32 text-center text-sm text-muted-foreground"
+              >
+                No rows
+              </TableCell>
+            </TableRow>
+          ) : (
+            rows.map((row) => (
+              <TableRow
+                key={row.id}
+                className="group/row cursor-pointer"
+                data-testid="database-row"
+                onClick={() => onOpenRow(row)}
+              >
+                {visibleFields.map((field) => (
+                  <TableCell
+                    key={`${row.id}:${field.slug}`}
+                    className={cn(
+                      "max-w-[240px] truncate px-3 text-xs",
+                      density === "compact" ? "py-2" : "py-3",
+                    )}
+                    title={formatFieldValue(field, row.values[field.slug])}
+                  >
+                    <CellValue field={field} value={row.values[field.slug]} />
+                  </TableCell>
+                ))}
+                <TableCell className="w-11 px-2">
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Open row detail"
+                    className="size-8 opacity-100 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenRow(row);
+                    }}
+                  >
+                    <PanelRightOpen className="size-4" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))
+          )}
+        </TableBody>
+      </Table>
+    </div>
   );
 }
 
@@ -628,27 +655,27 @@ function SaveViewMenu({
 }
 
 function ActiveQueryBar({
-  filters,
+  chips,
   sorts,
   grouping,
   fields,
-  valueOptionsByField,
+  optionsFor,
   total,
   visibleFieldCount,
-  onRemoveFilter,
+  onRemoveChip,
   onOpenFilters,
 }: {
-  filters: FilterCondition[];
+  chips: FilterChip[];
   sorts: DatabaseSortRule[];
   grouping: Record<string, unknown>;
   fields: DatabaseFieldDefinition[];
-  valueOptionsByField: FilterValueOptionsByField;
+  optionsFor: (slug: string) => FilterValueOption[];
   total: number;
   visibleFieldCount: number;
-  onRemoveFilter: (index: number) => void;
+  onRemoveChip: (leafId: string) => void;
   onOpenFilters: () => void;
 }) {
-  const hasRules = filters.length > 0 || sorts.length > 0 || Boolean(grouping.field);
+  const hasRules = chips.length > 0 || sorts.length > 0 || Boolean(grouping.field);
   return (
     <div className="flex min-h-9 items-center gap-2 overflow-x-auto border-t bg-muted/20 px-3 py-1.5 text-xs">
       <span className="shrink-0 tabular-nums text-muted-foreground">
@@ -659,12 +686,13 @@ function ActiveQueryBar({
         {visibleFieldCount} properties
       </span>
       {hasRules ? <span className="shrink-0 text-muted-foreground">·</span> : null}
-      {filters.map((condition, index) => (
+      {chips.map((chip) => (
         <RuleChip
-          key={`${condition.field}:${condition.op}:${index}`}
-          label={formatFilterCondition(condition, fields, valueOptionsByField)}
+          key={chip.leaf.id}
+          prefix={chip.inOrGroup ? "Any of" : undefined}
+          label={formatChipLabel(chip, fields, optionsFor)}
           onClick={onOpenFilters}
-          onRemove={() => onRemoveFilter(index)}
+          onRemove={() => onRemoveChip(chip.leaf.id)}
         />
       ))}
       {sorts.map((sort, index) => (
@@ -683,11 +711,13 @@ function ActiveQueryBar({
 
 function RuleChip({
   label,
+  prefix,
   muted,
   onClick,
   onRemove,
 }: {
   label: string;
+  prefix?: string;
   muted?: boolean;
   onClick?: () => void;
   onRemove?: () => void;
@@ -699,6 +729,11 @@ function RuleChip({
         muted && "bg-muted/40 text-muted-foreground",
       )}
     >
+      {prefix && (
+        <span className="flex h-full items-center border-r bg-muted/50 px-1.5 font-medium text-muted-foreground">
+          {prefix}
+        </span>
+      )}
       <button
         type="button"
         className="h-full max-w-[280px] truncate px-2 outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]"
@@ -894,156 +929,6 @@ function FieldPanel({
   );
 }
 
-function FilterPanel({
-  fields,
-  conditions,
-  valueOptionsByField,
-  onChange,
-  onAdd,
-  onRemove,
-  onClear,
-}: {
-  fields: DatabaseFieldDefinition[];
-  conditions: FilterCondition[];
-  valueOptionsByField: FilterValueOptionsByField;
-  onChange: (index: number, condition: FilterCondition) => void;
-  onAdd: (fieldSlug?: string) => void;
-  onRemove: (index: number) => void;
-  onClear: () => void;
-}) {
-  const [query, setQuery] = React.useState("");
-  const filterFields = fields.filter((field) => field.filter_ops.length > 0);
-  const matchingFields = filterFieldsByQuery(filterFields, query).slice(0, 16);
-  return (
-    <div className="p-2">
-      <PanelHeader
-        title="Filters"
-        count={conditions.length}
-        action={
-          conditions.length > 0 ? (
-            <Button variant="ghost" size="xs" onClick={onClear}>
-              Clear
-            </Button>
-          ) : null
-        }
-      />
-      <div className="mt-2 space-y-2">
-        {conditions.map((condition, index) => {
-          const field = fields.find((item) => item.slug === condition.field) ?? filterFields[0];
-          if (!field) return null;
-          return (
-            <FilterConditionRow
-              key={`${condition.field}:${index}`}
-              condition={condition}
-              field={field}
-              fields={filterFields}
-              options={valueOptionsByField[field.slug] ?? []}
-              valueOptionsByField={valueOptionsByField}
-              onChange={(next) => onChange(index, next)}
-              onRemove={() => onRemove(index)}
-            />
-          );
-        })}
-      </div>
-      <div className="mt-3 border-t pt-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="h-9 pl-8 text-sm"
-            aria-label="Find filter property"
-            value={query}
-            placeholder="Filter by property"
-            spellCheck={false}
-            autoComplete="off"
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </div>
-        <div className="mt-2 grid max-h-56 gap-1 overflow-auto sm:grid-cols-2">
-          {matchingFields.map((field) => {
-            const options = valueOptionsByField[field.slug] ?? [];
-            return (
-              <button
-                type="button"
-                key={field.slug}
-                aria-label={`Add filter ${field.label}`}
-                className="flex min-h-10 items-center justify-between gap-3 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
-                onClick={() => onAdd(field.slug)}
-              >
-                <span className="min-w-0">
-                  <span className="block truncate font-medium">{field.label}</span>
-                  <span className="block truncate text-[11px] text-muted-foreground">
-                    {formatValueType(field.value_type)}
-                  </span>
-                </span>
-                {options.length > 0 && (
-                  <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
-                    {options.length}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function FilterConditionRow({
-  condition,
-  field,
-  fields,
-  options,
-  valueOptionsByField,
-  onChange,
-  onRemove,
-}: {
-  condition: FilterCondition;
-  field: DatabaseFieldDefinition;
-  fields: DatabaseFieldDefinition[];
-  options: FilterValueOption[];
-  valueOptionsByField: FilterValueOptionsByField;
-  onChange: (condition: FilterCondition) => void;
-  onRemove: () => void;
-}) {
-  return (
-    <div className="grid gap-2 rounded-md border bg-muted/20 p-2 sm:grid-cols-[minmax(0,1fr)_150px_minmax(0,1fr)_32px]">
-      <FieldPickerButton
-        fields={fields}
-        value={condition.field}
-        ariaLabel="Filter field"
-        onChange={(fieldSlug) => {
-          const nextField = fields.find((item) => item.slug === fieldSlug);
-          if (!nextField) return;
-          onChange(defaultFilterCondition(nextField, valueOptionsByField[nextField.slug] ?? []));
-        }}
-      />
-      <OperatorPickerButton
-        field={field}
-        value={condition.op}
-        onChange={(op) =>
-          onChange(
-            normalizeConditionForField(
-              { ...condition, op },
-              field,
-              options,
-            ),
-          )
-        }
-      />
-      <FilterValueControl
-        field={field}
-        condition={condition}
-        options={options}
-        onChange={(value) => onChange({ ...condition, value })}
-      />
-      <Button variant="ghost" size="icon-sm" aria-label="Remove filter" onClick={onRemove}>
-        <X className="size-4" />
-      </Button>
-    </div>
-  );
-}
-
 function SortPanel({
   fields,
   sorts,
@@ -1212,110 +1097,6 @@ function PanelHeader({
   );
 }
 
-function FieldPickerButton({
-  fields,
-  value,
-  emptyLabel = "Choose property",
-  ariaLabel,
-  onChange,
-}: {
-  fields: DatabaseFieldDefinition[];
-  value: string;
-  emptyLabel?: string;
-  ariaLabel: string;
-  onChange: (value: string) => void;
-}) {
-  const [query, setQuery] = React.useState("");
-  const current = fields.find((field) => field.slug === value);
-  const filtered = filterFieldsByQuery(fields, query);
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label={ariaLabel}
-          className="h-8 w-full justify-between px-2 text-sm"
-        >
-          <span className="truncate">{current?.label ?? emptyLabel}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-72 p-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="h-8 pl-8 text-sm"
-            aria-label={`${ariaLabel} search`}
-            value={query}
-            placeholder="Find property"
-            spellCheck={false}
-            autoComplete="off"
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </div>
-        <div className="mt-2 max-h-60 overflow-auto">
-          {filtered.map((field) => (
-            <button
-              type="button"
-              key={field.slug}
-              className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
-              onClick={() => onChange(field.slug)}
-            >
-              <span className="min-w-0">
-                <span className="block truncate">{field.label}</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
-                  {formatResourceFamilyLabel(field.resource_family)}
-                </span>
-              </span>
-              {field.slug === value && <Check className="size-4 text-muted-foreground" />}
-            </button>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function OperatorPickerButton({
-  field,
-  value,
-  onChange,
-}: {
-  field: DatabaseFieldDefinition;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label="Filter operator"
-          className="h-8 w-full justify-between px-2 text-sm"
-        >
-          <span className="truncate">{operatorLabel(value, field.value_type)}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-56 p-1">
-        {field.filter_ops.map((op) => (
-          <button
-            type="button"
-            key={op}
-            className="flex min-h-9 w-full items-center justify-between rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
-            onClick={() => onChange(op)}
-          >
-            <span>{operatorLabel(op, field.value_type)}</span>
-            {op === value && <Check className="size-4 text-muted-foreground" />}
-          </button>
-        ))}
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 function DirectionButton({
   direction,
   onChange,
@@ -1335,165 +1116,6 @@ function DirectionButton({
       <Icon className="size-4" />
       {direction === "asc" ? "Asc" : "Desc"}
     </Button>
-  );
-}
-
-function FilterValueControl({
-  field,
-  condition,
-  options,
-  onChange,
-}: {
-  field: DatabaseFieldDefinition;
-  condition: FilterCondition;
-  options: FilterValueOption[];
-  onChange: (value: FilterValue) => void;
-}) {
-  if (!operatorNeedsValue(condition.op)) {
-    return (
-      <div className="flex h-8 items-center rounded-md border bg-background px-2 text-sm text-muted-foreground">
-        No value
-      </div>
-    );
-  }
-
-  const useOptions = shouldUseValueOptions(field, condition.op, options);
-  if (useOptions && isMultiOperator(condition.op)) {
-    return (
-      <MultiValuePicker
-        field={field}
-        value={Array.isArray(condition.value) ? condition.value : compactArray(condition.value)}
-        options={options}
-        onChange={onChange}
-      />
-    );
-  }
-
-  if (useOptions) {
-    return (
-      <SingleValuePicker
-        field={field}
-        value={Array.isArray(condition.value) ? condition.value[0] : condition.value}
-        options={options}
-        onChange={onChange}
-      />
-    );
-  }
-
-  return (
-    <Input
-      className="h-8 text-sm"
-      aria-label="Filter value"
-      type={inputTypeForField(field)}
-      value={formatEditableValue(condition.value)}
-      spellCheck={false}
-      autoComplete="off"
-      onChange={(event) => onChange(parseFilterInput(field, event.currentTarget.value))}
-    />
-  );
-}
-
-function SingleValuePicker({
-  field,
-  value,
-  options,
-  onChange,
-}: {
-  field: DatabaseFieldDefinition;
-  value: FilterValue | undefined;
-  options: FilterValueOption[];
-  onChange: (value: FilterValue) => void;
-}) {
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label="Filter value"
-          className="h-8 w-full justify-between px-2 text-sm"
-        >
-          <span className="truncate">{formatFilterValue(value, field, options)}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-64 p-1">
-        {options.map((option) => (
-          <button
-            type="button"
-            key={optionKey(option.value)}
-            className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
-            onClick={() => onChange(option.value)}
-          >
-            <span className="truncate">{option.label}</span>
-            <span className="flex shrink-0 items-center gap-2">
-              <span className="tabular-nums text-[11px] text-muted-foreground">
-                {option.count}
-              </span>
-              {sameFilterValue(value, option.value) && (
-                <Check className="size-4 text-muted-foreground" />
-              )}
-            </span>
-          </button>
-        ))}
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function MultiValuePicker({
-  field,
-  value,
-  options,
-  onChange,
-}: {
-  field: DatabaseFieldDefinition;
-  value: FilterPrimitive[];
-  options: FilterValueOption[];
-  onChange: (value: FilterValue) => void;
-}) {
-  const selected = new Set(value.map(optionKey));
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label="Filter value"
-          className="h-8 w-full justify-between px-2 text-sm"
-        >
-          <span className="truncate">{formatFilterValue(value, field, options)}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-64 p-1">
-        {options.map((option) => {
-          const key = optionKey(option.value);
-          const checked = selected.has(key);
-          return (
-            <button
-              type="button"
-              key={key}
-              className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-ring/50 focus-visible:ring-[3px]"
-              onClick={() => {
-                const next = checked
-                  ? value.filter((item) => optionKey(item) !== key)
-                  : [...value, option.value];
-                onChange(next);
-              }}
-            >
-              <span className="truncate">{option.label}</span>
-              <span className="flex shrink-0 items-center gap-2">
-                <span className="tabular-nums text-[11px] text-muted-foreground">
-                  {option.count}
-                </span>
-                {checked && <Check className="size-4 text-muted-foreground" />}
-              </span>
-            </button>
-          );
-        })}
-      </PopoverContent>
-    </Popover>
   );
 }
 
@@ -1708,158 +1330,6 @@ function orderFields(
   return [...ordered, ...missing];
 }
 
-function conditionsFromFilter(filters: Record<string, unknown>): FilterCondition[] {
-  if (Array.isArray(filters.and)) {
-    return filters.and
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-      .map((item) => ({
-        field: String(item.field ?? ""),
-        op: String(item.op ?? "eq"),
-        value: normalizeFilterValue(item.value),
-      }));
-  }
-  if (typeof filters.field === "string") {
-    return [
-      {
-        field: filters.field,
-        op: String(filters.op ?? "eq"),
-        value: normalizeFilterValue(filters.value),
-      },
-    ];
-  }
-  return [];
-}
-
-function filterFromConditions(conditions: FilterCondition[]): Record<string, unknown> {
-  const clean = conditions.filter((condition) => condition.field && condition.op);
-  if (clean.length === 0) return {};
-  const records = clean.map((condition) => {
-    if (!operatorNeedsValue(condition.op)) {
-      return { field: condition.field, op: condition.op };
-    }
-    if (isMultiOperator(condition.op)) {
-      return {
-        field: condition.field,
-        op: condition.op,
-        value: Array.isArray(condition.value)
-          ? condition.value
-          : compactArray(condition.value),
-      };
-    }
-    return {
-      field: condition.field,
-      op: condition.op,
-      value: Array.isArray(condition.value) ? condition.value[0] : (condition.value ?? ""),
-    };
-  });
-  if (records.length === 1) return records[0];
-  return { and: records };
-}
-
-function defaultFilterCondition(
-  field: DatabaseFieldDefinition,
-  options: FilterValueOption[],
-): FilterCondition {
-  const op = preferredOperator(field);
-  return normalizeConditionForField(
-    {
-      field: field.slug,
-      op,
-      value: defaultFilterValue(field, op, options),
-    },
-    field,
-    options,
-  );
-}
-
-function normalizeConditionForField(
-  condition: FilterCondition,
-  field: DatabaseFieldDefinition,
-  options: FilterValueOption[],
-): FilterCondition {
-  const op = field.filter_ops.includes(condition.op) ? condition.op : preferredOperator(field);
-  if (!operatorNeedsValue(op)) {
-    return { field: field.slug, op };
-  }
-  const existing = condition.value;
-  const value =
-    existing === undefined || existing === ""
-      ? defaultFilterValue(field, op, options)
-      : normalizeFilterValueForField(field, op, existing);
-  return { field: field.slug, op, value };
-}
-
-function preferredOperator(field: DatabaseFieldDefinition): string {
-  if (field.value_type === "text" || field.value_type === "url" || field.value_type === "json") {
-    return field.filter_ops.includes("contains") ? "contains" : field.filter_ops[0] ?? "eq";
-  }
-  return field.filter_ops.includes("eq") ? "eq" : field.filter_ops[0] ?? "eq";
-}
-
-function defaultFilterValue(
-  field: DatabaseFieldDefinition,
-  op: string,
-  options: FilterValueOption[],
-): FilterValue | undefined {
-  if (!operatorNeedsValue(op)) return undefined;
-  if (isMultiOperator(op)) return options[0] ? [options[0].value] : [];
-  if (VALUE_OPTION_TYPES.has(field.value_type) && options[0]) return options[0].value;
-  if (field.value_type === "bool") return true;
-  return "";
-}
-
-function normalizeFilterValueForField(
-  field: DatabaseFieldDefinition,
-  op: string,
-  value: FilterValue,
-): FilterValue {
-  if (isMultiOperator(op)) {
-    const values = Array.isArray(value) ? value : compactArray(value);
-    return values.map((item) => parseFilterInput(field, String(item)));
-  }
-  if (Array.isArray(value)) {
-    return parseFilterInput(field, String(value[0] ?? ""));
-  }
-  return parseFilterInput(field, String(value ?? ""));
-}
-
-function normalizeFilterValue(value: unknown): FilterValue | undefined {
-  if (Array.isArray(value)) {
-    return value
-      .filter((item): item is FilterPrimitive => isFilterPrimitive(item))
-      .map((item) => item);
-  }
-  return isFilterPrimitive(value) ? value : value == null ? undefined : String(value);
-}
-
-function isFilterPrimitive(value: unknown): value is FilterPrimitive {
-  return (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  );
-}
-
-function operatorNeedsValue(op: string): boolean {
-  return op !== "is_empty" && op !== "is_not_empty";
-}
-
-function isMultiOperator(op: string): boolean {
-  return op === "in" || op === "not_in";
-}
-
-function shouldUseValueOptions(
-  field: DatabaseFieldDefinition,
-  op: string,
-  options: FilterValueOption[],
-): boolean {
-  if (options.length === 0) return false;
-  if (!operatorNeedsValue(op)) return false;
-  if (VALUE_OPTION_TYPES.has(field.value_type)) return true;
-  return (op === "eq" || op === "neq" || isMultiOperator(op)) && options.length <= 20;
-}
-
 function deriveFilterValueOptions(
   fields: DatabaseFieldDefinition[],
   rows: DatabaseRow[],
@@ -1897,35 +1367,6 @@ function deriveFilterValueOptions(
   return out;
 }
 
-function optionKey(value: unknown): string {
-  return `${typeof value}:${String(value)}`;
-}
-
-function sameFilterValue(a: FilterValue | undefined, b: FilterPrimitive): boolean {
-  return !Array.isArray(a) && optionKey(a) === optionKey(b);
-}
-
-function compactArray(value: FilterValue | undefined): FilterPrimitive[] {
-  if (Array.isArray(value)) return value;
-  return isFilterPrimitive(value) && value !== "" && value !== null ? [value] : [];
-}
-
-function parseFilterInput(field: DatabaseFieldDefinition, value: string): FilterPrimitive {
-  if (value === "") return "";
-  if (
-    field.value_type === "number" ||
-    field.value_type === "duration" ||
-    field.value_type === "currency"
-  ) {
-    const parsed = Number(value);
-    return Number.isNaN(parsed) ? value : parsed;
-  }
-  if (field.value_type === "bool") {
-    return value === "true" || value === "Yes";
-  }
-  return value;
-}
-
 function inputTypeForField(field: DatabaseFieldDefinition): React.HTMLInputTypeAttribute {
   if (
     field.value_type === "number" ||
@@ -1939,20 +1380,17 @@ function inputTypeForField(field: DatabaseFieldDefinition): React.HTMLInputTypeA
   return "text";
 }
 
-function formatFilterCondition(
-  condition: FilterCondition,
+function formatChipLabel(
+  chip: FilterChip,
   fields: DatabaseFieldDefinition[],
-  valueOptionsByField: FilterValueOptionsByField,
+  optionsFor: (slug: string) => FilterValueOption[],
 ): string {
-  const field = fields.find((item) => item.slug === condition.field);
-  const label = field?.label ?? condition.field;
-  const op = operatorLabel(condition.op, field?.value_type ?? "text");
-  if (!operatorNeedsValue(condition.op)) return `${label} ${op}`;
-  return `${label} ${op} ${formatFilterValue(
-    condition.value,
-    field,
-    field ? (valueOptionsByField[field.slug] ?? []) : [],
-  )}`;
+  const { leaf } = chip;
+  const field = fields.find((item) => item.slug === leaf.field);
+  const label = field?.label ?? leaf.field;
+  const op = operatorLabel(leaf.op, field?.value_type ?? "text");
+  if (!operatorNeedsValue(leaf.op)) return `${label} ${op}`;
+  return `${label} ${op} ${formatFilterValue(leaf.value, field, optionsFor(leaf.field))}`;
 }
 
 function formatSortRule(sort: DatabaseSortRule, fields: DatabaseFieldDefinition[]): string {
@@ -1961,40 +1399,6 @@ function formatSortRule(sort: DatabaseSortRule, fields: DatabaseFieldDefinition[
 
 function fieldLabel(fields: DatabaseFieldDefinition[], slug: string): string {
   return fields.find((field) => field.slug === slug)?.label ?? slug;
-}
-
-function operatorLabel(op: string, valueType: DatabaseFieldValueType): string {
-  if (op === "eq") return "is";
-  if (op === "neq") return "is not";
-  if (op === "contains") return valueType === "json" ? "contains" : "contains";
-  if (op === "in") return "is any of";
-  if (op === "not_in") return "is none of";
-  if (op === "gt") return ">";
-  if (op === "gte") return ">=";
-  if (op === "lt") return "<";
-  if (op === "lte") return "<=";
-  if (op === "before") return "before";
-  if (op === "after") return "after";
-  if (op === "on_or_before") return "on or before";
-  if (op === "on_or_after") return "on or after";
-  if (op === "is_empty") return "is empty";
-  if (op === "is_not_empty") return "is not empty";
-  return op.replaceAll("_", " ");
-}
-
-function formatFilterValue(
-  value: FilterValue | undefined,
-  field?: DatabaseFieldDefinition,
-  options: FilterValueOption[] = [],
-): string {
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "none";
-    return value.map((item) => formatFilterValue(item, field, options)).join(", ");
-  }
-  if (value === undefined || value === null || value === "") return "empty";
-  const option = options.find((item) => sameFilterValue(value, item.value));
-  if (option) return option.label;
-  return field ? formatOptionLabel(field, value) : formatValue(value);
 }
 
 function formatOptionLabel(field: DatabaseFieldDefinition, value: FilterPrimitive): string {
