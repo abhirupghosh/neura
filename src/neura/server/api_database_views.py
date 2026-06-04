@@ -33,7 +33,7 @@ class SavedViewRequest(BaseModel):
     sorts: list[dict[str, Any]] = Field(default_factory=list)
     grouping: dict[str, Any] = Field(default_factory=dict)
     display: dict[str, Any] = Field(default_factory=dict)
-    layout: Literal["table"] = "table"
+    layout: Literal["table", "board"] = "table"
 
 
 class SavedViewPatchRequest(BaseModel):
@@ -44,7 +44,7 @@ class SavedViewPatchRequest(BaseModel):
     sorts: list[dict[str, Any]] | None = None
     grouping: dict[str, Any] | None = None
     display: dict[str, Any] | None = None
-    layout: Literal["table"] | None = None
+    layout: Literal["table", "board"] | None = None
 
 
 class OverrideRequest(BaseModel):
@@ -52,7 +52,7 @@ class OverrideRequest(BaseModel):
     sorts: list[dict[str, Any]] | None = None
     grouping: dict[str, Any] | None = None
     display: dict[str, Any] | None = None
-    layout: Literal["table"] | None = None
+    layout: Literal["table", "board"] | None = None
 
 
 class TransientRowsRequest(BaseModel):
