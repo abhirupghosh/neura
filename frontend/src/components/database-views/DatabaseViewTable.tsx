@@ -11,6 +11,7 @@ import {
   ListFilter,
   PanelRightOpen,
   Plus,
+  RotateCcw,
   Rows3,
   Save,
   Search,
@@ -67,9 +68,11 @@ import {
   formatResourceFamilyLabel,
   formatValue,
 } from "./format";
+import { ColumnReorderList } from "./ColumnReorderList";
 import { DatabaseBoard } from "./DatabaseBoard";
 import { GroupedGrid } from "./GroupedGrid";
 import { RowEvidence } from "./RowEvidence";
+import { ViewTabMenu } from "./ViewTabMenu";
 import { partitionRowsIntoGroups, type RowGroup } from "./grouping";
 import { DatabaseFilterBuilder, FieldPickerButton } from "./DatabaseFilterBuilder";
 import {
@@ -113,11 +116,23 @@ export interface DatabaseViewTableProps {
   total?: number;
   isLoading?: boolean;
   projectViewsAllowed?: boolean;
+  /** True when the active view's working config differs from its saved baseline. */
+  isEdited?: boolean;
+  /** True when the active project-shared view carries a per-user override. */
+  hasOverride?: boolean;
   evidenceByRowId?: Record<string, DatabaseRowEvidence | undefined>;
   loadingEvidenceRowId?: string | null;
   onViewChange?: (viewId: string) => void;
   onConfigChange?: (config: DatabaseViewConfig) => void;
   onCreateView?: (scope: DatabaseViewScope) => void;
+  onRenameView?: (view: DatabaseSavedView, name: string) => void;
+  onDuplicateView?: (view: DatabaseSavedView) => void;
+  onDeleteView?: (view: DatabaseSavedView) => void;
+  onResetOverride?: (view: DatabaseSavedView) => void;
+  /** Persist the current working config (update view or write override). */
+  onSaveEdits?: () => void;
+  /** Discard the working config and snap back to the persisted baseline. */
+  onResetEdits?: () => void;
   onCreateAnnotationField?: (field: DatabaseAnnotationFieldDraft) => Promise<void> | void;
   onRowEvidenceLoad?: (row: DatabaseRow) => void;
   onAnnotationValueChange?: (
@@ -138,6 +153,8 @@ const EMPTY_GROUPS: DatabaseGroupSummary[] = [];
 const EMPTY_EVIDENCE_BY_ROW_ID: Record<string, DatabaseRowEvidence | undefined> = {};
 const EMPTY_FACETS: DatabaseFacets = {};
 const EMPTY_COLLAPSED: ReadonlySet<string> = new Set();
+const MIN_COLUMN_WIDTH = 96;
+const DEFAULT_COLUMN_WIDTH = 180;
 const ANNOTATION_VALUE_TYPES: DatabaseFieldValueType[] = [
   "text",
   "number",
@@ -158,11 +175,19 @@ export function DatabaseViewTable({
   total,
   isLoading = false,
   projectViewsAllowed = false,
+  isEdited = false,
+  hasOverride = false,
   evidenceByRowId = EMPTY_EVIDENCE_BY_ROW_ID,
   loadingEvidenceRowId,
   onViewChange,
   onConfigChange,
   onCreateView,
+  onRenameView,
+  onDuplicateView,
+  onDeleteView,
+  onResetOverride,
+  onSaveEdits,
+  onResetEdits,
   onCreateAnnotationField,
   onRowEvidenceLoad,
   onAnnotationValueChange,
@@ -287,11 +312,40 @@ export function DatabaseViewTable({
     const nextVisible = visibleFieldSlugs.includes(slug)
       ? visibleFieldSlugs.filter((field) => field !== slug)
       : [...visibleFieldSlugs, slug];
+    // Preserve the user's chosen ordering: keep the existing field_order entries
+    // that are still visible, then append any newly enabled slugs at the end.
+    const prevOrder = config.display.field_order?.length
+      ? config.display.field_order
+      : visibleFieldSlugs;
+    const visibleSet = new Set(nextVisible);
+    const keptOrder = prevOrder.filter((item) => visibleSet.has(item));
+    const appended = nextVisible.filter((item) => !keptOrder.includes(item));
     patchConfig({
       display: {
         ...config.display,
         visible_fields: nextVisible,
-        field_order: nextVisible,
+        field_order: [...keptOrder, ...appended],
+      },
+    });
+  }
+
+  /** Persist a new visible-column order (drag/keyboard reorder in Properties). */
+  function setFieldOrder(order: string[]) {
+    patchConfig({
+      display: {
+        ...config.display,
+        field_order: order,
+      },
+    });
+  }
+
+  /** Persist a single column's px width (header resize). */
+  function setFieldWidth(slug: string, width: number) {
+    const clamped = Math.max(MIN_COLUMN_WIDTH, Math.round(width));
+    patchConfig({
+      display: {
+        ...config.display,
+        field_widths: { ...(config.display.field_widths ?? {}), [slug]: clamped },
       },
     });
   }
@@ -359,8 +413,17 @@ export function DatabaseViewTable({
               personalViews={personalViews}
               projectViews={projectViews}
               activeViewId={activeView?.id ?? null}
+              projectViewsAllowed={projectViewsAllowed}
+              hasOverride={hasOverride}
               onViewChange={onViewChange}
+              onRenameView={onRenameView}
+              onDuplicateView={onDuplicateView}
+              onDeleteView={onDeleteView}
+              onResetOverride={onResetOverride}
             />
+            {isEdited && (
+              <EditedIndicator onSave={onSaveEdits} onReset={onResetEdits} />
+            )}
             <Badge variant="outline" className="hidden shrink-0 text-[11px] sm:inline-flex">
               {formatRowCount(total ?? rows.length)}
             </Badge>
@@ -421,8 +484,10 @@ export function DatabaseViewTable({
               <FieldPanel
                 resourceFamilies={resourceFamilies}
                 fields={fieldCatalog}
+                visibleFields={visibleFields}
                 visibleFieldSlugs={visibleFieldSlugs}
                 onToggleField={toggleField}
+                onReorderFields={setFieldOrder}
                 projectAnnotationAllowed={Boolean(activeView?.project_id)}
                 onCreateAnnotationField={onCreateAnnotationField}
               />
@@ -467,10 +532,12 @@ export function DatabaseViewTable({
         rows={rows}
         rowGroups={rowGroups}
         visibleFields={visibleFields}
+        fieldWidths={config.display.field_widths}
         density={config.display.density ?? "compact"}
         isLoading={isLoading}
         collapsedKeys={collapsedKeys}
         onToggleGroup={toggleGroup}
+        onResizeColumn={setFieldWidth}
         onOpenRow={openRow}
         onOpenGrouping={() => setPanel("grouping")}
       />
@@ -495,10 +562,12 @@ function DatabaseViewBody({
   rows,
   rowGroups,
   visibleFields,
+  fieldWidths,
   density,
   isLoading,
   collapsedKeys,
   onToggleGroup,
+  onResizeColumn,
   onOpenRow,
   onOpenGrouping,
 }: {
@@ -507,10 +576,12 @@ function DatabaseViewBody({
   rows: DatabaseRow[];
   rowGroups: RowGroup[];
   visibleFields: DatabaseFieldDefinition[];
+  fieldWidths?: Record<string, number>;
   density: "compact" | "comfortable";
   isLoading: boolean;
   collapsedKeys: ReadonlySet<string>;
   onToggleGroup: (key: string) => void;
+  onResizeColumn: (slug: string, width: number) => void;
   onOpenRow: (row: DatabaseRow) => void;
   onOpenGrouping: () => void;
 }) {
@@ -542,8 +613,10 @@ function DatabaseViewBody({
     <DatabaseGrid
       rows={rows}
       visibleFields={visibleFields}
+      fieldWidths={fieldWidths}
       density={density}
       isLoading={isLoading}
+      onResizeColumn={onResizeColumn}
       onOpenRow={onOpenRow}
     />
   );
@@ -552,36 +625,40 @@ function DatabaseViewBody({
 function DatabaseGrid({
   rows,
   visibleFields,
+  fieldWidths,
   density,
   isLoading,
+  onResizeColumn,
   onOpenRow,
 }: {
   rows: DatabaseRow[];
   visibleFields: DatabaseFieldDefinition[];
+  fieldWidths?: Record<string, number>;
   density: "compact" | "comfortable";
   isLoading: boolean;
+  onResizeColumn: (slug: string, width: number) => void;
   onOpenRow: (row: DatabaseRow) => void;
 }) {
+  const widthFor = (slug: string) => fieldWidths?.[slug] ?? DEFAULT_COLUMN_WIDTH;
   return (
     <div className="min-h-0 flex-1 overflow-auto">
       <Table className="table-fixed">
+        {/* Explicit colgroup so stored widths drive layout without per-cell style. */}
+        <colgroup>
+          {visibleFields.map((field) => (
+            <col key={field.slug} style={{ width: widthFor(field.slug) }} />
+          ))}
+          <col style={{ width: 44 }} />
+        </colgroup>
         <TableHeader className="sticky top-0 z-10 bg-background shadow-[0_1px_0_0_hsl(var(--border))]">
           <TableRow className="hover:bg-transparent">
             {visibleFields.map((field) => (
-              <TableHead
+              <ColumnHeaderCell
                 key={field.slug}
-                className="h-9 w-[180px] max-w-[240px] truncate px-3 text-[11px] font-medium uppercase text-muted-foreground"
-                title={field.label}
-              >
-                <span className="inline-flex min-w-0 items-center gap-1">
-                  <span className="truncate">{field.label}</span>
-                  {field.edit_policy === "annotation" && (
-                    <Badge variant="outline" className="px-1 py-0 text-[10px]">
-                      A
-                    </Badge>
-                  )}
-                </span>
-              </TableHead>
+                field={field}
+                width={widthFor(field.slug)}
+                onResize={(width) => onResizeColumn(field.slug, width)}
+              />
             ))}
             <TableHead className="w-11" aria-label="Details" />
           </TableRow>
@@ -610,7 +687,7 @@ function DatabaseGrid({
                   <TableCell
                     key={`${row.id}:${field.slug}`}
                     className={cn(
-                      "max-w-[240px] truncate px-3 text-xs",
+                      "truncate px-3 text-xs",
                       density === "compact" ? "py-2" : "py-3",
                     )}
                     title={formatFieldValue(field, row.values[field.slug])}
@@ -641,18 +718,114 @@ function DatabaseGrid({
   );
 }
 
+/**
+ * A flat-table header cell with a right-edge resize handle. Dragging the handle
+ * resizes the column live (pointer capture survives leaving the handle); a
+ * double-click resets to the default width. Keyboard users can resize via
+ * ArrowLeft/ArrowRight on the focusable handle (8px steps, 32px with Shift).
+ */
+function ColumnHeaderCell({
+  field,
+  width,
+  onResize,
+}: {
+  field: DatabaseFieldDefinition;
+  width: number;
+  onResize: (width: number) => void;
+}) {
+  const startRef = React.useRef<{ x: number; width: number } | null>(null);
+
+  function onPointerDown(event: React.PointerEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    startRef.current = { x: event.clientX, width };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+  function onPointerMove(event: React.PointerEvent<HTMLButtonElement>) {
+    const start = startRef.current;
+    if (!start) return;
+    onResize(start.width + (event.clientX - start.x));
+  }
+  function onPointerUp(event: React.PointerEvent<HTMLButtonElement>) {
+    startRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+  function onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+    const step = event.shiftKey ? 32 : 8;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      onResize(width - step);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      onResize(width + step);
+    }
+  }
+
+  return (
+    <TableHead
+      className="group/col relative h-9 truncate px-3 text-[11px] font-medium uppercase text-muted-foreground"
+      title={field.label}
+    >
+      <span className="inline-flex min-w-0 items-center gap-1">
+        <span className="truncate">{field.label}</span>
+        {field.edit_policy === "annotation" && (
+          <Badge variant="outline" className="px-1 py-0 text-[10px]">
+            A
+          </Badge>
+        )}
+      </span>
+      <button
+        type="button"
+        aria-label={`Resize ${field.label} column`}
+        data-testid="database-column-resize"
+        className={cn(
+          "absolute inset-y-0 right-0 z-10 flex w-2 cursor-col-resize touch-none items-center justify-center",
+          "outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        )}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onDoubleClick={() => onResize(DEFAULT_COLUMN_WIDTH)}
+        onKeyDown={onKeyDown}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span className="h-4 w-px bg-border opacity-0 transition-opacity group-hover/col:opacity-100" />
+      </button>
+    </TableHead>
+  );
+}
+
 function ViewTabs({
   personalViews,
   projectViews,
   activeViewId,
+  projectViewsAllowed,
+  hasOverride,
   onViewChange,
+  onRenameView,
+  onDuplicateView,
+  onDeleteView,
+  onResetOverride,
 }: {
   personalViews: DatabaseSavedView[];
   projectViews: DatabaseSavedView[];
   activeViewId: string | null;
+  projectViewsAllowed: boolean;
+  hasOverride: boolean;
   onViewChange?: (viewId: string) => void;
+  onRenameView?: (view: DatabaseSavedView, name: string) => void;
+  onDuplicateView?: (view: DatabaseSavedView) => void;
+  onDeleteView?: (view: DatabaseSavedView) => void;
+  onResetOverride?: (view: DatabaseSavedView) => void;
 }) {
   const views = [...personalViews, ...projectViews];
+  // Transient (unsaved) tabs aren't real saved views — they have no management
+  // surface and gate the menu off so we don't offer rename/delete on a stub.
+  const hasManagement = Boolean(
+    onRenameView || onDuplicateView || onDeleteView || onResetOverride,
+  );
   return (
     <div
       className="flex min-w-0 items-center gap-1 overflow-x-auto"
@@ -661,31 +834,100 @@ function ViewTabs({
     >
       {views.map((view) => {
         const active = view.id === activeViewId;
+        const isReal = view.id !== "__transient__" && view.id !== "__empty__";
+        // Project-shared views require editor rights to rename/delete; personal
+        // views are always editable by their owner. The backend enforces the
+        // real boundary — this keeps the surface honest.
+        const canEdit = view.scope === "project" ? projectViewsAllowed : true;
         return (
-          <button
+          <div
             key={view.id}
-            type="button"
-            role="tab"
-            aria-selected={active}
             className={cn(
-              "inline-flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none transition-[color,background-color,box-shadow]",
-              "focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+              "inline-flex h-8 min-w-0 shrink-0 items-center gap-1 rounded-md pl-2.5 text-sm font-medium transition-[color,background-color,box-shadow]",
               active
                 ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]"
                 : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+              active && isReal && hasManagement ? "pr-1" : "pr-2.5",
             )}
-            onClick={() => onViewChange?.(view.id)}
           >
-            <span className="max-w-[160px] truncate">{view.name}</span>
-            {view.scope === "project" && (
-              <Badge variant="outline" className="hidden px-1 py-0 text-[10px] sm:inline-flex">
-                Shared
-              </Badge>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className="inline-flex min-w-0 items-center gap-1.5 outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px] rounded-sm"
+              onClick={() => onViewChange?.(view.id)}
+            >
+              <span className="max-w-[160px] truncate">{view.name}</span>
+              {view.scope === "project" && (
+                <Badge variant="outline" className="hidden px-1 py-0 text-[10px] sm:inline-flex">
+                  Shared
+                </Badge>
+              )}
+            </button>
+            {active && isReal && hasManagement && (
+              <ViewTabMenu
+                view={view}
+                canEdit={canEdit}
+                hasOverride={view.scope === "project" && hasOverride}
+                onRename={onRenameView}
+                onDuplicate={onDuplicateView}
+                onDelete={onDeleteView}
+                onResetOverride={onResetOverride}
+              />
             )}
-          </button>
+          </div>
         );
       })}
     </div>
+  );
+}
+
+/**
+ * Quiet "Edited" affordance shown on the toolbar when the active view's working
+ * config drifts from its persisted baseline. The dot reads as unsaved state
+ * (Linear/Notion convention); Save persists and Reset discards. We surface the
+ * existing auto-persist-as-override behavior here instead of hiding it.
+ */
+function EditedIndicator({
+  onSave,
+  onReset,
+}: {
+  onSave?: () => void;
+  onReset?: () => void;
+}) {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 pl-2 pr-1 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+      data-testid="database-view-edited"
+    >
+      <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+      <span className="hidden sm:inline">Edited</span>
+      {onSave && (
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-label="Save view edits"
+          data-testid="database-view-save-edits"
+          className="h-5 px-1.5 text-[11px] text-amber-700 hover:bg-amber-500/15 dark:text-amber-300"
+          onClick={onSave}
+        >
+          <Save className="size-3" />
+          Save
+        </Button>
+      )}
+      {onReset && (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Discard view edits"
+          data-testid="database-view-reset-edits"
+          className="size-5 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300"
+          onClick={onReset}
+        >
+          <RotateCcw className="size-3" />
+        </Button>
+      )}
+    </span>
   );
 }
 
@@ -882,16 +1124,21 @@ function RuleChip({
 function FieldPanel({
   resourceFamilies,
   fields,
+  visibleFields,
   visibleFieldSlugs,
   projectAnnotationAllowed,
   onToggleField,
+  onReorderFields,
   onCreateAnnotationField,
 }: {
   resourceFamilies: DatabaseResourceFamily[];
   fields: DatabaseFieldDefinition[];
+  /** Visible fields in display order (drives the reorder list). */
+  visibleFields: DatabaseFieldDefinition[];
   visibleFieldSlugs: string[];
   projectAnnotationAllowed: boolean;
   onToggleField: (slug: string) => void;
+  onReorderFields: (order: string[]) => void;
   onCreateAnnotationField?: (field: DatabaseAnnotationFieldDraft) => Promise<void> | void;
 }) {
   const [query, setQuery] = React.useState("");
@@ -924,7 +1171,23 @@ function FieldPanel({
   return (
     <div className="p-2">
       <PanelHeader title="Properties" count={visibleFieldSlugs.length} />
-      <div className="relative mt-2">
+
+      {visibleFields.length > 0 && (
+        <div className="mt-2">
+          <p className="px-1 pb-1 text-[11px] font-medium uppercase text-muted-foreground">
+            Shown · drag to reorder
+          </p>
+          <div className="max-h-44 overflow-auto rounded-md border p-1">
+            <ColumnReorderList
+              fields={visibleFields}
+              onReorder={onReorderFields}
+              onRemove={onToggleField}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="relative mt-3">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           className="h-9 pl-8 text-sm"

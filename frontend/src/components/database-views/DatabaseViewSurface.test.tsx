@@ -13,8 +13,11 @@ const api = vi.hoisted(() => ({
   createDatabaseAnnotationField: vi.fn(),
   createPersonalDatabaseView: vi.fn(),
   createProjectDatabaseView: vi.fn(),
+  deleteDatabaseView: vi.fn(),
+  deleteDatabaseViewOverride: vi.fn(),
   getDatabaseRowEvidence: vi.fn(),
   getSavedDatabaseViewRows: vi.fn(),
+  patchDatabaseView: vi.fn(),
   queryDatabaseRows: vi.fn(),
   upsertDatabaseAnnotationValue: vi.fn(),
   upsertDatabaseViewOverride: vi.fn(),
@@ -97,6 +100,21 @@ const PROJECT_VIEW: DatabaseSavedView = {
   layout: "table",
 };
 
+const PERSONAL_VIEW: DatabaseSavedView = {
+  id: "personal-view",
+  scope: "personal",
+  project_id: null,
+  owner_user_id: "u1",
+  name: "Mine",
+  description: "",
+  resource_families: ["code_session"],
+  filters: {},
+  sorts: [{ field: "started_or_created_at", direction: "desc" }],
+  grouping: {},
+  display: { visible_fields: ["resource", "name_or_id", "status"] },
+  layout: "table",
+};
+
 const ROWS: DatabaseRowsResponse = {
   rows: [
     {
@@ -166,6 +184,11 @@ beforeEach(() => {
   });
   api.createPersonalDatabaseView.mockResolvedValue({ ...PROJECT_VIEW, id: "personal-created" });
   api.createProjectDatabaseView.mockResolvedValue({ ...PROJECT_VIEW, id: "project-created" });
+  api.patchDatabaseView.mockImplementation((id, payload) =>
+    Promise.resolve({ ...PROJECT_VIEW, id, ...payload }),
+  );
+  api.deleteDatabaseView.mockResolvedValue(undefined);
+  api.deleteDatabaseViewOverride.mockResolvedValue(undefined);
   api.getDatabaseRowEvidence.mockResolvedValue({
     resource_family: "code_session",
     resource_id: "cs1",
@@ -219,6 +242,36 @@ function changeInput(label: string, value: string): void {
     valueSetter?.call(input, value);
     input.dispatchEvent(new InputEvent("input", { bubbles: true }));
     input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  });
+}
+
+function clickTestId(testId: string): void {
+  const node = document.body.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+  if (!node) throw new Error(`element not found: ${testId}`);
+  act(() => {
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+function openViewMenu(): void {
+  const trigger = document.body.querySelector(
+    '[data-testid="database-view-menu-trigger"]',
+  ) as HTMLButtonElement | null;
+  if (!trigger) throw new Error("view menu trigger not found");
+  act(() => {
+    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+function selectMenuItem(testId: string): void {
+  const item = document.body.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+  if (!item) throw new Error(`menu item not found: ${testId}`);
+  act(() => {
+    item.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    item.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
 }
 
@@ -443,6 +496,125 @@ describe("DatabaseViewSurface", () => {
         display: expect.objectContaining({
           visible_fields: expect.arrayContaining(["annotation:field-new"]),
           field_order: expect.arrayContaining(["annotation:field-new"]),
+        }),
+      }),
+    );
+  });
+
+  it("renames a saved view from the tab menu and persists via PATCH", async () => {
+    api.usePersonalDatabaseViews.mockReturnValue({
+      data: { views: [PERSONAL_VIEW] },
+      isLoading: false,
+      mutate: personalMutate,
+    });
+
+    await mount(<DatabaseViewSurface resourceFamilies={["code_session"]} projectId="p1" />);
+
+    openViewMenu();
+    selectMenuItem("database-view-rename");
+    changeInput("View name", "Renamed mine");
+    clickTestId("database-view-rename-save");
+    await flush();
+
+    expect(api.patchDatabaseView).toHaveBeenCalledWith("personal-view", { name: "Renamed mine" });
+    expect(personalMutate).toHaveBeenCalled();
+  });
+
+  it("duplicates a personal view into a new personal view and selects it", async () => {
+    api.usePersonalDatabaseViews.mockReturnValue({
+      data: { views: [PERSONAL_VIEW] },
+      isLoading: false,
+      mutate: personalMutate,
+    });
+    api.createPersonalDatabaseView.mockResolvedValue({
+      ...PERSONAL_VIEW,
+      id: "personal-copy",
+      name: "Mine copy",
+    });
+
+    await mount(<DatabaseViewSurface resourceFamilies={["code_session"]} projectId="p1" />);
+
+    openViewMenu();
+    selectMenuItem("database-view-duplicate");
+    await flush();
+
+    expect(api.createPersonalDatabaseView).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Mine copy" }),
+    );
+    expect(personalMutate).toHaveBeenCalled();
+  });
+
+  it("deletes a saved view from the tab menu after confirmation", async () => {
+    api.usePersonalDatabaseViews.mockReturnValue({
+      data: { views: [PERSONAL_VIEW] },
+      isLoading: false,
+      mutate: personalMutate,
+    });
+
+    await mount(<DatabaseViewSurface resourceFamilies={["code_session"]} projectId="p1" />);
+
+    openViewMenu();
+    selectMenuItem("database-view-delete");
+    expect(api.deleteDatabaseView).not.toHaveBeenCalled();
+    clickTestId("database-view-delete-confirm");
+    await flush();
+
+    expect(api.deleteDatabaseView).toHaveBeenCalledWith("personal-view");
+    expect(personalMutate).toHaveBeenCalled();
+  });
+
+  it("resets a project-view override to the shared default", async () => {
+    api.useProjectDatabaseViews.mockReturnValue({
+      data: {
+        views: [{ ...PROJECT_VIEW, override: { saved_view_id: "project-view", user_id: "u1" } }],
+      },
+      isLoading: false,
+      mutate: projectMutate,
+    });
+
+    await mount(
+      <DatabaseViewSurface resourceFamilies={["code_session", "browser_run"]} projectId="p1" />,
+    );
+
+    openViewMenu();
+    selectMenuItem("database-view-reset-override");
+    await flush();
+
+    expect(api.deleteDatabaseViewOverride).toHaveBeenCalledWith("project-view");
+    // Baseline rows are reloaded after the override is dropped.
+    expect(api.getSavedDatabaseViewRows).toHaveBeenLastCalledWith("project-view", 100);
+  });
+
+  it("surfaces the Edited indicator and saves personal edits via PATCH", async () => {
+    api.usePersonalDatabaseViews.mockReturnValue({
+      data: { views: [PERSONAL_VIEW] },
+      isLoading: false,
+      mutate: personalMutate,
+    });
+
+    await mount(<DatabaseViewSurface resourceFamilies={["code_session"]} projectId="p1" />);
+
+    // Toggle a column to dirty the working config relative to the saved baseline.
+    clickButton("Properties");
+    const costCheckbox = Array.from(document.body.querySelectorAll("label")).find((label) =>
+      label.textContent?.includes("Cost"),
+    )!.querySelector("input")!;
+    await act(async () => {
+      costCheckbox.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(document.body.querySelector('[data-testid="database-view-edited"]')).not.toBeNull();
+
+    clickTestId("database-view-save-edits");
+    await flush();
+
+    expect(api.patchDatabaseView).toHaveBeenCalledWith(
+      "personal-view",
+      expect.objectContaining({
+        display: expect.objectContaining({
+          visible_fields: expect.arrayContaining(["cost_usd"]),
         }),
       }),
     );
