@@ -178,12 +178,24 @@ export interface DatabaseFieldCatalogResponse {
   annotation_fields: DatabaseAnnotationField[];
 }
 
+/**
+ * Payload-heavy evidence for a single execution row. The `row` / `events` /
+ * `actions` / `test` members are `to_jsonb(...)` projections of raw DB rows, so
+ * they stay loosely typed at the API boundary; the per-family renderer narrows
+ * them via the typed accessors in `components/database-views/evidence.ts` (which
+ * declare the concrete `CodeSessionRow` / `BrowserRunRow` / `TelemetryRow` and
+ * timeline shapes against the backend evidence builders).
+ */
 export interface DatabaseRowEvidence {
   resource_family: DatabaseResourceFamily;
   resource_id: string;
+  /** `to_jsonb` of the primary DB row (code_sessions, browser_test_runs, …). */
   row: Record<string, unknown>;
+  /** Ordered event rows for session families (code_session, telemetry_session). */
   events?: Record<string, unknown>[];
+  /** Ordered action rows for agent_session. */
   actions?: Record<string, unknown>[];
+  /** The owning browser_tests definition for a browser_run. */
   test?: Record<string, unknown> | null;
 }
 

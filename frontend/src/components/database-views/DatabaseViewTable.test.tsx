@@ -340,7 +340,9 @@ describe("DatabaseViewTable", () => {
     clickButton("Open row detail");
 
     expect(onRowEvidenceLoad).toHaveBeenCalledWith(ROW);
-    const drawer = container.querySelector('[data-testid="database-row-drawer"]');
+    // The Sheet portals into document.body; the drawer body still carries the
+    // preserved data-testid and renders the timeline event label.
+    const drawer = document.body.querySelector('[data-testid="database-row-drawer"]');
     expect(drawer).not.toBeNull();
     expect(drawer!.textContent).toContain("started");
   });
@@ -708,7 +710,7 @@ describe("DatabaseViewTable board layout", () => {
     });
 
     expect(onRowEvidenceLoad).toHaveBeenCalledWith(ROW);
-    expect(container.querySelector('[data-testid="database-row-drawer"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="database-row-drawer"]')).not.toBeNull();
   });
 
   it("falls back to the first groupable field and prompts when none is set on board", async () => {
@@ -757,5 +759,243 @@ describe("DatabaseViewTable board layout", () => {
 
     expect(document.body.querySelector('[data-testid="database-board-prompt"]')).not.toBeNull();
     expect(document.body.textContent).toContain("Choose a field to group by");
+  });
+});
+
+const BROWSER_ROW: DatabaseRow = {
+  id: "browser_run:br1",
+  resource_family: "browser_run",
+  resource_id: "br1",
+  project_id: "p1",
+  values: { resource: "Browser Run", name_or_id: "br1", status: "failed" },
+};
+
+const BROWSER_VIEW: DatabaseSavedView = {
+  ...VIEWS[0],
+  id: "browser-view",
+  resource_families: ["browser_run"],
+};
+
+const CODE_VIEW: DatabaseSavedView = {
+  ...VIEWS[0],
+  id: "code-view",
+  resource_families: ["code_session"],
+};
+
+function drawer(): HTMLElement | null {
+  return document.body.querySelector('[data-testid="database-row-drawer"]');
+}
+
+describe("RowEvidence drawer surface", () => {
+  it("renders browser-run video, screenshot gallery, and a formatted error (not raw JSON)", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["browser_run"]}
+        fieldCatalog={FIELDS}
+        rows={[BROWSER_ROW]}
+        savedViews={[BROWSER_VIEW]}
+        activeViewId="browser-view"
+        evidenceByRowId={{
+          "browser_run:br1": {
+            resource_family: "browser_run",
+            resource_id: "br1",
+            row: {
+              status: "failed",
+              video_path: "runs/br1/video.webm",
+              screenshots_json: JSON.stringify(["a.png", "b.png"]),
+              report_json: JSON.stringify({
+                target_url: "https://example.com",
+                steps: [{ index: 0, instruction: "Open login", status: "passed" }],
+                assertions: [{ assertion: "Title visible", passed: true }],
+              }),
+              error_message: "Timed out waiting for selector",
+            },
+          },
+        }}
+      />,
+    );
+
+    clickButton("Open row detail");
+    const panel = drawer();
+    expect(panel).not.toBeNull();
+
+    // A real <video controls> element with the proxied recording URL.
+    const video = panel!.querySelector("video");
+    expect(video).not.toBeNull();
+    expect(video!.getAttribute("src")).toContain("/runs/br1/video");
+
+    // A screenshot gallery: one <img> per screenshot, each with the outline.
+    const shots = panel!.querySelectorAll("img");
+    expect(shots.length).toBe(2);
+    expect(shots[0].className).toContain("feel-image-outline");
+
+    // The report renders as readable text, the error in a formatted block.
+    expect(panel!.textContent).toContain("Open login");
+    expect(panel!.textContent).toContain("Title visible");
+    expect(panel!.textContent).toContain("Timed out waiting for selector");
+
+    // The error appears in a labelled error region with role="alert" — not as
+    // the default JSON dump. The raw escape hatch still exists but stays
+    // collapsed (asserted separately), so the designed surface leads.
+    const alert = panel!.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert!.textContent).toContain("Timed out waiting for selector");
+  });
+
+  it("renders a code-session PR link and a scannable event timeline", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[CODE_VIEW]}
+        activeViewId="code-view"
+        evidenceByRowId={{
+          "code_session:cs1": {
+            resource_family: "code_session",
+            resource_id: "cs1",
+            row: {
+              status: "merged",
+              runtime: "codex",
+              pr_url: "https://github.com/acme/widgets/pull/42",
+              cost_usd: 1.5,
+            },
+            events: [
+              { id: "e1", seq: 0, type: "started", ts: "2026-06-01T10:00:00Z" },
+              { id: "e2", seq: 1, type: "tool_call", ts: "2026-06-01T10:01:00Z" },
+            ],
+          },
+        }}
+      />,
+    );
+
+    clickButton("Open row detail");
+    const panel = drawer();
+    expect(panel).not.toBeNull();
+
+    // PR link is a real anchor with a derived owner/repo#number label.
+    const prLink = Array.from(panel!.querySelectorAll("a")).find((a) =>
+      a.getAttribute("href")?.includes("/pull/42"),
+    );
+    expect(prLink).toBeTruthy();
+    expect(prLink!.textContent).toContain("acme/widgets#42");
+
+    // Timeline renders each event label, not a JSON blob.
+    expect(panel!.textContent).toContain("started");
+    expect(panel!.textContent).toContain("tool_call");
+  });
+
+  it("keeps a raw payload escape hatch that is collapsed by default", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[CODE_VIEW]}
+        activeViewId="code-view"
+        evidenceByRowId={{
+          "code_session:cs1": {
+            resource_family: "code_session",
+            resource_id: "cs1",
+            row: { status: "running" },
+            events: [{ seq: 0, type: "started" }],
+          },
+        }}
+      />,
+    );
+
+    clickButton("Open row detail");
+    const raw = document.body.querySelector(
+      '[data-testid="database-row-evidence-raw"]',
+    ) as HTMLElement | null;
+    expect(raw).not.toBeNull();
+    // It lives inside a <details> that is NOT open by default.
+    const details = raw!.closest("details");
+    expect(details).not.toBeNull();
+    expect(details!.hasAttribute("open")).toBe(false);
+  });
+
+  it("is a labelled modal dialog with a backdrop, and closes on Escape", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[CODE_VIEW]}
+        activeViewId="code-view"
+        evidenceByRowId={{
+          "code_session:cs1": {
+            resource_family: "code_session",
+            resource_id: "cs1",
+            row: { status: "running" },
+          },
+        }}
+      />,
+    );
+
+    clickButton("Open row detail");
+    expect(drawer()).not.toBeNull();
+
+    // The Sheet renders a role="dialog" surface and a click-to-close backdrop
+    // overlay (radix supplies focus-trap + scroll-lock + aria-modal alongside).
+    const content = document.body.querySelector(
+      '[data-slot="sheet-content"]',
+    ) as HTMLElement | null;
+    expect(content).not.toBeNull();
+    expect(content!.getAttribute("role")).toBe("dialog");
+    expect(document.body.querySelector('[data-slot="sheet-overlay"]')).not.toBeNull();
+
+    // Escape (radix's content keydown handler) closes the drawer.
+    act(() => {
+      content!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(drawer()).toBeNull();
+  });
+
+  it("closes from the header close button", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[CODE_VIEW]}
+        activeViewId="code-view"
+        evidenceByRowId={{
+          "code_session:cs1": {
+            resource_family: "code_session",
+            resource_id: "cs1",
+            row: { status: "running" },
+          },
+        }}
+      />,
+    );
+
+    clickButton("Open row detail");
+    expect(drawer()).not.toBeNull();
+    clickButton("Close row detail");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(drawer()).toBeNull();
+  });
+
+  it("shows a quiet empty state when evidence is unavailable", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[CODE_VIEW]}
+        activeViewId="code-view"
+      />,
+    );
+
+    clickButton("Open row detail");
+    const panel = drawer();
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain("No evidence");
   });
 });
