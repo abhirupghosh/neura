@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-002: Database views proxy requests returned 401
+- **Date**: 2026-06-04
+- **Commit**: 582180e
+- **File(s)**: `src/neura/server/api_database_views.py`, `tests/test_api_database_views.py`
+- **Root cause**: The database-view router was included without the shared `api_auth_dependency`. The Next.js proxy forwarded the service bearer token and signed `X-User-*` headers, but FastAPI never ran the auth dependency, so `request.state.user` stayed empty and database-view handlers returned `401 Not authenticated`.
+- **Fix**: Add the standard API auth/rate-limit dependencies to `database_view_router` and cover the production-style signed proxy header path in API tests.
+- **Lesson**: Any `/api` router that reads `request.state.user` must declare the auth dependency at router construction time; test-only user middleware can mask missing production auth wiring.
+- **Triggered by**: User report: production `https://neura.abhirupghosh.com/api/proxy/database-views` returned HTTP 401.
+- **Tags**: auth, proxy, fastapi, database-views, testing
+- **Linear**: none
+
 ### BUG-001: Design-system catalog exhausted shared API rate limit
 - **Date**: 2026-05-19
 - **Commit**: 604da7f
