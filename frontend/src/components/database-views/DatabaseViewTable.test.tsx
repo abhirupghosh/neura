@@ -117,6 +117,35 @@ const ROW: DatabaseRow = {
   annotations: { "field-text": "Needs review" },
 };
 
+const ROW_FAILED: DatabaseRow = {
+  id: "code_session:cs2",
+  resource_family: "code_session",
+  resource_id: "cs2",
+  project_id: "p1",
+  values: {
+    resource: "Code Session",
+    name_or_id: "cs2",
+    status: "failed",
+    cost_usd: 4.5,
+  },
+};
+
+/** A saved view already grouped by status, for grouped-render coverage. */
+const GROUPED_VIEW: DatabaseSavedView = {
+  id: "grouped-view",
+  scope: "personal",
+  project_id: null,
+  owner_user_id: "u1",
+  name: "By status",
+  description: "",
+  resource_families: ["code_session"],
+  filters: {},
+  sorts: [],
+  grouping: { field: "status" },
+  display: {},
+  layout: "table",
+};
+
 function clickButton(label: string): void {
   const button = Array.from(document.body.querySelectorAll("button")).find(
     (item) => item.getAttribute("aria-label") === label || item.textContent?.includes(label),
@@ -525,5 +554,208 @@ describe("DatabaseViewTable", () => {
     expect(filters.field).toBe("status");
     expect(filters.and).toBeUndefined();
     expect(filters.or).toBeUndefined();
+  });
+});
+
+function groupHeaders(): HTMLElement[] {
+  return Array.from(
+    document.body.querySelectorAll('[data-testid="database-group-header"] button'),
+  ) as HTMLElement[];
+}
+
+describe("DatabaseViewTable grouped rendering", () => {
+  it("renders sticky group headers with server counts and partitions rows", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW, ROW_FAILED]}
+        savedViews={[GROUPED_VIEW]}
+        activeViewId="grouped-view"
+        groups={[
+          { field: "status", value: "running", count: 5 },
+          { field: "status", value: "failed", count: 2 },
+        ]}
+      />,
+    );
+
+    const headers = groupHeaders();
+    expect(headers).toHaveLength(2);
+    // Header order + counts come from the server `groups`.
+    expect(headers[0].textContent).toContain("running");
+    expect(headers[0].textContent).toContain("5");
+    expect(headers[1].textContent).toContain("failed");
+    expect(headers[1].textContent).toContain("2");
+    // Both partitioned rows render under their headers.
+    expect(document.body.querySelectorAll('[data-testid="database-row"]').length).toBe(2);
+  });
+
+  it("collapses and expands a group when its header is clicked", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW, ROW_FAILED]}
+        savedViews={[GROUPED_VIEW]}
+        activeViewId="grouped-view"
+        groups={[
+          { field: "status", value: "running", count: 1 },
+          { field: "status", value: "failed", count: 1 },
+        ]}
+      />,
+    );
+
+    expect(document.body.querySelectorAll('[data-testid="database-row"]').length).toBe(2);
+    const [runningHeader] = groupHeaders();
+    expect(runningHeader.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => {
+      runningHeader.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    // The running row is hidden; the failed row remains.
+    expect(groupHeaders()[0].getAttribute("aria-expanded")).toBe("false");
+    expect(document.body.querySelectorAll('[data-testid="database-row"]').length).toBe(1);
+
+    act(() => {
+      groupHeaders()[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(document.body.querySelectorAll('[data-testid="database-row"]').length).toBe(2);
+  });
+
+  it("honors the Hide empty groups display toggle", async () => {
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[GROUPED_VIEW]}
+        activeViewId="grouped-view"
+        groups={[
+          { field: "status", value: "running", count: 3 },
+          { field: "status", value: "queued", count: 0 },
+        ]}
+      />,
+    );
+
+    // Default hides the zero-count "queued" group (no page rows for it).
+    expect(groupHeaders().map((h) => h.textContent)).toHaveLength(1);
+    expect(document.body.textContent).toContain("running");
+    expect(document.body.textContent).not.toContain("queued");
+
+    // Turning the toggle off surfaces the empty group from the server summary.
+    clickButton("Display");
+    const hideEmpty = Array.from(document.body.querySelectorAll("input")).find(
+      (item) => item.getAttribute("aria-label") === "Hide empty groups",
+    ) as HTMLInputElement;
+    expect(hideEmpty.checked).toBe(true);
+    act(() => {
+      hideEmpty.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(document.body.textContent).toContain("queued");
+  });
+});
+
+describe("DatabaseViewTable board layout", () => {
+  it("switches to board layout and renders a column per group", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW, ROW_FAILED]}
+        savedViews={[GROUPED_VIEW]}
+        activeViewId="grouped-view"
+        groups={[
+          { field: "status", value: "running", count: 1 },
+          { field: "status", value: "failed", count: 1 },
+        ]}
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    clickButton("Board layout");
+    expect(onConfigChange.mock.calls.at(-1)![0].layout).toBe("board");
+
+    expect(document.body.querySelector('[data-testid="database-board"]')).not.toBeNull();
+    const columns = document.body.querySelectorAll('[data-testid="database-board-column"]');
+    expect(columns.length).toBe(2);
+    const cards = document.body.querySelectorAll('[data-testid="database-board-card"]');
+    expect(cards.length).toBe(2);
+  });
+
+  it("opens the row drawer when a board card is clicked", async () => {
+    const onRowEvidenceLoad = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[GROUPED_VIEW]}
+        activeViewId="grouped-view"
+        groups={[{ field: "status", value: "running", count: 1 }]}
+        onRowEvidenceLoad={onRowEvidenceLoad}
+      />,
+    );
+
+    clickButton("Board layout");
+    const card = document.body.querySelector(
+      '[data-testid="database-board-card"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(onRowEvidenceLoad).toHaveBeenCalledWith(ROW);
+    expect(container.querySelector('[data-testid="database-row-drawer"]')).not.toBeNull();
+  });
+
+  it("falls back to the first groupable field and prompts when none is set on board", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW, ROW_FAILED]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        groups={[]}
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    // Personal view has no grouping; switching to board seeds the first
+    // groupable field (resource precedes status in FIELDS) so the board renders.
+    clickButton("Board layout");
+    const latest = onConfigChange.mock.calls.at(-1)![0];
+    expect(latest.layout).toBe("board");
+    expect(latest.grouping).toEqual({ field: "resource" });
+    expect(document.body.querySelector('[data-testid="database-board"]')).not.toBeNull();
+  });
+
+  it("shows the choose-a-field prompt on board when no groupable field exists", async () => {
+    const ungroupableFields: DatabaseFieldDefinition[] = [
+      field("name_or_id", "Name", { display_default: true }),
+      field("cost_usd", "Cost", { value_type: "currency", display_default: true }),
+    ];
+    const boardView: DatabaseSavedView = {
+      ...GROUPED_VIEW,
+      grouping: {},
+      layout: "board",
+    };
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={ungroupableFields}
+        rows={[ROW]}
+        savedViews={[boardView]}
+        activeViewId={boardView.id}
+        groups={[]}
+      />,
+    );
+
+    expect(document.body.querySelector('[data-testid="database-board-prompt"]')).not.toBeNull();
+    expect(document.body.textContent).toContain("Choose a field to group by");
   });
 });

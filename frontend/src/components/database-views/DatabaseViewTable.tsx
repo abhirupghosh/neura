@@ -7,6 +7,7 @@ import {
   Columns3,
   Filter,
   Group,
+  LayoutGrid,
   ListFilter,
   PanelRightOpen,
   Plus,
@@ -14,6 +15,7 @@ import {
   Save,
   Search,
   SlidersHorizontal,
+  Table2,
   Type,
   X,
 } from "lucide-react";
@@ -47,8 +49,20 @@ import type {
   DatabaseSortRule,
   DatabaseViewConfig,
   DatabaseViewDisplayConfig,
+  DatabaseViewLayout,
   DatabaseViewScope,
 } from "@/lib/api/database-views";
+import { CellValue } from "./cell";
+import {
+  formatCurrency,
+  formatDuration,
+  formatFieldValue,
+  formatResourceFamilyLabel,
+  formatValue,
+} from "./format";
+import { DatabaseBoard } from "./DatabaseBoard";
+import { GroupedGrid } from "./GroupedGrid";
+import { partitionRowsIntoGroups, type RowGroup } from "./grouping";
 import { DatabaseFilterBuilder, FieldPickerButton } from "./DatabaseFilterBuilder";
 import {
   countFilterLeaves,
@@ -71,18 +85,6 @@ import {
 } from "./filter-tree";
 
 type ToolbarPanel = "fields" | "filters" | "sorts" | "grouping" | "display" | null;
-
-const USD_INTEGER_FORMATTER = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 0,
-});
-
-const USD_DECIMAL_FORMATTER = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 2,
-});
 
 export interface DatabaseAnnotationFieldDraft {
   scope: DatabaseViewScope;
@@ -127,6 +129,7 @@ const EMPTY_CONFIG: DatabaseViewConfig = {
 const EMPTY_GROUPS: DatabaseGroupSummary[] = [];
 const EMPTY_EVIDENCE_BY_ROW_ID: Record<string, DatabaseRowEvidence | undefined> = {};
 const EMPTY_FACETS: DatabaseFacets = {};
+const EMPTY_COLLAPSED: ReadonlySet<string> = new Set();
 const ANNOTATION_VALUE_TYPES: DatabaseFieldValueType[] = [
   "text",
   "number",
@@ -210,6 +213,58 @@ export function DatabaseViewTable({
     (slug: string) => resolveValueOptions(slug, facetOptionsByField, derivedOptionsByField),
     [facetOptionsByField, derivedOptionsByField],
   );
+
+  const groupableFields = React.useMemo(
+    () => fieldCatalog.filter((field) => field.group_allowed),
+    [fieldCatalog],
+  );
+  // The active group field. Board requires one, so fall back to the first
+  // groupable field (e.g. status) when the layout is board but none is set.
+  const explicitGroupField = config.grouping.field ? String(config.grouping.field) : "";
+  const firstGroupableField = groupableFields[0]?.slug ?? "";
+  const fallbackGroupField =
+    config.layout === "board" && !explicitGroupField ? firstGroupableField : "";
+  const groupField = explicitGroupField || fallbackGroupField;
+  const groupFieldDef = React.useMemo(
+    () => fieldCatalog.find((field) => field.slug === groupField),
+    [fieldCatalog, groupField],
+  );
+  const hideEmptyGroups = config.display.hide_empty_groups ?? true;
+  const rowGroups = React.useMemo<RowGroup[]>(
+    () =>
+      groupField
+        ? partitionRowsIntoGroups(rows, groupField, groups, groupFieldDef, hideEmptyGroups)
+        : [],
+    [groupField, rows, groups, groupFieldDef, hideEmptyGroups],
+  );
+
+  // Collapsed group keys, owned here so they persist across re-renders. Keyed
+  // by group value; switching the group field naturally re-seeds the set.
+  const [collapsedByField, setCollapsedByField] = React.useState<Record<string, Set<string>>>({});
+  const collapsedKeys = collapsedByField[groupField] ?? EMPTY_COLLAPSED;
+  const toggleGroup = React.useCallback(
+    (key: string) => {
+      setCollapsedByField((current) => {
+        const next = new Set(current[groupField] ?? []);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return { ...current, [groupField]: next };
+      });
+    },
+    [groupField],
+  );
+
+  function setLayout(layout: DatabaseViewLayout) {
+    if (layout === config.layout) return;
+    // Switching to board with no explicit group seeds the first groupable
+    // field so the choice persists; switching back to table leaves grouping
+    // untouched. When nothing is groupable, board shows the choose-field prompt.
+    if (layout === "board" && !explicitGroupField && firstGroupableField) {
+      patchConfig({ layout, grouping: { field: firstGroupableField } });
+      return;
+    }
+    patchConfig({ layout });
+  }
 
   function commit(next: DatabaseViewConfig) {
     setDraftConfig({ key: activeConfigKey, value: next });
@@ -304,6 +359,8 @@ export function DatabaseViewTable({
           </div>
 
           <div className="flex items-center gap-1 overflow-x-auto lg:justify-end">
+            <LayoutSwitcher layout={config.layout} onChange={setLayout} />
+            <span className="mx-0.5 hidden h-5 w-px shrink-0 bg-border sm:block" aria-hidden />
             <ToolbarPopoverButton
               active={panel === "filters"}
               count={filterCount}
@@ -370,7 +427,10 @@ export function DatabaseViewTable({
             >
               <DisplayPanel
                 display={config.display}
+                layout={config.layout}
+                groupingActive={Boolean(groupField)}
                 onChange={(display) => patchConfig({ display })}
+                onLayoutChange={setLayout}
               />
             </ToolbarPopoverButton>
             <SaveViewMenu
@@ -393,22 +453,18 @@ export function DatabaseViewTable({
         />
       </div>
 
-      {groups.length > 0 && (
-        <div className="flex gap-2 overflow-x-auto border-b bg-muted/20 px-3 py-2">
-          {groups.map((group) => (
-            <Badge key={`${group.field}:${group.value}`} variant="secondary" className="shrink-0">
-              {group.value || "Empty"} · {group.count}
-            </Badge>
-          ))}
-        </div>
-      )}
-
-      <DatabaseGrid
+      <DatabaseViewBody
+        layout={config.layout}
+        groupField={groupField}
         rows={rows}
+        rowGroups={rowGroups}
         visibleFields={visibleFields}
         density={config.display.density ?? "compact"}
         isLoading={isLoading}
+        collapsedKeys={collapsedKeys}
+        onToggleGroup={toggleGroup}
         onOpenRow={openRow}
+        onOpenGrouping={() => setPanel("grouping")}
       />
 
       {selectedRow && (
@@ -423,6 +479,67 @@ export function DatabaseViewTable({
         />
       )}
     </section>
+  );
+}
+
+/** Picks the results surface: board, grouped table, or flat table. */
+function DatabaseViewBody({
+  layout,
+  groupField,
+  rows,
+  rowGroups,
+  visibleFields,
+  density,
+  isLoading,
+  collapsedKeys,
+  onToggleGroup,
+  onOpenRow,
+  onOpenGrouping,
+}: {
+  layout: DatabaseViewLayout;
+  groupField: string;
+  rows: DatabaseRow[];
+  rowGroups: RowGroup[];
+  visibleFields: DatabaseFieldDefinition[];
+  density: "compact" | "comfortable";
+  isLoading: boolean;
+  collapsedKeys: ReadonlySet<string>;
+  onToggleGroup: (key: string) => void;
+  onOpenRow: (row: DatabaseRow) => void;
+  onOpenGrouping: () => void;
+}) {
+  if (layout === "board") {
+    return groupField ? (
+      <DatabaseBoard
+        groups={rowGroups}
+        groupField={groupField}
+        visibleFields={visibleFields}
+        onOpenRow={onOpenRow}
+      />
+    ) : (
+      <GroupPrompt onOpenGrouping={onOpenGrouping} />
+    );
+  }
+  if (groupField) {
+    return (
+      <GroupedGrid
+        groups={rowGroups}
+        visibleFields={visibleFields}
+        density={density}
+        collapsedKeys={collapsedKeys}
+        onToggleGroup={onToggleGroup}
+        onOpenRow={onOpenRow}
+      />
+    );
+  }
+  return (
+    <DatabaseGrid
+      rows={rows}
+      visibleFields={visibleFields}
+      density={density}
+      isLoading={isLoading}
+      onOpenRow={onOpenRow}
+    />
   );
 }
 
@@ -1038,37 +1155,177 @@ function GroupingPanel({
 
 function DisplayPanel({
   display,
+  layout,
+  groupingActive,
   onChange,
+  onLayoutChange,
 }: {
   display: DatabaseViewDisplayConfig;
+  layout: DatabaseViewLayout;
+  groupingActive: boolean;
   onChange: (display: DatabaseViewDisplayConfig) => void;
+  onLayoutChange: (layout: DatabaseViewLayout) => void;
 }) {
   const density = display.density ?? "compact";
+  const hideEmpty = display.hide_empty_groups ?? true;
   return (
     <div className="p-2">
       <PanelHeader title="Display" />
-      <div className="mt-2 grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          className={cn(
-            "flex h-10 items-center justify-center rounded-md border text-sm font-medium outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]",
-            density === "compact" ? "bg-muted" : "hover:bg-muted/70",
-          )}
-          onClick={() => onChange({ ...display, density: "compact" })}
-        >
-          Compact
-        </button>
-        <button
-          type="button"
-          className={cn(
-            "flex h-10 items-center justify-center rounded-md border text-sm font-medium outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]",
-            density === "comfortable" ? "bg-muted" : "hover:bg-muted/70",
-          )}
-          onClick={() => onChange({ ...display, density: "comfortable" })}
-        >
-          Comfortable
-        </button>
+
+      <p className="mt-2 text-[11px] font-medium uppercase text-muted-foreground">Layout</p>
+      <div className="mt-1 grid grid-cols-2 gap-2">
+        <SegmentToggle
+          label="Table"
+          icon={<Table2 className="size-4" />}
+          active={layout === "table"}
+          onClick={() => onLayoutChange("table")}
+        />
+        <SegmentToggle
+          label="Board"
+          icon={<LayoutGrid className="size-4" />}
+          active={layout === "board"}
+          onClick={() => onLayoutChange("board")}
+        />
       </div>
+
+      <p className="mt-3 text-[11px] font-medium uppercase text-muted-foreground">Density</p>
+      <div className="mt-1 grid grid-cols-2 gap-2">
+        <SegmentToggle
+          label="Compact"
+          active={density === "compact"}
+          onClick={() => onChange({ ...display, density: "compact" })}
+        />
+        <SegmentToggle
+          label="Comfortable"
+          active={density === "comfortable"}
+          onClick={() => onChange({ ...display, density: "comfortable" })}
+        />
+      </div>
+
+      {groupingActive && (
+        <label className="mt-3 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 text-sm hover:bg-muted/50">
+          <span>Hide empty groups</span>
+          <input
+            type="checkbox"
+            className="size-4"
+            aria-label="Hide empty groups"
+            checked={hideEmpty}
+            onChange={(event) =>
+              onChange({ ...display, hide_empty_groups: event.target.checked })
+            }
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+function SegmentToggle({
+  label,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  icon?: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      className={cn(
+        "flex h-10 items-center justify-center gap-1.5 rounded-md border text-sm font-medium outline-none",
+        "transition-colors focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        active ? "bg-muted" : "hover:bg-muted/70",
+      )}
+      onClick={onClick}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+/** Compact table|board segmented control for the toolbar. */
+function LayoutSwitcher({
+  layout,
+  onChange,
+}: {
+  layout: DatabaseViewLayout;
+  onChange: (layout: DatabaseViewLayout) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Layout"
+      className="flex shrink-0 items-center rounded-md border bg-background p-0.5"
+    >
+      <LayoutSwitcherButton
+        label="Table layout"
+        active={layout === "table"}
+        icon={<Table2 className="size-4" />}
+        onClick={() => onChange("table")}
+      />
+      <LayoutSwitcherButton
+        label="Board layout"
+        active={layout === "board"}
+        icon={<LayoutGrid className="size-4" />}
+        onClick={() => onChange("board")}
+      />
+    </div>
+  );
+}
+
+function LayoutSwitcherButton({
+  label,
+  active,
+  icon,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  icon: React.ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      className={cn(
+        "flex size-7 items-center justify-center rounded-[5px] outline-none",
+        "transition-colors focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+        active
+          ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]"
+          : "text-muted-foreground hover:text-foreground",
+      )}
+      onClick={onClick}
+    >
+      {icon}
+    </button>
+  );
+}
+
+/** Quiet board empty-state when no group field is chosen. */
+function GroupPrompt({ onOpenGrouping }: { onOpenGrouping: () => void }) {
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
+      data-testid="database-board-prompt"
+    >
+      <LayoutGrid className="size-7 text-muted-foreground" aria-hidden />
+      <div className="space-y-1">
+        <p className="text-sm font-medium">Choose a field to group by</p>
+        <p className="text-xs text-muted-foreground">
+          The board organizes rows into columns by a grouping field.
+        </p>
+      </div>
+      <Button variant="outline" size="sm" onClick={onOpenGrouping}>
+        <Group className="size-4" />
+        Set grouping
+      </Button>
     </div>
   );
 }
@@ -1116,38 +1373,6 @@ function DirectionButton({
       <Icon className="size-4" />
       {direction === "asc" ? "Asc" : "Desc"}
     </Button>
-  );
-}
-
-function CellValue({
-  field,
-  value,
-}: {
-  field: DatabaseFieldDefinition;
-  value: unknown;
-}) {
-  if (field.slug === "resource" && typeof value === "string") {
-    return <Badge variant="outline">{value}</Badge>;
-  }
-  if (field.slug === "status" && typeof value === "string") {
-    return <StatusBadge status={value} />;
-  }
-  return <span>{formatFieldValue(field, value)}</span>;
-}
-
-function StatusBadge({ status }: { status: string }) {
-  const tone =
-    status === "running" || status === "waiting"
-      ? "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300"
-      : status === "completed" || status === "released" || status === "pushed"
-        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-        : status === "failed" || status === "error"
-          ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
-          : "border-muted-foreground/30 text-muted-foreground";
-  return (
-    <Badge variant="outline" className={cn("text-[11px]", tone)}>
-      {status}
-    </Badge>
   );
 }
 
@@ -1287,7 +1512,7 @@ function configFromView(view: DatabaseSavedView | null): DatabaseViewConfig {
     sorts: view.sorts ?? [],
     grouping: view.grouping ?? {},
     display: view.display ?? {},
-    layout: "table",
+    layout: view.layout ?? "table",
   };
 }
 
@@ -1409,40 +1634,6 @@ function formatOptionLabel(field: DatabaseFieldDefinition, value: FilterPrimitiv
   return formatValue(value);
 }
 
-function formatFieldValue(field: DatabaseFieldDefinition, value: unknown): string {
-  if (field.value_type === "currency" && typeof value === "number") return formatCurrency(value);
-  if (field.value_type === "duration" && typeof value === "number") return formatDuration(value);
-  return formatValue(value);
-}
-
-function formatValue(value: unknown): string {
-  if (value == null || value === "") return "-";
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(2);
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (typeof value === "string") {
-    if (/^\d{4}-\d{2}-\d{2}T/.test(value)) {
-      const date = new Date(value);
-      if (!Number.isNaN(date.getTime())) return date.toLocaleString();
-    }
-    return value;
-  }
-  if (Array.isArray(value)) return value.filter(Boolean).join(", ") || "-";
-  return JSON.stringify(value);
-}
-
-function formatCurrency(value: number): string {
-  return (value >= 10 ? USD_INTEGER_FORMATTER : USD_DECIMAL_FORMATTER).format(value);
-}
-
-function formatDuration(value: number): string {
-  if (value < 1000) return `${value} ms`;
-  const seconds = value / 1000;
-  if (seconds < 60) return `${seconds.toFixed(seconds >= 10 ? 0 : 1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
-  return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
-}
-
 function formatEditableValue(value: unknown): string {
   if (value == null) return "";
   if (Array.isArray(value)) return value.join(", ");
@@ -1452,14 +1643,6 @@ function formatEditableValue(value: unknown): string {
 
 function formatRowCount(count: number): string {
   return `${count.toLocaleString()} ${count === 1 ? "row" : "rows"}`;
-}
-
-function formatResourceFamilyLabel(value: string): string {
-  if (value === "common") return "Common";
-  return value
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
 }
 
 function formatValueType(value: DatabaseFieldValueType): string {
