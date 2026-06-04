@@ -1,0 +1,345 @@
+/**
+ * Typed client for the Neura database-view primitive.
+ *
+ * All requests go through the Next.js server-side proxy at `/api/proxy/*`.
+ */
+
+import useSWR, { type SWRConfiguration } from "swr";
+
+export type DatabaseViewScope = "personal" | "project";
+
+export type DatabaseResourceFamily =
+  | "telemetry_session"
+  | "telemetry_event"
+  | "telemetry_fact"
+  | "code_session"
+  | "code_session_event"
+  | "agent_session"
+  | "agent_action"
+  | "browser_run";
+
+export type DatabaseFieldValueType =
+  | "text"
+  | "number"
+  | "bool"
+  | "datetime"
+  | "enum"
+  | "json"
+  | "relation"
+  | "url"
+  | "duration"
+  | "currency"
+  | "artifact_list";
+
+export type DatabaseFieldEditPolicy = "readonly" | "annotation" | "source_writeback";
+
+export interface DatabaseFieldDefinition {
+  slug: string;
+  label: string;
+  resource_family: string;
+  value_type: DatabaseFieldValueType;
+  source_path: string;
+  filter_ops: string[];
+  sort_allowed: boolean;
+  group_allowed: boolean;
+  display_default: boolean;
+  edit_policy: DatabaseFieldEditPolicy;
+  project_scope_required?: boolean;
+  computed?: boolean;
+}
+
+export interface DatabaseAnnotationField {
+  id: string;
+  scope: DatabaseViewScope;
+  project_id: string | null;
+  owner_user_id: string | null;
+  resource_family: DatabaseResourceFamily;
+  slug: string;
+  label: string;
+  value_type: DatabaseFieldValueType;
+  validation_json?: Record<string, unknown>;
+}
+
+export interface DatabaseViewDisplayConfig {
+  visible_fields?: string[];
+  field_order?: string[];
+  field_widths?: Record<string, number>;
+  density?: "compact" | "comfortable";
+}
+
+export interface DatabaseViewConfig {
+  filters: Record<string, unknown>;
+  sorts: DatabaseSortRule[];
+  grouping: Record<string, unknown>;
+  display: DatabaseViewDisplayConfig;
+  layout: "table";
+}
+
+export interface DatabaseSavedView extends DatabaseViewConfig {
+  id: string;
+  scope: DatabaseViewScope;
+  project_id: string | null;
+  owner_user_id: string | null;
+  name: string;
+  description: string;
+  resource_families: DatabaseResourceFamily[];
+  created_at?: string | null;
+  updated_at?: string | null;
+  override?: DatabaseSavedViewOverride | null;
+}
+
+export interface DatabaseSavedViewOverride {
+  saved_view_id: string;
+  user_id: string;
+  filter_json?: Record<string, unknown> | null;
+  sort_json?: DatabaseSortRule[] | null;
+  group_json?: Record<string, unknown> | null;
+  display_json?: DatabaseViewDisplayConfig | null;
+  layout?: "table" | null;
+}
+
+export interface DatabaseSavedViewPayload {
+  name: string;
+  description?: string;
+  resource_families: DatabaseResourceFamily[];
+  filters?: Record<string, unknown>;
+  sorts?: DatabaseSortRule[];
+  grouping?: Record<string, unknown>;
+  display?: DatabaseViewDisplayConfig;
+  layout?: "table";
+}
+
+export interface DatabaseAnnotationFieldPayload {
+  scope: DatabaseViewScope;
+  project_id?: string | null;
+  resource_family: DatabaseResourceFamily;
+  slug: string;
+  label: string;
+  value_type: DatabaseFieldValueType;
+  validation?: Record<string, unknown>;
+}
+
+export interface DatabaseSortRule {
+  field: string;
+  direction: "asc" | "desc";
+}
+
+export interface DatabaseRow {
+  id: string;
+  resource_family: DatabaseResourceFamily;
+  resource_id: string;
+  project_id: string | null;
+  values: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+}
+
+export interface DatabaseGroupSummary {
+  field: string;
+  value: string;
+  count: number;
+}
+
+export interface DatabaseRowsResponse {
+  rows: DatabaseRow[];
+  total: number;
+  groups: DatabaseGroupSummary[];
+  field_catalog: DatabaseFieldDefinition[];
+  annotation_fields?: DatabaseAnnotationField[];
+  view?: DatabaseSavedView;
+}
+
+export interface DatabaseFieldCatalogResponse {
+  resource_families: DatabaseResourceFamily[];
+  fields: DatabaseFieldDefinition[];
+  annotation_fields: DatabaseAnnotationField[];
+}
+
+export interface DatabaseRowEvidence {
+  resource_family: DatabaseResourceFamily;
+  resource_id: string;
+  row: Record<string, unknown>;
+  events?: Record<string, unknown>[];
+  actions?: Record<string, unknown>[];
+  test?: Record<string, unknown> | null;
+}
+
+const STATIC_SWR_OPTS: SWRConfiguration = {
+  revalidateOnFocus: false,
+  shouldRetryOnError: false,
+};
+
+function proxyPath(path: string): string {
+  return path.startsWith("/api/") ? `/api/proxy/${path.slice(5)}` : path;
+}
+
+async function fetchJson<T>(path: string): Promise<T> {
+  const res = await fetch(proxyPath(path), {
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `API ${res.status}: ${path}`);
+  }
+  return (await res.json()) as T;
+}
+
+async function sendJson<T>(
+  path: string,
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  body?: unknown,
+): Promise<T> {
+  const res = await fetch(proxyPath(path), {
+    method,
+    credentials: "include",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(text || `API ${res.status}: ${method} ${path}`);
+  }
+  const text = await res.text();
+  return (text ? JSON.parse(text) : (undefined as unknown)) as T;
+}
+
+function resourceFamilyParams(resourceFamilies: DatabaseResourceFamily[]): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const family of resourceFamilies) params.append("resource_families", family);
+  return params;
+}
+
+export function useDatabaseFieldCatalog(
+  resourceFamilies: DatabaseResourceFamily[],
+  projectId?: string | null,
+) {
+  const params = resourceFamilyParams(resourceFamilies);
+  if (projectId) params.set("project_id", projectId);
+  return useSWR<DatabaseFieldCatalogResponse>(
+    `/api/database-views/field-catalog?${params.toString()}`,
+    fetchJson,
+    STATIC_SWR_OPTS,
+  );
+}
+
+export function usePersonalDatabaseViews() {
+  return useSWR<{ views: DatabaseSavedView[] }>(
+    "/api/database-views",
+    fetchJson,
+    STATIC_SWR_OPTS,
+  );
+}
+
+export function useProjectDatabaseViews(projectId: string | null | undefined) {
+  return useSWR<{ views: DatabaseSavedView[] }>(
+    projectId ? `/api/projects/${projectId}/database-views` : null,
+    fetchJson,
+    STATIC_SWR_OPTS,
+  );
+}
+
+export function useSavedDatabaseViewRows(
+  savedViewId: string | null | undefined,
+  limit = 100,
+) {
+  return useSWR<DatabaseRowsResponse>(
+    savedViewId ? `/api/database-views/${savedViewId}/rows?limit=${limit}` : null,
+    fetchJson,
+    STATIC_SWR_OPTS,
+  );
+}
+
+export async function getSavedDatabaseViewRows(
+  savedViewId: string,
+  limit = 100,
+): Promise<DatabaseRowsResponse> {
+  return fetchJson<DatabaseRowsResponse>(`/api/database-views/${savedViewId}/rows?limit=${limit}`);
+}
+
+export async function createPersonalDatabaseView(
+  payload: DatabaseSavedViewPayload,
+): Promise<DatabaseSavedView> {
+  return sendJson<DatabaseSavedView>("/api/database-views", "POST", payload);
+}
+
+export async function createProjectDatabaseView(
+  projectId: string,
+  payload: DatabaseSavedViewPayload,
+): Promise<DatabaseSavedView> {
+  return sendJson<DatabaseSavedView>(`/api/projects/${projectId}/database-views`, "POST", payload);
+}
+
+export async function patchDatabaseView(
+  savedViewId: string,
+  payload: Partial<DatabaseSavedViewPayload>,
+): Promise<DatabaseSavedView> {
+  return sendJson<DatabaseSavedView>(`/api/database-views/${savedViewId}`, "PATCH", payload);
+}
+
+export async function deleteDatabaseView(savedViewId: string): Promise<void> {
+  await sendJson<void>(`/api/database-views/${savedViewId}`, "DELETE");
+}
+
+export async function queryDatabaseRows(payload: {
+  resource_families: DatabaseResourceFamily[];
+  filters?: Record<string, unknown>;
+  sorts?: DatabaseSortRule[];
+  grouping?: Record<string, unknown>;
+  display?: DatabaseViewDisplayConfig;
+  project_id?: string | null;
+  limit?: number;
+}): Promise<DatabaseRowsResponse> {
+  return sendJson<DatabaseRowsResponse>("/api/database-rows/query", "POST", payload);
+}
+
+export async function upsertDatabaseViewOverride(
+  savedViewId: string,
+  payload: Partial<DatabaseViewConfig>,
+): Promise<{ override: DatabaseSavedViewOverride }> {
+  return sendJson<{ override: DatabaseSavedViewOverride }>(
+    `/api/database-views/${savedViewId}/override`,
+    "PUT",
+    payload,
+  );
+}
+
+export async function deleteDatabaseViewOverride(savedViewId: string): Promise<void> {
+  await sendJson<void>(`/api/database-views/${savedViewId}/override`, "DELETE");
+}
+
+export async function getDatabaseRowEvidence(
+  row: Pick<DatabaseRow, "resource_family" | "resource_id">,
+  options: { projectId?: string | null; limit?: number } = {},
+): Promise<DatabaseRowEvidence> {
+  const params = new URLSearchParams();
+  if (options.projectId) params.set("project_id", options.projectId);
+  if (options.limit) params.set("limit", String(options.limit));
+  const qs = params.toString();
+  const suffix = qs ? `?${qs}` : "";
+  return fetchJson<DatabaseRowEvidence>(
+    `/api/database-rows/${row.resource_family}/${row.resource_id}/evidence${suffix}`,
+  );
+}
+
+export async function createDatabaseAnnotationField(
+  payload: DatabaseAnnotationFieldPayload,
+): Promise<DatabaseAnnotationField> {
+  return sendJson<DatabaseAnnotationField>("/api/database-annotation-fields", "POST", payload);
+}
+
+export async function upsertDatabaseAnnotationValue(payload: {
+  field_id: string;
+  resource_family: DatabaseResourceFamily;
+  resource_id: string;
+  value: unknown;
+}): Promise<Record<string, unknown>> {
+  const { field_id, ...body } = payload;
+  return sendJson<Record<string, unknown>>(
+    `/api/database-annotation-values/${field_id}`,
+    "PUT",
+    body,
+  );
+}

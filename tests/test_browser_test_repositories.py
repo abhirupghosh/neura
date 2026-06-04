@@ -102,6 +102,15 @@ class TestBrowserTestRunRepository:
         assert result["id"] == "run-1"
         assert "INSERT INTO browser_test_runs" in db.last_query
 
+    async def test_create_accepts_project_id(
+        self, repo: BrowserTestRunRepository, db: FakeDatabasePool
+    ) -> None:
+        result = await repo.create(
+            "run-1", test_id="test-1", project_id="project-1", status="pending"
+        )
+        assert result["project_id"] == "project-1"
+        assert "project_id" in db.last_query
+
     async def test_get(self, repo: BrowserTestRunRepository, db: FakeDatabasePool) -> None:
         db.set_rows([{"id": "run-1", "status": "pending"}])
         result = await repo.get("run-1")

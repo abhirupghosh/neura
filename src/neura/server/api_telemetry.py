@@ -427,6 +427,24 @@ def _events_repo(request: Request) -> Any:
     return repo
 
 
+async def _materialize_database_view_telemetry_links(
+    request: Request,
+    *,
+    session_ids: list[str],
+) -> None:
+    repo = getattr(_ctx(request), "database_view_repo", None)
+    if repo is None or not session_ids:
+        return
+    try:
+        await repo.materialize_telemetry_session_project_links(session_ids=session_ids)
+    except Exception:
+        log.warning(
+            "telemetry.database_view_project_link_materialization_failed",
+            session_count=len(session_ids),
+            exc_info=True,
+        )
+
+
 def _parallelism_repo(request: Request) -> Any:
     """Return the parallelism / transitions repo, or 503 if not wired.
 
@@ -918,6 +936,10 @@ async def upload_events(
 
     # 3. Insert.
     result = await events_repo.insert_batch(event_inputs)
+    await _materialize_database_view_telemetry_links(
+        request,
+        session_ids=[str(session_row["id"]) for session_row in session_mapping.values()],
+    )
 
     log.info(
         "telemetry.events.batch",
