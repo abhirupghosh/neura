@@ -29,6 +29,13 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
   Table,
   TableBody,
   TableCell,
@@ -62,6 +69,7 @@ import {
 } from "./format";
 import { DatabaseBoard } from "./DatabaseBoard";
 import { GroupedGrid } from "./GroupedGrid";
+import { RowEvidence } from "./RowEvidence";
 import { partitionRowsIntoGroups, type RowGroup } from "./grouping";
 import { DatabaseFilterBuilder, FieldPickerButton } from "./DatabaseFilterBuilder";
 import {
@@ -467,17 +475,15 @@ export function DatabaseViewTable({
         onOpenGrouping={() => setPanel("grouping")}
       />
 
-      {selectedRow && (
-        <RowDetailDrawer
-          row={selectedRow}
-          fields={fieldCatalog}
-          visibleFields={visibleFields}
-          evidence={selectedEvidence}
-          loading={loadingEvidenceRowId === selectedRow.id}
-          onAnnotationValueChange={handleAnnotationValueChange}
-          onClose={() => setSelectedRow(null)}
-        />
-      )}
+      <RowDetailDrawer
+        row={selectedRow}
+        fields={fieldCatalog}
+        visibleFields={visibleFields}
+        evidence={selectedEvidence}
+        loading={Boolean(selectedRow) && loadingEvidenceRowId === selectedRow?.id}
+        onAnnotationValueChange={handleAnnotationValueChange}
+        onClose={() => setSelectedRow(null)}
+      />
     </section>
   );
 }
@@ -1392,6 +1398,14 @@ function SkeletonRows({ columns }: { columns: number }) {
   );
 }
 
+/**
+ * Accessible, animated row-detail drawer. Reuses the shadcn `Sheet` (radix
+ * Dialog) primitive, which supplies the focus trap, Escape-to-close,
+ * scroll-lock, `role="dialog"` + `aria-modal`, backdrop click-to-close, and the
+ * slide-in/out animation for free. The top section keeps the field rows + inline
+ * annotation editing; the evidence region below renders the designed
+ * {@link RowEvidence} surface instead of a raw JSON dump.
+ */
 function RowDetailDrawer({
   row,
   fields,
@@ -1401,7 +1415,7 @@ function RowDetailDrawer({
   onAnnotationValueChange,
   onClose,
 }: {
-  row: DatabaseRow;
+  row: DatabaseRow | null;
   fields: DatabaseFieldDefinition[];
   visibleFields: DatabaseFieldDefinition[];
   evidence: DatabaseRowEvidence | undefined;
@@ -1414,52 +1428,69 @@ function RowDetailDrawer({
   onClose: () => void;
 }) {
   const visible = visibleFields.length > 0 ? visibleFields : fields.slice(0, 8);
+  const open = Boolean(row);
   return (
-    <div className="fixed inset-y-0 right-0 z-40 flex w-full max-w-xl flex-col border-l bg-background shadow-xl">
-      <div className="flex items-start justify-between gap-3 border-b px-4 py-3">
-        <div className="min-w-0">
-          <p className="truncate text-sm font-semibold">{formatValue(row.values.name_or_id)}</p>
-          <p className="text-xs text-muted-foreground">
-            {formatResourceFamilyLabel(row.resource_family)}
-          </p>
-        </div>
-        <Button variant="ghost" size="icon-sm" aria-label="Close row detail" onClick={onClose}>
-          <X className="size-4" />
-        </Button>
-      </div>
-      <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4" data-testid="database-row-drawer">
-        <div className="grid gap-2">
-          {visible.map((field) => (
-            <div key={field.slug} className="grid grid-cols-[140px_minmax(0,1fr)] gap-3 text-xs">
-              <span className="truncate text-muted-foreground">{field.label}</span>
-              {field.edit_policy === "annotation" ? (
-                <AnnotationValueEditor
-                  key={`${row.id}:${field.slug}:${formatEditableValue(row.values[field.slug])}`}
-                  field={field}
-                  value={row.values[field.slug]}
-                  onChange={(value) => onAnnotationValueChange?.(row, field, value)}
-                />
-              ) : (
-                <span className="min-w-0 break-words">
-                  {formatFieldValue(field, row.values[field.slug])}
-                </span>
-              )}
+    <Sheet open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
+      <SheetContent
+        side="right"
+        showCloseButton={false}
+        className="w-full gap-0 p-0 sm:max-w-xl"
+        aria-label="Row detail"
+      >
+        {row ? (
+          <>
+            <SheetHeader className="flex flex-row items-start justify-between gap-3 space-y-0 border-b px-4 py-3">
+              <div className="min-w-0">
+                <SheetTitle className="truncate text-sm">
+                  {formatValue(row.values.name_or_id)}
+                </SheetTitle>
+                <SheetDescription className="text-xs">
+                  {formatResourceFamilyLabel(row.resource_family)}
+                </SheetDescription>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close row detail"
+                onClick={onClose}
+              >
+                <X className="size-4" />
+              </Button>
+            </SheetHeader>
+            <div
+              className="min-h-0 flex-1 space-y-4 overflow-auto p-4"
+              data-testid="database-row-drawer"
+            >
+              <div className="grid gap-2">
+                {visible.map((field) => (
+                  <div
+                    key={field.slug}
+                    className="grid grid-cols-[140px_minmax(0,1fr)] gap-3 text-xs"
+                  >
+                    <span className="truncate text-muted-foreground">{field.label}</span>
+                    {field.edit_policy === "annotation" ? (
+                      <AnnotationValueEditor
+                        key={`${row.id}:${field.slug}:${formatEditableValue(row.values[field.slug])}`}
+                        field={field}
+                        value={row.values[field.slug]}
+                        onChange={(value) => onAnnotationValueChange?.(row, field, value)}
+                      />
+                    ) : (
+                      <span className="min-w-0 break-words">
+                        {formatFieldValue(field, row.values[field.slug])}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="border-t pt-4">
+                <RowEvidence evidence={evidence} loading={loading} />
+              </div>
             </div>
-          ))}
-        </div>
-        <div className="border-t pt-4">
-          {loading ? (
-            <div className="h-16 animate-pulse rounded bg-muted" />
-          ) : evidence ? (
-            <pre className="max-h-72 overflow-auto rounded-md bg-muted p-3 text-[11px] leading-relaxed">
-              {JSON.stringify(evidence, null, 2)}
-            </pre>
-          ) : (
-            <p className="text-xs text-muted-foreground">Evidence unavailable</p>
-          )}
-        </div>
-      </div>
-    </div>
+          </>
+        ) : null}
+      </SheetContent>
+    </Sheet>
   );
 }
 
