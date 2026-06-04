@@ -60,11 +60,20 @@ export interface DatabaseAnnotationField {
   validation_json?: Record<string, unknown>;
 }
 
+/** V1 layouts: a flat/grouped table, or a grouped Kanban board (A2). */
+export type DatabaseViewLayout = "table" | "board";
+
 export interface DatabaseViewDisplayConfig {
   visible_fields?: string[];
   field_order?: string[];
   field_widths?: Record<string, number>;
   density?: "compact" | "comfortable";
+  /**
+   * When false, grouped sections present in `groups` are still rendered even
+   * with zero page-local rows. When true (default), zero-count groups are
+   * hidden. Mirrors Linear/Notion "Hide empty groups".
+   */
+  hide_empty_groups?: boolean;
 }
 
 export interface DatabaseViewConfig {
@@ -72,7 +81,7 @@ export interface DatabaseViewConfig {
   sorts: DatabaseSortRule[];
   grouping: Record<string, unknown>;
   display: DatabaseViewDisplayConfig;
-  layout: "table";
+  layout: DatabaseViewLayout;
 }
 
 export interface DatabaseSavedView extends DatabaseViewConfig {
@@ -95,7 +104,7 @@ export interface DatabaseSavedViewOverride {
   sort_json?: DatabaseSortRule[] | null;
   group_json?: Record<string, unknown> | null;
   display_json?: DatabaseViewDisplayConfig | null;
-  layout?: "table" | null;
+  layout?: DatabaseViewLayout | null;
 }
 
 export interface DatabaseSavedViewPayload {
@@ -106,7 +115,7 @@ export interface DatabaseSavedViewPayload {
   sorts?: DatabaseSortRule[];
   grouping?: Record<string, unknown>;
   display?: DatabaseViewDisplayConfig;
-  layout?: "table";
+  layout?: DatabaseViewLayout;
 }
 
 export interface DatabaseAnnotationFieldPayload {

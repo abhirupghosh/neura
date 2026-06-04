@@ -62,7 +62,7 @@ function configFromView(view: DatabaseSavedView | null): DatabaseViewConfig {
     sorts: view.sorts ?? [],
     grouping: view.grouping ?? {},
     display: view.display ?? {},
-    layout: "table",
+    layout: view.layout ?? "table",
   };
 }
 
@@ -187,7 +187,7 @@ export function DatabaseViewSurface({
       sorts: config.sorts,
       grouping: config.grouping,
       display: config.display,
-      layout: "table" as const,
+      layout: config.layout,
     };
     if (scope === "project") {
       if (!projectId) return;
