@@ -10,8 +10,11 @@ import {
   createDatabaseAnnotationField,
   createPersonalDatabaseView,
   createProjectDatabaseView,
+  deleteDatabaseView,
+  deleteDatabaseViewOverride,
   getDatabaseRowEvidence,
   getSavedDatabaseViewRows,
+  patchDatabaseView,
   queryDatabaseRows,
   upsertDatabaseAnnotationValue,
   upsertDatabaseViewOverride,
@@ -23,6 +26,7 @@ import {
   type DatabaseRowEvidence,
   type DatabaseRowsResponse,
   type DatabaseSavedView,
+  type DatabaseSavedViewPayload,
   type DatabaseFieldDefinition,
   type DatabaseViewConfig,
   type DatabaseViewScope,
@@ -64,6 +68,20 @@ function configFromView(view: DatabaseSavedView | null): DatabaseViewConfig {
     display: view.display ?? {},
     layout: view.layout ?? "table",
   };
+}
+
+/** Structural equality of two view configs (stable JSON, key order ignored). */
+function configsEqual(a: DatabaseViewConfig, b: DatabaseViewConfig): boolean {
+  return stableStringify(a) === stableStringify(b);
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([x], [y]) => x.localeCompare(y));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
 }
 
 export function DatabaseViewSurface({
@@ -109,6 +127,32 @@ export function DatabaseViewSurface({
   const activeConfigKey = activeViewId ?? "__transient__";
   const baseConfig = React.useMemo(() => configFromView(activeView), [activeView]);
   const config = draftConfig?.key === activeConfigKey ? draftConfig.value : baseConfig;
+
+  // The persisted saved view (without the row-effective override applied) — the
+  // baseline the "Edited" indicator compares against, and the source for a
+  // duplicate. `activeView` may be the override-merged `rowView`, so prefer the
+  // raw list entry when present.
+  const savedBaseView = React.useMemo(
+    () => savedViews.find((view) => view.id === activeViewId) ?? activeView,
+    [savedViews, activeViewId, activeView],
+  );
+  // A project-shared view carries a per-user override when the API surfaced one,
+  // or when the row-effective view diverges from the saved baseline (the proxy
+  // returns the merged shape under `rows.view`).
+  const hasOverride = React.useMemo(() => {
+    if (!savedBaseView || savedBaseView.scope !== "project") return false;
+    if (savedBaseView.override) return true;
+    if (rowView && rowView.id === savedBaseView.id) {
+      return !configsEqual(configFromView(rowView), configFromView(savedBaseView));
+    }
+    return false;
+  }, [savedBaseView, rowView]);
+  // Local working edits diverge from the saved baseline (drives the indicator).
+  const isEdited = React.useMemo(() => {
+    if (!activeViewId || !savedBaseView) return false;
+    if (draftConfig?.key !== activeConfigKey) return false;
+    return !configsEqual(draftConfig.value, configFromView(savedBaseView));
+  }, [activeViewId, savedBaseView, draftConfig, activeConfigKey]);
 
   React.useEffect(() => {
     if (!activeViewId) return;
@@ -201,6 +245,96 @@ export function DatabaseViewSurface({
     await personalViews.mutate();
     setSelectedViewId(created.id);
     setDraftConfig({ key: created.id, value: configFromView(created) });
+  }
+
+  async function refreshViewLists() {
+    await Promise.all([personalViews.mutate(), projectViews.mutate()]);
+  }
+
+  /** Build a create payload from a saved view's current config. */
+  function payloadFromView(
+    view: DatabaseSavedView,
+    name: string,
+  ): DatabaseSavedViewPayload {
+    const source = view.id === activeViewId ? config : configFromView(view);
+    return {
+      name,
+      resource_families: view.resource_families ?? resourceFamilies,
+      filters: source.filters,
+      sorts: source.sorts,
+      grouping: source.grouping,
+      display: source.display,
+      layout: source.layout,
+    };
+  }
+
+  async function handleRenameView(view: DatabaseSavedView, name: string) {
+    const updated = await patchDatabaseView(view.id, { name });
+    await refreshViewLists();
+    setSelectedViewId(updated.id);
+  }
+
+  async function handleDuplicateView(view: DatabaseSavedView) {
+    // Duplicate from the live config (so in-flight edits carry over). Project
+    // views clone as a new project-shared view when the user may edit; otherwise
+    // they fork into a personal view — never silently dropping the source scope.
+    const cloneAsProject = view.scope === "project" && Boolean(projectId);
+    const payload = payloadFromView(view, `${view.name} copy`);
+    const created = cloneAsProject
+      ? await createProjectDatabaseView(projectId!, payload)
+      : await createPersonalDatabaseView(payload);
+    await refreshViewLists();
+    setSelectedViewId(created.id);
+    setDraftConfig({ key: created.id, value: configFromView(created) });
+  }
+
+  async function handleDeleteView(view: DatabaseSavedView) {
+    await deleteDatabaseView(view.id);
+    await refreshViewLists();
+    // Drop any draft tied to the deleted view and fall back to the preferred view.
+    setDraftConfig((current) => (current?.key === view.id ? null : current));
+    setSelectedViewId((current) => (current === view.id ? null : current));
+  }
+
+  async function handleResetOverride(view: DatabaseSavedView) {
+    await deleteDatabaseViewOverride(view.id);
+    setDraftConfig((current) => (current?.key === view.id ? null : current));
+    const result = await getSavedDatabaseViewRows(view.id, limit);
+    setRowsState((current) => ({ ...current, data: result }));
+  }
+
+  /**
+   * Persist the working edits. Personal views fold the draft into the view
+   * definition (PATCH); project views are already auto-persisted as overrides on
+   * each edit, so saving simply re-confirms the override and clears the draft.
+   */
+  async function handleSaveEdits() {
+    if (!activeViewId || !savedBaseView) return;
+    if (savedBaseView.scope === "personal") {
+      const updated = await patchDatabaseView(activeViewId, {
+        filters: config.filters,
+        sorts: config.sorts,
+        grouping: config.grouping,
+        display: config.display,
+        layout: config.layout,
+      });
+      await personalViews.mutate();
+      setDraftConfig({ key: updated.id, value: configFromView(updated) });
+    } else {
+      await upsertDatabaseViewOverride(activeViewId, config);
+      setDraftConfig(null);
+      await projectViews.mutate();
+    }
+    const result = await getSavedDatabaseViewRows(activeViewId, limit);
+    setRowsState((current) => ({ ...current, data: result }));
+  }
+
+  /** Discard local edits and snap back to the persisted baseline. */
+  async function handleResetEdits() {
+    if (!activeViewId) return;
+    setDraftConfig(null);
+    const result = await getSavedDatabaseViewRows(activeViewId, limit);
+    setRowsState((current) => ({ ...current, data: result }));
   }
 
   async function handleRowEvidenceLoad(row: DatabaseRow) {
@@ -323,11 +457,19 @@ export function DatabaseViewSurface({
       activeViewId={activeView?.id ?? activeViewId ?? tableViews[0]?.id ?? null}
       isLoading={loadingRows || personalViews.isLoading || projectViews.isLoading || catalog.isLoading}
       projectViewsAllowed={Boolean(projectId)}
+      isEdited={isEdited}
+      hasOverride={hasOverride}
       evidenceByRowId={evidenceState.byRowId}
       loadingEvidenceRowId={evidenceState.loadingRowId}
       onViewChange={handleViewChange}
       onConfigChange={handleConfigChange}
       onCreateView={handleCreateView}
+      onRenameView={handleRenameView}
+      onDuplicateView={handleDuplicateView}
+      onDeleteView={handleDeleteView}
+      onResetOverride={handleResetOverride}
+      onSaveEdits={savedBaseView?.scope === "personal" ? handleSaveEdits : undefined}
+      onResetEdits={handleResetEdits}
       onCreateAnnotationField={handleCreateAnnotationField}
       onRowEvidenceLoad={handleRowEvidenceLoad}
       onAnnotationValueChange={handleAnnotationValueChange}
