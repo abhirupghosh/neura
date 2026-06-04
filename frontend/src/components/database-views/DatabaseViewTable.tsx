@@ -183,10 +183,15 @@ export function DatabaseViewTable({
   );
   // Use the live working tree while editing the active view; otherwise parse
   // the serialized config so saved/override filters render on first paint.
+  // Memoize the parse so identical `config.filters` keeps stable node ids
+  // (parseFilterTree mints fresh ids each call) — otherwise unrelated
+  // re-renders would remount query-bar chips and flicker.
+  const parsedFilterTree = React.useMemo(
+    () => parseFilterTree(config.filters),
+    [config.filters],
+  );
   const filterTree =
-    filterDraft?.key === activeConfigKey
-      ? filterDraft.tree
-      : parseFilterTree(config.filters);
+    filterDraft?.key === activeConfigKey ? filterDraft.tree : parsedFilterTree;
   const filterCount = countFilterLeaves(filterTree);
 
   // Client-derived options from loaded rows — the fallback when the server

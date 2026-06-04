@@ -444,7 +444,34 @@ export function formatFilterValue(
 function formatOptionLabel(field: DatabaseFieldDefinition, value: FilterPrimitive): string {
   if (value === null || value === "") return "Empty";
   if (field.value_type === "bool") return value ? "Yes" : "No";
+  if (field.value_type === "duration" && typeof value === "number") return formatDuration(value);
+  if (field.value_type === "currency" && typeof value === "number") return formatCurrency(value);
   return formatScalar(value);
+}
+
+const USD_INTEGER_FORMATTER = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+});
+
+const USD_DECIMAL_FORMATTER = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 2,
+});
+
+function formatCurrency(value: number): string {
+  return (value >= 10 ? USD_INTEGER_FORMATTER : USD_DECIMAL_FORMATTER).format(value);
+}
+
+function formatDuration(value: number): string {
+  if (value < 1000) return `${value} ms`;
+  const seconds = value / 1000;
+  if (seconds < 60) return `${seconds.toFixed(seconds >= 10 ? 0 : 1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
 }
 
 function formatScalar(value: unknown): string {
