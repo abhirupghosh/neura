@@ -744,12 +744,16 @@ class DatabaseViewRepository(BaseRepository):
         field_slug = (grouping or {}).get("field")
         if not field_slug:
             return []
+        # GROUP BY 1 references the SELECT ordinal so the grouped expression is
+        # byte-identical to the projected one. Repeating ``row_values->>%s``
+        # in the GROUP BY instead would bind a *second* $N placeholder, which
+        # Postgres treats as a distinct expression -> "must appear in GROUP BY".
         rows = await self._execute(
             f"{cte} "
             "SELECT row_values->>%s AS value, count(*) AS count "
             f"FROM candidates WHERE {where.sql} "
-            "GROUP BY row_values->>%s",
-            tuple([*candidate_params, str(field_slug), *where.params, str(field_slug)]),
+            "GROUP BY 1",
+            tuple([*candidate_params, str(field_slug), *where.params]),
         )
         return [
             {

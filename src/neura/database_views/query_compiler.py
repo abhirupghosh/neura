@@ -128,11 +128,11 @@ def _leaf_clause(
 
     if op == "eq":
         # Null-safe to mirror Python ``actual == expected`` (None == None True).
-        return CompiledClause(
-            f"({cast_expr} IS NOT DISTINCT FROM {_param_cast(value_type)})", [value]
-        )
+        placeholder, param = _scalar_param(value, value_type)
+        return CompiledClause(f"({cast_expr} IS NOT DISTINCT FROM {placeholder})", [param])
     if op == "neq":
-        return CompiledClause(f"({cast_expr} IS DISTINCT FROM {_param_cast(value_type)})", [value])
+        placeholder, param = _scalar_param(value, value_type)
+        return CompiledClause(f"({cast_expr} IS DISTINCT FROM {placeholder})", [param])
 
     if op == "contains":
         # Mirrors ``str(expected).lower() in str(actual).lower()``; NULL → no match.
@@ -144,45 +144,70 @@ def _leaf_clause(
             # the expected value is not a list (the guard runs first), so the
             # predicate compiles to a constant FALSE either way.
             return CompiledClause("FALSE")
-        elements = _array_param(value_type)
+        elements, param = _array_param(value, value_type)
         if op == "in":
-            return CompiledClause(f"({cast_expr} = ANY({elements}))", [value])
+            return CompiledClause(f"({cast_expr} = ANY({elements}))", [param])
         # ``not_in`` mirrors ``actual not in expected``; NULL stays out of view
         # the same way Python ``None not in [...]`` is True when None absent.
-        return CompiledClause(f"({cast_expr} IS NULL OR {cast_expr} <> ALL({elements}))", [value])
+        return CompiledClause(f"({cast_expr} IS NULL OR {cast_expr} <> ALL({elements}))", [param])
 
     if op in _ORDERED_OPS:
         sql_op = _ORDERED_OPS[op]
+        placeholder, param = _scalar_param(value, value_type)
         # Ordered comparisons return False when either side is NULL, matching
         # ``_ordered_compare`` which bails on None.
         return CompiledClause(
-            f"({cast_expr} IS NOT NULL AND {cast_expr} {sql_op} {_param_cast(value_type)})",
-            [value],
+            f"({cast_expr} IS NOT NULL AND {cast_expr} {sql_op} {placeholder})",
+            [param],
         )
 
     raise FieldValidationError(f"Unsupported filter op {op!r} for field {slug!r}")
 
 
-def _param_cast(value_type: str) -> str:
-    """Return a ``%s`` placeholder with the comparison cast applied."""
+def _scalar_param(value: Any, value_type: str) -> tuple[str, Any]:
+    """Return the (placeholder_sql, bound_param) for a typed scalar comparison.
+
+    Typed casts bind the value as **text on the wire** (``%s::text`` then cast
+    to the target type) and stringify the param. This is required because
+    asyncpg infers the placeholder's type from the immediate ``::type`` cast and
+    then rejects a Python value of the wrong type — e.g. an ISO-8601 *string*
+    against ``$1::timestamptz`` raises ``DataError``. Casting through text
+    instead lets asyncpg bind a ``str`` and Postgres do the text→type coercion,
+    which also matches the ``row_values->>'slug'`` text projection on the other
+    side of the comparison.
+    """
     if value_type in _DATETIME_TYPES:
-        return "(%s)::timestamptz"
+        return "(%s::text)::timestamptz", _as_text(value)
     if value_type in _NUMERIC_TYPES:
-        return "(%s)::numeric"
+        return "(%s::text)::numeric", _as_text(value)
     if value_type in _BOOL_TYPES:
-        return "(%s)::boolean"
-    return "%s"
+        return "(%s::text)::boolean", _as_text(value)
+    return "%s", value
 
 
-def _array_param(value_type: str) -> str:
-    """Return a ``%s`` placeholder cast to the right typed array for ANY/ALL."""
+def _array_param(values: list[Any], value_type: str) -> tuple[str, list[Any]]:
+    """Return the (placeholder_sql, bound_list) for an ANY/ALL array comparison.
+
+    Same text-on-the-wire strategy as :func:`_scalar_param`: bind a
+    ``text[]`` of stringified elements and cast the array to the target element
+    type in SQL, so asyncpg never has to infer (and reject) typed array elements.
+    """
     if value_type in _DATETIME_TYPES:
-        return "%s::timestamptz[]"
+        return "%s::text[]::timestamptz[]", [_as_text(v) for v in values]
     if value_type in _NUMERIC_TYPES:
-        return "%s::numeric[]"
+        return "%s::text[]::numeric[]", [_as_text(v) for v in values]
     if value_type in _BOOL_TYPES:
-        return "%s::boolean[]"
-    return "%s::text[]"
+        return "%s::text[]::boolean[]", [_as_text(v) for v in values]
+    return "%s::text[]", [_as_text(v) for v in values]
+
+
+def _as_text(value: Any) -> Any:
+    """Stringify a scalar for text-on-the-wire binding; pass None through."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
 def compile_filter_tree(

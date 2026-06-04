@@ -72,7 +72,9 @@ class SqlPathDatabase:
                 {"key": key, "value": value, "count": count}
                 for (key, value), count in counts.items()
             ]
-        if "GROUP BY row_values->>" in query:
+        if "SELECT row_values->>%s AS value" in query and "GROUP BY 1" in query:
+            # The group-field slug is the SELECT's %s -- the first arg after the
+            # single candidate-fragment param these tests seed.
             group_field = args[1] if len(args) >= 2 else None
             counts: dict[Any, int] = {}
             for row in self._page_rows:

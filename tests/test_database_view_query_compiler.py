@@ -62,16 +62,20 @@ def test_neq_uses_is_distinct_from() -> None:
 
 
 def test_eq_numeric_casts_both_sides() -> None:
+    # Typed casts bind the param as text-on-the-wire (`%s::text`) and stringify
+    # the value, so asyncpg never infers (and rejects) a typed placeholder.
     clause = _compile({"field": "cost_usd", "op": "eq", "value": 1.5})
-    assert clause.sql == ("((row_values->>'cost_usd')::numeric IS NOT DISTINCT FROM (%s)::numeric)")
-    assert clause.params == [1.5]
+    assert clause.sql == (
+        "((row_values->>'cost_usd')::numeric IS NOT DISTINCT FROM (%s::text)::numeric)"
+    )
+    assert clause.params == ["1.5"]
 
 
 def test_datetime_ordered_after_casts_to_timestamptz() -> None:
     clause = _compile({"field": "started_at", "op": "after", "value": "2026-01-01T00:00:00Z"})
     assert clause.sql == (
         "((row_values->>'started_at')::timestamptz IS NOT NULL "
-        "AND (row_values->>'started_at')::timestamptz > (%s)::timestamptz)"
+        "AND (row_values->>'started_at')::timestamptz > (%s::text)::timestamptz)"
     )
     assert clause.params == ["2026-01-01T00:00:00Z"]
 
@@ -80,9 +84,9 @@ def test_numeric_gte_uses_numeric_cast() -> None:
     clause = _compile({"field": "cost_usd", "op": "gte", "value": 10})
     assert clause.sql == (
         "((row_values->>'cost_usd')::numeric IS NOT NULL "
-        "AND (row_values->>'cost_usd')::numeric >= (%s)::numeric)"
+        "AND (row_values->>'cost_usd')::numeric >= (%s::text)::numeric)"
     )
-    assert clause.params == [10]
+    assert clause.params == ["10"]
 
 
 def test_contains_uses_ilike_wildcards() -> None:
@@ -153,9 +157,9 @@ def test_nested_and_or_combines_with_correct_param_order() -> None:
         "(((row_values->>'status') IS NOT DISTINCT FROM %s) AND "
         "(((row_values->>'branch') ILIKE %s) OR "
         "((row_values->>'cost_usd')::numeric IS NOT NULL "
-        "AND (row_values->>'cost_usd')::numeric > (%s)::numeric)))"
+        "AND (row_values->>'cost_usd')::numeric > (%s::text)::numeric)))"
     )
-    assert clause.params == ["failed", "%main%", 5]
+    assert clause.params == ["failed", "%main%", "5"]
 
 
 def test_empty_and_is_true_empty_or_is_false() -> None:
