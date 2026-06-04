@@ -230,6 +230,21 @@ class TestBrowserTestRuns:
         assert data["status"] == "pending"
         assert data["trigger"] == "manual"
 
+    def test_trigger_run_copies_existing_test_project_id(self, client: TestClient) -> None:
+        create = client.post(
+            "/api/browser-tests",
+            json={"name": "T1", "target_url": "https://a.com", "instructions": "go"},
+        )
+        test_id = create.json()["id"]
+        _tests[test_id]["project_id"] = "project-1"
+
+        resp = client.post(f"/api/browser-tests/{test_id}/run")
+
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["project_id"] == "project-1"
+        assert _runs[data["id"]]["project_id"] == "project-1"
+
     def test_trigger_run_not_found(self, client: TestClient) -> None:
         resp = client.post("/api/browser-tests/nonexistent/run")
         assert resp.status_code == 404
@@ -681,6 +696,27 @@ class TestWebhookTrigger:
         assert _runs[run_id]["test_id"] == next(
             test_id for test_id, test in _tests.items() if test["name"] == "User 1"
         )
+
+    def test_webhook_trigger_copies_existing_test_project_id(self, client: TestClient) -> None:
+        create = client.post(
+            "/api/browser-tests",
+            json={
+                "name": "T1",
+                "target_url": "https://app.example.com/dashboard",
+                "instructions": "go",
+            },
+        )
+        test_id = create.json()["id"]
+        _tests[test_id]["project_id"] = "project-1"
+
+        resp = client.post(
+            "/api/browser-tests/webhook/trigger",
+            json={"domain": "app.example.com", "source": "vercel"},
+        )
+
+        assert resp.status_code == 200
+        run_id = resp.json()["triggered_runs"][0]
+        assert _runs[run_id]["project_id"] == "project-1"
 
     def test_webhook_no_matches(self, client: TestClient) -> None:
         client.post(

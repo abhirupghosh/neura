@@ -6,7 +6,13 @@
 
 import Link from "next/link";
 
-import { SessionsList } from "../_components/sessions-list";
+import { DatabaseViewSurface } from "@/components/database-views/DatabaseViewSurface";
+import type { DatabaseResourceFamily } from "@/lib/api/database-views";
+
+const EXECUTION_RESOURCE_FAMILIES: DatabaseResourceFamily[] = [
+  "telemetry_session",
+  "browser_run",
+];
 
 export default function AllTranscriptsPage() {
   return (
@@ -22,12 +28,15 @@ export default function AllTranscriptsPage() {
           <span aria-hidden>›</span>
           <span className="text-foreground">All sessions</span>
         </nav>
-        <h1 className="text-xl font-semibold">All sessions</h1>
+        <h1 className="text-xl font-semibold">All runs</h1>
         <p className="text-sm text-muted-foreground">
-          Every laptop telemetry session, newest first.
+          Telemetry sessions and browser harness runs, newest first.
         </p>
       </div>
-      <SessionsList />
+      <DatabaseViewSurface
+        resourceFamilies={EXECUTION_RESOURCE_FAMILIES}
+        defaultViewName="Execution runs"
+      />
     </div>
   );
 }

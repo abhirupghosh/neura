@@ -136,6 +136,9 @@ class AppContext:
     github_pr_repo: Any | None = None
     github_pr_comment_repo: Any | None = None
 
+    # Neura database views (project 019)
+    database_view_repo: Any | None = None
+
     # File storage (S3 / MinIO)
     s3_storage: Any | None = None
 
@@ -280,6 +283,7 @@ def create_app_context(settings: Settings) -> AppContext:
     user_identity_link_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
+    database_view_repo = None
     s3_storage = None
 
     # Boot the Postgres DB pool when connection settings are configured.
@@ -294,6 +298,7 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.browser_tests import BrowserTestRepository
             from neura.db.repositories.conversation_repo import ConversationRepository
+            from neura.db.repositories.database_views import DatabaseViewRepository
             from neura.db.repositories.file_repo import FileRepository
             from neura.db.repositories.github_app_config_repo import (
                 GitHubAppConfigRepo,
@@ -443,6 +448,11 @@ def create_app_context(settings: Settings) -> AppContext:
 
             github_pr_repo = GitHubPRRepository(db_pool)
             github_pr_comment_repo = GitHubPRCommentRepository(db_pool)
+
+            # Neura database views (project 019) — saved-view persistence,
+            # personal overrides, project link materialization, and annotation
+            # sidecars over telemetry/harness execution records.
+            database_view_repo = DatabaseViewRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -535,6 +545,7 @@ def create_app_context(settings: Settings) -> AppContext:
         user_identity_link_repo=user_identity_link_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,
+        database_view_repo=database_view_repo,
         s3_storage=s3_storage,
     )
 

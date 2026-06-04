@@ -84,6 +84,7 @@ class BrowserTestRunResponse(BaseModel):
 
     id: str
     test_id: str
+    project_id: str | None = None
     status: str = "pending"
     trigger: str = "manual"
     trigger_source: str = ""
@@ -230,6 +231,7 @@ def _run_to_response(r: dict[str, Any]) -> BrowserTestRunResponse:
     return BrowserTestRunResponse(
         id=r["id"],
         test_id=r["test_id"],
+        project_id=r.get("project_id"),
         status=r.get("status", "pending"),
         trigger=r.get("trigger", "manual"),
         trigger_source=r.get("trigger_source", ""),
@@ -555,6 +557,7 @@ async def webhook_trigger(body: WebhookTriggerRequest, request: Request) -> dict
         run_id = uuid.uuid4().hex[:12]
         run_data = {
             "test_id": test["id"],
+            "project_id": test.get("project_id"),
             "status": "pending",
             "trigger": "webhook",
             "trigger_source": body.source,
@@ -750,6 +753,7 @@ async def trigger_browser_test_run(test_id: str, request: Request) -> BrowserTes
     now = datetime.now(UTC)
     run_data = {
         "test_id": test_id,
+        "project_id": test.get("project_id"),
         "status": "pending",
         "trigger": "manual",
         "trigger_source": "",

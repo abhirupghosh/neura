@@ -60,6 +60,7 @@ def _client(
     sessions: object | None = None,
     events: object | None = None,
     agg: object | None = None,
+    database_views: object | None = None,
     user: _U | None | Any = _UNSET,
     auth: bool = True,
 ) -> TestClient:
@@ -85,6 +86,7 @@ def _client(
         telemetry_session_repo=sessions,
         telemetry_event_repo=events,
         telemetry_agg_repo=agg,
+        database_view_repo=database_views,
     )
     return TestClient(app)
 
@@ -351,6 +353,64 @@ class TestUploadEvents:
         assert r.status_code == 200, r.text
         batch_arg = events.insert_batch.await_args.args[0]
         assert batch_arg[0].type == "turn_context"
+
+    def test_materializes_database_view_project_links_for_touched_sessions(self) -> None:
+        sessions = AsyncMock()
+        session_returns = {
+            "sess-A": {
+                "id": "internal-A",
+                "user_id": "user-1",
+                "tool": "claude",
+                "external_session_id": "sess-A",
+            },
+            "sess-B": {
+                "id": "internal-B",
+                "user_id": "user-1",
+                "tool": "claude",
+                "external_session_id": "sess-B",
+            },
+        }
+        sessions.upsert.side_effect = lambda **kw: session_returns[kw["external_session_id"]]
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+        database_views = AsyncMock()
+
+        client = _client(sessions=sessions, events=events, database_views=database_views)
+        response = client.post(
+            "/api/telemetry/events",
+            json={"events": [_ev("sess-A", "kM0"), _ev("sess-B", "kM1")]},
+        )
+
+        assert response.status_code == 200, response.text
+        database_views.materialize_telemetry_session_project_links.assert_awaited_once_with(
+            session_ids=["internal-A", "internal-B"]
+        )
+
+    def test_database_view_project_link_materialization_failure_does_not_reject_batch(
+        self,
+    ) -> None:
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "claude",
+            "external_session_id": "sess-A",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        database_views = AsyncMock()
+        database_views.materialize_telemetry_session_project_links.side_effect = RuntimeError(
+            "linker unavailable"
+        )
+
+        client = _client(sessions=sessions, events=events, database_views=database_views)
+        response = client.post(
+            "/api/telemetry/events",
+            json={"events": [_ev("sess-A", "kM2")]},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["sessions"] == {"sess-A": "internal-A"}
 
     def test_unknown_event_class_normalizes_without_dropping_batch(self) -> None:
         sessions = AsyncMock()
