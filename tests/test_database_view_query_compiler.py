@@ -91,8 +91,24 @@ def test_numeric_gte_uses_numeric_cast() -> None:
 
 def test_contains_uses_ilike_wildcards() -> None:
     clause = _compile({"field": "branch", "op": "contains", "value": "main"})
-    assert clause.sql == "((row_values->>'branch') ILIKE %s)"
+    assert clause.sql == "((row_values->>'branch') ILIKE %s ESCAPE '\\')"
     assert clause.params == ["%main%"]
+
+
+def test_contains_escapes_like_metacharacters() -> None:
+    # ``%``, ``_`` and ``\`` in the value must match literally (parity with the
+    # Python ``str(expected).lower() in str(actual).lower()`` substring match),
+    # not act as wildcards.
+    clause = _compile({"field": "branch", "op": "contains", "value": "100%_x\\y"})
+    assert clause.sql == "((row_values->>'branch') ILIKE %s ESCAPE '\\')"
+    assert clause.params == ["%100\\%\\_x\\\\y%"]
+
+
+def test_contains_none_value_matches_literal_none() -> None:
+    # Python stringifies expected via ``str(None)`` -> ``"none"``; mirror that
+    # instead of binding NULL.
+    clause = _compile({"field": "branch", "op": "contains", "value": None})
+    assert clause.params == ["%none%"]
 
 
 def test_in_uses_any_text_array() -> None:
@@ -136,7 +152,7 @@ def test_is_not_empty_negates_empty_clause() -> None:
 
 def test_artifact_list_contains_uses_text_projection() -> None:
     clause = _compile({"field": "evidence_links", "op": "contains", "value": "pr"})
-    assert clause.sql == "((row_values->>'evidence_links') ILIKE %s)"
+    assert clause.sql == "((row_values->>'evidence_links') ILIKE %s ESCAPE '\\')"
     assert clause.params == ["%pr%"]
 
 
@@ -155,7 +171,7 @@ def test_nested_and_or_combines_with_correct_param_order() -> None:
     clause = compile_filter_tree(tree, _CATALOG)
     assert clause.sql == (
         "(((row_values->>'status') IS NOT DISTINCT FROM %s) AND "
-        "(((row_values->>'branch') ILIKE %s) OR "
+        "(((row_values->>'branch') ILIKE %s ESCAPE '\\') OR "
         "((row_values->>'cost_usd')::numeric IS NOT NULL "
         "AND (row_values->>'cost_usd')::numeric > (%s::text)::numeric)))"
     )

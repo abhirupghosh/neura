@@ -135,8 +135,20 @@ def _leaf_clause(
         return CompiledClause(f"({cast_expr} IS DISTINCT FROM {placeholder})", [param])
 
     if op == "contains":
-        # Mirrors ``str(expected).lower() in str(actual).lower()``; NULL → no match.
-        return CompiledClause(f"({text_expr} ILIKE %s)", [f"%{value}%"])
+        # Mirrors ``str(expected).lower() in str(actual).lower()`` — a *literal*
+        # case-insensitive substring match. LIKE metacharacters (``%``, ``_``,
+        # ``\``) in the user value must be escaped so they match literally
+        # instead of acting as wildcards; otherwise the SQL path diverges from
+        # the Python path (e.g. ``"100%"`` or ``"test_data"``). The ``ESCAPE``
+        # clause designates backslash as the escape char (Postgres LIKE default,
+        # but stated explicitly to match the user_repo reference pattern).
+        # A NULL text projection yields NULL → no match, matching ``actual is
+        # None`` → False on the Python side. Python stringifies the *expected*
+        # value via ``str(...)`` first, so ``None`` becomes the literal
+        # ``"none"`` (``str(None).lower()``) — mirror that, never bind NULL.
+        needle = "none" if value is None else str(value)
+        pattern = f"%{_escape_like(needle)}%"
+        return CompiledClause(f"({text_expr} ILIKE %s ESCAPE '\\')", [pattern])
 
     if op in {"in", "not_in"}:
         if not isinstance(value, list):
@@ -208,6 +220,17 @@ def _as_text(value: Any) -> Any:
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE/ILIKE metacharacters so a value matches literally.
+
+    Backslash first (it is the escape char), then ``%`` and ``_``. Mirrors the
+    reference pattern in ``neura.db.repositories.user_repo.search_active`` and
+    keeps ``contains`` a literal substring match, parity with the Python
+    ``_compare`` path.
+    """
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def compile_filter_tree(
