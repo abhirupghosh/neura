@@ -317,6 +317,7 @@ export function DatabaseViewSurface({
       fieldCatalog={fieldCatalog}
       rows={rows.rows}
       groups={rows.groups}
+      facets={rows.facets}
       total={rows.total}
       savedViews={tableViews}
       activeViewId={activeView?.id ?? activeViewId ?? tableViews[0]?.id ?? null}

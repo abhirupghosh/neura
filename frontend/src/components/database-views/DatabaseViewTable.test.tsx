@@ -127,6 +127,25 @@ function clickButton(label: string): void {
   });
 }
 
+function findButtons(label: string): HTMLButtonElement[] {
+  return Array.from(document.body.querySelectorAll("button")).filter(
+    (item) => item.getAttribute("aria-label") === label || item.textContent?.includes(label),
+  );
+}
+
+/** Click a button by label scoped to the first element matching a test id. */
+function clickButtonIn(testId: string, label: string): void {
+  const scope = document.body.querySelector(`[data-testid="${testId}"]`);
+  if (!scope) throw new Error(`container not found: ${testId}`);
+  const button = Array.from(scope.querySelectorAll("button")).find(
+    (item) => item.getAttribute("aria-label") === label || item.textContent?.includes(label),
+  );
+  if (!button) throw new Error(`button not found in ${testId}: ${label}`);
+  act(() => {
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
 function changeInput(label: string, value: string): void {
   const input = Array.from(document.body.querySelectorAll("input")).find(
     (item) => item.getAttribute("aria-label") === label,
@@ -353,5 +372,158 @@ describe("DatabaseViewTable", () => {
       label: "QA Note",
       value_type: "text",
     });
+  });
+
+  it("parses a flat {and:[...]} saved-view filter for backward compatibility", async () => {
+    const flatView: DatabaseSavedView = {
+      ...VIEWS[0],
+      filters: {
+        and: [
+          { field: "status", op: "eq", value: "running" },
+          { field: "resource", op: "eq", value: "Code Session" },
+        ],
+      },
+    };
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[flatView]}
+        activeViewId={flatView.id}
+      />,
+    );
+
+    // Both legacy leaves render as readable chips in the active query bar.
+    expect(document.body.textContent).toContain("Status is running");
+    expect(document.body.textContent).toContain("Resource is Code Session");
+    // The toolbar count reflects two parsed leaves.
+    expect(findButtons("Filters")[0]?.textContent).toContain("2");
+  });
+
+  it("builds a nested OR group and the all/any toggle rewrites the joiner", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    clickButton("Filters");
+    // Seed a top-level condition, then nest a group with two conditions.
+    clickButton("Add filter Status");
+    clickButton("Add group");
+    // Add a second condition inside the nested group and flip it to "Any" (OR).
+    clickButtonIn("filter-nested-group", "Add condition");
+    clickButtonIn("filter-nested-group", "Any");
+
+    const filters = onConfigChange.mock.calls.at(-1)![0].filters;
+    expect(Array.isArray(filters.and)).toBe(true);
+    // One top-level leaf plus one nested OR group with two leaves.
+    const orGroup = filters.and.find((node: Record<string, unknown>) => "or" in node);
+    expect(orGroup).toBeTruthy();
+    expect(Array.isArray(orGroup.or)).toBe(true);
+    expect(orGroup.or.length).toBe(2);
+
+    // The query bar prefixes OR-group leaves with an "Any of" pill.
+    expect(document.body.textContent).toContain("Any of");
+  });
+
+  it("removes a nested group when its last condition is removed", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    clickButton("Filters");
+    clickButton("Add filter Status");
+    clickButton("Add group"); // nested group with one default leaf
+
+    // Remove the single condition inside the group; the group should prune away.
+    clickButtonIn("filter-nested-group", "Remove filter");
+
+    const filters = onConfigChange.mock.calls.at(-1)![0].filters;
+    // Only the surviving top-level leaf remains, serialized flat.
+    expect(filters.field).toBe("status");
+    expect(filters.and).toBeUndefined();
+  });
+
+  it("sources value-picker options from server facets when provided", async () => {
+    const onConfigChange = vi.fn();
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={VIEWS}
+        activeViewId="personal-view"
+        facets={{
+          status: [
+            { value: "queued", label: "queued", count: 7 },
+            { value: "failed", label: "failed", count: 3 },
+          ],
+        }}
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    clickButton("Filters");
+    clickButton("Add filter Status");
+    clickButton("Filter value");
+
+    // The picker shows the server facet labels (not just the single loaded row value).
+    expect(document.body.textContent).toContain("queued");
+    expect(document.body.textContent).toContain("failed");
+
+    clickButton("queued");
+    expect(onConfigChange.mock.calls.at(-1)![0].filters).toEqual({
+      field: "status",
+      op: "eq",
+      value: "queued",
+    });
+  });
+
+  it("removes a chip and prunes empty groups from the query bar", async () => {
+    const onConfigChange = vi.fn();
+    const seededView: DatabaseSavedView = {
+      ...VIEWS[0],
+      filters: {
+        and: [
+          { field: "status", op: "eq", value: "running" },
+          { or: [{ field: "resource", op: "eq", value: "Code Session" }] },
+        ],
+      },
+    };
+    await mount(
+      <DatabaseViewTable
+        resourceFamilies={["code_session"]}
+        fieldCatalog={FIELDS}
+        rows={[ROW]}
+        savedViews={[seededView]}
+        activeViewId={seededView.id}
+        onConfigChange={onConfigChange}
+      />,
+    );
+
+    // Remove the chip belonging to the single-leaf OR group.
+    clickButton("Remove Resource is Code Session");
+
+    const filters = onConfigChange.mock.calls.at(-1)![0].filters;
+    // The now-empty OR group is pruned; only the status leaf remains (flat).
+    expect(filters.field).toBe("status");
+    expect(filters.and).toBeUndefined();
+    expect(filters.or).toBeUndefined();
   });
 });
