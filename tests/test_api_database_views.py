@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -10,7 +11,9 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from neura.config import get_settings
 from neura.db.models.user import User
+from neura.server.api_auth import api_auth_dependency
 from neura.server.api_database_views import database_view_router
 
 
@@ -280,6 +283,8 @@ def _client(
     repo: FakeDatabaseViewRepo | None = None,
     member_repo: FakeProjectMemberRepo | None = None,
     user_id: str = "u1",
+    override_auth: bool = True,
+    user_middleware: bool = True,
 ) -> tuple[TestClient, FakeDatabaseViewRepo]:
     app = FastAPI()
     database_view_repo = repo or FakeDatabaseViewRepo()
@@ -291,9 +296,41 @@ def _client(
             "project_member_repo": member_repo or FakeProjectMemberRepo(),
         },
     )()
-    app.add_middleware(UserMiddleware, user_id=user_id)
+    if user_middleware:
+        app.add_middleware(UserMiddleware, user_id=user_id)
+    if override_auth:
+        app.dependency_overrides[api_auth_dependency] = lambda: "test-token"
     app.include_router(database_view_router)
     return TestClient(app), database_view_repo
+
+
+def _signed_proxy_headers(*, token: str, user_id: str = "u1") -> dict[str, str]:
+    signature = hmac.new(token.encode(), user_id.encode(), "sha256").hexdigest()
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-User-Id": user_id,
+        "X-User-Id-Signature": signature,
+        "X-User-Email": f"{user_id}@example.com",
+        "X-User-Name": user_id,
+        "X-User-Role": "agent",
+        "X-User-Is-Active": "true",
+    }
+
+
+def test_database_views_accept_proxy_signed_user_headers(monkeypatch) -> None:
+    token = "shared-token"
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    monkeypatch.setenv("API_AUTH_TOKEN", token)
+    get_settings.cache_clear()
+    try:
+        client, _repo = _client(override_auth=False, user_middleware=False)
+
+        response = client.get("/api/database-views", headers=_signed_proxy_headers(token=token))
+
+        assert response.status_code == 200
+        assert [view["id"] for view in response.json()["views"]] == ["personal-view"]
+    finally:
+        get_settings.cache_clear()
 
 
 def test_rejects_invalid_filter_field() -> None:
