@@ -230,6 +230,7 @@ class FakeDatabaseViewRepo:
             "total": 1,
             "groups": [],
             "annotation_fields": annotation_fields,
+            "facets": {"status": [{"value": "running", "label": "running", "count": 1}]},
         }
 
     async def list_annotation_fields(self, **kwargs: Any) -> list[dict[str, Any]]:
@@ -372,6 +373,34 @@ def test_project_shared_rows_are_project_scoped() -> None:
     assert response.status_code == 200
     assert repo.row_calls[-1]["project_id"] == "p1"
     assert response.json()["rows"][0]["project_id"] == "p1"
+
+
+def test_query_response_includes_facets() -> None:
+    client, _repo = _client()
+
+    response = client.post(
+        "/api/database-rows/query",
+        json={"resource_families": ["code_session"], "project_id": "p1"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "facets" in body
+    assert body["facets"]["status"] == [{"value": "running", "label": "running", "count": 1}]
+
+
+def test_saved_view_rows_response_includes_facets() -> None:
+    client, _repo = _client()
+
+    response = client.get("/api/database-views/personal-view/rows")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "facets" in body
+    assert body["facets"]["status"][0]["count"] == 1
+    # Existing keys remain present and unchanged.
+    for key in ("rows", "total", "groups", "view", "field_catalog", "annotation_fields"):
+        assert key in body
 
 
 def test_field_catalog_includes_annotation_fields() -> None:

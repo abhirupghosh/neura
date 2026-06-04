@@ -10,11 +10,24 @@ from decimal import Decimal
 from typing import Any
 
 from neura.database_views.field_catalog import (
+    FieldDefinition,
     FieldValidationError,
     annotation_field_slug,
+    catalog_map,
     validate_view_config,
 )
+from neura.database_views.query_compiler import (
+    CompiledClause,
+    compile_filter_tree,
+    compile_order_by,
+    references_annotation,
+)
 from neura.db.repositories.base import BaseRepository, _validate_column_names
+
+# Value types that produce useful, low-cardinality facet buckets. Payload-heavy
+# or free-form types (json, url, artifact_list) are intentionally excluded.
+_FACETED_VALUE_TYPES = frozenset({"enum", "relation", "bool", "text"})
+_FACET_VALUE_CAP = 40
 
 _SAVED_VIEW_JSON_COLUMNS = frozenset(
     {"resource_families", "filter_json", "sort_json", "group_json", "display_json"}
@@ -586,12 +599,27 @@ class DatabaseViewRepository(BaseRepository):
     ) -> dict[str, Any]:
         """Return normalized execution rows after auth-scoped SQL constraints.
 
-        SQL first constrains project-shared reads by project membership data
-        (`project_id` direct columns or `database_resource_project_links`).
-        Saved-view filter/sort/group logic then runs in Python on the server
-        over the already-scoped row set. That keeps project isolation out of
-        the client while avoiding a brittle dynamic SQL compiler in the first
-        proving slice.
+        Each ``_<family>_base_sql`` fragment projects the uniform
+        ``(resource_family, resource_id, project_id, row_values jsonb)`` shape
+        and is already scoped by project membership data (`project_id` direct
+        columns or `database_resource_project_links`) or personal ownership.
+        Those fragments are ``UNION ALL``-ed into a `candidates` CTE that is the
+        immutable security boundary; the filter/sort/group compiler only adds
+        row-level predicates on top of it, never widening the scope.
+
+        Two execution paths:
+
+        - **SQL path** (default): the filter tree compiles to a parameterized
+          WHERE over ``row_values``, ORDER BY + LIMIT page the result, and an
+          accurate ``total``/``groups``/``facets`` are computed over the full
+          filtered candidate set in additional round-trips.
+        - **Python path**: taken only when the view filters/sorts/groups by an
+          annotation field. Annotation values live in a sidecar table and are
+          attached per-row in Python, so we fetch the candidate superset and run
+          the legacy `_matches_filter`/`_sort_rows`/`_group_rows` helpers.
+
+        Both paths return the same response shape:
+        ``{rows, total, groups, annotation_fields, facets}``.
         """
         families = _normalize_resource_families(resource_families)
         annotation_fields = await self.list_annotation_fields(
@@ -607,6 +635,178 @@ class DatabaseViewRepository(BaseRepository):
             display=display or {},
             annotation_fields=annotation_fields,
         )
+        catalog = catalog_map(families, annotation_fields=annotation_fields)
+        if references_annotation(filters, sorts, grouping, catalog):
+            return await self._list_execution_rows_python(
+                families=families,
+                user_id=user_id,
+                project_id=project_id,
+                filters=filters,
+                sorts=sorts,
+                grouping=grouping,
+                annotation_fields=annotation_fields,
+                catalog=catalog,
+                limit=limit,
+            )
+        return await self._list_execution_rows_sql(
+            families=families,
+            user_id=user_id,
+            project_id=project_id,
+            filters=filters,
+            sorts=sorts,
+            grouping=grouping,
+            annotation_fields=annotation_fields,
+            catalog=catalog,
+            limit=limit,
+        )
+
+    def _candidates_cte(
+        self,
+        families: list[str],
+        user_id: str,
+        project_id: str | None,
+    ) -> tuple[str, list[Any]]:
+        """Build the ``UNION ALL`` candidate body and its ordered params.
+
+        Returns the inner SQL (without the ``WITH candidates AS (...)`` wrapper)
+        plus the params for every family fragment in order. Families with no
+        accessible rows (e.g. CLI sessions in personal scope) contribute no
+        fragment, preserving the existing empty-result behavior.
+        """
+        fragments: list[str] = []
+        params: list[Any] = []
+        for family in families:
+            base = self._family_base_sql(family=family, user_id=user_id, project_id=project_id)
+            if base is None:
+                continue
+            sql, frag_params = base
+            fragments.append(f"({sql})")
+            params.extend(frag_params)
+        body = "\nUNION ALL\n".join(fragments)
+        return body, params
+
+    async def _list_execution_rows_sql(
+        self,
+        *,
+        families: list[str],
+        user_id: str,
+        project_id: str | None,
+        filters: dict[str, Any] | None,
+        sorts: list[dict[str, Any]] | None,
+        grouping: dict[str, Any] | None,
+        annotation_fields: list[dict[str, Any]],
+        catalog: dict[str, FieldDefinition],
+        limit: int,
+    ) -> dict[str, Any]:
+        body, candidate_params = self._candidates_cte(families, user_id, project_id)
+        if not body:
+            return {
+                "rows": [],
+                "total": 0,
+                "groups": [],
+                "annotation_fields": annotation_fields,
+                "facets": {},
+            }
+        where = compile_filter_tree(filters, catalog)
+        order_by = compile_order_by(sorts, catalog)
+        cte = f"WITH candidates AS (\n{body}\n)"
+
+        page_rows = await self._execute(
+            f"{cte} SELECT * FROM candidates WHERE {where.sql} ORDER BY {order_by} LIMIT %s",
+            tuple([*candidate_params, *where.params, limit]),
+        )
+        count_rows = await self._execute(
+            f"{cte} SELECT count(*) AS total FROM candidates WHERE {where.sql}",
+            tuple([*candidate_params, *where.params]),
+        )
+        total = int(count_rows[0].get("total")) if count_rows else 0
+
+        rows = [_normalize_row(row) for row in page_rows]
+        rows = await self._attach_annotation_values(rows, annotation_fields)
+
+        groups = await self._sql_groups(cte, candidate_params, where, grouping)
+        facets = await self._sql_facets(cte, candidate_params, where, catalog)
+        return {
+            "rows": rows,
+            "total": total,
+            "groups": groups,
+            "annotation_fields": annotation_fields,
+            "facets": facets,
+        }
+
+    async def _sql_groups(
+        self,
+        cte: str,
+        candidate_params: list[Any],
+        where: CompiledClause,
+        grouping: dict[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        field_slug = (grouping or {}).get("field")
+        if not field_slug:
+            return []
+        rows = await self._execute(
+            f"{cte} "
+            "SELECT row_values->>%s AS value, count(*) AS count "
+            f"FROM candidates WHERE {where.sql} "
+            "GROUP BY row_values->>%s",
+            tuple([*candidate_params, str(field_slug), *where.params, str(field_slug)]),
+        )
+        return [
+            {
+                "field": field_slug,
+                "value": "" if row.get("value") is None else str(row.get("value")),
+                "count": int(row.get("count") or 0),
+            }
+            for row in rows
+        ]
+
+    async def _sql_facets(
+        self,
+        cte: str,
+        candidate_params: list[Any],
+        where: CompiledClause,
+        catalog: dict[str, FieldDefinition],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Compute per-field value counts over the filtered candidate set.
+
+        Facets reflect the currently-filtered, project-scoped candidate set —
+        i.e. "counts within the view", the desired Notion-like behavior — rather
+        than the unfiltered universe. A single round-trip explodes every
+        ``row_values`` key/value pair; Python then keeps only catalog fields that
+        are filterable and of a low-cardinality, faceted value type, sorts each
+        bucket by count desc then label, and caps at ``_FACET_VALUE_CAP`` values.
+        """
+        rows = await self._execute(
+            f"{cte} "
+            "SELECT kv.key AS key, kv.value AS value, count(*) AS count "
+            f"FROM candidates c, LATERAL jsonb_each_text(c.row_values) AS kv(key, value) "
+            f"WHERE {where.sql} "
+            "GROUP BY kv.key, kv.value",
+            tuple([*candidate_params, *where.params]),
+        )
+        return _collect_facets(rows, catalog)
+
+    async def _list_execution_rows_python(
+        self,
+        *,
+        families: list[str],
+        user_id: str,
+        project_id: str | None,
+        filters: dict[str, Any] | None,
+        sorts: list[dict[str, Any]] | None,
+        grouping: dict[str, Any] | None,
+        annotation_fields: list[dict[str, Any]],
+        catalog: dict[str, FieldDefinition],
+        limit: int,
+    ) -> dict[str, Any]:
+        """Annotation-aware path: fetch candidate superset, filter in Python.
+
+        Used only when the view references an annotation field. Annotation values
+        are stored in a sidecar table and attached per-row, so the JSONB SQL
+        predicate cannot see them; the legacy Python helpers operate over the
+        attached `row["values"]` instead. Facets are derived in Python over the
+        same candidate rows so the response shape stays consistent.
+        """
         candidate_rows: list[dict[str, Any]] = []
         for family in families:
             candidate_rows.extend(
@@ -622,11 +822,13 @@ class DatabaseViewRepository(BaseRepository):
         rows = [row for row in rows if _matches_filter(filters or {}, row["values"])]
         rows = _sort_rows(rows, sorts or [])
         grouped = _group_rows(rows, grouping or {})
+        facets = _collect_facets_from_values(rows, catalog)
         return {
             "rows": rows[:limit],
             "total": len(rows),
             "groups": grouped,
             "annotation_fields": annotation_fields,
+            "facets": facets,
         }
 
     async def _attach_annotation_values(
@@ -1052,65 +1254,48 @@ class DatabaseViewRepository(BaseRepository):
             )
         return []
 
-    async def _code_session_rows(
+    def _family_base_sql(
+        self,
+        *,
+        family: str,
+        user_id: str,
+        project_id: str | None,
+    ) -> tuple[str, list[Any]] | None:
+        """Return the project/user-scoped base SELECT fragment for one family.
+
+        The fragment projects ``(resource_family, resource_id, project_id,
+        row_values)`` with NO inner ``ORDER BY``/``LIMIT`` so it can be composed
+        into the ``candidates`` CTE. Scoping is identical to the per-family
+        ``_<family>_rows`` methods — this is the security boundary. Returns
+        ``None`` for families that have no accessible rows in the requested scope
+        (e.g. CLI sessions/actions without a project).
+        """
+        builders = {
+            "code_session": self._code_session_base_sql,
+            "code_session_event": self._code_session_event_base_sql,
+            "agent_session": self._agent_session_base_sql,
+            "agent_action": self._agent_action_base_sql,
+            "browser_run": self._browser_run_base_sql,
+            "telemetry_session": self._telemetry_session_base_sql,
+            "telemetry_event": self._telemetry_event_base_sql,
+            "telemetry_fact": self._telemetry_fact_base_sql,
+        }
+        builder = builders.get(family)
+        if builder is None:
+            return None
+        return builder(user_id=user_id, project_id=project_id)
+
+    def _code_session_base_sql(
         self,
         *,
         user_id: str,
         project_id: str | None,
-        limit: int,
-    ) -> list[dict[str, Any]]:
-        if project_id:
-            return await self._execute(
-                f"""
-                SELECT
-                  'code_session' AS resource_family,
-                  cs.id::text AS resource_id,
-                  l.project_id AS project_id,
-                  jsonb_build_object(
-                    'resource', 'Code Session',
-                    'name_or_id', cs.id::text,
-                    'project', l.project_id,
-                    'repo', cs.repo_full_name,
-                    'tool_or_runtime', cs.runtime,
-                    'status', cs.status,
-                    'started_or_created_at', COALESCE(cs.started_at, cs.created_at),
-                    'finished_or_last_event_at', cs.finished_at,
-                    'duration_ms',
-                      CASE WHEN cs.started_at IS NOT NULL AND cs.finished_at IS NOT NULL
-                      THEN EXTRACT(EPOCH FROM (cs.finished_at - cs.started_at)) * 1000
-                      ELSE NULL END,
-                    'cost_usd', cs.cost_usd,
-                    'error', cs.error,
-                    'evidence_links', jsonb_build_array(cs.pr_url),
-                    'repo_full_name', cs.repo_full_name,
-                    'linear_issue_id', cs.linear_issue_id,
-                    'runtime', cs.runtime,
-                    'branch', cs.branch,
-                    'created_at', cs.created_at,
-                    'started_at', cs.started_at,
-                    'finished_at', cs.finished_at,
-                    'pr_url', cs.pr_url
-                  ) AS row_values
-                FROM code_sessions cs
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'code_session'
-                 AND l.resource_id = cs.id::text
-                 AND l.project_id = %s
-                ORDER BY cs.created_at DESC
-                LIMIT %s
-                """,
-                (project_id, limit),
-            )
-        return await self._execute(
-            """
-            SELECT
-              'code_session' AS resource_family,
-              cs.id::text AS resource_id,
-              NULL::text AS project_id,
+    ) -> tuple[str, list[Any]]:
+        projection = """
               jsonb_build_object(
                 'resource', 'Code Session',
                 'name_or_id', cs.id::text,
-                'project', NULL,
+                'project', {project_expr},
                 'repo', cs.repo_full_name,
                 'tool_or_runtime', cs.runtime,
                 'status', cs.status,
@@ -1132,12 +1317,43 @@ class DatabaseViewRepository(BaseRepository):
                 'finished_at', cs.finished_at,
                 'pr_url', cs.pr_url
               ) AS row_values
+        """
+        if project_id:
+            sql = f"""
+                SELECT
+                  'code_session' AS resource_family,
+                  cs.id::text AS resource_id,
+                  l.project_id AS project_id,
+                  {projection.format(project_expr="l.project_id")}
+                FROM code_sessions cs
+                JOIN {self.PROJECT_LINKS_TABLE} l
+                  ON l.resource_family = 'code_session'
+                 AND l.resource_id = cs.id::text
+                 AND l.project_id = %s
+            """
+            return sql, [project_id]
+        sql = f"""
+            SELECT
+              'code_session' AS resource_family,
+              cs.id::text AS resource_id,
+              NULL::text AS project_id,
+              {projection.format(project_expr="NULL")}
             FROM code_sessions cs
             WHERE cs.actor_user_id = %s
-            ORDER BY cs.created_at DESC
-            LIMIT %s
-            """,
-            (user_id, limit),
+        """
+        return sql, [user_id]
+
+    async def _code_session_rows(
+        self,
+        *,
+        user_id: str,
+        project_id: str | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        sql, params = self._code_session_base_sql(user_id=user_id, project_id=project_id)
+        return await self._execute(
+            f"{sql} ORDER BY cs.created_at DESC LIMIT %s",
+            tuple([*params, limit]),
         )
 
     async def _code_session_event_rows(
@@ -1147,49 +1363,23 @@ class DatabaseViewRepository(BaseRepository):
         project_id: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
-        if project_id:
-            return await self._execute(
-                f"""
-                SELECT
-                  'code_session_event' AS resource_family,
-                  e.id::text AS resource_id,
-                  l.project_id AS project_id,
-                  jsonb_build_object(
-                    'resource', 'Code Event',
-                    'name_or_id', e.id::text,
-                    'project', l.project_id,
-                    'repo', cs.repo_full_name,
-                    'tool_or_runtime', cs.runtime,
-                    'status', cs.status,
-                    'started_or_created_at', e.ts,
-                    'finished_or_last_event_at', e.ts,
-                    'seq', e.seq,
-                    'type', e.type,
-                    'ts', e.ts,
-                    'payload_summary', left(e.payload::text, 240),
-                    'session_id', e.session_id::text
-                  ) AS row_values
-                FROM code_session_events e
-                JOIN code_sessions cs ON cs.id = e.session_id
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'code_session'
-                 AND l.resource_id = cs.id::text
-                 AND l.project_id = %s
-                ORDER BY e.ts DESC
-                LIMIT %s
-                """,
-                (project_id, limit),
-            )
+        sql, params = self._code_session_event_base_sql(user_id=user_id, project_id=project_id)
         return await self._execute(
-            """
-            SELECT
-              'code_session_event' AS resource_family,
-              e.id::text AS resource_id,
-              NULL::text AS project_id,
+            f"{sql} ORDER BY e.ts DESC LIMIT %s",
+            tuple([*params, limit]),
+        )
+
+    def _code_session_event_base_sql(
+        self,
+        *,
+        user_id: str,
+        project_id: str | None,
+    ) -> tuple[str, list[Any]]:
+        projection = """
               jsonb_build_object(
                 'resource', 'Code Event',
                 'name_or_id', e.id::text,
-                'project', NULL,
+                'project', {project_expr},
                 'repo', cs.repo_full_name,
                 'tool_or_runtime', cs.runtime,
                 'status', cs.status,
@@ -1201,26 +1391,59 @@ class DatabaseViewRepository(BaseRepository):
                 'payload_summary', left(e.payload::text, 240),
                 'session_id', e.session_id::text
               ) AS row_values
+        """
+        if project_id:
+            sql = f"""
+                SELECT
+                  'code_session_event' AS resource_family,
+                  e.id::text AS resource_id,
+                  l.project_id AS project_id,
+                  {projection.format(project_expr="l.project_id")}
+                FROM code_session_events e
+                JOIN code_sessions cs ON cs.id = e.session_id
+                JOIN {self.PROJECT_LINKS_TABLE} l
+                  ON l.resource_family = 'code_session'
+                 AND l.resource_id = cs.id::text
+                 AND l.project_id = %s
+            """
+            return sql, [project_id]
+        sql = f"""
+            SELECT
+              'code_session_event' AS resource_family,
+              e.id::text AS resource_id,
+              NULL::text AS project_id,
+              {projection.format(project_expr="NULL")}
             FROM code_session_events e
             JOIN code_sessions cs ON cs.id = e.session_id
             WHERE cs.actor_user_id = %s
-            ORDER BY e.ts DESC
-            LIMIT %s
-            """,
-            (user_id, limit),
-        )
+        """
+        return sql, [user_id]
 
     async def _agent_session_rows(
         self,
         *,
-        user_id: str,  # noqa: ARG002 - no personal owner exists for legacy rows.
+        user_id: str,
         project_id: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
-        if not project_id:
+        base = self._agent_session_base_sql(user_id=user_id, project_id=project_id)
+        if base is None:
             return []
+        sql, params = base
         return await self._execute(
-            """
+            f"{sql} ORDER BY s.created_at DESC LIMIT %s",
+            tuple([*params, limit]),
+        )
+
+    def _agent_session_base_sql(
+        self,
+        *,
+        user_id: str,  # noqa: ARG002 - no personal owner exists for legacy rows.
+        project_id: str | None,
+    ) -> tuple[str, list[Any]] | None:
+        if not project_id:
+            return None
+        sql = """
             SELECT
               'agent_session' AS resource_family,
               s.id::text AS resource_id,
@@ -1249,23 +1472,34 @@ class DatabaseViewRepository(BaseRepository):
               ) AS row_values
             FROM agent_sessions s
             WHERE s.project_id = %s
-            ORDER BY s.created_at DESC
-            LIMIT %s
-            """,
-            (project_id, limit),
-        )
+        """
+        return sql, [project_id]
 
     async def _agent_action_rows(
         self,
         *,
-        user_id: str,  # noqa: ARG002 - no personal owner exists for legacy rows.
+        user_id: str,
         project_id: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
-        if not project_id:
+        base = self._agent_action_base_sql(user_id=user_id, project_id=project_id)
+        if base is None:
             return []
+        sql, params = base
         return await self._execute(
-            """
+            f"{sql} ORDER BY a.created_at DESC LIMIT %s",
+            tuple([*params, limit]),
+        )
+
+    def _agent_action_base_sql(
+        self,
+        *,
+        user_id: str,  # noqa: ARG002 - no personal owner exists for legacy rows.
+        project_id: str | None,
+    ) -> tuple[str, list[Any]] | None:
+        if not project_id:
+            return None
+        sql = """
             SELECT
               'agent_action' AS resource_family,
               a.id::text AS resource_id,
@@ -1293,11 +1527,8 @@ class DatabaseViewRepository(BaseRepository):
             FROM agent_actions a
             JOIN agent_sessions s ON s.id = a.session_id
             WHERE s.project_id = %s
-            ORDER BY a.created_at DESC
-            LIMIT %s
-            """,
-            (project_id, limit),
-        )
+        """
+        return sql, [project_id]
 
     async def _browser_run_rows(
         self,
@@ -1306,52 +1537,23 @@ class DatabaseViewRepository(BaseRepository):
         project_id: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
-        if project_id:
-            return await self._execute(
-                """
-                SELECT
-                  'browser_run' AS resource_family,
-                  r.id::text AS resource_id,
-                  r.project_id AS project_id,
-                  jsonb_build_object(
-                    'resource', 'Browser Run',
-                    'name_or_id', r.id,
-                    'project', r.project_id,
-                    'repo', NULL,
-                    'tool_or_runtime', 'browser',
-                    'status', r.status,
-                    'started_or_created_at', COALESCE(r.started_at, r.created_at),
-                    'finished_or_last_event_at', r.completed_at,
-                    'duration_ms', r.duration_ms,
-                    'error', r.error_message,
-                    'evidence_links', jsonb_build_array(r.video_path),
-                    'test_id', r.test_id,
-                    'trigger', r.trigger,
-                    'trigger_source', r.trigger_source,
-                    'created_at', r.created_at,
-                    'started_at', r.started_at,
-                    'completed_at', r.completed_at,
-                    'error_message', r.error_message,
-                    'video_path', r.video_path,
-                    'screenshots', r.screenshots_json
-                  ) AS row_values
-                FROM browser_test_runs r
-                WHERE r.project_id = %s
-                ORDER BY r.created_at DESC
-                LIMIT %s
-                """,
-                (project_id, limit),
-            )
+        sql, params = self._browser_run_base_sql(user_id=user_id, project_id=project_id)
         return await self._execute(
-            """
-            SELECT
-              'browser_run' AS resource_family,
-              r.id::text AS resource_id,
-              NULL::text AS project_id,
+            f"{sql} ORDER BY r.created_at DESC LIMIT %s",
+            tuple([*params, limit]),
+        )
+
+    def _browser_run_base_sql(
+        self,
+        *,
+        user_id: str,
+        project_id: str | None,
+    ) -> tuple[str, list[Any]]:
+        projection = """
               jsonb_build_object(
                 'resource', 'Browser Run',
                 'name_or_id', r.id,
-                'project', NULL,
+                'project', {project_expr},
                 'repo', NULL,
                 'tool_or_runtime', 'browser',
                 'status', r.status,
@@ -1370,14 +1572,29 @@ class DatabaseViewRepository(BaseRepository):
                 'video_path', r.video_path,
                 'screenshots', r.screenshots_json
               ) AS row_values
+        """
+        if project_id:
+            sql = f"""
+                SELECT
+                  'browser_run' AS resource_family,
+                  r.id::text AS resource_id,
+                  r.project_id AS project_id,
+                  {projection.format(project_expr="r.project_id")}
+                FROM browser_test_runs r
+                WHERE r.project_id = %s
+            """
+            return sql, [project_id]
+        sql = f"""
+            SELECT
+              'browser_run' AS resource_family,
+              r.id::text AS resource_id,
+              NULL::text AS project_id,
+              {projection.format(project_expr="NULL")}
             FROM browser_test_runs r
             JOIN browser_tests t ON t.id = r.test_id
             WHERE t.created_by = %s
-            ORDER BY r.created_at DESC
-            LIMIT %s
-            """,
-            (user_id, limit),
-        )
+        """
+        return sql, [user_id]
 
     async def _telemetry_session_rows(
         self,
@@ -1386,58 +1603,23 @@ class DatabaseViewRepository(BaseRepository):
         project_id: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
-        if project_id:
-            return await self._execute(
-                f"""
-                SELECT
-                  'telemetry_session' AS resource_family,
-                  s.id::text AS resource_id,
-                  l.project_id AS project_id,
-                  jsonb_build_object(
-                    'resource', 'Telemetry Session',
-                    'name_or_id', s.external_session_id,
-                    'project', l.project_id,
-                    'repo',
-                      CASE WHEN s.repo_owner IS NOT NULL AND s.repo_name IS NOT NULL
-                      THEN s.repo_owner || '/' || s.repo_name ELSE s.repo_name END,
-                    'tool_or_runtime', s.tool,
-                    'status', CASE WHEN s.last_event_at IS NULL THEN 'unknown' ELSE 'active' END,
-                    'started_or_created_at', COALESCE(s.started_at, s.created_at),
-                    'finished_or_last_event_at', s.last_event_at,
-                    'duration_ms',
-                      CASE WHEN s.started_at IS NOT NULL AND s.last_event_at IS NOT NULL
-                      THEN EXTRACT(EPOCH FROM (s.last_event_at - s.started_at)) * 1000
-                      ELSE NULL END,
-                    'tool', s.tool,
-                    'external_session_id', s.external_session_id,
-                    'cwd', s.cwd,
-                    'repo_owner', s.repo_owner,
-                    'repo_name', s.repo_name,
-                    'branch', s.branch,
-                    'base_commit', s.base_commit,
-                    'started_at', s.started_at,
-                    'last_event_at', s.last_event_at
-                  ) AS row_values
-                FROM telemetry_sessions s
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'telemetry_session'
-                 AND l.resource_id = s.id::text
-                 AND l.project_id = %s
-                ORDER BY COALESCE(s.last_event_at, s.created_at) DESC
-                LIMIT %s
-                """,
-                (project_id, limit),
-            )
+        sql, params = self._telemetry_session_base_sql(user_id=user_id, project_id=project_id)
         return await self._execute(
-            """
-            SELECT
-              'telemetry_session' AS resource_family,
-              s.id::text AS resource_id,
-              NULL::text AS project_id,
+            f"{sql} ORDER BY COALESCE(s.last_event_at, s.created_at) DESC LIMIT %s",
+            tuple([*params, limit]),
+        )
+
+    def _telemetry_session_base_sql(
+        self,
+        *,
+        user_id: str,
+        project_id: str | None,
+    ) -> tuple[str, list[Any]]:
+        projection = """
               jsonb_build_object(
                 'resource', 'Telemetry Session',
                 'name_or_id', s.external_session_id,
-                'project', NULL,
+                'project', {project_expr},
                 'repo',
                   CASE WHEN s.repo_owner IS NOT NULL AND s.repo_name IS NOT NULL
                   THEN s.repo_owner || '/' || s.repo_name ELSE s.repo_name END,
@@ -1459,13 +1641,31 @@ class DatabaseViewRepository(BaseRepository):
                 'started_at', s.started_at,
                 'last_event_at', s.last_event_at
               ) AS row_values
+        """
+        if project_id:
+            sql = f"""
+                SELECT
+                  'telemetry_session' AS resource_family,
+                  s.id::text AS resource_id,
+                  l.project_id AS project_id,
+                  {projection.format(project_expr="l.project_id")}
+                FROM telemetry_sessions s
+                JOIN {self.PROJECT_LINKS_TABLE} l
+                  ON l.resource_family = 'telemetry_session'
+                 AND l.resource_id = s.id::text
+                 AND l.project_id = %s
+            """
+            return sql, [project_id]
+        sql = f"""
+            SELECT
+              'telemetry_session' AS resource_family,
+              s.id::text AS resource_id,
+              NULL::text AS project_id,
+              {projection.format(project_expr="NULL")}
             FROM telemetry_sessions s
             WHERE s.user_id = %s
-            ORDER BY COALESCE(s.last_event_at, s.created_at) DESC
-            LIMIT %s
-            """,
-            (user_id, limit),
-        )
+        """
+        return sql, [user_id]
 
     async def _telemetry_event_rows(
         self,
@@ -1474,52 +1674,23 @@ class DatabaseViewRepository(BaseRepository):
         project_id: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
-        if project_id:
-            return await self._execute(
-                f"""
-                SELECT
-                  'telemetry_event' AS resource_family,
-                  e.id::text AS resource_id,
-                  l.project_id AS project_id,
-                  jsonb_build_object(
-                    'resource', 'Telemetry Event',
-                    'name_or_id', e.id::text,
-                    'project', l.project_id,
-                    'repo',
-                      CASE WHEN s.repo_owner IS NOT NULL AND s.repo_name IS NOT NULL
-                      THEN s.repo_owner || '/' || s.repo_name ELSE s.repo_name END,
-                    'tool_or_runtime', s.tool,
-                    'status', e.type,
-                    'started_or_created_at', e.occurred_at,
-                    'finished_or_last_event_at', e.occurred_at,
-                    'seq', e.seq,
-                    'type', e.type,
-                    'occurred_at', e.occurred_at,
-                    'session_id', e.session_id::text,
-                    'payload_summary', left(e.payload::text, 240),
-                    'payload_mode', 'summary'
-                  ) AS row_values
-                FROM telemetry_events e
-                JOIN telemetry_sessions s ON s.id = e.session_id
-                JOIN {self.PROJECT_LINKS_TABLE} l
-                  ON l.resource_family = 'telemetry_session'
-                 AND l.resource_id = s.id::text
-                 AND l.project_id = %s
-                ORDER BY e.occurred_at DESC
-                LIMIT %s
-                """,
-                (project_id, limit),
-            )
+        sql, params = self._telemetry_event_base_sql(user_id=user_id, project_id=project_id)
         return await self._execute(
-            """
-            SELECT
-              'telemetry_event' AS resource_family,
-              e.id::text AS resource_id,
-              NULL::text AS project_id,
+            f"{sql} ORDER BY e.occurred_at DESC LIMIT %s",
+            tuple([*params, limit]),
+        )
+
+    def _telemetry_event_base_sql(
+        self,
+        *,
+        user_id: str,
+        project_id: str | None,
+    ) -> tuple[str, list[Any]]:
+        projection = """
               jsonb_build_object(
                 'resource', 'Telemetry Event',
                 'name_or_id', e.id::text,
-                'project', NULL,
+                'project', {project_expr},
                 'repo',
                   CASE WHEN s.repo_owner IS NOT NULL AND s.repo_name IS NOT NULL
                   THEN s.repo_owner || '/' || s.repo_name ELSE s.repo_name END,
@@ -1534,14 +1705,33 @@ class DatabaseViewRepository(BaseRepository):
                 'payload_summary', left(e.payload::text, 240),
                 'payload_mode', 'summary'
               ) AS row_values
+        """
+        if project_id:
+            sql = f"""
+                SELECT
+                  'telemetry_event' AS resource_family,
+                  e.id::text AS resource_id,
+                  l.project_id AS project_id,
+                  {projection.format(project_expr="l.project_id")}
+                FROM telemetry_events e
+                JOIN telemetry_sessions s ON s.id = e.session_id
+                JOIN {self.PROJECT_LINKS_TABLE} l
+                  ON l.resource_family = 'telemetry_session'
+                 AND l.resource_id = s.id::text
+                 AND l.project_id = %s
+            """
+            return sql, [project_id]
+        sql = f"""
+            SELECT
+              'telemetry_event' AS resource_family,
+              e.id::text AS resource_id,
+              NULL::text AS project_id,
+              {projection.format(project_expr="NULL")}
             FROM telemetry_events e
             JOIN telemetry_sessions s ON s.id = e.session_id
             WHERE s.user_id = %s
-            ORDER BY e.occurred_at DESC
-            LIMIT %s
-            """,
-            (user_id, limit),
-        )
+        """
+        return sql, [user_id]
 
     async def _telemetry_fact_rows(
         self,
@@ -1558,9 +1748,20 @@ class DatabaseViewRepository(BaseRepository):
         through project-linked telemetry sessions so unresolved telemetry never
         leaks into project-shared saved views.
         """
+        sql, params = self._telemetry_fact_base_sql(user_id=user_id, project_id=project_id)
+        return await self._execute(
+            f"{sql} ORDER BY bucket DESC, metric ASC LIMIT %s",
+            tuple([*params, limit]),
+        )
+
+    def _telemetry_fact_base_sql(
+        self,
+        *,
+        user_id: str,
+        project_id: str | None,
+    ) -> tuple[str, list[Any]]:
         if project_id:
-            return await self._execute(
-                f"""
+            sql = f"""
                 WITH scoped AS (
                   SELECT
                     date_trunc('hour', fe.occurred_at) AS bucket,
@@ -1614,13 +1815,9 @@ class DatabaseViewRepository(BaseRepository):
                   ) AS row_values
                 FROM scoped
                 GROUP BY project_id, bucket, repo_name, metric
-                ORDER BY bucket DESC, metric ASC
-                LIMIT %s
-                """,
-                (project_id, limit),
-            )
-        return await self._execute(
             """
+            return sql, [project_id]
+        sql = """
             WITH scoped AS (
               SELECT
                 date_trunc('hour', fe.occurred_at) AS bucket,
@@ -1668,11 +1865,8 @@ class DatabaseViewRepository(BaseRepository):
               ) AS row_values
             FROM scoped
             GROUP BY bucket, repo_name, metric
-            ORDER BY bucket DESC, metric ASC
-            LIMIT %s
-            """,
-            (user_id, limit),
-        )
+        """
+        return sql, [user_id]
 
 
 def new_saved_view_id() -> str:
@@ -1790,6 +1984,83 @@ def _group_rows(rows: list[dict[str, Any]], grouping: dict[str, Any]) -> list[di
         key = "" if value is None else str(value)
         counts[key] = counts.get(key, 0) + 1
     return [{"field": field, "value": value, "count": count} for value, count in counts.items()]
+
+
+def _faceted_slugs(catalog: dict[str, FieldDefinition]) -> set[str]:
+    """Slugs eligible for facets: filterable + low-cardinality value type.
+
+    Payload-heavy or free-form fields are excluded: ``error`` (json),
+    ``evidence_links`` / ``screenshots`` (artifact_list), URLs, and computed
+    durations/numbers. Those still support ``contains`` / ``is_empty`` filtering
+    via the query compiler — they are simply never enumerated as facet buckets.
+    """
+    return {
+        slug
+        for slug, field_def in catalog.items()
+        if field_def.filter_ops and field_def.value_type in _FACETED_VALUE_TYPES
+    }
+
+
+def _facet_from_counts(
+    counts: dict[str, dict[str, int]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Sort each facet's buckets by count desc then label, cap per field."""
+    facets: dict[str, list[dict[str, Any]]] = {}
+    for slug, value_counts in counts.items():
+        buckets = [
+            {"value": value, "label": value, "count": count}
+            for value, count in value_counts.items()
+        ]
+        buckets.sort(key=lambda bucket: (-bucket["count"], bucket["label"]))
+        facets[slug] = buckets[:_FACET_VALUE_CAP]
+    return facets
+
+
+def _collect_facets(
+    rows: list[dict[str, Any]],
+    catalog: dict[str, FieldDefinition],
+) -> dict[str, list[dict[str, Any]]]:
+    """Build facets from exploded ``(key, value, count)`` rows (SQL path).
+
+    Only faceted catalog slugs are kept. The shape returned is
+    ``{slug: [{value, label, count}]}`` reflecting the currently-filtered set.
+    """
+    allowed = _faceted_slugs(catalog)
+    counts: dict[str, dict[str, int]] = {}
+    for row in rows:
+        slug = str(row.get("key") or "")
+        if slug not in allowed:
+            continue
+        value = row.get("value")
+        if value is None:
+            continue
+        label = str(value)
+        counts.setdefault(slug, {})
+        counts[slug][label] = counts[slug].get(label, 0) + int(row.get("count") or 0)
+    return _facet_from_counts(counts)
+
+
+def _collect_facets_from_values(
+    rows: list[dict[str, Any]],
+    catalog: dict[str, FieldDefinition],
+) -> dict[str, list[dict[str, Any]]]:
+    """Build facets by tallying normalized row values in Python (annotation path).
+
+    Mirrors :func:`_collect_facets` so the SQL and Python paths return an
+    identical ``{slug: [{value, label, count}]}`` shape.
+    """
+    allowed = _faceted_slugs(catalog)
+    counts: dict[str, dict[str, int]] = {}
+    for row in rows:
+        values = row.get("values", {})
+        for slug in allowed:
+            value = values.get(slug)
+            if value is None or value == "":
+                continue
+            label = str(value)
+            counts.setdefault(slug, {})
+            counts[slug][label] = counts[slug].get(label, 0) + 1
+    return _facet_from_counts(counts)
 
 
 def reject_source_field_write(field_slug: str) -> None:
