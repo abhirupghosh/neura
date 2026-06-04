@@ -482,6 +482,39 @@ def test_personal_saved_view_rejects_project_annotation_field() -> None:
     assert repo.created_views == []
 
 
+def test_saved_view_accepts_board_layout() -> None:
+    client, repo = _client()
+
+    response = client.post(
+        "/api/database-views",
+        json={
+            "name": "Board",
+            "resource_families": ["code_session"],
+            "grouping": {"field": "status"},
+            "layout": "board",
+        },
+    )
+
+    assert response.status_code == 201
+    assert repo.created_views[-1]["layout"] == "board"
+
+
+def test_saved_view_rejects_unknown_layout() -> None:
+    client, repo = _client()
+
+    response = client.post(
+        "/api/database-views",
+        json={
+            "name": "Bad",
+            "resource_families": ["code_session"],
+            "layout": "kanban",
+        },
+    )
+
+    assert response.status_code == 422
+    assert repo.created_views == []
+
+
 def test_annotation_field_can_filter_rows() -> None:
     client, repo = _client()
 
