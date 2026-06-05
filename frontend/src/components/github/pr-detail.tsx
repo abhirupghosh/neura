@@ -288,185 +288,30 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
         }
         data-testid="pr-detail-content"
       >
-        <div className="flex items-center justify-between border-b px-4 py-3 sticky top-0 bg-background z-10">
-          <div className="flex items-center gap-2 min-w-0">
-            {isMobile && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Back"
-                className="feel-press -ml-2 flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
-              >
-                <ArrowLeft className="size-5" aria-hidden="true" />
-              </button>
-            )}
-            <span className="text-sm text-muted-foreground truncate">
-              {displayPR.repo_full_name}
-            </span>
-            <a
-              href={displayPR.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-sm font-medium feel-tabular hover:underline"
-            >
-              #{displayPR.pr_number}
-            </a>
-          </div>
-          <div className="flex items-center gap-2">
-            <a
-              href={displayPR.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open in GitHub"
-              className="feel-press flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
-            >
-              <ExternalLink className="size-4" aria-hidden="true" />
-            </a>
-            {!isMobile && (
-              <button type="button"
-                onClick={onClose}
-                aria-label="Close"
-                className="feel-press flex size-10 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
-              >
-                <X className="size-4" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </div>
+        <PRDetailHeader
+          displayPR={displayPR}
+          isMobile={isMobile}
+          onClose={onClose}
+        />
 
         <div className="p-4 space-y-4">
-          <div className="space-y-2">
-            <h2 className="text-lg font-semibold">{displayPR.title}</h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[displayPR.state]}`}
-              >
-                {displayPR.state}
-              </span>
-              {displayPR.draft && (
-                <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  Draft
-                </span>
-              )}
-              <span className="text-xs text-muted-foreground">
-                <code className="rounded bg-muted px-1 py-0.5">
-                  {displayPR.head_branch}
-                </code>
-                <span className="mx-1">→</span>
-                <code className="rounded bg-muted px-1 py-0.5">
-                  {displayPR.base_branch}
-                </code>
-              </span>
-            </div>
+          <PRMetaSummary
+            displayPR={displayPR}
+            fullPR={fullPR}
+            fullPRError={fullPRError}
+            labels={labels}
+          />
 
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Avatar className="size-5 feel-image-outline">
-                {displayPR.author_avatar_url ? (
-                  <AvatarImage src={displayPR.author_avatar_url} alt="" />
-                ) : null}
-                <AvatarFallback className="text-[9px]">
-                  {displayPR.author_login.slice(0, 2).toUpperCase()}
-                </AvatarFallback>
-              </Avatar>
-              <span>{displayPR.author_login}</span>
-              {displayPR.updated_at_remote && (
-                <span>· updated {formatTimeAgo(displayPR.updated_at_remote)}</span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-              <span className="feel-tabular">
-                <span className="text-surface-success-foreground">+{displayPR.additions}</span>{" "}
-                <span className="text-surface-error-foreground">-{displayPR.deletions}</span>
-              </span>
-              <span className="feel-tabular">
-                {displayPR.changed_files} file{displayPR.changed_files === 1 ? "" : "s"}
-              </span>
-            </div>
-
-            {labels.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {labels.map((label) => (
-                  <span
-                    key={label.name}
-                    className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                    style={{
-                      backgroundColor: label.color
-                        ? `#${label.color}20`
-                        : undefined,
-                      color: label.color ? `#${label.color}` : undefined,
-                    }}
-                  >
-                    {label.name}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {fullPR?.body && (
-            <div className="rounded-md border p-3">
-              <div className="prose prose-sm dark:prose-invert max-w-none">
-                <Streamdown plugins={STREAMDOWN_PLUGINS}>
-                  {fullPR.body}
-                </Streamdown>
-              </div>
-            </div>
-          )}
-
-          {fullPRError && (
-            <p className="text-sm text-destructive">{fullPRError}</p>
-          )}
-
-          <div className="space-y-2">
-            <div className="flex gap-1 border-b">
-              <TabButton
-                active={tab === "issue_comments"}
-                onClick={() => setTab("issue_comments")}
-                label="Comments"
-                count={tabCounts.issue_comments}
-              />
-              <TabButton
-                active={tab === "review_comments"}
-                onClick={() => setTab("review_comments")}
-                label="Review comments"
-                count={tabCounts.review_comments}
-              />
-              <TabButton
-                active={tab === "reviews"}
-                onClick={() => setTab("reviews")}
-                label="Reviews"
-                count={tabCounts.reviews}
-              />
-            </div>
-
-            {loadingComments ? (
-              <div className="flex items-center justify-center py-8">
-                <div className="size-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-              </div>
-            ) : commentsError ? (
-              <p className="py-4 text-sm text-destructive">{commentsError}</p>
-            ) : (
-              <div className="space-y-3">
-                {tab === "issue_comments" &&
-                  renderCommentList(comments.issue_comments)}
-                {tab === "review_comments" &&
-                  renderCommentList(comments.review_comments)}
-                {tab === "reviews" && renderReviewList(comments.reviews)}
-                {nextCommentCursor && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => fetchComments(nextCommentCursor)}
-                    disabled={loadingComments}
-                  >
-                    Load more
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
+          <PRCommentSection
+            tab={tab}
+            onTabChange={setTab}
+            tabCounts={tabCounts}
+            comments={comments}
+            loadingComments={loadingComments}
+            commentsError={commentsError}
+            nextCommentCursor={nextCommentCursor}
+            onLoadMore={fetchComments}
+          />
 
           <div className="flex gap-2">
             <Button variant="outline" size="sm" asChild>
@@ -480,6 +325,250 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// PRDetailHeader — sticky top bar with back/close controls and PR identifier
+// ---------------------------------------------------------------------------
+
+interface PRDetailHeaderProps {
+  displayPR: GitHubPR | GitHubPRSummary;
+  isMobile: boolean;
+  onClose: () => void;
+}
+
+function PRDetailHeader({ displayPR, isMobile, onClose }: PRDetailHeaderProps) {
+  return (
+    <div className="flex items-center justify-between border-b px-4 py-3 sticky top-0 bg-background z-10">
+      <div className="flex items-center gap-2 min-w-0">
+        {isMobile && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Back"
+            className="feel-press -ml-2 flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+          >
+            <ArrowLeft className="size-5" aria-hidden="true" />
+          </button>
+        )}
+        <span className="text-sm text-muted-foreground truncate">
+          {displayPR.repo_full_name}
+        </span>
+        <a
+          href={displayPR.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-sm font-medium feel-tabular hover:underline"
+        >
+          #{displayPR.pr_number}
+        </a>
+      </div>
+      <div className="flex items-center gap-2">
+        <a
+          href={displayPR.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open in GitHub"
+          className="feel-press flex size-11 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+        >
+          <ExternalLink className="size-4" aria-hidden="true" />
+        </a>
+        {!isMobile && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="feel-press flex size-10 items-center justify-center rounded-md text-muted-foreground [transition:background-color_150ms_ease-out,color_150ms_ease-out,transform_120ms_cubic-bezier(0.2,0,0,1)] hover:bg-accent hover:text-foreground"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PRMetaSummary — title, state/draft badges, branch, author, stats, labels,
+//                 and the PR body (rendered via Streamdown)
+// ---------------------------------------------------------------------------
+
+interface PRMetaSummaryProps {
+  displayPR: GitHubPR | GitHubPRSummary;
+  fullPR: GitHubPR | null;
+  fullPRError: string | null;
+  labels: { name: string; color: string }[];
+}
+
+function PRMetaSummary({ displayPR, fullPR, fullPRError, labels }: PRMetaSummaryProps) {
+  return (
+    <>
+      <div className="space-y-2">
+        <h2 className="text-lg font-semibold">{displayPR.title}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[displayPR.state]}`}
+          >
+            {displayPR.state}
+          </span>
+          {displayPR.draft && (
+            <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+              Draft
+            </span>
+          )}
+          <span className="text-xs text-muted-foreground">
+            <code className="rounded bg-muted px-1 py-0.5">
+              {displayPR.head_branch}
+            </code>
+            <span className="mx-1">→</span>
+            <code className="rounded bg-muted px-1 py-0.5">
+              {displayPR.base_branch}
+            </code>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Avatar className="size-5 feel-image-outline">
+            {displayPR.author_avatar_url ? (
+              <AvatarImage src={displayPR.author_avatar_url} alt="" />
+            ) : null}
+            <AvatarFallback className="text-[9px]">
+              {displayPR.author_login.slice(0, 2).toUpperCase()}
+            </AvatarFallback>
+          </Avatar>
+          <span>{displayPR.author_login}</span>
+          {displayPR.updated_at_remote && (
+            <span>· updated {formatTimeAgo(displayPR.updated_at_remote)}</span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <span className="feel-tabular">
+            <span className="text-surface-success-foreground">+{displayPR.additions}</span>{" "}
+            <span className="text-surface-error-foreground">-{displayPR.deletions}</span>
+          </span>
+          <span className="feel-tabular">
+            {displayPR.changed_files} file{displayPR.changed_files === 1 ? "" : "s"}
+          </span>
+        </div>
+
+        {labels.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {labels.map((label) => (
+              <span
+                key={label.name}
+                className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                style={{
+                  backgroundColor: label.color
+                    ? `#${label.color}20`
+                    : undefined,
+                  color: label.color ? `#${label.color}` : undefined,
+                }}
+              >
+                {label.name}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {fullPR?.body && (
+        <div className="rounded-md border p-3">
+          <div className="prose prose-sm dark:prose-invert max-w-none">
+            <Streamdown plugins={STREAMDOWN_PLUGINS}>
+              {fullPR.body}
+            </Streamdown>
+          </div>
+        </div>
+      )}
+
+      {fullPRError && (
+        <p className="text-sm text-destructive">{fullPRError}</p>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PRCommentSection — tab bar + comment/review list + load-more button
+// ---------------------------------------------------------------------------
+
+interface PRCommentSectionProps {
+  tab: CommentTab;
+  onTabChange: (tab: CommentTab) => void;
+  tabCounts: Record<CommentTab, number>;
+  comments: GitHubPRCommentsResponse;
+  loadingComments: boolean;
+  commentsError: string | null;
+  nextCommentCursor: string | null;
+  onLoadMore: (cursor: string) => void;
+}
+
+function PRCommentSection({
+  tab,
+  onTabChange,
+  tabCounts,
+  comments,
+  loadingComments,
+  commentsError,
+  nextCommentCursor,
+  onLoadMore,
+}: PRCommentSectionProps) {
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-1 border-b">
+        <TabButton
+          active={tab === "issue_comments"}
+          onClick={() => onTabChange("issue_comments")}
+          label="Comments"
+          count={tabCounts.issue_comments}
+        />
+        <TabButton
+          active={tab === "review_comments"}
+          onClick={() => onTabChange("review_comments")}
+          label="Review comments"
+          count={tabCounts.review_comments}
+        />
+        <TabButton
+          active={tab === "reviews"}
+          onClick={() => onTabChange("reviews")}
+          label="Reviews"
+          count={tabCounts.reviews}
+        />
+      </div>
+
+      {loadingComments ? (
+        <div className="flex items-center justify-center py-8">
+          <div className="size-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+        </div>
+      ) : commentsError ? (
+        <p className="py-4 text-sm text-destructive">{commentsError}</p>
+      ) : (
+        <div className="space-y-3">
+          {tab === "issue_comments" &&
+            renderCommentList(comments.issue_comments)}
+          {tab === "review_comments" &&
+            renderCommentList(comments.review_comments)}
+          {tab === "reviews" && renderReviewList(comments.reviews)}
+          {nextCommentCursor && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onLoadMore(nextCommentCursor)}
+              disabled={loadingComments}
+            >
+              Load more
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// TabButton
+// ---------------------------------------------------------------------------
 
 interface TabButtonProps {
   active: boolean;

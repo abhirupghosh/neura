@@ -29,7 +29,7 @@
  */
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import Image from "next/image";
 import { useSWRConfig } from "swr";
 import { Loader2, Star, ThumbsDown, ThumbsUp } from "lucide-react";
@@ -90,6 +90,58 @@ function summarizeVotes(feedback: PrototypeFeedback[]): {
   return { up, down };
 }
 
+// ---------------------------------------------------------------------------
+// Feedback form state machine
+// ---------------------------------------------------------------------------
+
+interface FeedbackState {
+  myVote: PrototypeVote | null;
+  myRank: string;
+  myComment: string;
+  saving: boolean;
+  error: string | null;
+}
+
+type FeedbackAction =
+  | { type: "SET_VOTE"; vote: PrototypeVote | null }
+  | { type: "SET_RANK"; rank: string }
+  | { type: "SET_COMMENT"; comment: string }
+  | { type: "SAVE_START" }
+  | { type: "SAVE_SUCCESS" }
+  | { type: "SAVE_ERROR"; error: string };
+
+function feedbackReducer(
+  state: FeedbackState,
+  action: FeedbackAction,
+): FeedbackState {
+  switch (action.type) {
+    case "SET_VOTE":
+      return { ...state, myVote: action.vote };
+    case "SET_RANK":
+      return { ...state, myRank: action.rank };
+    case "SET_COMMENT":
+      return { ...state, myComment: action.comment };
+    case "SAVE_START":
+      return { ...state, saving: true, error: null };
+    case "SAVE_SUCCESS":
+      return { ...state, saving: false };
+    case "SAVE_ERROR":
+      return { ...state, saving: false, error: action.error };
+    default:
+      return state;
+  }
+}
+
+const initialFeedbackState: FeedbackState = {
+  myVote: null,
+  myRank: "",
+  myComment: "",
+  saving: false,
+  error: null,
+};
+
+// ---------------------------------------------------------------------------
+
 export function VariantCardLarge({
   variant,
   runId,
@@ -106,11 +158,10 @@ export function VariantCardLarge({
   // The current user's row isn't tagged in the response, so we start
   // with no local selection and let the user (re-)assert by clicking.
   // Same trade-off the small variant-card makes — see its docstring.
-  const [myVote, setMyVote] = useState<PrototypeVote | null>(null);
-  const [myRank, setMyRank] = useState("");
-  const [myComment, setMyComment] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [{ myVote, myRank, myComment, saving, error }, dispatch] = useReducer(
+    feedbackReducer,
+    initialFeedbackState,
+  );
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flush = useCallback(
@@ -119,24 +170,28 @@ export function VariantCardLarge({
       rank?: number | null;
       comment?: string | null;
     }) => {
-      setSaving(true);
-      setError(null);
+      dispatch({ type: "SAVE_START" });
       try {
         await submitPrototypeFeedback(variant.id, body);
         await mutate(shotgunKey.run(runId));
+        dispatch({ type: "SAVE_SUCCESS" });
       } catch (err) {
         if (err instanceof DesignSystemFetchError) {
-          if (err.status === 401) setError("Sign in to leave feedback.");
+          if (err.status === 401)
+            dispatch({ type: "SAVE_ERROR", error: "Sign in to leave feedback." });
           else if (err.status === 403)
-            setError(
-              "Per-user auth required — this session is using the shared service token.",
-            );
-          else setError(`Feedback save failed (${err.status}).`);
+            dispatch({
+              type: "SAVE_ERROR",
+              error: "Per-user auth required — this session is using the shared service token.",
+            });
+          else
+            dispatch({
+              type: "SAVE_ERROR",
+              error: `Feedback save failed (${err.status}).`,
+            });
         } else {
-          setError("Network error saving feedback.");
+          dispatch({ type: "SAVE_ERROR", error: "Network error saving feedback." });
         }
-      } finally {
-        setSaving(false);
       }
     },
     [mutate, runId, variant.id],
@@ -145,7 +200,7 @@ export function VariantCardLarge({
   const onVote = useCallback(
     (vote: PrototypeVote) => {
       const next = myVote === vote ? null : vote;
-      setMyVote(next);
+      dispatch({ type: "SET_VOTE", vote: next });
       const rankNum = myRank.trim() === "" ? null : Number(myRank);
       void flush({
         vote: next,
@@ -158,7 +213,7 @@ export function VariantCardLarge({
 
   const onCommentChange = useCallback(
     (next: string) => {
-      setMyComment(next);
+      dispatch({ type: "SET_COMMENT", comment: next });
       if (debounceRef.current) clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => {
         const rankNum = myRank.trim() === "" ? null : Number(myRank);
@@ -319,7 +374,7 @@ export function VariantCardLarge({
             type="number"
             value={myRank}
             min={1}
-            onChange={(e) => setMyRank(e.target.value)}
+            onChange={(e) => dispatch({ type: "SET_RANK", rank: e.target.value })}
             onBlur={onRankBlur}
             data-testid={`shotgun-stage-rank-${variant.id}`}
             className="h-7 w-14 px-1.5 font-mono text-[12px]"

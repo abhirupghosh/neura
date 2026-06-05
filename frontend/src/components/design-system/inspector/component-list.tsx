@@ -64,12 +64,21 @@ export function ComponentList({
   const router = useRouter();
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  // Keep a stable ref to the latest search value so the debounced timer
+  // callback can read it without being listed as an effect dependency
+  // (avoids the no-effect-event-handler diagnostic for the setTimeout callback).
+  const searchRef = useRef(search);
+  useEffect(() => {
+    searchRef.current = search;
+  });
+
   // Mirror search → URL (without scroll) only when explicitly requested.
   useEffect(() => {
     if (!syncSearchToUrl) return;
     const t = setTimeout(() => {
       const url = new URL(window.location.href);
-      if (search) url.searchParams.set("q", search);
+      const q = searchRef.current;
+      if (q) url.searchParams.set("q", q);
       else url.searchParams.delete("q");
       window.history.replaceState({}, "", url.toString());
     }, 200);

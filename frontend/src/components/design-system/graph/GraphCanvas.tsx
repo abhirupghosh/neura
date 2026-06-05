@@ -334,182 +334,34 @@ export function GraphCanvas({
         onMouseLeave={onMouseUp}
         className="cursor-grab active:cursor-grabbing"
       >
-        {/* Row backgrounds + labels — gives the visualization its hierarchy */}
-        {ROW_ORDER.map((kind) => {
-          const y = graph.rowYByKind[kind];
-          const isEmptyRow =
-            !graph.nodes.some(
-              (n) => n.kind === kind && visibleKinds.has(n.kind)
-            ) && !visibleKinds.has(kind)
-              ? false
-              : graph.nodes.filter((n) => n.kind === kind).length === 0;
-          return (
-            <g key={`row-${kind}`} data-row={kind}>
-              <rect
-                x={0}
-                y={y - graph.rowHeight / 2 + 10}
-                width={graph.contentWidth}
-                height={graph.rowHeight - 20}
-                fill={isEmptyRow ? "var(--muted)" : "transparent"}
-                fillOpacity={isEmptyRow ? 0.35 : 0}
-                rx={12}
-              />
-              <text
-                x={20}
-                y={y - graph.rowHeight / 2 + 32}
-                fontSize={12}
-                fontWeight={700}
-                letterSpacing={1.2}
-                fill="currentColor"
-                opacity={0.55}
-                style={{ textTransform: "uppercase" }}
-              >
-                {KIND_LABEL[kind]}
-              </text>
-              {isEmptyRow && (
-                <text
-                  x={graph.contentWidth / 2}
-                  y={y + 6}
-                  fontSize={14}
-                  fontStyle="italic"
-                  fill="currentColor"
-                  opacity={0.5}
-                  textAnchor="middle"
-                  data-empty-row={kind}
-                >
-                  Awaiting first {KIND_LABEL[kind].toLowerCase().slice(0, -1)}
-                </text>
-              )}
-            </g>
-          );
-        })}
+        <GraphRowBackgrounds
+          graph={graph}
+          visibleKinds={visibleKinds}
+        />
 
-        {/* Edges */}
-        <g data-layer="edges" fill="none" strokeLinecap="round">
-          {graph.edges.map((edge) => {
-            const src = nodesById.get(edge.source);
-            const tgt = nodesById.get(edge.target);
-            if (!src || !tgt) return null;
-            if (!visibleKinds.has(src.kind) || !visibleKinds.has(tgt.kind)) {
-              return null;
-            }
-            const srcBox = nodeBox(src);
-            const tgtBox = nodeBox(tgt);
-            const startY = src.y + srcBox.h / 2;
-            const endY = tgt.y - tgtBox.h / 2;
+        <GraphEdgesLayer
+          graph={graph}
+          nodesById={nodesById}
+          visibleKinds={visibleKinds}
+          upstream={upstream}
+          downstream={downstream}
+          hoverNeighbors={hoverNeighbors}
+          hasActiveFocus={hasActiveFocus}
+        />
 
-            let stroke = EDGE_DEFAULT;
-            let strokeWidth = 1;
-            let opacity = 0.9;
-            if (upstream?.edges.has(edge.id)) {
-              stroke = EDGE_HIGHLIGHT_UPSTREAM;
-              strokeWidth = 2.4;
-              opacity = 1;
-            } else if (downstream?.edges.has(edge.id)) {
-              stroke = EDGE_HIGHLIGHT_DOWNSTREAM;
-              strokeWidth = 2.4;
-              opacity = 1;
-            } else if (hoverNeighbors?.edges.has(edge.id)) {
-              stroke = EDGE_HIGHLIGHT_NEIGHBOR;
-              strokeWidth = 2;
-              opacity = 1;
-            } else if (hasActiveFocus) {
-              stroke = EDGE_DIMMED;
-              strokeWidth = 1;
-              opacity = 0.5;
-            }
-            return (
-              <path
-                key={edge.id}
-                d={bezierPath(src.x, startY, tgt.x, endY)}
-                stroke={stroke}
-                strokeWidth={strokeWidth}
-                opacity={opacity}
-                data-edge-id={edge.id}
-              />
-            );
-          })}
-        </g>
-
-        {/* Nodes */}
-        <g data-layer="nodes">
-          {graph.nodes.map((n) => {
-            const { hidden, matches } = matchNode(n, visibleKinds, searchQuery);
-            if (hidden) return null;
-            const isHovered = hoveredId === n.id;
-            const isSelected = selectedId === n.id;
-            const inUpstream = upstream?.nodes.has(n.id);
-            const inDownstream = downstream?.nodes.has(n.id);
-            const inNeighbors = hoverNeighbors?.nodes.has(n.id);
-            const isFocusTarget = isHovered || isSelected;
-            const isHighlighted =
-              isFocusTarget || inUpstream || inDownstream || inNeighbors || matches;
-            const dimmed = hasActiveFocus && !isHighlighted;
-
-            const box = nodeBox(n);
-            const fill =
-              n.kind === "component"
-                ? categoryColor(n.category)
-                : KIND_FILL[n.kind];
-            const stroke = KIND_STROKE[n.kind];
-
-            return (
-              <g
-                key={n.id}
-                data-node-id={n.id}
-                data-node-kind={n.kind}
-                data-node-slug={n.slug}
-                transform={`translate(${n.x - box.w / 2}, ${n.y - box.h / 2})`}
-                opacity={dimmed ? 0.25 : 1}
-                onMouseEnter={() => onHover(n.id)}
-                onMouseLeave={() => onHover(null)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelect(n.id === selectedId ? null : n.id);
-                }}
-                style={{ cursor: "pointer" }}
-              >
-                <rect
-                  width={box.w}
-                  height={box.h}
-                  rx={box.r}
-                  fill={fill}
-                  fillOpacity={isHighlighted ? 0.95 : 0.75}
-                  stroke={isSelected ? "#fafafa" : stroke}
-                  strokeWidth={isSelected ? 2.5 : isHovered ? 2 : 1}
-                />
-                {/* Status dot in top-right corner */}
-                <circle
-                  cx={box.w - 8}
-                  cy={8}
-                  r={3.5}
-                  fill={STATUS_COLOR[n.status]}
-                  stroke="#0f172a"
-                  strokeWidth={0.5}
-                />
-                <text
-                  x={box.w / 2}
-                  y={box.h / 2 + 4}
-                  fontSize={n.kind === "component" ? 11 : 13}
-                  fontWeight={600}
-                  textAnchor="middle"
-                  fill="#0f172a"
-                  style={{
-                    pointerEvents: "none",
-                    fontFamily:
-                      "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont",
-                  }}
-                >
-                  {n.label.length > 14 && n.kind === "component"
-                    ? `${n.label.slice(0, 13)}…`
-                    : n.label.length > 18
-                      ? `${n.label.slice(0, 17)}…`
-                      : n.label}
-                </text>
-              </g>
-            );
-          })}
-        </g>
+        <GraphNodesLayer
+          graph={graph}
+          visibleKinds={visibleKinds}
+          searchQuery={searchQuery}
+          hoveredId={hoveredId}
+          selectedId={selectedId}
+          upstream={upstream}
+          downstream={downstream}
+          hoverNeighbors={hoverNeighbors}
+          hasActiveFocus={hasActiveFocus}
+          onHover={onHover}
+          onSelect={onSelect}
+        />
       </svg>
 
       {/* Tooltip portal — driven externally for accessibility. We render
@@ -521,37 +373,7 @@ export function GraphCanvas({
         viewport={viewport}
       />
 
-      {/* Zoom controls (bottom-left). Decoupled here so they live inside the
-          canvas component and don't rely on a parent passing handlers. */}
-      <div
-        className="absolute bottom-4 left-4 flex flex-col gap-1 rounded-lg border bg-background/90 p-1 shadow-sm backdrop-blur"
-        data-testid="graph-zoom-controls"
-      >
-        <button
-          type="button"
-          aria-label="Zoom in"
-          onClick={() => zoomBy(1.2)}
-          className="rounded-md px-2 py-1 text-sm font-semibold hover:bg-accent"
-        >
-          +
-        </button>
-        <button
-          type="button"
-          aria-label="Zoom out"
-          onClick={() => zoomBy(1 / 1.2)}
-          className="rounded-md px-2 py-1 text-sm font-semibold hover:bg-accent"
-        >
-          −
-        </button>
-        <button
-          type="button"
-          aria-label="Zoom to fit"
-          onClick={zoomToFit}
-          className="rounded-md px-2 py-1 text-xs font-medium hover:bg-accent"
-        >
-          fit
-        </button>
-      </div>
+      <ZoomControls zoomBy={zoomBy} zoomToFit={zoomToFit} />
     </div>
   );
 }
@@ -595,5 +417,297 @@ function NodeTooltip({
       )}
       <div className="text-[10px] opacity-70">status: {node.status}</div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ZoomControls
+// ---------------------------------------------------------------------------
+
+function ZoomControls({
+  zoomBy,
+  zoomToFit,
+}: {
+  zoomBy: (factor: number, focusClientX?: number, focusClientY?: number) => void;
+  zoomToFit: () => void;
+}) {
+  return (
+    /* Zoom controls (bottom-left). Decoupled here so they live inside the
+       canvas component and don't rely on a parent passing handlers. */
+    <div
+      className="absolute bottom-4 left-4 flex flex-col gap-1 rounded-lg border bg-background/90 p-1 shadow-sm backdrop-blur"
+      data-testid="graph-zoom-controls"
+    >
+      <button
+        type="button"
+        aria-label="Zoom in"
+        onClick={() => zoomBy(1.2)}
+        className="rounded-md px-2 py-1 text-sm font-semibold hover:bg-accent"
+      >
+        +
+      </button>
+      <button
+        type="button"
+        aria-label="Zoom out"
+        onClick={() => zoomBy(1 / 1.2)}
+        className="rounded-md px-2 py-1 text-sm font-semibold hover:bg-accent"
+      >
+        −
+      </button>
+      <button
+        type="button"
+        aria-label="Zoom to fit"
+        onClick={zoomToFit}
+        className="rounded-md px-2 py-1 text-xs font-medium hover:bg-accent"
+      >
+        fit
+      </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// GraphRowBackgrounds — row label + empty-state bands
+// ---------------------------------------------------------------------------
+
+function GraphRowBackgrounds({
+  graph,
+  visibleKinds,
+}: {
+  graph: GraphData;
+  visibleKinds: Set<string>;
+}) {
+  return (
+    <>
+      {ROW_ORDER.map((kind) => {
+        const y = graph.rowYByKind[kind];
+        const isEmptyRow =
+          !graph.nodes.some(
+            (n) => n.kind === kind && visibleKinds.has(n.kind)
+          ) && !visibleKinds.has(kind)
+            ? false
+            : graph.nodes.filter((n) => n.kind === kind).length === 0;
+        return (
+          <g key={`row-${kind}`} data-row={kind}>
+            <rect
+              x={0}
+              y={y - graph.rowHeight / 2 + 10}
+              width={graph.contentWidth}
+              height={graph.rowHeight - 20}
+              fill={isEmptyRow ? "var(--muted)" : "transparent"}
+              fillOpacity={isEmptyRow ? 0.35 : 0}
+              rx={12}
+            />
+            <text
+              x={20}
+              y={y - graph.rowHeight / 2 + 32}
+              fontSize={12}
+              fontWeight={700}
+              letterSpacing={1.2}
+              fill="currentColor"
+              opacity={0.55}
+              style={{ textTransform: "uppercase" }}
+            >
+              {KIND_LABEL[kind]}
+            </text>
+            {isEmptyRow && (
+              <text
+                x={graph.contentWidth / 2}
+                y={y + 6}
+                fontSize={14}
+                fontStyle="italic"
+                fill="currentColor"
+                opacity={0.5}
+                textAnchor="middle"
+                data-empty-row={kind}
+              >
+                Awaiting first {KIND_LABEL[kind].toLowerCase().slice(0, -1)}
+              </text>
+            )}
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// GraphEdgesLayer — bezier paths between nodes
+// ---------------------------------------------------------------------------
+
+function GraphEdgesLayer({
+  graph,
+  nodesById,
+  visibleKinds,
+  upstream,
+  downstream,
+  hoverNeighbors,
+  hasActiveFocus,
+}: {
+  graph: GraphData;
+  nodesById: Map<string, GraphNode>;
+  visibleKinds: Set<string>;
+  upstream: HighlightSets | null;
+  downstream: HighlightSets | null;
+  hoverNeighbors: HighlightSets | null;
+  hasActiveFocus: boolean;
+}) {
+  return (
+    <g data-layer="edges" fill="none" strokeLinecap="round">
+      {graph.edges.map((edge) => {
+        const src = nodesById.get(edge.source);
+        const tgt = nodesById.get(edge.target);
+        if (!src || !tgt) return null;
+        if (!visibleKinds.has(src.kind) || !visibleKinds.has(tgt.kind)) {
+          return null;
+        }
+        const srcBox = nodeBox(src);
+        const tgtBox = nodeBox(tgt);
+        const startY = src.y + srcBox.h / 2;
+        const endY = tgt.y - tgtBox.h / 2;
+
+        let stroke = EDGE_DEFAULT;
+        let strokeWidth = 1;
+        let opacity = 0.9;
+        if (upstream?.edges.has(edge.id)) {
+          stroke = EDGE_HIGHLIGHT_UPSTREAM;
+          strokeWidth = 2.4;
+          opacity = 1;
+        } else if (downstream?.edges.has(edge.id)) {
+          stroke = EDGE_HIGHLIGHT_DOWNSTREAM;
+          strokeWidth = 2.4;
+          opacity = 1;
+        } else if (hoverNeighbors?.edges.has(edge.id)) {
+          stroke = EDGE_HIGHLIGHT_NEIGHBOR;
+          strokeWidth = 2;
+          opacity = 1;
+        } else if (hasActiveFocus) {
+          stroke = EDGE_DIMMED;
+          strokeWidth = 1;
+          opacity = 0.5;
+        }
+        return (
+          <path
+            key={edge.id}
+            d={bezierPath(src.x, startY, tgt.x, endY)}
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            opacity={opacity}
+            data-edge-id={edge.id}
+          />
+        );
+      })}
+    </g>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// GraphNodesLayer — individual node groups with hover/select/highlight
+// ---------------------------------------------------------------------------
+
+function GraphNodesLayer({
+  graph,
+  visibleKinds,
+  searchQuery,
+  hoveredId,
+  selectedId,
+  upstream,
+  downstream,
+  hoverNeighbors,
+  hasActiveFocus,
+  onHover,
+  onSelect,
+}: {
+  graph: GraphData;
+  visibleKinds: Set<string>;
+  searchQuery: string;
+  hoveredId: string | null;
+  selectedId: string | null;
+  upstream: HighlightSets | null;
+  downstream: HighlightSets | null;
+  hoverNeighbors: HighlightSets | null;
+  hasActiveFocus: boolean;
+  onHover: (id: string | null) => void;
+  onSelect: (id: string | null) => void;
+}) {
+  return (
+    <g data-layer="nodes">
+      {graph.nodes.map((n) => {
+        const { hidden, matches } = matchNode(n, visibleKinds, searchQuery);
+        if (hidden) return null;
+        const isHovered = hoveredId === n.id;
+        const isSelected = selectedId === n.id;
+        const inUpstream = upstream?.nodes.has(n.id);
+        const inDownstream = downstream?.nodes.has(n.id);
+        const inNeighbors = hoverNeighbors?.nodes.has(n.id);
+        const isFocusTarget = isHovered || isSelected;
+        const isHighlighted =
+          isFocusTarget || inUpstream || inDownstream || inNeighbors || matches;
+        const dimmed = hasActiveFocus && !isHighlighted;
+
+        const box = nodeBox(n);
+        const fill =
+          n.kind === "component"
+            ? categoryColor(n.category)
+            : KIND_FILL[n.kind];
+        const stroke = KIND_STROKE[n.kind];
+
+        return (
+          <g
+            key={n.id}
+            data-node-id={n.id}
+            data-node-kind={n.kind}
+            data-node-slug={n.slug}
+            transform={`translate(${n.x - box.w / 2}, ${n.y - box.h / 2})`}
+            opacity={dimmed ? 0.25 : 1}
+            onMouseEnter={() => onHover(n.id)}
+            onMouseLeave={() => onHover(null)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(n.id === selectedId ? null : n.id);
+            }}
+            style={{ cursor: "pointer" }}
+          >
+            <rect
+              width={box.w}
+              height={box.h}
+              rx={box.r}
+              fill={fill}
+              fillOpacity={isHighlighted ? 0.95 : 0.75}
+              stroke={isSelected ? "#fafafa" : stroke}
+              strokeWidth={isSelected ? 2.5 : isHovered ? 2 : 1}
+            />
+            {/* Status dot in top-right corner */}
+            <circle
+              cx={box.w - 8}
+              cy={8}
+              r={3.5}
+              fill={STATUS_COLOR[n.status]}
+              stroke="#0f172a"
+              strokeWidth={0.5}
+            />
+            <text
+              x={box.w / 2}
+              y={box.h / 2 + 4}
+              fontSize={n.kind === "component" ? 11 : 13}
+              fontWeight={600}
+              textAnchor="middle"
+              fill="#0f172a"
+              style={{
+                pointerEvents: "none",
+                fontFamily:
+                  "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont",
+              }}
+            >
+              {n.label.length > 14 && n.kind === "component"
+                ? `${n.label.slice(0, 13)}…`
+                : n.label.length > 18
+                  ? `${n.label.slice(0, 17)}…`
+                  : n.label}
+            </text>
+          </g>
+        );
+      })}
+    </g>
   );
 }

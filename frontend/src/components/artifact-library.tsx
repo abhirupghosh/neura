@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useReducer, useRef, useState } from "react";
 import useSWR from "swr";
 import {
   ArrowUpRight,
@@ -42,6 +42,327 @@ const KINDS: Array<{ value: ArtifactKind; label: string }> = [
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 
+// ---------------------------------------------------------------------------
+// Upload progress state machine
+// ---------------------------------------------------------------------------
+
+type UploadState =
+  | { uploading: false; name: null; size: null }
+  | { uploading: true; name: string; size: number };
+
+type UploadAction =
+  | { type: "start"; name: string; size: number }
+  | { type: "finish" };
+
+function uploadReducer(_state: UploadState, action: UploadAction): UploadState {
+  switch (action.type) {
+    case "start":
+      return { uploading: true, name: action.name, size: action.size };
+    case "finish":
+      return { uploading: false, name: null, size: null };
+  }
+}
+
+const UPLOAD_IDLE: UploadState = { uploading: false, name: null, size: null };
+
+// ---------------------------------------------------------------------------
+// Extracted child components
+// ---------------------------------------------------------------------------
+
+function FileRow({
+  file,
+  onOpen,
+  onCopyLink,
+  onDelete,
+}: {
+  file: FileMeta;
+  onOpen: (file: FileMeta) => void;
+  onCopyLink: (file: FileMeta) => void;
+  onDelete: (file: FileMeta) => void;
+}) {
+  return (
+    <div className="grid grid-cols-[1fr_90px_110px_96px] items-center gap-3 border-b px-4 py-3 last:border-b-0">
+      <button
+        type="button"
+        onClick={() => onOpen(file)}
+        className="flex min-w-0 items-center gap-3 text-left hover:text-foreground"
+      >
+        <FileText className="size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium text-foreground">{file.name}</div>
+          <div className="truncate text-xs text-muted-foreground">
+            {file.content_type || "application/octet-stream"}
+          </div>
+        </div>
+      </button>
+      <span className="text-xs text-muted-foreground">{formatBytes(file.size_bytes)}</span>
+      <Badge variant="outline" className="w-fit capitalize">
+        {file.visibility}
+      </Badge>
+      <div className="flex justify-end gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 text-muted-foreground hover:text-foreground"
+          onClick={() => onCopyLink(file)}
+          title="Copy link"
+        >
+          <Link2 className="size-4" />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 text-muted-foreground hover:text-foreground"
+          onClick={() => onDelete(file)}
+          title="Delete"
+        >
+          <Trash2 className="size-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ArtifactRow({
+  artifact,
+  saving,
+  onDelete,
+}: {
+  artifact: Artifact;
+  saving: boolean;
+  onDelete: (artifact: Artifact) => void;
+}) {
+  return (
+    <div className="grid grid-cols-[1fr_110px_48px] items-center gap-3 border-b px-4 py-3 last:border-b-0">
+      <div className="flex min-w-0 items-center gap-3">
+        <Library className="size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium text-foreground">{artifact.name}</div>
+          <div className="truncate text-xs text-muted-foreground">
+            {artifact.content.slice(0, 100)}
+          </div>
+        </div>
+      </div>
+      <Badge variant="outline" className="w-fit capitalize">
+        {artifact.scope}
+      </Badge>
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 text-muted-foreground hover:text-foreground"
+          disabled={saving}
+          onClick={() => onDelete(artifact)}
+        >
+          <Trash2 className="size-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function UploadPanel({
+  uploadState,
+  uploadVisibility,
+  isDragging,
+  error,
+  fileInputRef,
+  onVisibilityChange,
+  onUpload,
+  onDraggingChange,
+}: {
+  uploadState: UploadState;
+  uploadVisibility: FileVisibility;
+  isDragging: boolean;
+  error: string | null;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  onVisibilityChange: (v: FileVisibility) => void;
+  onUpload: (file: File) => void;
+  onDraggingChange: (dragging: boolean) => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "space-y-3 rounded-md border bg-card p-4 transition-colors",
+        isDragging && "border-primary bg-accent/40"
+      )}
+      onDragOver={(event) => {
+        event.preventDefault();
+        if (!isDragging) onDraggingChange(true);
+      }}
+      onDragLeave={(event) => {
+        event.preventDefault();
+        onDraggingChange(false);
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        onDraggingChange(false);
+        const dropped = event.dataTransfer.files?.[0];
+        if (dropped && !uploadState.uploading) {
+          onUpload(dropped);
+        }
+      }}
+    >
+      <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <Plus className="size-4" />
+        Add file
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-xs font-medium uppercase text-muted-foreground">Visibility</div>
+        <div className="flex gap-2">
+          {(["private", "public"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => onVisibilityChange(value)}
+              className={cn(
+                "flex-1 rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
+                uploadVisibility === value
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {value}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {uploadVisibility === "public"
+            ? "Anyone with the link can download."
+            : "Accessible only via signed link to project members."}
+        </p>
+      </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        aria-label="Upload artifact file"
+        className="hidden"
+        onChange={(event) => {
+          const selected = event.target.files?.[0];
+          if (selected) {
+            onUpload(selected);
+          }
+        }}
+      />
+
+      <Button
+        type="button"
+        className="w-full"
+        disabled={uploadState.uploading}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        <Upload className="mr-2 size-4" />
+        {uploadState.uploading ? "Uploading…" : "Upload file"}
+      </Button>
+
+      <p className="text-center text-xs text-muted-foreground">
+        or drop a file anywhere on this card (max {formatBytes(MAX_UPLOAD_BYTES)})
+      </p>
+
+      {uploadState.uploading && uploadState.name && (
+        <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-medium text-foreground">{uploadState.name}</span>
+            <span className="text-muted-foreground">{formatBytes(uploadState.size)}</span>
+          </div>
+          <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full w-1/2 animate-pulse rounded-full bg-primary" />
+          </div>
+        </div>
+      )}
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+function PromptFormPanel({
+  name,
+  content,
+  saving,
+  error,
+  onNameChange,
+  onContentChange,
+  onSave,
+}: {
+  name: string;
+  content: string;
+  saving: boolean;
+  error: string | null;
+  onNameChange: (v: string) => void;
+  onContentChange: (v: string) => void;
+  onSave: () => void;
+}) {
+  return (
+    <div className="space-y-3 rounded-md border bg-card p-4">
+      <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <Plus className="size-4" />
+        Add prompt
+      </div>
+      <Input
+        placeholder="PR review prompt"
+        value={name}
+        onChange={(event) => onNameChange(event.target.value)}
+      />
+      <Textarea
+        className="min-h-40"
+        placeholder="Write reusable prompt"
+        value={content}
+        onChange={(event) => onContentChange(event.target.value)}
+      />
+      <Button
+        type="button"
+        className="w-full"
+        disabled={saving || !name.trim() || !content.trim()}
+        onClick={onSave}
+      >
+        Save
+      </Button>
+      {error && <p className="text-sm text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+function PersonalPromptsPanel({
+  kind,
+  artifacts,
+  onPromote,
+}: {
+  kind: ArtifactKind;
+  artifacts: Artifact[];
+  onPromote: (artifact: Artifact) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="text-xs font-medium uppercase text-muted-foreground">
+        Personal {kind}s
+      </div>
+      {artifacts.map((artifact) => (
+        <button
+          key={artifact.id}
+          type="button"
+          className="flex w-full items-center justify-between gap-3 rounded-md border bg-card px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
+          onClick={() => onPromote(artifact)}
+        >
+          <span className="min-w-0 truncate">{artifact.name}</span>
+          <span className="flex items-center gap-1 text-xs text-primary">
+            Promote <ArrowUpRight className="size-3" />
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Main export
+// ---------------------------------------------------------------------------
+
 export function ArtifactLibrary({
   scope,
   projectId = null,
@@ -57,12 +378,9 @@ export function ArtifactLibrary({
 
   // ---- Prompts (artifacts) ----
   const showPrompts = kind === "prompt";
-  const promptsKey = showPrompts
-    ? ["artifacts", scope, projectId, kind]
-    : null;
-  const { data: artifacts = [], mutate: mutateArtifacts } = useSWR(
-    promptsKey,
-    () => listArtifacts({ scope, projectId: projectId || undefined, kind })
+  const promptsKey = showPrompts ? ["artifacts", scope, projectId, kind] : null;
+  const { data: artifacts = [], mutate: mutateArtifacts } = useSWR(promptsKey, () =>
+    listArtifacts({ scope, projectId: projectId || undefined, kind })
   );
   const { data: personalArtifacts = [], mutate: mutatePersonal } = useSWR(
     showPrompts && scope === "project" ? ["artifacts", "user", kind] : null,
@@ -87,9 +405,7 @@ export function ArtifactLibrary({
   // File upload state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadVisibility, setUploadVisibility] = useState<FileVisibility>("private");
-  const [uploading, setUploading] = useState(false);
-  const [uploadingName, setUploadingName] = useState<string | null>(null);
-  const [uploadingSize, setUploadingSize] = useState<number | null>(null);
+  const [uploadState, dispatchUpload] = useReducer(uploadReducer, UPLOAD_IDLE);
   const [isDragging, setIsDragging] = useState(false);
 
   async function handleCreate() {
@@ -150,9 +466,7 @@ export function ArtifactLibrary({
       );
       return;
     }
-    setUploading(true);
-    setUploadingName(file.name);
-    setUploadingSize(file.size);
+    dispatchUpload({ type: "start", name: file.name, size: file.size });
     try {
       await uploadFile({
         file,
@@ -163,9 +477,7 @@ export function ArtifactLibrary({
     } catch (err) {
       setError(String(err));
     } finally {
-      setUploading(false);
-      setUploadingName(null);
-      setUploadingSize(null);
+      dispatchUpload({ type: "finish" });
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -276,7 +588,7 @@ export function ArtifactLibrary({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={uploading}
+                    disabled={uploadState.uploading}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Upload className="mr-2 size-4" />
@@ -286,54 +598,13 @@ export function ArtifactLibrary({
               />
             ) : (
               files.map((file) => (
-                <div
+                <FileRow
                   key={file.id}
-                  className="grid grid-cols-[1fr_90px_110px_96px] items-center gap-3 border-b px-4 py-3 last:border-b-0"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleOpenFile(file)}
-                    className="flex min-w-0 items-center gap-3 text-left hover:text-foreground"
-                  >
-                    <FileText className="size-4 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-foreground">
-                        {file.name}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {file.content_type || "application/octet-stream"}
-                      </div>
-                    </div>
-                  </button>
-                  <span className="text-xs text-muted-foreground">
-                    {formatBytes(file.size_bytes)}
-                  </span>
-                  <Badge variant="outline" className="w-fit capitalize">
-                    {file.visibility}
-                  </Badge>
-                  <div className="flex justify-end gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 text-muted-foreground hover:text-foreground"
-                      onClick={() => handleCopyLink(file)}
-                      title="Copy link"
-                    >
-                      <Link2 className="size-4" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 text-muted-foreground hover:text-foreground"
-                      onClick={() => handleDeleteFile(file)}
-                      title="Delete"
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </div>
-                </div>
+                  file={file}
+                  onOpen={handleOpenFile}
+                  onCopyLink={handleCopyLink}
+                  onDelete={handleDeleteFile}
+                />
               ))
             )}
           </div>
@@ -354,37 +625,12 @@ export function ArtifactLibrary({
               />
             ) : (
               artifacts.map((artifact) => (
-                <div
+                <ArtifactRow
                   key={artifact.id}
-                  className="grid grid-cols-[1fr_110px_48px] items-center gap-3 border-b px-4 py-3 last:border-b-0"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <Library className="size-4 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-foreground">
-                        {artifact.name}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {artifact.content.slice(0, 100)}
-                      </div>
-                    </div>
-                  </div>
-                  <Badge variant="outline" className="w-fit capitalize">
-                    {artifact.scope}
-                  </Badge>
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 text-muted-foreground hover:text-foreground"
-                      disabled={saving}
-                      onClick={() => handleDeleteArtifact(artifact)}
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </div>
-                </div>
+                  artifact={artifact}
+                  saving={saving}
+                  onDelete={handleDeleteArtifact}
+                />
               ))
             )}
           </div>
@@ -392,156 +638,34 @@ export function ArtifactLibrary({
 
         <div className="space-y-5">
           {showFiles ? (
-            <div
-              className={cn(
-                "space-y-3 rounded-md border bg-card p-4 transition-colors",
-                isDragging && "border-primary bg-accent/40"
-              )}
-              onDragOver={(event) => {
-                event.preventDefault();
-                if (!isDragging) setIsDragging(true);
-              }}
-              onDragLeave={(event) => {
-                event.preventDefault();
-                setIsDragging(false);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                setIsDragging(false);
-                const dropped = event.dataTransfer.files?.[0];
-                if (dropped && !uploading) {
-                  void handleUpload(dropped);
-                }
-              }}
-            >
-              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                <Plus className="size-4" />
-                Add file
-              </div>
-
-              <div className="space-y-2">
-                <div className="text-xs font-medium uppercase text-muted-foreground">
-                  Visibility
-                </div>
-                <div className="flex gap-2">
-                  {(["private", "public"] as const).map((value) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setUploadVisibility(value)}
-                      className={cn(
-                        "flex-1 rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors",
-                        uploadVisibility === value
-                          ? "border-primary bg-primary/10 text-foreground"
-                          : "border-border text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {value}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {uploadVisibility === "public"
-                    ? "Anyone with the link can download."
-                    : "Accessible only via signed link to project members."}
-                </p>
-              </div>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                aria-label="Upload artifact file"
-                className="hidden"
-                onChange={(event) => {
-                  const selected = event.target.files?.[0];
-                  if (selected) {
-                    void handleUpload(selected);
-                  }
-                }}
-              />
-
-              <Button
-                type="button"
-                className="w-full"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="mr-2 size-4" />
-                {uploading ? "Uploading…" : "Upload file"}
-              </Button>
-
-              <p className="text-center text-xs text-muted-foreground">
-                or drop a file anywhere on this card (max {formatBytes(MAX_UPLOAD_BYTES)})
-              </p>
-
-              {uploading && uploadingName && (
-                <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-medium text-foreground">
-                      {uploadingName}
-                    </span>
-                    {uploadingSize !== null && (
-                      <span className="text-muted-foreground">
-                        {formatBytes(uploadingSize)}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
-                    <div className="h-full w-1/2 animate-pulse rounded-full bg-primary" />
-                  </div>
-                </div>
-              )}
-
-              {error && <p className="text-sm text-destructive">{error}</p>}
-            </div>
+            <UploadPanel
+              uploadState={uploadState}
+              uploadVisibility={uploadVisibility}
+              isDragging={isDragging}
+              error={error}
+              fileInputRef={fileInputRef}
+              onVisibilityChange={setUploadVisibility}
+              onUpload={(file) => void handleUpload(file)}
+              onDraggingChange={setIsDragging}
+            />
           ) : (
-            <div className="space-y-3 rounded-md border bg-card p-4">
-              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                <Plus className="size-4" />
-                Add prompt
-              </div>
-              <Input
-                placeholder="PR review prompt"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-              <Textarea
-                className="min-h-40"
-                placeholder="Write reusable prompt"
-                value={content}
-                onChange={(event) => setContent(event.target.value)}
-              />
-              <Button
-                type="button"
-                className="w-full"
-                disabled={saving || !name.trim() || !content.trim()}
-                onClick={handleCreate}
-              >
-                Save
-              </Button>
-              {error && <p className="text-sm text-destructive">{error}</p>}
-            </div>
+            <PromptFormPanel
+              name={name}
+              content={content}
+              saving={saving}
+              error={error}
+              onNameChange={setName}
+              onContentChange={setContent}
+              onSave={handleCreate}
+            />
           )}
 
           {showPrompts && scope === "project" && availablePersonal.length > 0 && (
-            <div className="space-y-2">
-              <div className="text-xs font-medium uppercase text-muted-foreground">
-                Personal {kind}s
-              </div>
-              {availablePersonal.map((artifact) => (
-                <button
-                  key={artifact.id}
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-md border bg-card px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
-                  onClick={() => promote(artifact)}
-                >
-                  <span className="min-w-0 truncate">{artifact.name}</span>
-                  <span className="flex items-center gap-1 text-xs text-primary">
-                    Promote <ArrowUpRight className="size-3" />
-                  </span>
-                </button>
-              ))}
-            </div>
+            <PersonalPromptsPanel
+              kind={kind}
+              artifacts={availablePersonal}
+              onPromote={promote}
+            />
           )}
         </div>
       </div>

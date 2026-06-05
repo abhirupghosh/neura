@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import { useParams } from "next/navigation";
 import { Search, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -43,22 +43,58 @@ function initials(member: Pick<ProjectMember, "name" | "email">): string {
     .join("");
 }
 
+// ---- invite-form + async-op state ----------------------------------------
+type InviteState = {
+  query: string;
+  selectedUserId: string;
+  saving: boolean;
+  error: string | null;
+};
+
+type InviteAction =
+  | { type: "SET_QUERY"; query: string }
+  | { type: "SELECT_CANDIDATE"; userId: string; email: string }
+  | { type: "SUBMIT_START" }
+  | { type: "SUBMIT_SUCCESS" }
+  | { type: "SUBMIT_ERROR"; error: string };
+
+function inviteReducer(state: InviteState, action: InviteAction): InviteState {
+  switch (action.type) {
+    case "SET_QUERY":
+      return { ...state, query: action.query, selectedUserId: "" };
+    case "SELECT_CANDIDATE":
+      return { ...state, selectedUserId: action.userId, query: action.email };
+    case "SUBMIT_START":
+      return { ...state, saving: true, error: null };
+    case "SUBMIT_SUCCESS":
+      return { ...state, saving: false, query: "", selectedUserId: "" };
+    case "SUBMIT_ERROR":
+      return { ...state, saving: false, error: action.error };
+  }
+}
+
+const INITIAL_INVITE_STATE: InviteState = {
+  query: "",
+  selectedUserId: "",
+  saving: false,
+  error: null,
+};
+// ---------------------------------------------------------------------------
+
 export default function ProjectMembersPage() {
   const params = useParams();
   const projectId = params.projectId as string;
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [candidates, setCandidates] = useState<ProjectMemberCandidate[]>([]);
-  const [query, setQuery] = useState("");
-  const [selectedUserId, setSelectedUserId] = useState("");
   const [role, setRole] = useState<ProjectRole>("editor");
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [invite, dispatch] = useReducer(inviteReducer, INITIAL_INVITE_STATE);
+  const { query, selectedUserId, saving, error } = invite;
 
   useEffect(() => {
     listProjectMembers(projectId)
       .then(setMembers)
-      .catch((err) => setError(String(err)))
+      .catch((err) => dispatch({ type: "SUBMIT_ERROR", error: String(err) }))
       .finally(() => setLoading(false));
   }, [projectId]);
 
@@ -85,34 +121,28 @@ export default function ProjectMembersPage() {
   async function handleAdd() {
     const email = query.trim();
     if (!selectedUserId && !email) return;
-    setSaving(true);
-    setError(null);
+    dispatch({ type: "SUBMIT_START" });
     try {
       await addProjectMember(projectId, {
         user_id: selectedUserId || undefined,
         email: selectedUserId ? undefined : email,
         role,
       });
-      setQuery("");
-      setSelectedUserId("");
+      dispatch({ type: "SUBMIT_SUCCESS" });
       await refreshMembers();
     } catch (err) {
-      setError(String(err));
-    } finally {
-      setSaving(false);
+      dispatch({ type: "SUBMIT_ERROR", error: String(err) });
     }
   }
 
   async function handleRemove(member: ProjectMember) {
-    setSaving(true);
-    setError(null);
+    dispatch({ type: "SUBMIT_START" });
     try {
       await removeProjectMember(projectId, member.user_id);
+      dispatch({ type: "SUBMIT_SUCCESS" });
       await refreshMembers();
     } catch (err) {
-      setError(String(err));
-    } finally {
-      setSaving(false);
+      dispatch({ type: "SUBMIT_ERROR", error: String(err) });
     }
   }
 
@@ -140,8 +170,7 @@ export default function ProjectMembersPage() {
                   placeholder="Search name or email"
                   value={query}
                   onChange={(event) => {
-                    setQuery(event.target.value);
-                    setSelectedUserId("");
+                    dispatch({ type: "SET_QUERY", query: event.target.value });
                   }}
                 />
               </div>
@@ -153,8 +182,11 @@ export default function ProjectMembersPage() {
                       type="button"
                       className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
                       onClick={() => {
-                        setSelectedUserId(candidate.id);
-                        setQuery(candidate.email);
+                        dispatch({
+                          type: "SELECT_CANDIDATE",
+                          userId: candidate.id,
+                          email: candidate.email,
+                        });
                       }}
                     >
                       <span className="min-w-0">

@@ -30,6 +30,63 @@ import type {
 import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
+// ---------------------------------------------------------------------------
+// Sub-component prop types
+// ---------------------------------------------------------------------------
+
+interface PatchForm {
+  (patch: Partial<FormState>): void;
+}
+
+interface StepIndicatorProps {
+  steps: typeof STEPS;
+  currentStep: number;
+  onGoToStep: (index: number) => void;
+}
+
+interface ProjectInfoStepProps {
+  projectSlugId: string;
+  projectNameId: string;
+  projectDescriptionId: string;
+  projectSlug: string;
+  projectName: string;
+  projectDescription: string;
+  loading: boolean;
+  patchForm: PatchForm;
+}
+
+interface LinearBindingStepProps {
+  bindingModeId: string;
+  selectedTeamIdId: string;
+  linearProjectNameId: string;
+  linearProjectDescriptionId: string;
+  selectedLinearProjectIdId: string;
+  bindingMode: BindingMode;
+  linearConnected: boolean;
+  linearMetadataLoading: boolean;
+  teams: LinearTeam[];
+  linearProjects: LinearProject[];
+  selectedTeamId: string;
+  selectedLinearProjectId: string;
+  linearProjectName: string;
+  linearProjectDescription: string;
+  projectName: string;
+  projectSlug: string;
+  loading: boolean;
+  patchForm: PatchForm;
+}
+
+interface GitHubRepoStepProps {
+  repoSearchId: string;
+  githubConnected: boolean;
+  githubLoading: boolean;
+  filteredRepos: GitHubRepo[];
+  selectedRepo: GitHubRepo | null;
+  repoSearch: string;
+  loading: boolean;
+  patchForm: PatchForm;
+}
+
 type BindingMode = "none" | "create" | "attach";
 
 interface CreateProjectDialogProps {
@@ -313,367 +370,60 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           </DialogDescription>
         </DialogHeader>
 
-        {/* Step indicator */}
-        <div className="flex items-center justify-center gap-2 py-2">
-          {STEPS.map((s, i) => (
-            <div key={s.label} className="flex items-center gap-2">
-              <button
-                type="button"
-                aria-label={`Go to ${s.label} step`}
-                className={cn(
-                  "flex size-8 items-center justify-center rounded-full text-xs font-medium transition-colors",
-                  i < step
-                    ? "bg-primary text-primary-foreground"
-                    : i === step
-                      ? "border-2 border-primary text-primary"
-                      : "border-2 border-muted text-muted-foreground",
-                )}
-                onClick={() => {
-                  if (i < step) patchForm({ step: i });
-                }}
-                disabled={i > step}
-              >
-                {i < step ? <Check className="size-4" /> : i + 1}
-              </button>
-              <span
-                className={cn(
-                  "hidden text-xs sm:inline",
-                  i === step
-                    ? "font-medium text-foreground"
-                    : "text-muted-foreground",
-                )}
-              >
-                {s.label}
-              </span>
-              {i < STEPS.length - 1 && (
-                <div
-                  className={cn(
-                    "mx-1 h-px w-8",
-                    i < step ? "bg-primary" : "bg-muted",
-                  )}
-                />
-              )}
-            </div>
-          ))}
-        </div>
+        <StepIndicator
+          steps={STEPS}
+          currentStep={step}
+          onGoToStep={(i) => patchForm({ step: i })}
+        />
 
         <div className="min-h-[280px]">
-          {/* Step 1: Project info */}
           {step === 0 && (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label htmlFor={projectSlugId} className="text-sm font-medium">
-                  Project slug <span className="text-destructive">*</span>
-                </label>
-                <Input
-                  id={projectSlugId}
-                  value={projectSlug}
-                  onChange={(e) => patchForm({ projectSlug: e.target.value })}
-                  placeholder="roadmap-automation"
-                  disabled={loading}
-                />
-                <p className="text-xs text-muted-foreground">
-                  A unique identifier for this project. Use lowercase letters,
-                  numbers, and hyphens.
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <label htmlFor={projectNameId} className="text-sm font-medium">
-                  Project name
-                </label>
-                <Input
-                  id={projectNameId}
-                  value={projectName}
-                  onChange={(e) => patchForm({ projectName: e.target.value })}
-                  placeholder="Roadmap Automation"
-                  disabled={loading}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label
-                  htmlFor={projectDescriptionId}
-                  className="text-sm font-medium"
-                >
-                  Description
-                </label>
-                <Textarea
-                  id={projectDescriptionId}
-                  value={projectDescription}
-                  onChange={(e) =>
-                    patchForm({ projectDescription: e.target.value })
-                  }
-                  placeholder="What is this project about?"
-                  rows={3}
-                  disabled={loading}
-                />
-              </div>
-            </div>
+            <ProjectInfoStep
+              projectSlugId={projectSlugId}
+              projectNameId={projectNameId}
+              projectDescriptionId={projectDescriptionId}
+              projectSlug={projectSlug}
+              projectName={projectName}
+              projectDescription={projectDescription}
+              loading={loading}
+              patchForm={patchForm}
+            />
           )}
 
-          {/* Step 2: Linear binding */}
           {step === 1 && (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label htmlFor={bindingModeId} className="text-sm font-medium">
-                  Linear integration
-                </label>
-                <select
-                  id={bindingModeId}
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                  value={bindingMode}
-                  onChange={(e) =>
-                    patchForm({ bindingMode: e.target.value as BindingMode })
-                  }
-                  disabled={loading}
-                >
-                  <option value="none">No Linear integration</option>
-                  <option value="create" disabled={!linearConnected}>
-                    Create a new Linear project
-                  </option>
-                  <option value="attach" disabled={!linearConnected}>
-                    Attach an existing Linear project
-                  </option>
-                </select>
-              </div>
-
-              {bindingMode === "none" ? (
-                <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
-                  This project will be created without Linear. You can add a
-                  Linear integration from project settings later.
-                </div>
-              ) : linearMetadataLoading ? (
-                <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" />
-                  Loading Linear workspace details
-                </div>
-              ) : !linearConnected ? (
-                <div className="rounded-md border border-surface-warning-border bg-surface-warning p-4 text-sm text-surface-warning-foreground">
-                  <p className="font-medium">Linear not connected</p>
-                  <p className="mt-1">
-                    Connect your Linear account in Global Settings before
-                    creating a project with Linear integration. You can also
-                    choose no Linear integration and continue.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="space-y-2">
-                    <label
-                      htmlFor={selectedTeamIdId}
-                      className="text-sm font-medium"
-                    >
-                      Linear team <span className="text-destructive">*</span>
-                    </label>
-                    <select
-                      id={selectedTeamIdId}
-                      className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                      value={selectedTeamId}
-                      onChange={(e) =>
-                        patchForm({ selectedTeamId: e.target.value })
-                      }
-                      disabled={loading}
-                    >
-                      <option value="">Select a team</option>
-                      {teams.map((team) => (
-                        <option key={team.id} value={team.id}>
-                          {team.name} ({team.key})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {bindingMode === "create" ? (
-                    <>
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={linearProjectNameId}
-                          className="text-sm font-medium"
-                        >
-                          Linear project name
-                        </label>
-                        <Input
-                          id={linearProjectNameId}
-                          value={linearProjectName}
-                          onChange={(e) =>
-                            patchForm({ linearProjectName: e.target.value })
-                          }
-                          placeholder={
-                            projectName.trim() ||
-                            projectSlug.trim() ||
-                            "Project name"
-                          }
-                          disabled={loading}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={linearProjectDescriptionId}
-                          className="text-sm font-medium"
-                        >
-                          Linear project description
-                        </label>
-                        <Textarea
-                          id={linearProjectDescriptionId}
-                          value={linearProjectDescription}
-                          onChange={(e) =>
-                            patchForm({
-                              linearProjectDescription: e.target.value,
-                            })
-                          }
-                          placeholder="Optional project summary for Linear"
-                          rows={3}
-                          disabled={loading}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <div className="space-y-2">
-                      <label
-                        htmlFor={selectedLinearProjectIdId}
-                        className="text-sm font-medium"
-                      >
-                        Existing Linear project{" "}
-                        <span className="text-destructive">*</span>
-                      </label>
-                      <select
-                        id={selectedLinearProjectIdId}
-                        className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                        value={selectedLinearProjectId}
-                        onChange={(e) =>
-                          patchForm({
-                            selectedLinearProjectId: e.target.value,
-                          })
-                        }
-                        disabled={loading || !selectedTeamId}
-                      >
-                        <option value="">Select a project</option>
-                        {linearProjects.map((project) => (
-                          <option key={project.id} value={project.id}>
-                            {project.name}
-                          </option>
-                        ))}
-                      </select>
-                      {selectedTeamId && linearProjects.length === 0 && (
-                        <p className="text-sm text-muted-foreground">
-                          No existing Linear projects found for this team.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+            <LinearBindingStep
+              bindingModeId={bindingModeId}
+              selectedTeamIdId={selectedTeamIdId}
+              linearProjectNameId={linearProjectNameId}
+              linearProjectDescriptionId={linearProjectDescriptionId}
+              selectedLinearProjectIdId={selectedLinearProjectIdId}
+              bindingMode={bindingMode}
+              linearConnected={linearConnected}
+              linearMetadataLoading={linearMetadataLoading}
+              teams={teams}
+              linearProjects={linearProjects}
+              selectedTeamId={selectedTeamId}
+              selectedLinearProjectId={selectedLinearProjectId}
+              linearProjectName={linearProjectName}
+              linearProjectDescription={linearProjectDescription}
+              projectName={projectName}
+              projectSlug={projectSlug}
+              loading={loading}
+              patchForm={patchForm}
+            />
           )}
 
-          {/* Step 3: GitHub repo */}
           {step === 2 && (
-            <div className="space-y-4">
-              {githubLoading ? (
-                <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" />
-                  Loading repos
-                </div>
-              ) : !githubConnected ? (
-                <div className="rounded-md border border-surface-warning-border bg-surface-warning p-4 text-sm text-surface-warning-foreground">
-                  <p className="font-medium">GitHub not connected</p>
-                  <p className="mt-1">
-                    Connect your GitHub account in Global Settings to attach a
-                    repository. You can create this project without GitHub now.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="space-y-2">
-                    <label
-                      htmlFor={repoSearchId}
-                      className="text-sm font-medium"
-                    >
-                      GitHub repository
-                    </label>
-                    <Input
-                      id={repoSearchId}
-                      placeholder="Search repositories"
-                      value={repoSearch}
-                      onChange={(e) => patchForm({ repoSearch: e.target.value })}
-                      disabled={loading}
-                    />
-                  </div>
-
-                  <ScrollArea className="h-48 overflow-hidden rounded-md border">
-                    {filteredRepos.length === 0 ? (
-                      <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
-                        {repoSearch
-                          ? "No repos match your search."
-                          : "No repos found. Make sure your GitHub account has accessible repositories."}
-                      </div>
-                    ) : (
-                      <div className="p-1">
-                        {filteredRepos.map((repo) => {
-                          const isSelected = selectedRepo?.id === repo.id;
-                          return (
-                            <button
-                              type="button"
-                              key={repo.id}
-                              className={cn(
-                                "flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left text-sm transition-colors",
-                                isSelected
-                                  ? "bg-accent text-accent-foreground"
-                                  : "hover:bg-accent/50",
-                              )}
-                              onClick={() =>
-                                patchForm({
-                                  selectedRepo: isSelected ? null : repo,
-                                })
-                              }
-                            >
-                              <Check
-                                className={cn(
-                                  "size-4 shrink-0",
-                                  isSelected ? "opacity-100" : "opacity-0",
-                                )}
-                              />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate font-medium">
-                                  {repo.full_name}
-                                </p>
-                                {repo.description && (
-                                  <p className="truncate text-xs text-muted-foreground">
-                                    {repo.description}
-                                  </p>
-                                )}
-                                <p className="text-xs text-muted-foreground">
-                                  {repo.default_branch}
-                                  {repo.private && " · Private"}
-                                </p>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </ScrollArea>
-
-                  {selectedRepo && (
-                    <div className="rounded-md bg-muted p-3 text-sm">
-                      Selected:{" "}
-                      <span className="font-medium">
-                        {selectedRepo.full_name}
-                      </span>{" "}
-                      (branch: {selectedRepo.default_branch})
-                    </div>
-                  )}
-
-                  {!selectedRepo && (
-                    <div className="rounded-md bg-muted p-3 text-sm text-muted-foreground">
-                      No repository selected. The project will be created
-                      without GitHub.
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+            <GitHubRepoStep
+              repoSearchId={repoSearchId}
+              githubConnected={githubConnected}
+              githubLoading={githubLoading}
+              filteredRepos={filteredRepos}
+              selectedRepo={selectedRepo}
+              repoSearch={repoSearch}
+              loading={loading}
+              patchForm={patchForm}
+            />
           )}
 
           {error && <p className="mt-4 text-sm text-destructive">{error}</p>}
@@ -683,8 +433,8 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           <div>
             {step > 0 && (
               <Button
-	                variant="outline"
-	                onClick={() => patchForm({ step: step - 1 })}
+                variant="outline"
+                onClick={() => patchForm({ step: step - 1 })}
                 disabled={loading}
               >
                 <ChevronLeft className="mr-1 size-4" />
@@ -695,14 +445,14 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
           <div className="flex gap-2">
             <Button
               variant="outline"
-	                onClick={() => setOpen(false)}
+              onClick={() => setOpen(false)}
               disabled={loading}
             >
               Cancel
             </Button>
             {step < STEPS.length - 1 ? (
               <Button
-	                onClick={() => patchForm({ step: step + 1 })}
+                onClick={() => patchForm({ step: step + 1 })}
                 disabled={!canProceed}
               >
                 Next
@@ -718,5 +468,401 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// StepIndicator
+// ---------------------------------------------------------------------------
+
+function StepIndicator({ steps, currentStep, onGoToStep }: StepIndicatorProps) {
+  return (
+    <div className="flex items-center justify-center gap-2 py-2">
+      {steps.map((s, i) => (
+        <div key={s.label} className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label={`Go to ${s.label} step`}
+            className={cn(
+              "flex size-8 items-center justify-center rounded-full text-xs font-medium transition-colors",
+              i < currentStep
+                ? "bg-primary text-primary-foreground"
+                : i === currentStep
+                  ? "border-2 border-primary text-primary"
+                  : "border-2 border-muted text-muted-foreground",
+            )}
+            onClick={() => {
+              if (i < currentStep) onGoToStep(i);
+            }}
+            disabled={i > currentStep}
+          >
+            {i < currentStep ? <Check className="size-4" /> : i + 1}
+          </button>
+          <span
+            className={cn(
+              "hidden text-xs sm:inline",
+              i === currentStep
+                ? "font-medium text-foreground"
+                : "text-muted-foreground",
+            )}
+          >
+            {s.label}
+          </span>
+          {i < steps.length - 1 && (
+            <div
+              className={cn(
+                "mx-1 h-px w-8",
+                i < currentStep ? "bg-primary" : "bg-muted",
+              )}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ProjectInfoStep — step 0
+// ---------------------------------------------------------------------------
+
+function ProjectInfoStep({
+  projectSlugId,
+  projectNameId,
+  projectDescriptionId,
+  projectSlug,
+  projectName,
+  projectDescription,
+  loading,
+  patchForm,
+}: ProjectInfoStepProps) {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <label htmlFor={projectSlugId} className="text-sm font-medium">
+          Project slug <span className="text-destructive">*</span>
+        </label>
+        <Input
+          id={projectSlugId}
+          value={projectSlug}
+          onChange={(e) => patchForm({ projectSlug: e.target.value })}
+          placeholder="roadmap-automation"
+          disabled={loading}
+        />
+        <p className="text-xs text-muted-foreground">
+          A unique identifier for this project. Use lowercase letters,
+          numbers, and hyphens.
+        </p>
+      </div>
+
+      <div className="space-y-2">
+        <label htmlFor={projectNameId} className="text-sm font-medium">
+          Project name
+        </label>
+        <Input
+          id={projectNameId}
+          value={projectName}
+          onChange={(e) => patchForm({ projectName: e.target.value })}
+          placeholder="Roadmap Automation"
+          disabled={loading}
+        />
+      </div>
+
+      <div className="space-y-2">
+        <label htmlFor={projectDescriptionId} className="text-sm font-medium">
+          Description
+        </label>
+        <Textarea
+          id={projectDescriptionId}
+          value={projectDescription}
+          onChange={(e) => patchForm({ projectDescription: e.target.value })}
+          placeholder="What is this project about?"
+          rows={3}
+          disabled={loading}
+        />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// LinearBindingStep — step 1
+// ---------------------------------------------------------------------------
+
+function LinearBindingStep({
+  bindingModeId,
+  selectedTeamIdId,
+  linearProjectNameId,
+  linearProjectDescriptionId,
+  selectedLinearProjectIdId,
+  bindingMode,
+  linearConnected,
+  linearMetadataLoading,
+  teams,
+  linearProjects,
+  selectedTeamId,
+  selectedLinearProjectId,
+  linearProjectName,
+  linearProjectDescription,
+  projectName,
+  projectSlug,
+  loading,
+  patchForm,
+}: LinearBindingStepProps) {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <label htmlFor={bindingModeId} className="text-sm font-medium">
+          Linear integration
+        </label>
+        <select
+          id={bindingModeId}
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+          value={bindingMode}
+          onChange={(e) =>
+            patchForm({ bindingMode: e.target.value as BindingMode })
+          }
+          disabled={loading}
+        >
+          <option value="none">No Linear integration</option>
+          <option value="create" disabled={!linearConnected}>
+            Create a new Linear project
+          </option>
+          <option value="attach" disabled={!linearConnected}>
+            Attach an existing Linear project
+          </option>
+        </select>
+      </div>
+
+      {bindingMode === "none" ? (
+        <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+          This project will be created without Linear. You can add a
+          Linear integration from project settings later.
+        </div>
+      ) : linearMetadataLoading ? (
+        <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Loading Linear workspace details
+        </div>
+      ) : !linearConnected ? (
+        <div className="rounded-md border border-surface-warning-border bg-surface-warning p-4 text-sm text-surface-warning-foreground">
+          <p className="font-medium">Linear not connected</p>
+          <p className="mt-1">
+            Connect your Linear account in Global Settings before
+            creating a project with Linear integration. You can also
+            choose no Linear integration and continue.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="space-y-2">
+            <label htmlFor={selectedTeamIdId} className="text-sm font-medium">
+              Linear team <span className="text-destructive">*</span>
+            </label>
+            <select
+              id={selectedTeamIdId}
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+              value={selectedTeamId}
+              onChange={(e) => patchForm({ selectedTeamId: e.target.value })}
+              disabled={loading}
+            >
+              <option value="">Select a team</option>
+              {teams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name} ({team.key})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {bindingMode === "create" ? (
+            <>
+              <div className="space-y-2">
+                <label
+                  htmlFor={linearProjectNameId}
+                  className="text-sm font-medium"
+                >
+                  Linear project name
+                </label>
+                <Input
+                  id={linearProjectNameId}
+                  value={linearProjectName}
+                  onChange={(e) =>
+                    patchForm({ linearProjectName: e.target.value })
+                  }
+                  placeholder={
+                    projectName.trim() || projectSlug.trim() || "Project name"
+                  }
+                  disabled={loading}
+                />
+              </div>
+              <div className="space-y-2">
+                <label
+                  htmlFor={linearProjectDescriptionId}
+                  className="text-sm font-medium"
+                >
+                  Linear project description
+                </label>
+                <Textarea
+                  id={linearProjectDescriptionId}
+                  value={linearProjectDescription}
+                  onChange={(e) =>
+                    patchForm({ linearProjectDescription: e.target.value })
+                  }
+                  placeholder="Optional project summary for Linear"
+                  rows={3}
+                  disabled={loading}
+                />
+              </div>
+            </>
+          ) : (
+            <div className="space-y-2">
+              <label
+                htmlFor={selectedLinearProjectIdId}
+                className="text-sm font-medium"
+              >
+                Existing Linear project{" "}
+                <span className="text-destructive">*</span>
+              </label>
+              <select
+                id={selectedLinearProjectIdId}
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+                value={selectedLinearProjectId}
+                onChange={(e) =>
+                  patchForm({ selectedLinearProjectId: e.target.value })
+                }
+                disabled={loading || !selectedTeamId}
+              >
+                <option value="">Select a project</option>
+                {linearProjects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+              {selectedTeamId && linearProjects.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  No existing Linear projects found for this team.
+                </p>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// GitHubRepoStep — step 2
+// ---------------------------------------------------------------------------
+
+function GitHubRepoStep({
+  repoSearchId,
+  githubConnected,
+  githubLoading,
+  filteredRepos,
+  selectedRepo,
+  repoSearch,
+  loading,
+  patchForm,
+}: GitHubRepoStepProps) {
+  return (
+    <div className="space-y-4">
+      {githubLoading ? (
+        <div className="flex items-center gap-2 rounded-md border p-3 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Loading repos
+        </div>
+      ) : !githubConnected ? (
+        <div className="rounded-md border border-surface-warning-border bg-surface-warning p-4 text-sm text-surface-warning-foreground">
+          <p className="font-medium">GitHub not connected</p>
+          <p className="mt-1">
+            Connect your GitHub account in Global Settings to attach a
+            repository. You can create this project without GitHub now.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="space-y-2">
+            <label htmlFor={repoSearchId} className="text-sm font-medium">
+              GitHub repository
+            </label>
+            <Input
+              id={repoSearchId}
+              placeholder="Search repositories"
+              value={repoSearch}
+              onChange={(e) => patchForm({ repoSearch: e.target.value })}
+              disabled={loading}
+            />
+          </div>
+
+          <ScrollArea className="h-48 overflow-hidden rounded-md border">
+            {filteredRepos.length === 0 ? (
+              <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
+                {repoSearch
+                  ? "No repos match your search."
+                  : "No repos found. Make sure your GitHub account has accessible repositories."}
+              </div>
+            ) : (
+              <div className="p-1">
+                {filteredRepos.map((repo) => {
+                  const isSelected = selectedRepo?.id === repo.id;
+                  return (
+                    <button
+                      type="button"
+                      key={repo.id}
+                      className={cn(
+                        "flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left text-sm transition-colors",
+                        isSelected
+                          ? "bg-accent text-accent-foreground"
+                          : "hover:bg-accent/50",
+                      )}
+                      onClick={() =>
+                        patchForm({ selectedRepo: isSelected ? null : repo })
+                      }
+                    >
+                      <Check
+                        className={cn(
+                          "size-4 shrink-0",
+                          isSelected ? "opacity-100" : "opacity-0",
+                        )}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">{repo.full_name}</p>
+                        {repo.description && (
+                          <p className="truncate text-xs text-muted-foreground">
+                            {repo.description}
+                          </p>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {repo.default_branch}
+                          {repo.private && " · Private"}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </ScrollArea>
+
+          {selectedRepo && (
+            <div className="rounded-md bg-muted p-3 text-sm">
+              Selected:{" "}
+              <span className="font-medium">{selectedRepo.full_name}</span>{" "}
+              (branch: {selectedRepo.default_branch})
+            </div>
+          )}
+
+          {!selectedRepo && (
+            <div className="rounded-md bg-muted p-3 text-sm text-muted-foreground">
+              No repository selected. The project will be created without
+              GitHub.
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }

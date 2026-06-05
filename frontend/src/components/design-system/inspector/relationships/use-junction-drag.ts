@@ -80,7 +80,13 @@ export function useJunctionDrag<T>({
     source: ReadonlyArray<T>;
     ordered: T[];
   }>(() => ({ source: items, ordered: [...items] }));
-  const local = state.source === items ? state.ordered : [...items];
+  // Wrap in useMemo so the reference is stable: when state.source === items
+  // we reuse state.ordered as-is; when items has changed we spread a new
+  // array but only once per unique `items` identity, not on every render.
+  const local = useMemo(
+    () => (state.source === items ? state.ordered : [...items]),
+    [state, items],
+  );
   if (state.source !== items) {
     // Schedule a state update so subsequent renders read straight from
     // the new identity. Calling setState during render is *allowed* by

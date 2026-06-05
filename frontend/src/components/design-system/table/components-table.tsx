@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { SlidersHorizontal } from "lucide-react";
 import {
   type ColumnDef,
+  type Table as ReactTable,
   flexRender,
   getCoreRowModel,
   getFilteredRowModel,
@@ -366,111 +367,140 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
         onExportClick={() => toast.show("Export coming in v2.")}
       />
 
-      <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs">
-        <span className="text-muted-foreground">Filters:</span>
-        <TextColumnFilter
-          column={table.getColumn("slug")!}
-          placeholder="Slug…"
-        />
-        <TextColumnFilter
-          column={table.getColumn("name")!}
-          placeholder="Name…"
-        />
-        <MultiSelectColumnFilter
-          column={table.getColumn("category")!}
-          options={categoryOptions}
-          label="Category"
-        />
-        <MultiSelectColumnFilter
-          column={table.getColumn("status")!}
-          options={STATUS_OPTIONS}
-          label="Status"
-        />
-        <TextColumnFilter
-          column={table.getColumn("tags")!}
-          placeholder="Tag…"
-        />
-        <TextColumnFilter
-          column={table.getColumn("created_by")!}
-          placeholder="Created by…"
-        />
-      </div>
+      <ComponentsFilterBar table={table} categoryOptions={categoryOptions} />
 
-      <div
-        className="overflow-hidden rounded-md border bg-card"
-        data-testid="components-table"
-      >
-        <Table>
-          <TableHeader>
-            {table.getHeaderGroups().map((hg) => (
-              <TableRow key={hg.id}>
-                {hg.headers.map((h) => {
-                  // NEURA-533 item 12: honour per-column `size` so capped
-                  // columns (e.g. `updated_at`) don't grow to fill leftover
-                  // space. `columnDef.size` defaults to 150; we apply it
-                  // as both width and max-width so the column actually
-                  // shrinks when there's overflow pressure.
-                  const sized = h.column.columnDef.size;
-                  const maxSize = h.column.columnDef.maxSize;
-                  const widthStyle =
-                    sized && sized !== 150
-                      ? {
-                          width: `${sized}px`,
-                          maxWidth: `${maxSize ?? sized}px`,
-                        }
-                      : undefined;
-                  return (
-                    <TableHead
-                      key={h.id}
-                      className="border-b"
-                      style={widthStyle}
-                    >
-                      {h.isPlaceholder
-                        ? null
-                        : flexRender(h.column.columnDef.header, h.getContext())}
-                    </TableHead>
-                  );
-                })}
+      <ComponentsTableGrid table={table} rowPad={rowPad} onRowClick={(slug) => router.push(`/design-system/inspector/${slug}`)} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ComponentsFilterBar — the column-filter strip below the toolbar
+// ---------------------------------------------------------------------------
+
+interface ComponentsFilterBarProps {
+  table: ReactTable<DSComponent>;
+  categoryOptions: { value: string; label: string }[];
+}
+
+function ComponentsFilterBar({ table, categoryOptions }: ComponentsFilterBarProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs">
+      <span className="text-muted-foreground">Filters:</span>
+      <TextColumnFilter
+        column={table.getColumn("slug")!}
+        placeholder="Slug…"
+      />
+      <TextColumnFilter
+        column={table.getColumn("name")!}
+        placeholder="Name…"
+      />
+      <MultiSelectColumnFilter
+        column={table.getColumn("category")!}
+        options={categoryOptions}
+        label="Category"
+      />
+      <MultiSelectColumnFilter
+        column={table.getColumn("status")!}
+        options={STATUS_OPTIONS}
+        label="Status"
+      />
+      <TextColumnFilter
+        column={table.getColumn("tags")!}
+        placeholder="Tag…"
+      />
+      <TextColumnFilter
+        column={table.getColumn("created_by")!}
+        placeholder="Created by…"
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ComponentsTableGrid — the bordered table + pagination block
+// ---------------------------------------------------------------------------
+
+interface ComponentsTableGridProps {
+  table: ReactTable<DSComponent>;
+  rowPad: string;
+  onRowClick: (slug: string) => void;
+}
+
+function ComponentsTableGrid({ table, rowPad, onRowClick }: ComponentsTableGridProps) {
+  return (
+    <div
+      className="overflow-hidden rounded-md border bg-card"
+      data-testid="components-table"
+    >
+      <Table>
+        <TableHeader>
+          {table.getHeaderGroups().map((hg) => (
+            <TableRow key={hg.id}>
+              {hg.headers.map((h) => {
+                // NEURA-533 item 12: honour per-column `size` so capped
+                // columns (e.g. `updated_at`) don't grow to fill leftover
+                // space. `columnDef.size` defaults to 150; we apply it
+                // as both width and max-width so the column actually
+                // shrinks when there's overflow pressure.
+                const sized = h.column.columnDef.size;
+                const maxSize = h.column.columnDef.maxSize;
+                const widthStyle =
+                  sized && sized !== 150
+                    ? {
+                        width: `${sized}px`,
+                        maxWidth: `${maxSize ?? sized}px`,
+                      }
+                    : undefined;
+                return (
+                  <TableHead
+                    key={h.id}
+                    className="border-b"
+                    style={widthStyle}
+                  >
+                    {h.isPlaceholder
+                      ? null
+                      : flexRender(h.column.columnDef.header, h.getContext())}
+                  </TableHead>
+                );
+              })}
+            </TableRow>
+          ))}
+        </TableHeader>
+        <TableBody>
+          {table.getRowModel().rows.length ? (
+            table.getRowModel().rows.map((row) => (
+              <TableRow
+                key={row.id}
+                className="group cursor-pointer"
+                data-testid={`row-${row.original.slug}`}
+                onClick={() => onRowClick(row.original.slug)}
+              >
+                {row.getVisibleCells().map((cell) => (
+                  <TableCell key={cell.id} className={rowPad}>
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </TableCell>
+                ))}
               </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody>
-            {table.getRowModel().rows.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  className="group cursor-pointer"
-                  data-testid={`row-${row.original.slug}`}
-                  onClick={() =>
-                    router.push(`/design-system/inspector/${row.original.slug}`)
-                  }
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id} className={rowPad}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell
-                  colSpan={table.getVisibleLeafColumns().length}
-                  className="p-0"
-                >
-                  <EmptyState
-                    icon={SlidersHorizontal}
-                    title="No components match your filters"
-                    description="Try adjusting or clearing the active filters."
-                    variant="bare"
-                  />
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-        <TablePagination table={table} />
-      </div>
+            ))
+          ) : (
+            <TableRow>
+              <TableCell
+                colSpan={table.getVisibleLeafColumns().length}
+                className="p-0"
+              >
+                <EmptyState
+                  icon={SlidersHorizontal}
+                  title="No components match your filters"
+                  description="Try adjusting or clearing the active filters."
+                  variant="bare"
+                />
+              </TableCell>
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
+      <TablePagination table={table} />
     </div>
   );
 }

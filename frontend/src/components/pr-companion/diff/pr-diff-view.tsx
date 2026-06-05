@@ -299,51 +299,20 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
       data-testid="pr-diff-view"
       className="rounded-lg border bg-card p-4 text-card-foreground"
     >
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
-        <div className="flex min-w-0 items-start gap-2">
-          <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
-            <FileText className="size-4 text-muted-foreground" aria-hidden />
-          </div>
-          <div className="min-w-0">
-            <h2 id="pr-diff-heading" className="text-base font-semibold">
-              Diff
-            </h2>
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              {files.length} changed {files.length === 1 ? "file" : "files"}.{" "}
-              Syntax-highlighted preview via @pierre/diffs.
-            </p>
-            {summary.total > 0 ? (
-              <p
-                className="mt-1 text-xs text-muted-foreground"
-                data-testid="pr-diff-comments-summary"
-              >
-                {summary.total} {summary.total === 1 ? "comment" : "comments"}
-                {summary.resolved > 0 ? ` · ${summary.resolved} resolved` : ""}
-                {summary.outdated > 0 ? ` · ${summary.outdated} outdated` : ""}
-              </p>
-            ) : null}
-          </div>
-          {data?.has_more ? (
-            <Badge variant="outline" className="ml-2 text-[10px]">
-              First page only
-            </Badge>
-          ) : null}
-        </div>
-        <DiffToolbar
-          diffStyle={effectiveDiffStyle}
-          setDiffStyle={(value) => dispatchUi({ type: "diff-style", value })}
-          // Phase 3: lock the diff-style toggle on phone widths so users
-          // can't flip back to a split view that won't render legibly.
-          diffStyleLocked={isPhone}
-          themeType={themeType}
-          setThemeType={(value) => dispatchUi({ type: "theme", value })}
-          expanded={expanded}
-          toggleExpanded={() => dispatchUi({ type: "toggle-expanded" })}
-          showResolved={showResolved}
-          setShowResolved={(value) => dispatchUi({ type: "show-resolved", value })}
-          hasResolved={summary.resolved > 0}
-        />
-      </header>
+      <DiffHeader
+        files={files}
+        hasMore={data?.has_more ?? false}
+        summary={summary}
+        diffStyle={effectiveDiffStyle}
+        setDiffStyle={(value) => dispatchUi({ type: "diff-style", value })}
+        diffStyleLocked={isPhone}
+        themeType={themeType}
+        setThemeType={(value) => dispatchUi({ type: "theme", value })}
+        expanded={expanded}
+        toggleExpanded={() => dispatchUi({ type: "toggle-expanded" })}
+        showResolved={showResolved}
+        setShowResolved={(value) => dispatchUi({ type: "show-resolved", value })}
+      />
 
       {/*
         Mobile file-tree trigger. Pinned to the top of the diff scroll
@@ -353,94 +322,252 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
         target file into view.
       */}
       {isCompactLayout ? (
-        <Sheet
+        <MobileFileTreeSheet
+          files={files}
           open={fileTreeSheetOpen}
           onOpenChange={(open) => dispatchUi({ type: "file-tree-sheet", open })}
-        >
-          <div className="mt-3 flex items-center justify-between gap-2 lg:hidden">
-            <SheetTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="pr-diff-file-tree-trigger"
-                aria-label={`Browse ${files.length} changed file${files.length === 1 ? "" : "s"}`}
-              >
-                <ListTree className="size-3.5" aria-hidden />
-                Files
-                <Badge
-                  variant="secondary"
-                  className="ml-1 h-4 px-1.5 text-[10px] tabular-nums"
-                >
-                  {files.length}
-                </Badge>
-              </Button>
-            </SheetTrigger>
-            {activeFileId ? (
-              <span
-                className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
-                data-testid="pr-diff-active-file-label"
-              >
-                {files[parseInt(activeFileId.replace("file-", ""), 10)]?.filename}
-              </span>
-            ) : null}
-          </div>
-          <SheetContent
-            side="right"
-            className="w-[85vw] max-w-[360px] gap-0 p-0"
-            data-testid="pr-diff-file-tree-sheet"
-          >
-            <SheetHeader className="border-b">
-              <SheetTitle>Changed files</SheetTitle>
-              <SheetDescription>
-                Tap a file to jump to it in the diff.
-              </SheetDescription>
-            </SheetHeader>
-            <div className="min-h-0 flex-1 overflow-hidden p-2">
-              <PrFileTree
-                files={files}
-                activeFileId={activeFileId}
-                onSelect={handleSelect}
-                originatingPRByFile={originatingPRByFile}
-              />
-            </div>
-          </SheetContent>
-        </Sheet>
+          activeFileId={activeFileId}
+          onSelect={handleSelect}
+          originatingPRByFile={originatingPRByFile}
+        />
       ) : null}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-        {/* Desktop sidebar — hidden under `lg` so the diff body owns full width */}
-        <aside className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-6rem)]">
-          <PrFileTree
-            files={files}
-            activeFileId={activeFileId}
-            onSelect={handleSelect}
-            originatingPRByFile={originatingPRByFile}
-          />
-        </aside>
-        <div className="min-w-0 space-y-3">
-          {files.map((file, index) => {
-            const fileId = `file-${index}`;
-            return (
-              <PrDiffFile
-                key={fileId}
-                ref={registerRef(fileId)}
-                fileId={fileId}
-                file={file}
-                diffStyle={effectiveDiffStyle}
-                themeType={themeType}
-                expanded={expanded}
-                threads={threadsByPath.get(file.filename)}
-                originatingPR={originatingPRByFile.get(file.filename)}
-              />
-            );
-          })}
-        </div>
-      </div>
+      <DiffBody
+        files={files}
+        activeFileId={activeFileId}
+        onSelect={handleSelect}
+        originatingPRByFile={originatingPRByFile}
+        diffStyle={effectiveDiffStyle}
+        themeType={themeType}
+        expanded={expanded}
+        threadsByPath={threadsByPath}
+        registerRef={registerRef}
+      />
     </section>
     </PRWriteProvider>
   );
 }
+
+// ---------------------------------------------------------------------------
+// DiffHeader — the <header> section of the diff card.
+// ---------------------------------------------------------------------------
+
+interface DiffHeaderProps {
+  files: import("@/lib/api/pr-diff").PRFile[];
+  hasMore: boolean;
+  summary: { total: number; resolved: number; outdated: number };
+  diffStyle: DiffStyle;
+  setDiffStyle: (style: DiffStyle | null) => void;
+  diffStyleLocked: boolean;
+  themeType: ThemeType;
+  setThemeType: (theme: ThemeType) => void;
+  expanded: boolean;
+  toggleExpanded: () => void;
+  showResolved: boolean;
+  setShowResolved: (next: boolean) => void;
+}
+
+function DiffHeader({
+  files,
+  hasMore,
+  summary,
+  diffStyle,
+  setDiffStyle,
+  diffStyleLocked,
+  themeType,
+  setThemeType,
+  expanded,
+  toggleExpanded,
+  showResolved,
+  setShowResolved,
+}: DiffHeaderProps) {
+  return (
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
+          <FileText className="size-4 text-muted-foreground" aria-hidden />
+        </div>
+        <div className="min-w-0">
+          <h2 id="pr-diff-heading" className="text-base font-semibold">
+            Diff
+          </h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            {files.length} changed {files.length === 1 ? "file" : "files"}.{" "}
+            Syntax-highlighted preview via @pierre/diffs.
+          </p>
+          {summary.total > 0 ? (
+            <p
+              className="mt-1 text-xs text-muted-foreground"
+              data-testid="pr-diff-comments-summary"
+            >
+              {summary.total} {summary.total === 1 ? "comment" : "comments"}
+              {summary.resolved > 0 ? ` · ${summary.resolved} resolved` : ""}
+              {summary.outdated > 0 ? ` · ${summary.outdated} outdated` : ""}
+            </p>
+          ) : null}
+        </div>
+        {hasMore ? (
+          <Badge variant="outline" className="ml-2 text-[10px]">
+            First page only
+          </Badge>
+        ) : null}
+      </div>
+      <DiffToolbar
+        diffStyle={diffStyle}
+        setDiffStyle={setDiffStyle}
+        // Phase 3: lock the diff-style toggle on phone widths so users
+        // can't flip back to a split view that won't render legibly.
+        diffStyleLocked={diffStyleLocked}
+        themeType={themeType}
+        setThemeType={setThemeType}
+        expanded={expanded}
+        toggleExpanded={toggleExpanded}
+        showResolved={showResolved}
+        setShowResolved={setShowResolved}
+        hasResolved={summary.resolved > 0}
+      />
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// MobileFileTreeSheet — the compact-layout (<lg) Sheet trigger + content.
+// ---------------------------------------------------------------------------
+
+interface MobileFileTreeSheetProps {
+  files: import("@/lib/api/pr-diff").PRFile[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  activeFileId: string | undefined;
+  onSelect: (fileId: string) => void;
+  originatingPRByFile: Map<string, number>;
+}
+
+function MobileFileTreeSheet({
+  files,
+  open,
+  onOpenChange,
+  activeFileId,
+  onSelect,
+  originatingPRByFile,
+}: MobileFileTreeSheetProps) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <div className="mt-3 flex items-center justify-between gap-2 lg:hidden">
+        <SheetTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="pr-diff-file-tree-trigger"
+            aria-label={`Browse ${files.length} changed file${files.length === 1 ? "" : "s"}`}
+          >
+            <ListTree className="size-3.5" aria-hidden />
+            Files
+            <Badge
+              variant="secondary"
+              className="ml-1 h-4 px-1.5 text-[10px] tabular-nums"
+            >
+              {files.length}
+            </Badge>
+          </Button>
+        </SheetTrigger>
+        {activeFileId ? (
+          <span
+            className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+            data-testid="pr-diff-active-file-label"
+          >
+            {files[parseInt(activeFileId.replace("file-", ""), 10)]?.filename}
+          </span>
+        ) : null}
+      </div>
+      <SheetContent
+        side="right"
+        className="w-[85vw] max-w-[360px] gap-0 p-0"
+        data-testid="pr-diff-file-tree-sheet"
+      >
+        <SheetHeader className="border-b">
+          <SheetTitle>Changed files</SheetTitle>
+          <SheetDescription>
+            Tap a file to jump to it in the diff.
+          </SheetDescription>
+        </SheetHeader>
+        <div className="min-h-0 flex-1 overflow-hidden p-2">
+          <PrFileTree
+            files={files}
+            activeFileId={activeFileId}
+            onSelect={onSelect}
+            originatingPRByFile={originatingPRByFile}
+          />
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DiffBody — the two-column grid: desktop sidebar + scrollable file list.
+// ---------------------------------------------------------------------------
+
+interface DiffBodyProps {
+  files: import("@/lib/api/pr-diff").PRFile[];
+  activeFileId: string | undefined;
+  onSelect: (fileId: string) => void;
+  originatingPRByFile: Map<string, number>;
+  diffStyle: DiffStyle;
+  themeType: ThemeType;
+  expanded: boolean;
+  threadsByPath: Map<string, PRCommentThread[]>;
+  registerRef: (fileId: string) => (node: HTMLElement | null) => void;
+}
+
+function DiffBody({
+  files,
+  activeFileId,
+  onSelect,
+  originatingPRByFile,
+  diffStyle,
+  themeType,
+  expanded,
+  threadsByPath,
+  registerRef,
+}: DiffBodyProps) {
+  return (
+    <div className="mt-4 grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+      {/* Desktop sidebar — hidden under `lg` so the diff body owns full width */}
+      <aside className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-6rem)]">
+        <PrFileTree
+          files={files}
+          activeFileId={activeFileId}
+          onSelect={onSelect}
+          originatingPRByFile={originatingPRByFile}
+        />
+      </aside>
+      <div className="min-w-0 space-y-3">
+        {files.map((file, index) => {
+          const fileId = `file-${index}`;
+          return (
+            <PrDiffFile
+              key={fileId}
+              ref={registerRef(fileId)}
+              fileId={fileId}
+              file={file}
+              diffStyle={diffStyle}
+              themeType={themeType}
+              expanded={expanded}
+              threads={threadsByPath.get(file.filename)}
+              originatingPR={originatingPRByFile.get(file.filename)}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DiffToolbar — the toolbar with style/theme/expand controls.
+// ---------------------------------------------------------------------------
 
 interface DiffToolbarProps {
   diffStyle: DiffStyle;

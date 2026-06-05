@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useReducer, useState } from "react";
 import useSWR from "swr";
 import { ListTodo, Plus } from "lucide-react";
 
@@ -32,6 +32,60 @@ function tomorrowISO(): string {
   return d.toISOString();
 }
 
+// --- create-dialog state machine ---
+
+interface CreateDialogState {
+  open: boolean;
+  title: string;
+  notes: string;
+  due: string;
+  creating: boolean;
+}
+
+type CreateDialogAction =
+  | { type: "open" }
+  | { type: "close" }
+  | { type: "set_title"; value: string }
+  | { type: "set_notes"; value: string }
+  | { type: "set_due"; value: string }
+  | { type: "submit_start" }
+  | { type: "submit_done" }
+  | { type: "submit_error" };
+
+const initialCreateDialog: CreateDialogState = {
+  open: false,
+  title: "",
+  notes: "",
+  due: "",
+  creating: false,
+};
+
+function createDialogReducer(
+  state: CreateDialogState,
+  action: CreateDialogAction
+): CreateDialogState {
+  switch (action.type) {
+    case "open":
+      return { ...state, open: true };
+    case "close":
+      return { ...state, open: false };
+    case "set_title":
+      return { ...state, title: action.value };
+    case "set_notes":
+      return { ...state, notes: action.value };
+    case "set_due":
+      return { ...state, due: action.value };
+    case "submit_start":
+      return { ...state, creating: true };
+    case "submit_done":
+      return { ...initialCreateDialog };
+    case "submit_error":
+      return { ...state, creating: false };
+    default:
+      return state;
+  }
+}
+
 /**
  * Web to-do list (project 016). Renders the owner's open commitments — title,
  * status, due dates, and source backlinks (deep links from
@@ -48,32 +102,24 @@ export default function TodosPage() {
     () => listTodos()
   );
 
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [newTitle, setNewTitle] = useState("");
-  const [newNotes, setNewNotes] = useState("");
-  const [newDue, setNewDue] = useState("");
+  const [dialog, dispatch] = useReducer(createDialogReducer, initialCreateDialog);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
 
   async function handleCreate() {
-    if (!newTitle.trim()) return;
-    setCreating(true);
+    if (!dialog.title.trim()) return;
+    dispatch({ type: "submit_start" });
     try {
       await createTodo({
-        title: newTitle.trim(),
-        notes: newNotes.trim() || null,
-        due_at: newDue ? new Date(newDue).toISOString() : null,
+        title: dialog.title.trim(),
+        notes: dialog.notes.trim() || null,
+        due_at: dialog.due ? new Date(dialog.due).toISOString() : null,
       });
-      setNewTitle("");
-      setNewNotes("");
-      setNewDue("");
-      setDialogOpen(false);
+      dispatch({ type: "submit_done" });
       mutate();
     } catch (err) {
       console.error("Failed to create to-do:", err);
+      dispatch({ type: "submit_error" });
       alert("Failed to create to-do. Please try again.");
-    } finally {
-      setCreating(false);
     }
   }
 
@@ -100,7 +146,7 @@ export default function TodosPage() {
           <ListTodo className="size-5 text-muted-foreground" aria-hidden />
           <h1 className="text-xl font-semibold text-foreground">To-dos</h1>
         </div>
-        <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <Dialog open={dialog.open} onOpenChange={(open) => dispatch({ type: open ? "open" : "close" })}>
           <DialogTrigger asChild>
             <Button type="button" size="sm">
               <Plus className="mr-1 size-4" />
@@ -115,8 +161,8 @@ export default function TodosPage() {
               <Input
                 autoFocus
                 placeholder="What needs doing?"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
+                value={dialog.title}
+                onChange={(e) => dispatch({ type: "set_title", value: e.target.value })}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -126,8 +172,8 @@ export default function TodosPage() {
               />
               <Textarea
                 placeholder="Notes (optional)"
-                value={newNotes}
-                onChange={(e) => setNewNotes(e.target.value)}
+                value={dialog.notes}
+                onChange={(e) => dispatch({ type: "set_notes", value: e.target.value })}
                 rows={3}
               />
               <label
@@ -138,8 +184,8 @@ export default function TodosPage() {
                 <Input
                   id="new-todo-due-date"
                   type="date"
-                  value={newDue}
-                  onChange={(e) => setNewDue(e.target.value)}
+                  value={dialog.due}
+                  onChange={(e) => dispatch({ type: "set_due", value: e.target.value })}
                   className="mt-1"
                 />
               </label>
@@ -147,13 +193,13 @@ export default function TodosPage() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={() => setDialogOpen(false)}
+                  onClick={() => dispatch({ type: "close" })}
                 >
                   Cancel
                 </Button>
                 <Button
                   type="button"
-                  disabled={creating || !newTitle.trim()}
+                  disabled={dialog.creating || !dialog.title.trim()}
                   onClick={handleCreate}
                 >
                   Add

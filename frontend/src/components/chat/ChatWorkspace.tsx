@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer } from "react";
+import React, { useCallback, useEffect, useMemo, useReducer } from "react";
 import useSWR from "swr";
 import {
   FolderKanban,
@@ -413,50 +413,15 @@ export function ChatWorkspace({
     <div className="flex size-full min-w-0 overflow-hidden">
       {sidebar}
       <div className="flex min-w-0 flex-1 flex-col bg-background">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b bg-background px-4 md:px-6">
-          <div className="flex items-center gap-2">
-            <Sheet>
-              <SheetTrigger asChild>
-                <Button type="button" variant="ghost" size="icon" className="lg:hidden">
-                  <Menu className="size-4" />
-                </Button>
-              </SheetTrigger>
-              <SheetContent
-                side="left"
-                className="w-80 p-0"
-                aria-describedby={undefined}
-              >
-                <SheetTitle className="sr-only">Chat conversations</SheetTitle>
-                  <ChatSidebar
-                    conversations={conversations}
-                    activeId={activeId}
-                    onSelect={(nextId) => patchChat({ activeId: nextId })}
-                    onNew={() => patchChat({ activeId: null })}
-                    className="block size-full border-r-0"
-                  />
-              </SheetContent>
-            </Sheet>
-            <div className="flex min-w-0 items-center gap-3">
-              <ScopeIcon className="size-4 shrink-0 text-muted-foreground" />
-              <div className="min-w-0 truncate text-sm font-semibold text-foreground">
-                {headerTitle}
-              </div>
-              <span className="hidden shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground sm:inline-block">
-                {scopeLabel}
-              </span>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => patchChat({ activeId: null })}
-            aria-label={`Start new ${scopeLabel.toLowerCase()}`}
-            title={`Start new ${scopeLabel.toLowerCase()}`}
-          >
-            <MessageSquarePlus className="size-4" />
-          </Button>
-        </header>
+        <ChatHeader
+          conversations={conversations}
+          activeId={activeId}
+          scopeLabel={scopeLabel}
+          ScopeIcon={ScopeIcon}
+          headerTitle={headerTitle}
+          onSelect={(nextId) => patchChat({ activeId: nextId })}
+          onNew={() => patchChat({ activeId: null })}
+        />
 
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
@@ -469,20 +434,12 @@ export function ChatWorkspace({
                 automationRunId={activeConversation?.automation_run_id ?? null}
               />
             ) : (
-              <div className="flex flex-1 items-center justify-center px-4 pb-safe">
-                <div className="w-full max-w-3xl">
-                  <div className="mb-6 text-center">
-                    <div className="mx-auto mb-3 flex size-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
-                      <ScopeIcon className="size-5" />
-                    </div>
-                    <div className="text-2xl font-semibold text-foreground">
-                      Good to see you, {userName}.
-                    </div>
-                    <p className="mt-2 text-sm text-muted-foreground">{scopeDescription}</p>
-                  </div>
-                  {composer}
-                </div>
-              </div>
+              <ChatEmptyState
+                ScopeIcon={ScopeIcon}
+                userName={userName}
+                scopeDescription={scopeDescription}
+                composer={composer}
+              />
             )}
 
             {activeId && (
@@ -496,6 +453,99 @@ export function ChatWorkspace({
           </div>
           <GraphContextPanel context={activeGraphContext} />
         </div>
+      </div>
+    </div>
+  );
+}
+
+interface ChatHeaderProps {
+  conversations: Conversation[];
+  activeId: number | null;
+  scopeLabel: string;
+  ScopeIcon: React.ElementType;
+  headerTitle: string;
+  onSelect: (id: number) => void;
+  onNew: () => void;
+}
+
+function ChatHeader({
+  conversations,
+  activeId,
+  scopeLabel,
+  ScopeIcon,
+  headerTitle,
+  onSelect,
+  onNew,
+}: ChatHeaderProps) {
+  return (
+    <header className="flex h-14 shrink-0 items-center justify-between border-b bg-background px-4 md:px-6">
+      <div className="flex items-center gap-2">
+        <Sheet>
+          <SheetTrigger asChild>
+            <Button type="button" variant="ghost" size="icon" className="lg:hidden">
+              <Menu className="size-4" />
+            </Button>
+          </SheetTrigger>
+          <SheetContent
+            side="left"
+            className="w-80 p-0"
+            aria-describedby={undefined}
+          >
+            <SheetTitle className="sr-only">Chat conversations</SheetTitle>
+            <ChatSidebar
+              conversations={conversations}
+              activeId={activeId}
+              onSelect={onSelect}
+              onNew={onNew}
+              className="block size-full border-r-0"
+            />
+          </SheetContent>
+        </Sheet>
+        <div className="flex min-w-0 items-center gap-3">
+          <ScopeIcon className="size-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0 truncate text-sm font-semibold text-foreground">
+            {headerTitle}
+          </div>
+          <span className="hidden shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground sm:inline-block">
+            {scopeLabel}
+          </span>
+        </div>
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        onClick={onNew}
+        aria-label={`Start new ${scopeLabel.toLowerCase()}`}
+        title={`Start new ${scopeLabel.toLowerCase()}`}
+      >
+        <MessageSquarePlus className="size-4" />
+      </Button>
+    </header>
+  );
+}
+
+interface ChatEmptyStateProps {
+  ScopeIcon: React.ElementType;
+  userName: string;
+  scopeDescription: string;
+  composer: React.ReactNode;
+}
+
+function ChatEmptyState({ ScopeIcon, userName, scopeDescription, composer }: ChatEmptyStateProps) {
+  return (
+    <div className="flex flex-1 items-center justify-center px-4 pb-safe">
+      <div className="w-full max-w-3xl">
+        <div className="mb-6 text-center">
+          <div className="mx-auto mb-3 flex size-10 items-center justify-center rounded-md border bg-card text-muted-foreground shadow-sm">
+            <ScopeIcon className="size-5" />
+          </div>
+          <div className="text-2xl font-semibold text-foreground">
+            Good to see you, {userName}.
+          </div>
+          <p className="mt-2 text-sm text-muted-foreground">{scopeDescription}</p>
+        </div>
+        {composer}
       </div>
     </div>
   );

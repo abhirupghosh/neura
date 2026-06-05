@@ -25,6 +25,7 @@ import {
   useTicketClaimHistory,
   useTicketTimeline,
   type ClaimHistoryEntry,
+  type ClaimHistoryResponse,
   type TimelineLearningEntry,
   type TimelineProgressEntry,
   type TimelineQuestionEntry,
@@ -187,120 +188,16 @@ export function AgentOrchestratorDetailDrawer({
 
         {/* Tab strip + search */}
         {!isLoading && data && (
-          <div
-            className="space-y-3 border-b px-6 py-3"
-            data-testid="timeline-filter-bar"
-          >
-            <div
-              role="tablist"
-              aria-label="Timeline sections"
-              className="inline-flex rounded-md border bg-muted/40 p-0.5"
-            >
-              <TabButton
-                id="all"
-                label="All"
-                count={
-                  counts.progress + counts.questions + counts.learnings + counts.claims
-                }
-                active={tab === "all"}
-                onClick={() => setTab("all")}
-              />
-              <TabButton
-                id="progress"
-                label="Progress"
-                count={counts.progress}
-                active={tab === "progress"}
-                onClick={() => setTab("progress")}
-              />
-              <TabButton
-                id="questions"
-                label="Questions"
-                count={counts.questions}
-                emphasis={counts.questions > 0 ? "warn" : undefined}
-                active={tab === "questions"}
-                onClick={() => setTab("questions")}
-              />
-              <TabButton
-                id="learnings"
-                label="Learnings"
-                count={counts.learnings}
-                active={tab === "learnings"}
-                onClick={() => setTab("learnings")}
-              />
-              <TabButton
-                id="claims"
-                label="Claims"
-                count={counts.claims}
-                active={tab === "claims"}
-                onClick={() => setTab("claims")}
-              />
-            </div>
-
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter timeline…"
-                aria-label="Search timeline"
-                data-testid="timeline-search"
-                className="h-8 w-full rounded-md border bg-background pl-8 pr-7 text-xs outline-none transition-colors focus:border-primary"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted"
-                >
-                  <X className="size-3" />
-                </button>
-              )}
-            </div>
-
-            {/* Tag chips show on the Learnings tab + when All has any learnings */}
-            {(tab === "learnings" || (tab === "all" && allTags.length > 0)) &&
-              allTags.length > 0 && (
-                <div
-                  className="flex flex-wrap gap-1"
-                  data-testid="timeline-tag-filter"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setActiveTag(null)}
-                    aria-pressed={activeTag === null}
-                    data-active={activeTag === null}
-                    className={`feel-lift inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                      activeTag === null
-                        ? "bg-primary/15 text-primary"
-                        : "bg-muted text-muted-foreground hover:bg-muted/70"
-                    }`}
-                  >
-                    all tags
-                  </button>
-                  {allTags.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() =>
-                        setActiveTag((cur) => (cur === tag ? null : tag))
-                      }
-                      aria-pressed={activeTag === tag}
-                      data-active={activeTag === tag}
-                      data-testid="timeline-tag-chip"
-                      className={`feel-lift inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                        activeTag === tag
-                          ? "bg-primary/15 text-primary"
-                          : "bg-muted text-muted-foreground hover:bg-muted/70"
-                      }`}
-                    >
-                      {tag}
-                    </button>
-                  ))}
-                </div>
-              )}
-          </div>
+          <DrawerFilterBar
+            tab={tab}
+            onTabChange={setTab}
+            query={query}
+            onQueryChange={setQuery}
+            activeTag={activeTag}
+            onActiveTagChange={setActiveTag}
+            allTags={allTags}
+            counts={counts}
+          />
         )}
 
         <div className="flex-1 overflow-y-auto px-6 py-4">
@@ -377,25 +274,7 @@ export function AgentOrchestratorDetailDrawer({
             </div>
           )}
 
-          {claimHistory && (
-            <p
-              className="mt-6 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"
-              data-testid="timeline-source-footer"
-            >
-              <Database className="size-3" />
-              <span>
-                source: <span className="feel-tabular">{claimHistory.source}</span>
-                {claimHistory.fetched_at ? (
-                  <>
-                    {" @ "}
-                    <span className="feel-tabular">
-                      {new Date(claimHistory.fetched_at).toLocaleTimeString()}
-                    </span>
-                  </>
-                ) : null}
-              </span>
-            </p>
-          )}
+          {claimHistory && <DrawerSourceFooter claimHistory={claimHistory} />}
         </div>
       </SheetContent>
     </Sheet>
@@ -698,6 +577,162 @@ function TimelineSkeleton() {
         </div>
       ))}
     </div>
+  );
+}
+
+interface TabCounts {
+  progress: number;
+  questions: number;
+  learnings: number;
+  claims: number;
+}
+
+function DrawerFilterBar({
+  tab,
+  onTabChange,
+  query,
+  onQueryChange,
+  activeTag,
+  onActiveTagChange,
+  allTags,
+  counts,
+}: {
+  tab: TabId;
+  onTabChange: (t: TabId) => void;
+  query: string;
+  onQueryChange: (q: string) => void;
+  activeTag: string | null;
+  onActiveTagChange: (tag: string | null | ((cur: string | null) => string | null)) => void;
+  allTags: string[];
+  counts: TabCounts;
+}) {
+  return (
+    <div className="space-y-3 border-b px-6 py-3" data-testid="timeline-filter-bar">
+      <div
+        role="tablist"
+        aria-label="Timeline sections"
+        className="inline-flex rounded-md border bg-muted/40 p-0.5"
+      >
+        <TabButton
+          id="all"
+          label="All"
+          count={counts.progress + counts.questions + counts.learnings + counts.claims}
+          active={tab === "all"}
+          onClick={() => onTabChange("all")}
+        />
+        <TabButton
+          id="progress"
+          label="Progress"
+          count={counts.progress}
+          active={tab === "progress"}
+          onClick={() => onTabChange("progress")}
+        />
+        <TabButton
+          id="questions"
+          label="Questions"
+          count={counts.questions}
+          emphasis={counts.questions > 0 ? "warn" : undefined}
+          active={tab === "questions"}
+          onClick={() => onTabChange("questions")}
+        />
+        <TabButton
+          id="learnings"
+          label="Learnings"
+          count={counts.learnings}
+          active={tab === "learnings"}
+          onClick={() => onTabChange("learnings")}
+        />
+        <TabButton
+          id="claims"
+          label="Claims"
+          count={counts.claims}
+          active={tab === "claims"}
+          onClick={() => onTabChange("claims")}
+        />
+      </div>
+
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          placeholder="Filter timeline…"
+          aria-label="Search timeline"
+          data-testid="timeline-search"
+          className="h-8 w-full rounded-md border bg-background pl-8 pr-7 text-xs outline-none transition-colors focus:border-primary"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => onQueryChange("")}
+            aria-label="Clear search"
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted"
+          >
+            <X className="size-3" />
+          </button>
+        )}
+      </div>
+
+      {/* Tag chips show on the Learnings tab + when All has any learnings */}
+      {(tab === "learnings" || (tab === "all" && allTags.length > 0)) &&
+        allTags.length > 0 && (
+          <div className="flex flex-wrap gap-1" data-testid="timeline-tag-filter">
+            <button
+              type="button"
+              onClick={() => onActiveTagChange(null)}
+              aria-pressed={activeTag === null}
+              data-active={activeTag === null}
+              className={`feel-lift inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                activeTag === null
+                  ? "bg-primary/15 text-primary"
+                  : "bg-muted text-muted-foreground hover:bg-muted/70"
+              }`}
+            >
+              all tags
+            </button>
+            {allTags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => onActiveTagChange((cur) => (cur === tag ? null : tag))}
+                aria-pressed={activeTag === tag}
+                data-active={activeTag === tag}
+                data-testid="timeline-tag-chip"
+                className={`feel-lift inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                  activeTag === tag
+                    ? "bg-primary/15 text-primary"
+                    : "bg-muted text-muted-foreground hover:bg-muted/70"
+                }`}
+              >
+                {tag}
+              </button>
+            ))}
+          </div>
+        )}
+    </div>
+  );
+}
+
+function DrawerSourceFooter({ claimHistory }: { claimHistory: ClaimHistoryResponse }) {
+  return (
+    <p
+      className="mt-6 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground"
+      data-testid="timeline-source-footer"
+    >
+      <Database className="size-3" />
+      <span>
+        source: <span className="feel-tabular">{claimHistory.source}</span>
+        {claimHistory.fetched_at ? (
+          <>
+            {" @ "}
+            <span className="feel-tabular">
+              {new Date(claimHistory.fetched_at).toLocaleTimeString()}
+            </span>
+          </>
+        ) : null}
+      </span>
+    </p>
   );
 }
 

@@ -314,9 +314,6 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
   const notionWorkspaceName =
     notionDraft.workspaceName ?? notionConfig?.workspace_name ?? "";
   const notionToken = notionDraft.token ?? "";
-  const workspaceIdInputId = `${projectId}-notion-workspace-id`;
-  const workspaceNameInputId = `${projectId}-notion-workspace-name`;
-  const notionTokenInputId = `${projectId}-notion-token`;
   const bindingModeInputId = `${projectId}-linear-binding-mode`;
   const linearTeamInputId = `${projectId}-linear-team`;
   const linearProjectNameInputId = `${projectId}-linear-project-name`;
@@ -327,194 +324,23 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
     <div className="max-w-2xl space-y-6">
       <h2 className="text-lg font-semibold">Project Settings</h2>
 
-      {/* Project info */}
-      <div className="rounded-lg border p-4 space-y-3">
-        <h3 className="text-sm font-medium">Project Info</h3>
-        <div className="grid gap-2 text-sm">
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">Name</span>
-            <span className="font-medium">
-              {project.name || project.project_slug}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">Slug</span>
-            <code className="text-xs">{project.project_slug}</code>
-          </div>
-          {project.description && (
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Description</span>
-              <span className="text-right max-w-xs">{project.description}</span>
-            </div>
-          )}
-        </div>
-      </div>
+      <ProjectInfoCard project={project} />
 
-      {/* Integrations overview */}
-      <div className="rounded-lg border p-4 space-y-4">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-medium">Integrations</h3>
-          <div className="flex gap-2">
-            {linearIntegration && (
-              <Badge variant="outline" className="text-xs">
-                Linear
-              </Badge>
-            )}
-            {githubIntegration && (
-              <Badge variant="outline" className="text-xs">
-                GitHub
-              </Badge>
-            )}
-            {notionIntegration && (
-              <Badge variant="outline" className="text-xs">
-                Notion
-              </Badge>
-            )}
-          </div>
-        </div>
-
-        {/* GitHub integration card */}
-        {githubConfig ? (
-          <div className="rounded-md bg-muted p-4 text-sm space-y-2">
-            <div className="flex items-center gap-2">
-              <GitBranch className="size-4" />
-              <span className="font-medium">GitHub Repository</span>
-            </div>
-            <div className="grid gap-1 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">Repository</span>
-                <a
-                  href={`https://github.com/${githubConfig.repo_full_name}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                >
-                  {githubConfig.repo_full_name}
-                  <ExternalLink className="size-3" />
-                </a>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">Default branch</span>
-                <code className="text-xs">{githubConfig.default_branch}</code>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground">
-            No GitHub repository connected. You can add one by editing the
-            project.
-          </div>
-        )}
-
-        <div className="rounded-md border p-4 text-sm space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <BookOpen className="size-4" />
-              <span className="font-medium">Notion Workspace</span>
-            </div>
-            {notionConfig && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleDeleteNotion}
-                disabled={savingNotion}
-              >
-                <Trash2 className="mr-2 size-4" />
-                Remove
-              </Button>
-            )}
-          </div>
-          <div className="grid gap-3">
-            <div>
-              <label
-                htmlFor={workspaceIdInputId}
-                className="mb-1 block text-sm font-medium"
-              >
-                Workspace ID
-              </label>
-              <input
-                id={workspaceIdInputId}
-                type="text"
-                value={notionWorkspaceId}
-                onChange={(e) =>
-                  setNotionDraft((draft) => ({
-                    ...draft,
-                    workspaceId: e.target.value,
-                  }))
-                }
-                className="w-full rounded-md border px-3 py-2 text-sm"
-                placeholder="workspace-id"
-                disabled={Boolean(notionConfig) || savingNotion}
-              />
-            </div>
-            <div>
-              <label
-                htmlFor={workspaceNameInputId}
-                className="mb-1 block text-sm font-medium"
-              >
-                Workspace name
-              </label>
-              <input
-                id={workspaceNameInputId}
-                type="text"
-                value={notionWorkspaceName}
-                onChange={(e) =>
-                  setNotionDraft((draft) => ({
-                    ...draft,
-                    workspaceName: e.target.value,
-                  }))
-                }
-                className="w-full rounded-md border px-3 py-2 text-sm"
-                placeholder="Neura"
-                disabled={savingNotion}
-              />
-            </div>
-            <div>
-              <label
-                htmlFor={notionTokenInputId}
-                className="mb-1 block text-sm font-medium"
-              >
-                Notion API token
-              </label>
-              <input
-                id={notionTokenInputId}
-                type="password"
-                value={notionToken}
-                onChange={(e) =>
-                  setNotionDraft((draft) => ({
-                    ...draft,
-                    token: e.target.value,
-                  }))
-                }
-                className="w-full rounded-md border px-3 py-2 text-sm"
-                placeholder={
-                  notionConfig
-                    ? "Leave blank to keep current token"
-                    : "secret_..."
-                }
-                disabled={savingNotion}
-              />
-            </div>
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            onClick={handleSaveNotion}
-            disabled={
-              savingNotion ||
-              !notionWorkspaceId ||
-              (!notionConfig && !notionToken)
-            }
-          >
-            {savingNotion
-              ? "Saving..."
-              : notionConfig
-                ? "Update Notion"
-                : "Connect Notion"}
-          </Button>
-        </div>
-      </div>
+      <IntegrationsCard
+        projectId={projectId}
+        linearIntegration={linearIntegration}
+        githubIntegration={githubIntegration}
+        notionIntegration={notionIntegration}
+        githubConfig={githubConfig}
+        notionConfig={notionConfig}
+        notionWorkspaceId={notionWorkspaceId}
+        notionWorkspaceName={notionWorkspaceName}
+        notionToken={notionToken}
+        savingNotion={savingNotion}
+        onNotionDraftChange={setNotionDraft}
+        onSaveNotion={handleSaveNotion}
+        onDeleteNotion={handleDeleteNotion}
+      />
 
       {/* Linear Integration */}
       <div className="rounded-lg border p-4 space-y-4">
@@ -528,165 +354,43 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         )}
 
         {isBound ? (
-          <div className="space-y-3 rounded-md bg-muted p-4 text-sm">
-            <div>
-              <p className="font-medium">
-                {boundLinearProject?.name || project.project_slug}
-              </p>
-              <p className="text-muted-foreground">
-                Team <code className="text-xs">{project.linear_team_id}</code>
-              </p>
-            </div>
-            {boundLinearProject?.description && (
-              <p className="text-muted-foreground">
-                {boundLinearProject.description}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-background px-2 py-1 text-xs">
-                Linear project ID: {project.linear_project_id}
-              </span>
-              {boundLinearProject?.url && (
-                <a
-                  href={boundLinearProject.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-primary hover:underline"
-                >
-                  Open in Linear
-                  <ExternalLink className="size-3.5" />
-                </a>
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              This binding is locked after the first successful link.
-            </p>
-          </div>
+          <LinearBoundCard
+            project={project}
+            boundLinearProject={boundLinearProject}
+          />
         ) : (
-          <div className="space-y-4 rounded-md border p-4">
-            <div>
-              <label
-                htmlFor={bindingModeInputId}
-                className="mb-1 block text-sm font-medium"
-              >
-                Binding mode
-              </label>
-              <select
-                id={bindingModeInputId}
-                value={bindingMode}
-                onChange={(e) => setBindingMode(e.target.value as BindingMode)}
-                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                disabled={!connected || saving}
-              >
-                <option value="create">Create a new Linear project</option>
-                <option value="attach">
-                  Attach an existing Linear project
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor={linearTeamInputId}
-                className="mb-1 block text-sm font-medium"
-              >
-                Linear team
-              </label>
-              <select
-                id={linearTeamInputId}
-                value={selectedTeamId}
-                onChange={(e) =>
-                  setSettingsData((current) => ({
-                    ...current,
-                    selectedTeamId: e.target.value,
-                  }))
-                }
-                className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                disabled={!connected || saving}
-              >
-                <option value="">Select a team</option>
-                {teams.map((team) => (
-                  <option key={team.id} value={team.id}>
-                    {team.name} ({team.key})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {bindingMode === "create" ? (
-              <>
-                <div>
-                  <label
-                    htmlFor={linearProjectNameInputId}
-                    className="mb-1 block text-sm font-medium"
-                  >
-                    Linear project name
-                  </label>
-                  <input
-                    id={linearProjectNameInputId}
-                    type="text"
-                    value={linearProjectName}
-                    onChange={(e) => setLinearProjectName(e.target.value)}
-                    className="w-full rounded-md border px-3 py-2 text-sm"
-                    placeholder={project.project_slug}
-                    disabled={!connected || saving}
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor={linearProjectDescriptionInputId}
-                    className="mb-1 block text-sm font-medium"
-                  >
-                    Linear project description
-                  </label>
-                  <textarea
-                    id={linearProjectDescriptionInputId}
-                    value={linearProjectDescription}
-                    onChange={(e) =>
-                      setLinearProjectDescription(e.target.value)
-                    }
-                    className="w-full rounded-md border px-3 py-2 text-sm"
-                    placeholder="Optional description for the Linear project"
-                    rows={4}
-                    disabled={!connected || saving}
-                  />
-                </div>
-              </>
-            ) : (
-              <div>
-                <label
-                  htmlFor={existingLinearProjectInputId}
-                  className="mb-1 block text-sm font-medium"
-                >
-                  Existing Linear project
-                </label>
-                <select
-                  id={existingLinearProjectInputId}
-                  value={selectedLinearProjectId}
-                  onChange={(e) =>
-                    setAttachProjectState((current) => ({
-                      ...current,
-                      selectedLinearProjectId: e.target.value,
-                    }))
-                  }
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                  disabled={!connected || saving || !selectedTeamId}
-                >
-                  <option value="">Select a project</option>
-                  {availableProjects.map((linearProject) => (
-                    <option key={linearProject.id} value={linearProject.id}>
-                      {linearProject.name}
-                    </option>
-                  ))}
-                </select>
-                {selectedTeamId && availableProjects.length === 0 && (
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    No existing Linear projects found for this team.
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
+          <LinearBindingForm
+            project={project}
+            teams={teams}
+            connected={connected}
+            saving={saving}
+            bindingMode={bindingMode}
+            selectedTeamId={selectedTeamId}
+            linearProjectName={linearProjectName}
+            linearProjectDescription={linearProjectDescription}
+            availableProjects={availableProjects}
+            selectedLinearProjectId={selectedLinearProjectId}
+            bindingModeInputId={bindingModeInputId}
+            linearTeamInputId={linearTeamInputId}
+            linearProjectNameInputId={linearProjectNameInputId}
+            linearProjectDescriptionInputId={linearProjectDescriptionInputId}
+            existingLinearProjectInputId={existingLinearProjectInputId}
+            onBindingModeChange={setBindingMode}
+            onTeamChange={(teamId) =>
+              setSettingsData((current) => ({
+                ...current,
+                selectedTeamId: teamId,
+              }))
+            }
+            onProjectNameChange={setLinearProjectName}
+            onProjectDescriptionChange={setLinearProjectDescription}
+            onAttachProjectChange={(projectId) =>
+              setAttachProjectState((current) => ({
+                ...current,
+                selectedLinearProjectId: projectId,
+              }))
+            }
+          />
         )}
 
         <div className="space-y-2">
@@ -724,6 +428,456 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
           {error && <p className="text-sm text-surface-error-foreground">{error}</p>}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sub-components
+// ---------------------------------------------------------------------------
+
+interface ProjectInfoCardProps {
+  project: Project;
+}
+
+function ProjectInfoCard({ project }: ProjectInfoCardProps) {
+  return (
+    <div className="rounded-lg border p-4 space-y-3">
+      <h3 className="text-sm font-medium">Project Info</h3>
+      <div className="grid gap-2 text-sm">
+        <div className="flex justify-between">
+          <span className="text-muted-foreground">Name</span>
+          <span className="font-medium">
+            {project.name || project.project_slug}
+          </span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-muted-foreground">Slug</span>
+          <code className="text-xs">{project.project_slug}</code>
+        </div>
+        {project.description && (
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">Description</span>
+            <span className="text-right max-w-xs">{project.description}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface IntegrationsCardProps {
+  projectId: string;
+  linearIntegration: ProjectIntegration | undefined;
+  githubIntegration: ProjectIntegration | undefined;
+  notionIntegration: ProjectIntegration | undefined;
+  githubConfig: GitHubIntegrationConfig | undefined;
+  notionConfig: NotionIntegrationConfig | undefined;
+  notionWorkspaceId: string;
+  notionWorkspaceName: string;
+  notionToken: string;
+  savingNotion: boolean;
+  onNotionDraftChange: React.Dispatch<React.SetStateAction<NotionDraft>>;
+  onSaveNotion: () => Promise<void>;
+  onDeleteNotion: () => Promise<void>;
+}
+
+function IntegrationsCard({
+  projectId,
+  linearIntegration,
+  githubIntegration,
+  notionIntegration,
+  githubConfig,
+  notionConfig,
+  notionWorkspaceId,
+  notionWorkspaceName,
+  notionToken,
+  savingNotion,
+  onNotionDraftChange,
+  onSaveNotion,
+  onDeleteNotion,
+}: IntegrationsCardProps) {
+  const workspaceIdInputId = `${projectId}-notion-workspace-id`;
+  const workspaceNameInputId = `${projectId}-notion-workspace-name`;
+  const notionTokenInputId = `${projectId}-notion-token`;
+
+  return (
+    <div className="rounded-lg border p-4 space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-medium">Integrations</h3>
+        <div className="flex gap-2">
+          {linearIntegration && (
+            <Badge variant="outline" className="text-xs">
+              Linear
+            </Badge>
+          )}
+          {githubIntegration && (
+            <Badge variant="outline" className="text-xs">
+              GitHub
+            </Badge>
+          )}
+          {notionIntegration && (
+            <Badge variant="outline" className="text-xs">
+              Notion
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      <GitHubIntegrationCard githubConfig={githubConfig} />
+
+      <div className="rounded-md border p-4 text-sm space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <BookOpen className="size-4" />
+            <span className="font-medium">Notion Workspace</span>
+          </div>
+          {notionConfig && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onDeleteNotion}
+              disabled={savingNotion}
+            >
+              <Trash2 className="mr-2 size-4" />
+              Remove
+            </Button>
+          )}
+        </div>
+        <div className="grid gap-3">
+          <div>
+            <label
+              htmlFor={workspaceIdInputId}
+              className="mb-1 block text-sm font-medium"
+            >
+              Workspace ID
+            </label>
+            <input
+              id={workspaceIdInputId}
+              type="text"
+              value={notionWorkspaceId}
+              onChange={(e) =>
+                onNotionDraftChange((draft) => ({
+                  ...draft,
+                  workspaceId: e.target.value,
+                }))
+              }
+              className="w-full rounded-md border px-3 py-2 text-sm"
+              placeholder="workspace-id"
+              disabled={Boolean(notionConfig) || savingNotion}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={workspaceNameInputId}
+              className="mb-1 block text-sm font-medium"
+            >
+              Workspace name
+            </label>
+            <input
+              id={workspaceNameInputId}
+              type="text"
+              value={notionWorkspaceName}
+              onChange={(e) =>
+                onNotionDraftChange((draft) => ({
+                  ...draft,
+                  workspaceName: e.target.value,
+                }))
+              }
+              className="w-full rounded-md border px-3 py-2 text-sm"
+              placeholder="Neura"
+              disabled={savingNotion}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={notionTokenInputId}
+              className="mb-1 block text-sm font-medium"
+            >
+              Notion API token
+            </label>
+            <input
+              id={notionTokenInputId}
+              type="password"
+              value={notionToken}
+              onChange={(e) =>
+                onNotionDraftChange((draft) => ({
+                  ...draft,
+                  token: e.target.value,
+                }))
+              }
+              className="w-full rounded-md border px-3 py-2 text-sm"
+              placeholder={
+                notionConfig
+                  ? "Leave blank to keep current token"
+                  : "secret_..."
+              }
+              disabled={savingNotion}
+            />
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          onClick={onSaveNotion}
+          disabled={
+            savingNotion ||
+            !notionWorkspaceId ||
+            (!notionConfig && !notionToken)
+          }
+        >
+          {savingNotion
+            ? "Saving..."
+            : notionConfig
+              ? "Update Notion"
+              : "Connect Notion"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+interface GitHubIntegrationCardProps {
+  githubConfig: GitHubIntegrationConfig | undefined;
+}
+
+function GitHubIntegrationCard({ githubConfig }: GitHubIntegrationCardProps) {
+  if (!githubConfig) {
+    return (
+      <div className="rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground">
+        No GitHub repository connected. You can add one by editing the project.
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-md bg-muted p-4 text-sm space-y-2">
+      <div className="flex items-center gap-2">
+        <GitBranch className="size-4" />
+        <span className="font-medium">GitHub Repository</span>
+      </div>
+      <div className="grid gap-1 text-sm">
+        <div className="flex items-center justify-between">
+          <span className="text-muted-foreground">Repository</span>
+          <a
+            href={`https://github.com/${githubConfig.repo_full_name}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+          >
+            {githubConfig.repo_full_name}
+            <ExternalLink className="size-3" />
+          </a>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-muted-foreground">Default branch</span>
+          <code className="text-xs">{githubConfig.default_branch}</code>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface LinearBoundCardProps {
+  project: Project;
+  boundLinearProject: LinearProject | null;
+}
+
+function LinearBoundCard({ project, boundLinearProject }: LinearBoundCardProps) {
+  return (
+    <div className="space-y-3 rounded-md bg-muted p-4 text-sm">
+      <div>
+        <p className="font-medium">
+          {boundLinearProject?.name || project.project_slug}
+        </p>
+        <p className="text-muted-foreground">
+          Team <code className="text-xs">{project.linear_team_id}</code>
+        </p>
+      </div>
+      {boundLinearProject?.description && (
+        <p className="text-muted-foreground">
+          {boundLinearProject.description}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-full bg-background px-2 py-1 text-xs">
+          Linear project ID: {project.linear_project_id}
+        </span>
+        {boundLinearProject?.url && (
+          <a
+            href={boundLinearProject.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-primary hover:underline"
+          >
+            Open in Linear
+            <ExternalLink className="size-3.5" />
+          </a>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        This binding is locked after the first successful link.
+      </p>
+    </div>
+  );
+}
+
+interface LinearBindingFormProps {
+  project: Project;
+  teams: LinearTeam[];
+  connected: boolean;
+  saving: boolean;
+  bindingMode: BindingMode;
+  selectedTeamId: string;
+  linearProjectName: string;
+  linearProjectDescription: string;
+  availableProjects: LinearProject[];
+  selectedLinearProjectId: string;
+  bindingModeInputId: string;
+  linearTeamInputId: string;
+  linearProjectNameInputId: string;
+  linearProjectDescriptionInputId: string;
+  existingLinearProjectInputId: string;
+  onBindingModeChange: (mode: BindingMode) => void;
+  onTeamChange: (teamId: string) => void;
+  onProjectNameChange: (name: string) => void;
+  onProjectDescriptionChange: (description: string) => void;
+  onAttachProjectChange: (projectId: string) => void;
+}
+
+function LinearBindingForm({
+  project,
+  teams,
+  connected,
+  saving,
+  bindingMode,
+  selectedTeamId,
+  linearProjectName,
+  linearProjectDescription,
+  availableProjects,
+  selectedLinearProjectId,
+  bindingModeInputId,
+  linearTeamInputId,
+  linearProjectNameInputId,
+  linearProjectDescriptionInputId,
+  existingLinearProjectInputId,
+  onBindingModeChange,
+  onTeamChange,
+  onProjectNameChange,
+  onProjectDescriptionChange,
+  onAttachProjectChange,
+}: LinearBindingFormProps) {
+  return (
+    <div className="space-y-4 rounded-md border p-4">
+      <div>
+        <label
+          htmlFor={bindingModeInputId}
+          className="mb-1 block text-sm font-medium"
+        >
+          Binding mode
+        </label>
+        <select
+          id={bindingModeInputId}
+          value={bindingMode}
+          onChange={(e) => onBindingModeChange(e.target.value as BindingMode)}
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+          disabled={!connected || saving}
+        >
+          <option value="create">Create a new Linear project</option>
+          <option value="attach">Attach an existing Linear project</option>
+        </select>
+      </div>
+
+      <div>
+        <label
+          htmlFor={linearTeamInputId}
+          className="mb-1 block text-sm font-medium"
+        >
+          Linear team
+        </label>
+        <select
+          id={linearTeamInputId}
+          value={selectedTeamId}
+          onChange={(e) => onTeamChange(e.target.value)}
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+          disabled={!connected || saving}
+        >
+          <option value="">Select a team</option>
+          {teams.map((team) => (
+            <option key={team.id} value={team.id}>
+              {team.name} ({team.key})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {bindingMode === "create" ? (
+        <>
+          <div>
+            <label
+              htmlFor={linearProjectNameInputId}
+              className="mb-1 block text-sm font-medium"
+            >
+              Linear project name
+            </label>
+            <input
+              id={linearProjectNameInputId}
+              type="text"
+              value={linearProjectName}
+              onChange={(e) => onProjectNameChange(e.target.value)}
+              className="w-full rounded-md border px-3 py-2 text-sm"
+              placeholder={project.project_slug}
+              disabled={!connected || saving}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={linearProjectDescriptionInputId}
+              className="mb-1 block text-sm font-medium"
+            >
+              Linear project description
+            </label>
+            <textarea
+              id={linearProjectDescriptionInputId}
+              value={linearProjectDescription}
+              onChange={(e) => onProjectDescriptionChange(e.target.value)}
+              className="w-full rounded-md border px-3 py-2 text-sm"
+              placeholder="Optional description for the Linear project"
+              rows={4}
+              disabled={!connected || saving}
+            />
+          </div>
+        </>
+      ) : (
+        <div>
+          <label
+            htmlFor={existingLinearProjectInputId}
+            className="mb-1 block text-sm font-medium"
+          >
+            Existing Linear project
+          </label>
+          <select
+            id={existingLinearProjectInputId}
+            value={selectedLinearProjectId}
+            onChange={(e) => onAttachProjectChange(e.target.value)}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+            disabled={!connected || saving || !selectedTeamId}
+          >
+            <option value="">Select a project</option>
+            {availableProjects.map((linearProject) => (
+              <option key={linearProject.id} value={linearProject.id}>
+                {linearProject.name}
+              </option>
+            ))}
+          </select>
+          {selectedTeamId && availableProjects.length === 0 && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              No existing Linear projects found for this team.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
