@@ -166,7 +166,11 @@ export function TocSidebar({
                     href={`#${entry.anchorId}`}
                     data-testid={`toc-link-${entry.tableName}`}
                     data-active={active ? "true" : undefined}
-                    onClick={() => {
+                    onClick={(e) => {
+                      // Prevent the native hash jump so it doesn't fight the
+                      // smooth scroll in onJump (which uses history.replaceState
+                      // to update the hash without a re-jump or history entry).
+                      e.preventDefault();
                       setFocusIndex(idx);
                       onJump(entry.anchorId);
                     }}

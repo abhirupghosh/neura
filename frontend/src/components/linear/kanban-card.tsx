@@ -175,8 +175,9 @@ export function KanbanCard({
   const hasChildren = childCount > 0;
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       className={`group feel-lift feel-fade-in-up min-h-[44px] w-full cursor-pointer rounded-md border bg-card p-3 text-left shadow-sm hover:shadow-md active:bg-accent/40 ${
         isSelected
           ? "border-primary ring-2 ring-primary/40"
@@ -189,6 +190,14 @@ export function KanbanCard({
       data-child-count={childCount}
       data-selected={isSelected ? "true" : "false"}
       onClick={onClick}
+      onKeyDown={(e) => {
+        // Native button keyboard activation, restored after reverting from
+        // <button> (which cannot legally wrap the external-link <a>).
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick?.();
+        }
+      }}
     >
       <div className="flex items-start gap-2">
         <IssuePriorityIcon priority={issue.priority} />
@@ -270,6 +279,6 @@ export function KanbanCard({
           </span>
         </div>
       )}
-    </button>
+    </div>
   );
 }
