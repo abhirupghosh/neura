@@ -3,12 +3,12 @@
 import { useParams } from "next/navigation";
 import useSWR from "swr";
 import Link from "next/link";
-import { ArrowLeft, Users } from "lucide-react";
+import { ArrowLeft, MessageSquare, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
+import { EmptyState } from "@/components/ui/empty-state";
 import { getWorkspace } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
 
@@ -72,12 +72,11 @@ export default function WorkspaceDetailPage() {
       {/* Threads placeholder */}
       <div>
         <h2 className="text-lg font-semibold mb-3">Threads</h2>
-        <div className="py-8 text-center text-muted-foreground">
-          <p className="text-sm">Thread drill-down coming soon</p>
-          <Badge variant="secondary" className="mt-2">
-            {workspace.thread_count} threads in this workspace
-          </Badge>
-        </div>
+        <EmptyState
+          icon={MessageSquare}
+          title="Thread drill-down coming soon"
+          description={`This workspace has ${workspace.thread_count} thread${workspace.thread_count === 1 ? "" : "s"}.`}
+        />
       </div>
     </div>
   );

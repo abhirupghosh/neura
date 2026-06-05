@@ -21,6 +21,7 @@ import { useSession } from "@/lib/auth/client";
 import { useAutomationRuns, useAutomations } from "@/lib/api/automations";
 import { AutomationCard } from "@/components/automations/AutomationCard";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { Automation, AutomationListFilters, AutomationRun } from "@/types/automations";
 
 type StatusFilter = "all" | "active" | "paused";
@@ -74,45 +75,47 @@ export default function AutomationsListPage() {
         ) : null}
       </div>
 
-      {/* Filter row */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1 rounded-md border bg-background p-1 text-sm">
-          {(["all", "org", "user"] as const).map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              data-testid={`scope-filter-${opt}`}
-              onClick={() => setScope(opt)}
-              className={
-                "rounded px-3 py-1 text-xs transition-colors " +
-                (scope === opt
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground")
-              }
-            >
-              {opt === "all" ? "All scopes" : opt === "org" ? "Org" : "Me"}
-            </button>
-          ))}
+      {/* Filter row — only shown when there is data to filter */}
+      {(isLoading || error || automations.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-md border bg-background p-1 text-sm">
+            {(["all", "org", "user"] as const).map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                data-testid={`scope-filter-${opt}`}
+                onClick={() => setScope(opt)}
+                className={
+                  "rounded px-3 py-1 text-xs transition-colors " +
+                  (scope === opt
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground")
+                }
+              >
+                {opt === "all" ? "All scopes" : opt === "org" ? "Org" : "Me"}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1 rounded-md border bg-background p-1 text-sm">
+            {(["all", "active", "paused"] as const).map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                data-testid={`status-filter-${opt}`}
+                onClick={() => setStatus(opt)}
+                className={
+                  "rounded px-3 py-1 text-xs capitalize transition-colors " +
+                  (status === opt
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground")
+                }
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex items-center gap-1 rounded-md border bg-background p-1 text-sm">
-          {(["all", "active", "paused"] as const).map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              data-testid={`status-filter-${opt}`}
-              onClick={() => setStatus(opt)}
-              className={
-                "rounded px-3 py-1 text-xs capitalize transition-colors " +
-                (status === opt
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground")
-              }
-            >
-              {opt}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
       {/* Body */}
       {isLoading ? (
@@ -126,24 +129,21 @@ export default function AutomationsListPage() {
           Failed to load automations. Try refreshing the page.
         </div>
       ) : automations.length === 0 ? (
-        <div
-          className="flex flex-col items-center justify-center rounded-lg border border-dashed p-12 text-center"
+        <EmptyState
           data-testid="automations-empty"
-        >
-          <Bot className="mb-4 size-12 text-muted-foreground" aria-hidden />
-          <h3 className="text-lg font-medium">No automations yet</h3>
-          <p className="mt-1 max-w-md text-sm text-muted-foreground">
-            Automations run on a schedule and post their results into chat. The first one is
-            usually a daily GitHub ship brief.
-          </p>
-          {isAdmin ? (
-            <Button asChild className="mt-4">
-              <Link href="/automations/new">
-                <Plus className="mr-1 size-4" /> Create the first one
-              </Link>
-            </Button>
-          ) : null}
-        </div>
+          icon={Bot}
+          title="No automations yet"
+          description="Automations run on a schedule and post their results into chat. The first one is usually a daily GitHub ship brief."
+          action={
+            isAdmin ? (
+              <Button asChild>
+                <Link href="/automations/new">
+                  <Plus className="mr-1 size-4" /> Create the first one
+                </Link>
+              </Button>
+            ) : undefined
+          }
+        />
       ) : (
         <div className="space-y-2" data-testid="automations-list">
           {automations.map((automation) => (

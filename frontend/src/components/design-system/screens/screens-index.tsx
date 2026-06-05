@@ -12,6 +12,7 @@
 import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Card,
   CardContent,
@@ -88,12 +89,7 @@ export function ScreensIndex() {
                 <CardHeader>
                   <div className="flex items-baseline justify-between gap-2">
                     <CardTitle className="text-base">{s.name}</CardTitle>
-                    <Badge
-                      variant={s.status === "approved" ? "default" : "outline"}
-                      className="text-[10px]"
-                    >
-                      {s.status}
-                    </Badge>
+                    <StatusBadge status={s.status} className="text-[10px]" />
                   </div>
                   <code className="font-mono text-xs text-muted-foreground">
                     {s.slug}

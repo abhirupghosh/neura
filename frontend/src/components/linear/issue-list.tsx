@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { listLinearIssues } from "@/lib/api";
 import type { LinearIssueSummary } from "@/lib/types";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ClipboardList, SearchX } from "lucide-react";
 import { IssuePriorityIcon } from "./issue-priority-icon";
 import { IssueDetailPanel } from "./issue-detail-panel";
 import { CreateIssueDialog } from "./create-issue-dialog";
@@ -14,27 +16,68 @@ interface IssueListProps {
 
 const ISSUE_PAGE_SIZE = 50;
 
+// --- fetch state machine ---
+
+interface FetchState {
+  issues: LinearIssueSummary[];
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
+  nextCursor: string | null;
+  total: number;
+}
+
+type FetchAction =
+  | { type: "FETCH_START"; append: boolean }
+  | { type: "FETCH_SUCCESS"; items: LinearIssueSummary[]; nextCursor: string | null; total: number; append: boolean }
+  | { type: "FETCH_ERROR"; message: string }
+  | { type: "FETCH_DONE" };
+
+const initialFetchState: FetchState = {
+  issues: [],
+  loading: true,
+  loadingMore: false,
+  error: null,
+  nextCursor: null,
+  total: 0,
+};
+
+function fetchReducer(state: FetchState, action: FetchAction): FetchState {
+  switch (action.type) {
+    case "FETCH_START":
+      return {
+        ...state,
+        error: null,
+        loading: action.append ? state.loading : true,
+        loadingMore: action.append ? true : state.loadingMore,
+      };
+    case "FETCH_SUCCESS":
+      return {
+        ...state,
+        issues: action.append ? [...state.issues, ...action.items] : action.items,
+        nextCursor: action.nextCursor,
+        total: action.total,
+      };
+    case "FETCH_ERROR":
+      return { ...state, error: action.message };
+    case "FETCH_DONE":
+      return { ...state, loading: false, loadingMore: false };
+  }
+}
+
 export function IssueList({ projectId }: IssueListProps) {
-  const [issues, setIssues] = useState<LinearIssueSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [fetchState, dispatch] = useReducer(fetchReducer, initialFetchState);
+  const { issues, loading, loadingMore, error, nextCursor, total } = fetchState;
+
   const [selectedIssue, setSelectedIssue] = useState<LinearIssueSummary | null>(null);
   const [searchInput, setSearchInput] = useState("");
   const [query, setQuery] = useState("");
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [total, setTotal] = useState(0);
   const requestIdRef = useRef(0);
 
   const fetchIssues = useCallback((cursor: string | null = null) => {
     const requestId = ++requestIdRef.current;
     const append = cursor !== null;
-    if (append) {
-      setLoadingMore(true);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
+    dispatch({ type: "FETCH_START", append });
     void listLinearIssues(projectId, {
       limit: ISSUE_PAGE_SIZE,
       cursor,
@@ -43,18 +86,15 @@ export function IssueList({ projectId }: IssueListProps) {
     })
       .then((page) => {
         if (requestId !== requestIdRef.current) return;
-        setIssues((current) => (append ? [...current, ...page.items] : page.items));
-        setNextCursor(page.next_cursor);
-        setTotal(page.total);
+        dispatch({ type: "FETCH_SUCCESS", items: page.items, nextCursor: page.next_cursor, total: page.total, append });
       })
       .catch((err: unknown) => {
         if (requestId !== requestIdRef.current) return;
-        setError(err instanceof Error ? err.message : "Failed to load issues");
+        dispatch({ type: "FETCH_ERROR", message: err instanceof Error ? err.message : "Failed to load issues" });
       })
       .finally(() => {
         if (requestId !== requestIdRef.current) return;
-        setLoading(false);
-        setLoadingMore(false);
+        dispatch({ type: "FETCH_DONE" });
       });
   }, [projectId, query]);
 
@@ -105,9 +145,20 @@ export function IssueList({ projectId }: IssueListProps) {
       </div>
 
       {issues.length === 0 ? (
-        <div className="py-8 text-center text-muted-foreground">
-          {query ? "No matching issues" : "No issues found"}
-        </div>
+        <EmptyState
+          icon={query ? SearchX : ClipboardList}
+          title={query ? "No matching issues" : "No issues yet"}
+          description={
+            query
+              ? "Try a different search term or clear the filter."
+              : "Create your first issue to start tracking work."
+          }
+          action={
+            !query ? (
+              <CreateIssueDialog projectId={projectId} onCreated={() => fetchIssues()} />
+            ) : undefined
+          }
+        />
       ) : (
         <>
           <div className="rounded-lg border">

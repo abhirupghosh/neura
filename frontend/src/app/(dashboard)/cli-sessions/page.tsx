@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useId, useReducer, useRef, useState, type Dispatch } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import {
@@ -17,6 +17,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -31,6 +38,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
 import { CLISessionStatusBadge } from "@/components/cli-session-status-badge";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
@@ -70,10 +78,62 @@ function isSessionActive(status: string) {
   return status === "running" || status === "initializing" || status === "waiting";
 }
 
+// ---- Form state reducer ----
+
+type FormState = {
+  prompt: string;
+  tool: CLISessionTool;
+  name: string;
+  baseBranch: string;
+  resumePrompt: string;
+  submitting: boolean;
+};
+
+type FormAction =
+  | { type: "set_prompt"; value: string }
+  | { type: "set_tool"; value: CLISessionTool }
+  | { type: "set_name"; value: string }
+  | { type: "set_base_branch"; value: string }
+  | { type: "set_resume_prompt"; value: string }
+  | { type: "set_submitting"; value: boolean }
+  | { type: "reset_new_session" }
+  | { type: "reset_resume" };
+
+const initialFormState: FormState = {
+  prompt: "",
+  tool: "claude",
+  name: "",
+  baseBranch: "main",
+  resumePrompt: "",
+  submitting: false,
+};
+
+function formReducer(state: FormState, action: FormAction): FormState {
+  switch (action.type) {
+    case "set_prompt":
+      return { ...state, prompt: action.value };
+    case "set_tool":
+      return { ...state, tool: action.value };
+    case "set_name":
+      return { ...state, name: action.value };
+    case "set_base_branch":
+      return { ...state, baseBranch: action.value };
+    case "set_resume_prompt":
+      return { ...state, resumePrompt: action.value };
+    case "set_submitting":
+      return { ...state, submitting: action.value };
+    case "reset_new_session":
+      return { ...state, prompt: "", tool: "claude", name: "", baseBranch: "main", submitting: false };
+    case "reset_resume":
+      return { ...state, resumePrompt: "", submitting: false };
+    default:
+      return state;
+  }
+}
+
 export default function CLISessionsPage() {
   const router = useRouter();
   const isMobile = useIsMobile();
-  const newSessionFormId = useId();
   const [toolFilter, setToolFilter] = useState<CLISessionTool | "">("");
   const [statusFilter, setStatusFilter] = useState<CLISessionStatus | "">("");
   const [newOpen, setNewOpen] = useState(false);
@@ -81,13 +141,7 @@ export default function CLISessionsPage() {
   const resumeIdRef = useRef<string | null>(null);
   const [confirmDestroyId, setConfirmDestroyId] = useState<string | null>(null);
 
-  // Form state
-  const [prompt, setPrompt] = useState("");
-  const [tool, setTool] = useState<CLISessionTool>("claude");
-  const [name, setName] = useState("");
-  const [baseBranch, setBaseBranch] = useState("main");
-  const [resumePrompt, setResumePrompt] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [form, dispatch] = useReducer(formReducer, initialFormState);
 
   const { data: sessions, mutate } = useSWR(
     ["cli-sessions", toolFilter, statusFilter],
@@ -100,26 +154,22 @@ export default function CLISessionsPage() {
   );
 
   async function handleCreate() {
-    if (!prompt.trim() || submitting) return;
-    setSubmitting(true);
+    if (!form.prompt.trim() || form.submitting) return;
+    dispatch({ type: "set_submitting", value: true });
     try {
       const res = await createCLISession({
-        prompt: prompt.trim(),
-        tool,
-        name: name.trim() || undefined,
-        base_branch: baseBranch.trim() || "main",
+        prompt: form.prompt.trim(),
+        tool: form.tool,
+        name: form.name.trim() || undefined,
+        base_branch: form.baseBranch.trim() || "main",
       });
       setNewOpen(false);
-      setPrompt("");
-      setName("");
-      setBaseBranch("main");
-      setTool("claude");
+      dispatch({ type: "reset_new_session" });
       mutate();
       router.push(`/cli-sessions/${res.session_id}`);
     } catch (err) {
       console.error("Failed to create session:", err);
-    } finally {
-      setSubmitting(false);
+      dispatch({ type: "set_submitting", value: false });
     }
   }
 
@@ -134,19 +184,18 @@ export default function CLISessionsPage() {
 
   async function handleResume() {
     const resumeId = resumeIdRef.current;
-    if (!resumeId || !resumePrompt.trim() || submitting) return;
-    setSubmitting(true);
+    if (!resumeId || !form.resumePrompt.trim() || form.submitting) return;
+    dispatch({ type: "set_submitting", value: true });
     try {
-      await resumeCLISession(resumeId, { prompt: resumePrompt.trim() });
+      await resumeCLISession(resumeId, { prompt: form.resumePrompt.trim() });
       setResumeOpen(false);
-      setResumePrompt("");
+      dispatch({ type: "reset_resume" });
       resumeIdRef.current = null;
       mutate();
       router.push(`/cli-sessions/${resumeId}`);
     } catch (err) {
       console.error("Failed to resume session:", err);
-    } finally {
-      setSubmitting(false);
+      dispatch({ type: "set_submitting", value: false });
     }
   }
 
@@ -170,144 +219,56 @@ export default function CLISessionsPage() {
             Manage Claude Code and Codex agent sessions
           </p>
         </div>
-        <Dialog open={newOpen} onOpenChange={setNewOpen}>
-          {!isMobile && (
-            <DialogTrigger asChild>
-              <Button data-testid="cli-session-new">
-                <Plus className="mr-2 size-4" />
-                New Session
-              </Button>
-            </DialogTrigger>
-          )}
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>New CLI Session</DialogTitle>
-              <DialogDescription>
-                Create a new agent session. The agent will work in an isolated git worktree.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-4 py-2">
-              <div>
-                <label
-                  htmlFor={`${newSessionFormId}-prompt`}
-                  className="text-sm font-medium mb-1 block"
-                >
-                  Prompt
-                </label>
-                <Textarea
-                  id={`${newSessionFormId}-prompt`}
-                  placeholder="Describe the task for the agent..."
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  rows={3}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label
-                    htmlFor={`${newSessionFormId}-tool`}
-                    className="text-sm font-medium mb-1 block"
-                  >
-                    Tool
-                  </label>
-                  <select
-                    id={`${newSessionFormId}-tool`}
-                    className="w-full h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-                    value={tool}
-                    onChange={(e) => setTool(e.target.value as CLISessionTool)}
-                  >
-                    {TOOL_OPTIONS.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor={`${newSessionFormId}-base-branch`}
-                    className="text-sm font-medium mb-1 block"
-                  >
-                    Base branch
-                  </label>
-                  <Input
-                    id={`${newSessionFormId}-base-branch`}
-                    value={baseBranch}
-                    onChange={(e) => setBaseBranch(e.target.value)}
-                    placeholder="main"
-                  />
-                </div>
-              </div>
-              <div>
-                <label
-                  htmlFor={`${newSessionFormId}-name`}
-                  className="text-sm font-medium mb-1 block"
-                >
-                  Name <span className="text-muted-foreground font-normal">(optional)</span>
-                </label>
-                <Input
-                  id={`${newSessionFormId}-name`}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Auto-generated if empty"
-                />
-              </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setNewOpen(false)}>
-                Cancel
-              </Button>
-              <Button onClick={handleCreate} disabled={!prompt.trim() || submitting}>
-                {submitting ? "Creating..." : "Create Session"}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <NewSessionDialog
+          open={newOpen}
+          onOpenChange={setNewOpen}
+          form={form}
+          dispatch={dispatch}
+          onSubmit={handleCreate}
+          isMobile={isMobile}
+        />
       </div>
 
       {/* Filters */}
       <div className="flex gap-3">
-        <select
-          aria-label="Filter by tool"
-          className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-          value={toolFilter}
-          onChange={(e) => setToolFilter(e.target.value as CLISessionTool | "")}
-        >
-          <option value="">All tools</option>
-          {TOOL_OPTIONS.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by status"
-          className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as CLISessionStatus | "")}
-        >
-          <option value="">All statuses</option>
-          {STATUS_OPTIONS.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+        <Select value={toolFilter} onValueChange={(v) => setToolFilter(v === "all" ? "" : v as CLISessionTool)}>
+          <SelectTrigger className="w-36" aria-label="Filter by tool">
+            <SelectValue placeholder="All tools" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All tools</SelectItem>
+            {TOOL_OPTIONS.map((t) => (
+              <SelectItem key={t} value={t}>
+                {t}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v === "all" ? "" : v as CLISessionStatus)}>
+          <SelectTrigger className="w-40" aria-label="Filter by status">
+            <SelectValue placeholder="All statuses" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All statuses</SelectItem>
+            {STATUS_OPTIONS.map((s) => (
+              <SelectItem key={s} value={s}>
+                {s}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
 
       {/* Session list */}
       <ScrollArea className="flex-1">
         {!sessions ? (
-          <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
-            Loading
-          </div>
+          <SessionListSkeleton />
         ) : sessions.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-12">
-            <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-primary/10">
-              <Terminal className="size-8 text-primary" />
-            </div>
-            <p className="text-sm text-muted-foreground">No sessions found</p>
-          </div>
+          <EmptyState
+            icon={Terminal}
+            title="No sessions found"
+            description="Start a new agent session to run Claude Code or Codex in an isolated worktree."
+          />
         ) : (
           <div className="space-y-2">
             {sessions.map((s) => (
@@ -318,7 +279,7 @@ export default function CLISessionsPage() {
                 onStop={() => handleStop(s.session_id)}
                 onResume={() => {
                   resumeIdRef.current = s.session_id;
-                  setResumePrompt("");
+                  dispatch({ type: "set_resume_prompt", value: "" });
                   setResumeOpen(true);
                 }}
                 onDestroy={() => setConfirmDestroyId(s.session_id)}
@@ -331,56 +292,251 @@ export default function CLISessionsPage() {
       </ScrollArea>
 
       {/* Resume dialog */}
-      <Dialog open={resumeOpen} onOpenChange={setResumeOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Resume Session</DialogTitle>
-            <DialogDescription>
-              Provide a new prompt to continue the session.
-            </DialogDescription>
-          </DialogHeader>
-          <Textarea
-            placeholder="Continue working on..."
-            value={resumePrompt}
-            onChange={(e) => setResumePrompt(e.target.value)}
-            rows={3}
-          />
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setResumeOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleResume} disabled={!resumePrompt.trim() || submitting}>
-              {submitting ? "Resuming..." : "Resume"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ResumeSessionDialog
+        open={resumeOpen}
+        onOpenChange={setResumeOpen}
+        resumePrompt={form.resumePrompt}
+        onResumePromptChange={(value) => dispatch({ type: "set_resume_prompt", value })}
+        submitting={form.submitting}
+        onSubmit={handleResume}
+      />
 
       {/* Destroy confirmation dialog */}
-      <Dialog
-        open={confirmDestroyId !== null}
-        onOpenChange={(open) => { if (!open) setConfirmDestroyId(null); }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Destroy Session</DialogTitle>
-            <DialogDescription>
-              This will kill the process and remove the worktree. This action cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmDestroyId(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => confirmDestroyId && handleDestroy(confirmDestroyId)}
+      <DestroyConfirmDialog
+        confirmDestroyId={confirmDestroyId}
+        onCancel={() => setConfirmDestroyId(null)}
+        onConfirm={handleDestroy}
+      />
+    </div>
+  );
+}
+
+// ---- New session dialog ----
+
+function NewSessionDialog({
+  open,
+  onOpenChange,
+  form,
+  dispatch,
+  onSubmit,
+  isMobile,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  form: FormState;
+  dispatch: Dispatch<FormAction>;
+  onSubmit: () => void;
+  isMobile: boolean;
+}) {
+  const formId = useId();
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {!isMobile && (
+        <DialogTrigger asChild>
+          <Button data-testid="cli-session-new">
+            <Plus className="mr-2 size-4" />
+            New Session
+          </Button>
+        </DialogTrigger>
+      )}
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>New CLI Session</DialogTitle>
+          <DialogDescription>
+            Create a new agent session. The agent will work in an isolated git worktree.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4 py-2">
+          <div>
+            <label
+              htmlFor={`${formId}-prompt`}
+              className="text-sm font-medium mb-1 block"
             >
-              Destroy
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              Prompt
+            </label>
+            <Textarea
+              id={`${formId}-prompt`}
+              placeholder="Describe the task for the agent..."
+              value={form.prompt}
+              onChange={(e) => dispatch({ type: "set_prompt", value: e.target.value })}
+              rows={3}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor={`${formId}-tool`}
+                className="text-sm font-medium mb-1 block"
+              >
+                Tool
+              </label>
+              <Select
+                value={form.tool}
+                onValueChange={(v) => dispatch({ type: "set_tool", value: v as CLISessionTool })}
+              >
+                <SelectTrigger id={`${formId}-tool`} className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TOOL_OPTIONS.map((t) => (
+                    <SelectItem key={t} value={t}>
+                      {t}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <label
+                htmlFor={`${formId}-base-branch`}
+                className="text-sm font-medium mb-1 block"
+              >
+                Base branch
+              </label>
+              <Input
+                id={`${formId}-base-branch`}
+                value={form.baseBranch}
+                onChange={(e) => dispatch({ type: "set_base_branch", value: e.target.value })}
+                placeholder="main"
+              />
+            </div>
+          </div>
+          <div>
+            <label
+              htmlFor={`${formId}-name`}
+              className="text-sm font-medium mb-1 block"
+            >
+              Name <span className="text-muted-foreground font-normal">(optional)</span>
+            </label>
+            <Input
+              id={`${formId}-name`}
+              value={form.name}
+              onChange={(e) => dispatch({ type: "set_name", value: e.target.value })}
+              placeholder="Auto-generated if empty"
+            />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button onClick={onSubmit} disabled={!form.prompt.trim() || form.submitting}>
+            {form.submitting ? "Creating..." : "Create Session"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---- Resume session dialog ----
+
+function ResumeSessionDialog({
+  open,
+  onOpenChange,
+  resumePrompt,
+  onResumePromptChange,
+  submitting,
+  onSubmit,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  resumePrompt: string;
+  onResumePromptChange: (value: string) => void;
+  submitting: boolean;
+  onSubmit: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Resume Session</DialogTitle>
+          <DialogDescription>
+            Provide a new prompt to continue the session.
+          </DialogDescription>
+        </DialogHeader>
+        <Textarea
+          placeholder="Continue working on..."
+          value={resumePrompt}
+          onChange={(e) => onResumePromptChange(e.target.value)}
+          rows={3}
+        />
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button onClick={onSubmit} disabled={!resumePrompt.trim() || submitting}>
+            {submitting ? "Resuming..." : "Resume"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---- Destroy confirm dialog ----
+
+function DestroyConfirmDialog({
+  confirmDestroyId,
+  onCancel,
+  onConfirm,
+}: {
+  confirmDestroyId: string | null;
+  onCancel: () => void;
+  onConfirm: (id: string) => void;
+}) {
+  return (
+    <Dialog
+      open={confirmDestroyId !== null}
+      onOpenChange={(open) => { if (!open) onCancel(); }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Destroy Session</DialogTitle>
+          <DialogDescription>
+            This will kill the process and remove the worktree. This action cannot be undone.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => confirmDestroyId && onConfirm(confirmDestroyId)}
+          >
+            Destroy
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---- Session list skeleton ----
+
+function SessionListSkeleton() {
+  return (
+    <div className="space-y-2">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <div
+          key={i}
+          className="flex min-h-[44px] items-center rounded-lg border px-3 py-3 gap-4 animate-pulse"
+        >
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex items-center gap-2">
+              <div className="h-3.5 w-32 rounded bg-muted" />
+              <div className="h-3.5 w-12 rounded bg-muted" />
+              <div className="h-3.5 w-14 rounded bg-muted" />
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="h-3 w-20 rounded bg-muted" />
+              <div className="h-3 w-12 rounded bg-muted" />
+              <div className="h-3 w-16 rounded bg-muted" />
+            </div>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

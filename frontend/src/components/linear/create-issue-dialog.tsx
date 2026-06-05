@@ -109,6 +109,206 @@ function issueFormReducer(
   }
 }
 
+interface IssueFormBodyProps {
+  fieldId: (field: string) => string;
+  title: string;
+  description: string;
+  stateId: string;
+  defaultStateId: string;
+  assigneeId: string;
+  priority: number;
+  states: LinearWorkflowState[];
+  users: LinearUser[];
+  labels: LinearLabel[];
+  selectedLabelIds: string[];
+  loading: boolean;
+  patchForm: (patch: Partial<IssueFormState>) => void;
+  toggleLabel: (labelId: string) => void;
+}
+
+function IssueFormBody({
+  fieldId,
+  title,
+  description,
+  stateId,
+  defaultStateId,
+  assigneeId,
+  priority,
+  states,
+  users,
+  labels,
+  selectedLabelIds,
+  loading,
+  patchForm,
+  toggleLabel,
+}: IssueFormBodyProps) {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <label htmlFor={fieldId("title")} className="text-sm font-medium">
+          Title
+        </label>
+        <Input
+          id={fieldId("title")}
+          value={title}
+          onChange={(e) => patchForm({ title: e.target.value })}
+          placeholder="Short issue title"
+          disabled={loading}
+        />
+      </div>
+
+      <div className="space-y-2">
+        <label
+          htmlFor={fieldId("description")}
+          className="text-sm font-medium"
+        >
+          Description
+        </label>
+        <Textarea
+          id={fieldId("description")}
+          value={description}
+          onChange={(e) => patchForm({ description: e.target.value })}
+          placeholder="Describe the issue"
+          rows={5}
+          disabled={loading}
+        />
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-3">
+        <div className="space-y-2">
+          <label
+            htmlFor={fieldId("state-id")}
+            className="text-sm font-medium"
+          >
+            Status
+          </label>
+          <select
+            id={fieldId("state-id")}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+            value={stateId || defaultStateId}
+            onChange={(e) => patchForm({ stateId: e.target.value })}
+            disabled={loading}
+          >
+            <option value="">Select a status</option>
+            {states.map((state) => (
+              <option key={state.id} value={state.id}>
+                {state.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-2">
+          <label
+            htmlFor={fieldId("assignee-id")}
+            className="text-sm font-medium"
+          >
+            Assignee
+          </label>
+          <select
+            id={fieldId("assignee-id")}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+            value={assigneeId}
+            onChange={(e) => patchForm({ assigneeId: e.target.value })}
+            disabled={loading}
+          >
+            <option value="">Unassigned</option>
+            {users.map((user) => (
+              <option key={user.id} value={user.id}>
+                {user.display_name || user.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-2">
+          <label
+            htmlFor={fieldId("priority")}
+            className="text-sm font-medium"
+          >
+            Priority
+          </label>
+          <select
+            id={fieldId("priority")}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+            value={priority}
+            onChange={(e) =>
+              patchForm({ priority: Number(e.target.value) })
+            }
+            disabled={loading}
+          >
+            {PRIORITY_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-medium">Labels</legend>
+        {labels.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No labels available for this Linear team.
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {labels.map((label) => {
+              const selected = selectedLabelIds.includes(label.id);
+              return (
+                <button
+                  key={label.id}
+                  type="button"
+                  onClick={() => toggleLabel(label.id)}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    selected
+                      ? "border-primary bg-primary/10"
+                      : "border-border"
+                  }`}
+                  style={{
+                    borderColor: selected
+                      ? label.color || undefined
+                      : undefined,
+                    color: label.color || undefined,
+                  }}
+                >
+                  {label.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </fieldset>
+    </div>
+  );
+}
+
+interface IssueDialogFooterProps {
+  loading: boolean;
+  canSubmit: boolean;
+  onCancel: () => void;
+  onSubmit: () => void;
+}
+
+function IssueDialogFooter({
+  loading,
+  canSubmit,
+  onCancel,
+  onSubmit,
+}: IssueDialogFooterProps) {
+  return (
+    <DialogFooter>
+      <Button variant="outline" onClick={onCancel} disabled={loading}>
+        Cancel
+      </Button>
+      <Button onClick={onSubmit} disabled={loading || !canSubmit}>
+        {loading ? "Creating…" : "Create issue"}
+      </Button>
+    </DialogFooter>
+  );
+}
+
 export function CreateIssueDialog({
   projectId,
   onCreated,
@@ -270,163 +470,32 @@ export function CreateIssueDialog({
             Bind this Neura project to a Linear team before creating issues.
           </div>
         ) : (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <label htmlFor={fieldId("title")} className="text-sm font-medium">
-                Title
-              </label>
-              <Input
-                id={fieldId("title")}
-                value={title}
-                onChange={(e) => patchForm({ title: e.target.value })}
-                placeholder="Short issue title"
-                disabled={loading}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label
-                htmlFor={fieldId("description")}
-                className="text-sm font-medium"
-              >
-                Description
-              </label>
-              <Textarea
-                id={fieldId("description")}
-                value={description}
-                onChange={(e) => patchForm({ description: e.target.value })}
-                placeholder="Describe the issue"
-                rows={5}
-                disabled={loading}
-              />
-            </div>
-
-            <div className="grid gap-4 md:grid-cols-3">
-              <div className="space-y-2">
-                <label
-                  htmlFor={fieldId("state-id")}
-                  className="text-sm font-medium"
-                >
-                  Status
-                </label>
-                <select
-                  id={fieldId("state-id")}
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                  value={stateId || defaultStateId}
-                  onChange={(e) => patchForm({ stateId: e.target.value })}
-                  disabled={loading}
-                >
-                  <option value="">Select a status</option>
-                  {states.map((state) => (
-                    <option key={state.id} value={state.id}>
-                      {state.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-2">
-                <label
-                  htmlFor={fieldId("assignee-id")}
-                  className="text-sm font-medium"
-                >
-                  Assignee
-                </label>
-                <select
-                  id={fieldId("assignee-id")}
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                  value={assigneeId}
-                  onChange={(e) => patchForm({ assigneeId: e.target.value })}
-                  disabled={loading}
-                >
-                  <option value="">Unassigned</option>
-                  {users.map((user) => (
-                    <option key={user.id} value={user.id}>
-                      {user.display_name || user.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-2">
-                <label
-                  htmlFor={fieldId("priority")}
-                  className="text-sm font-medium"
-                >
-                  Priority
-                </label>
-                <select
-                  id={fieldId("priority")}
-                  className="w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-                  value={priority}
-                  onChange={(e) =>
-                    patchForm({ priority: Number(e.target.value) })
-                  }
-                  disabled={loading}
-                >
-                  {PRIORITY_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <fieldset className="space-y-2">
-              <legend className="text-sm font-medium">Labels</legend>
-              {labels.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No labels available for this Linear team.
-                </p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {labels.map((label) => {
-                    const selected = selectedLabelIds.includes(label.id);
-                    return (
-                      <button
-                        key={label.id}
-                        type="button"
-                        onClick={() => toggleLabel(label.id)}
-                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                          selected
-                            ? "border-primary bg-primary/10"
-                            : "border-border"
-                        }`}
-                        style={{
-                          borderColor: selected
-                            ? label.color || undefined
-                            : undefined,
-                          color: label.color || undefined,
-                        }}
-                      >
-                        {label.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </fieldset>
-          </div>
+          <IssueFormBody
+            fieldId={fieldId}
+            title={title}
+            description={description}
+            stateId={stateId}
+            defaultStateId={defaultStateId}
+            assigneeId={assigneeId}
+            priority={priority}
+            states={states}
+            users={users}
+            labels={labels}
+            selectedLabelIds={selectedLabelIds}
+            loading={loading}
+            patchForm={patchForm}
+            toggleLabel={toggleLabel}
+          />
         )}
 
         {error && <p className="text-sm text-destructive">{error}</p>}
 
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => setOpen(false)}
-            disabled={loading}
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={handleSubmit}
-            disabled={loading || !project?.linear_team_id || !title.trim()}
-          >
-            {loading ? "Creating…" : "Create issue"}
-          </Button>
-        </DialogFooter>
+        <IssueDialogFooter
+          loading={loading}
+          canSubmit={!!project?.linear_team_id && !!title.trim()}
+          onCancel={() => setOpen(false)}
+          onSubmit={handleSubmit}
+        />
       </DialogContent>
     </Dialog>
   );

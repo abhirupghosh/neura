@@ -298,243 +298,332 @@ export function ShotgunLightbox({
           Escape to close.
         </DialogDescription>
 
-        {/* Image pane */}
-        <div className="relative flex min-h-0 items-center justify-center bg-muted/30 p-4">
-          {/*
-           * Details toggle — floats top-right of the image pane so it
-           * stays accessible whether or not the side rail is open.
-           * Press ``i`` from the keyboard for the same effect.
-           */}
+        <LightboxImagePane
+          variant={variant}
+          variants={variants}
+          resolvedSrc={resolvedSrc}
+          isAbsoluteImage={isAbsoluteImage}
+          runShort={runShort}
+          showDetails={showDetails}
+          onToggleDetails={() => setShowDetails((prev) => !prev)}
+          onPrev={onPrev}
+          onNext={onNext}
+        />
+
+        <LightboxMetaPanel
+          variant={variant}
+          variants={variants}
+          activeIndex={activeIndex}
+          variantShort={variantShort}
+          runShort={runShort}
+          promptParams={promptParams}
+          summary={summary}
+          showDetails={showDetails}
+          isCanonical={isCanonical}
+          promoting={promoting}
+          promoteError={promoteError}
+          rawImageSrc={rawImageSrc}
+          onPromote={onPromote}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Extracted sub-components (same file — no new public exports)
+// ---------------------------------------------------------------------------
+
+interface LightboxImagePaneProps {
+  variant: Prototype;
+  variants: Prototype[];
+  resolvedSrc: string | null | undefined;
+  isAbsoluteImage: boolean;
+  runShort: string;
+  showDetails: boolean;
+  onToggleDetails: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+}
+
+function LightboxImagePane({
+  variant,
+  variants,
+  resolvedSrc,
+  isAbsoluteImage,
+  runShort,
+  showDetails,
+  onToggleDetails,
+  onPrev,
+  onNext,
+}: LightboxImagePaneProps) {
+  return (
+    <div className="relative flex min-h-0 items-center justify-center bg-muted/30 p-4">
+      {/*
+       * Details toggle — floats top-right of the image pane so it
+       * stays accessible whether or not the side rail is open.
+       * Press ``i`` from the keyboard for the same effect.
+       */}
+      <Button
+        type="button"
+        variant="outline"
+        size="icon"
+        onClick={onToggleDetails}
+        aria-label={showDetails ? "Hide details" : "Show details"}
+        aria-pressed={showDetails}
+        title={showDetails ? "Hide details (i)" : "Show details (i)"}
+        data-testid="shotgun-lightbox-toggle-details"
+        data-details-open={showDetails ? "true" : "false"}
+        className="absolute right-3 top-3 z-10 bg-background/85 backdrop-blur"
+      >
+        {showDetails ? (
+          <PanelRightClose aria-hidden className="size-4" />
+        ) : (
+          <PanelRightOpen aria-hidden className="size-4" />
+        )}
+      </Button>
+      {resolvedSrc ? (
+        <div className="relative size-full min-h-[320px]">
+          <Image
+            src={resolvedSrc}
+            alt={`Variant ${variant.variant_index ?? "?"} (run ${runShort})`}
+            fill
+            sizes="100vw"
+            loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
+            unoptimized={isAbsoluteImage}
+            className="object-contain"
+            data-testid={`shotgun-lightbox-image-${variant.id}`}
+          />
+        </div>
+      ) : (
+        <div className="text-sm text-muted-foreground">no image</div>
+      )}
+
+      {variants.length > 1 ? (
+        <>
           <Button
             type="button"
             variant="outline"
             size="icon"
-            onClick={() => setShowDetails((prev) => !prev)}
-            aria-label={showDetails ? "Hide details" : "Show details"}
-            aria-pressed={showDetails}
-            title={showDetails ? "Hide details (i)" : "Show details (i)"}
-            data-testid="shotgun-lightbox-toggle-details"
-            data-details-open={showDetails ? "true" : "false"}
-            className="absolute right-3 top-3 z-10 bg-background/85 backdrop-blur"
+            onClick={onPrev}
+            aria-label="Previous variant"
+            data-testid="shotgun-lightbox-prev"
+            className="absolute left-3 top-1/2 -translate-y-1/2 bg-background/85 backdrop-blur"
           >
-            {showDetails ? (
-              <PanelRightClose aria-hidden className="size-4" />
-            ) : (
-              <PanelRightOpen aria-hidden className="size-4" />
-            )}
+            <span aria-hidden>‹</span>
           </Button>
-          {resolvedSrc ? (
-            <div className="relative size-full min-h-[320px]">
-              <Image
-                src={resolvedSrc}
-                alt={`Variant ${variant.variant_index ?? "?"} (run ${runShort})`}
-                fill
-                sizes="100vw"
-                loader={isAbsoluteImage ? passthroughAssetImageLoader : undefined}
-                unoptimized={isAbsoluteImage}
-                className="object-contain"
-                data-testid={`shotgun-lightbox-image-${variant.id}`}
-              />
-            </div>
-          ) : (
-            <div className="text-sm text-muted-foreground">no image</div>
-          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={onNext}
+            aria-label="Next variant"
+            data-testid="shotgun-lightbox-next"
+            className="absolute right-3 top-1/2 -translate-y-1/2 bg-background/85 backdrop-blur"
+          >
+            <span aria-hidden>›</span>
+          </Button>
+        </>
+      ) : null}
+    </div>
+  );
+}
 
-          {variants.length > 1 ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={onPrev}
-                aria-label="Previous variant"
-                data-testid="shotgun-lightbox-prev"
-                className="absolute left-3 top-1/2 -translate-y-1/2 bg-background/85 backdrop-blur"
+interface LightboxMetaPanelProps {
+  variant: Prototype;
+  variants: Prototype[];
+  activeIndex: number;
+  variantShort: string;
+  runShort: string;
+  promptParams: { seed: number | null };
+  summary: FeedbackSummary;
+  showDetails: boolean;
+  isCanonical: boolean;
+  promoting: boolean;
+  promoteError: string | null;
+  rawImageSrc: string | null | undefined;
+  onPromote: () => Promise<void>;
+}
+
+function LightboxMetaPanel({
+  variant,
+  variants,
+  activeIndex,
+  variantShort,
+  runShort,
+  promptParams,
+  summary,
+  showDetails,
+  isCanonical,
+  promoting,
+  promoteError,
+  rawImageSrc,
+  onPromote,
+}: LightboxMetaPanelProps) {
+  return (
+    /* Metadata side panel — hidden when the user collapses
+       details for a full-bleed image view (NEURA-549). */
+    <aside
+      data-testid={`shotgun-lightbox-meta-${variant.id}`}
+      hidden={!showDetails}
+      className={cn(
+        "flex min-h-0 flex-col gap-4 overflow-y-auto border-t bg-card p-5 text-sm lg:border-l lg:border-t-0",
+        !showDetails && "hidden",
+      )}
+    >
+      <header className="flex flex-col gap-1">
+        <h2 className="text-base font-semibold tracking-tight">
+          Variant {variant.variant_index ?? "?"}
+        </h2>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <Badge
+            variant="outline"
+            className="font-mono text-[10px]"
+            data-testid="shotgun-lightbox-id"
+          >
+            {variantShort}
+          </Badge>
+          <span className="text-muted-foreground">
+            run <span className="font-mono">{runShort}</span>
+          </span>
+          <span className="ml-auto text-muted-foreground">
+            {activeIndex + 1} / {variants.length}
+          </span>
+        </div>
+      </header>
+
+      <Section title="Generation">
+        <KeyValue label="model" value={variant.model ?? "Not set"} />
+        <KeyValue label="source" value={variant.source} />
+        {promptParams.seed != null ? (
+          <KeyValue label="seed" value={String(promptParams.seed)} mono />
+        ) : null}
+        {variant.prompt ? (
+          <details className="text-[12px]">
+            <summary className="cursor-pointer select-none text-muted-foreground">
+              prompt
+            </summary>
+            <p
+              className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-muted-foreground"
+              data-testid="shotgun-lightbox-prompt"
+            >
+              {variant.prompt}
+            </p>
+          </details>
+        ) : (
+          <KeyValue label="prompt" value="Not set" />
+        )}
+      </Section>
+
+      <Section title="Feedback">
+        <div className="flex items-center gap-3 text-[12px]">
+          <span data-testid="shotgun-lightbox-up">
+            <span className="font-mono">{summary.up}</span>{" "}
+            <span className="text-muted-foreground">👍</span>
+          </span>
+          <span data-testid="shotgun-lightbox-down">
+            <span className="font-mono">{summary.down}</span>{" "}
+            <span className="text-muted-foreground">👎</span>
+          </span>
+          {summary.rankCounts.size > 0 ? (
+            <span className="text-muted-foreground">
+              rank{" "}
+              <span
+                className="font-mono text-foreground"
+                data-testid="shotgun-lightbox-rank-summary"
               >
-                <span aria-hidden>‹</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={onNext}
-                aria-label="Next variant"
-                data-testid="shotgun-lightbox-next"
-                className="absolute right-3 top-1/2 -translate-y-1/2 bg-background/85 backdrop-blur"
-              >
-                <span aria-hidden>›</span>
-              </Button>
-            </>
+                {[...summary.rankCounts.entries()]
+                  .toSorted((a, b) => a[0] - b[0])
+                  .map(([rank, count]) =>
+                    count > 1 ? `${rank}×${count}` : `${rank}`,
+                  )
+                  .join(", ")}
+              </span>
+            </span>
           ) : null}
         </div>
-
-        {/* Metadata side panel — hidden when the user collapses
-            details for a full-bleed image view (NEURA-549). */}
-        <aside
-          data-testid={`shotgun-lightbox-meta-${variant.id}`}
-          hidden={!showDetails}
-          className={cn(
-            "flex min-h-0 flex-col gap-4 overflow-y-auto border-t bg-card p-5 text-sm lg:border-l lg:border-t-0",
-            !showDetails && "hidden",
-          )}
-        >
-          <header className="flex flex-col gap-1">
-            <h2 className="text-base font-semibold tracking-tight">
-              Variant {variant.variant_index ?? "?"}
-            </h2>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <Badge
-                variant="outline"
-                className="font-mono text-[10px]"
-                data-testid="shotgun-lightbox-id"
+        {summary.comments.length > 0 ? (
+          <ul
+            className="flex flex-col gap-1.5 text-[12px]"
+            data-testid="shotgun-lightbox-comments"
+          >
+            {summary.comments.slice(0, 5).map((c) => (
+              <li
+                key={c.id}
+                className="rounded border border-border/70 bg-muted/30 px-2 py-1.5"
               >
-                {variantShort}
-              </Badge>
-              <span className="text-muted-foreground">
-                run <span className="font-mono">{runShort}</span>
-              </span>
-              <span className="ml-auto text-muted-foreground">
-                {activeIndex + 1} / {variants.length}
-              </span>
-            </div>
-          </header>
-
-          <Section title="Generation">
-            <KeyValue label="model" value={variant.model ?? "Not set"} />
-            <KeyValue label="source" value={variant.source} />
-            {promptParams.seed != null ? (
-              <KeyValue label="seed" value={String(promptParams.seed)} mono />
+                <p className="whitespace-pre-wrap leading-snug">{c.comment}</p>
+              </li>
+            ))}
+            {summary.comments.length > 5 ? (
+              <li className="text-[10px] text-muted-foreground">
+                +{summary.comments.length - 5} more
+              </li>
             ) : null}
-            {variant.prompt ? (
-              <details className="text-[12px]">
-                <summary className="cursor-pointer select-none text-muted-foreground">
-                  prompt
-                </summary>
-                <p
-                  className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-muted-foreground"
-                  data-testid="shotgun-lightbox-prompt"
-                >
-                  {variant.prompt}
-                </p>
-              </details>
+          </ul>
+        ) : (
+          <p className="text-[11px] italic text-muted-foreground">
+            No comments yet.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Prototype">
+        <KeyValue label="prototype id" value={variant.id} mono small />
+        {variant.created_at ? (
+          <KeyValue
+            label="created"
+            value={new Date(variant.created_at).toLocaleString()}
+          />
+        ) : null}
+      </Section>
+
+      <div className="mt-auto flex flex-col gap-2 pt-2">
+        {isCanonical ? (
+          <p
+            className="rounded border border-surface-success-border bg-surface-success px-2 py-1.5 text-[11px] text-surface-success-foreground"
+            data-testid="shotgun-lightbox-canonical-flag"
+          >
+            Already canonical for this block.
+          </p>
+        ) : (
+          <Button
+            type="button"
+            onClick={() => void onPromote()}
+            disabled={promoting}
+            data-testid="shotgun-lightbox-promote"
+            className="gap-1.5"
+          >
+            {promoting ? (
+              <Loader2 className="size-3.5 animate-spin" />
             ) : (
-              <KeyValue label="prompt" value="Not set" />
+              <Star className="size-3.5" />
             )}
-          </Section>
-
-          <Section title="Feedback">
-            <div className="flex items-center gap-3 text-[12px]">
-              <span data-testid="shotgun-lightbox-up">
-                <span className="font-mono">{summary.up}</span>{" "}
-                <span className="text-muted-foreground">👍</span>
-              </span>
-              <span data-testid="shotgun-lightbox-down">
-                <span className="font-mono">{summary.down}</span>{" "}
-                <span className="text-muted-foreground">👎</span>
-              </span>
-              {summary.rankCounts.size > 0 ? (
-                <span className="text-muted-foreground">
-                  rank{" "}
-                  <span
-                    className="font-mono text-foreground"
-                    data-testid="shotgun-lightbox-rank-summary"
-                  >
-                    {[...summary.rankCounts.entries()]
-                      .toSorted((a, b) => a[0] - b[0])
-                      .map(([rank, count]) =>
-                        count > 1 ? `${rank}×${count}` : `${rank}`,
-                      )
-                      .join(", ")}
-                  </span>
-                </span>
-              ) : null}
-            </div>
-            {summary.comments.length > 0 ? (
-              <ul
-                className="flex flex-col gap-1.5 text-[12px]"
-                data-testid="shotgun-lightbox-comments"
-              >
-                {summary.comments.slice(0, 5).map((c) => (
-                  <li
-                    key={c.id}
-                    className="rounded border border-border/70 bg-muted/30 px-2 py-1.5"
-                  >
-                    <p className="whitespace-pre-wrap leading-snug">
-                      {c.comment}
-                    </p>
-                  </li>
-                ))}
-                {summary.comments.length > 5 ? (
-                  <li className="text-[10px] text-muted-foreground">
-                    +{summary.comments.length - 5} more
-                  </li>
-                ) : null}
-              </ul>
-            ) : (
-              <p className="text-[11px] italic text-muted-foreground">
-                No comments yet.
-              </p>
-            )}
-          </Section>
-
-          <Section title="Prototype">
-            <KeyValue label="prototype id" value={variant.id} mono small />
-            {variant.created_at ? (
-              <KeyValue
-                label="created"
-                value={new Date(variant.created_at).toLocaleString()}
-              />
-            ) : null}
-          </Section>
-
-          <div className="mt-auto flex flex-col gap-2 pt-2">
-            {isCanonical ? (
-              <p
-                className="rounded border border-surface-success-border bg-surface-success px-2 py-1.5 text-[11px] text-surface-success-foreground"
-                data-testid="shotgun-lightbox-canonical-flag"
-              >
-                Already canonical for this block.
-              </p>
-            ) : (
-              <Button
-                type="button"
-                onClick={() => void onPromote()}
-                disabled={promoting}
-                data-testid="shotgun-lightbox-promote"
-                className="gap-1.5"
-              >
-                {promoting ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : (
-                  <Star className="size-3.5" />
-                )}
-                Promote to canonical
-              </Button>
-            )}
-            {promoteError ? (
-              <p
-                className="rounded border border-destructive/40 bg-destructive/5 px-2 py-1 text-[11px] text-destructive"
-                data-testid="shotgun-lightbox-promote-error"
-              >
-                {promoteError}
-              </p>
-            ) : null}
-            {rawImageSrc ? (
-              <a
-                href={rawImageSrc}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="shotgun-lightbox-open-raw"
-                className="inline-flex items-center justify-center gap-1.5 rounded-md border bg-background px-3 py-1.5 text-[12px] font-medium text-foreground hover:bg-accent"
-              >
-                <ExternalLink className="size-3.5" />
-                Open raw image
-              </a>
-            ) : null}
-          </div>
-        </aside>
-      </DialogContent>
-    </Dialog>
+            Promote to canonical
+          </Button>
+        )}
+        {promoteError ? (
+          <p
+            className="rounded border border-destructive/40 bg-destructive/5 px-2 py-1 text-[11px] text-destructive"
+            data-testid="shotgun-lightbox-promote-error"
+          >
+            {promoteError}
+          </p>
+        ) : null}
+        {rawImageSrc ? (
+          <a
+            href={rawImageSrc}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="shotgun-lightbox-open-raw"
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border bg-background px-3 py-1.5 text-[12px] font-medium text-foreground hover:bg-accent"
+          >
+            <ExternalLink className="size-3.5" />
+            Open raw image
+          </a>
+        ) : null}
+      </div>
+    </aside>
   );
 }
 

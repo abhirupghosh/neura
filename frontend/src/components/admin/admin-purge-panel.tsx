@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, Eye, Monitor, ShieldCheck } from "lucide-react";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useMemo, useReducer, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,6 +46,53 @@ const IMPACT_ITEMS: Array<{ key: keyof AdminPurgeImpact; label: string }> = [
   { key: "redaction_count", label: "Prior redactions" },
 ];
 
+// ---------------------------------------------------------------------------
+// Async-operation state machine (preview + execute results, loading flags, error)
+// ---------------------------------------------------------------------------
+
+type AsyncState = {
+  preview: AdminPurgePreviewResponse | null;
+  executeResult: AdminPurgeExecuteResponse | null;
+  isPreviewing: boolean;
+  isExecuting: boolean;
+  error: string | null;
+};
+
+type AsyncAction =
+  | { type: "PREVIEW_START" }
+  | { type: "PREVIEW_SUCCESS"; payload: AdminPurgePreviewResponse }
+  | { type: "PREVIEW_FAILURE"; payload: string }
+  | { type: "EXECUTE_START" }
+  | { type: "EXECUTE_SUCCESS"; payload: AdminPurgeExecuteResponse }
+  | { type: "EXECUTE_FAILURE"; payload: string };
+
+const initialAsyncState: AsyncState = {
+  preview: null,
+  executeResult: null,
+  isPreviewing: false,
+  isExecuting: false,
+  error: null,
+};
+
+function asyncReducer(state: AsyncState, action: AsyncAction): AsyncState {
+  switch (action.type) {
+    case "PREVIEW_START":
+      return { ...state, isPreviewing: true, error: null, executeResult: null };
+    case "PREVIEW_SUCCESS":
+      return { ...state, isPreviewing: false, preview: action.payload };
+    case "PREVIEW_FAILURE":
+      return { ...state, isPreviewing: false, preview: null, error: action.payload };
+    case "EXECUTE_START":
+      return { ...state, isExecuting: true, error: null };
+    case "EXECUTE_SUCCESS":
+      return { ...state, isExecuting: false, executeResult: action.payload };
+    case "EXECUTE_FAILURE":
+      return { ...state, isExecuting: false, error: action.payload };
+  }
+}
+
+// ---------------------------------------------------------------------------
+
 export function AdminPurgePanel() {
   const isMobile = useIsMobile();
   if (isMobile) {
@@ -81,11 +128,9 @@ function AdminPurgePanelInner() {
   const [legalBasisText, setLegalBasisText] = useState("");
   const [confirmEmail, setConfirmEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
-  const [preview, setPreview] = useState<AdminPurgePreviewResponse | null>(null);
-  const [executeResult, setExecuteResult] = useState<AdminPurgeExecuteResponse | null>(null);
-  const [isPreviewing, setIsPreviewing] = useState(false);
-  const [isExecuting, setIsExecuting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+
+  const [asyncState, dispatch] = useReducer(asyncReducer, initialAsyncState);
+  const { preview, executeResult, isPreviewing, isExecuting, error } = asyncState;
 
   const executeEnabled = useMemo(() => {
     if (!preview) return false;
@@ -102,9 +147,7 @@ function AdminPurgePanelInner() {
   }
 
   async function handlePreview() {
-    setError(null);
-    setExecuteResult(null);
-    setIsPreviewing(true);
+    dispatch({ type: "PREVIEW_START" });
     try {
       const result = await previewAdminPurge({
         user_id: userId.trim(),
@@ -112,21 +155,17 @@ function AdminPurgePanelInner() {
         legal_basis: legalBasis,
         legal_basis_text: legalBasisText.trim() || undefined,
       });
-      setPreview(result);
+      dispatch({ type: "PREVIEW_SUCCESS", payload: result });
       setConfirmEmail("");
       setAdminPassword("");
     } catch (err) {
-      setPreview(null);
-      setError(readApiError(err));
-    } finally {
-      setIsPreviewing(false);
+      dispatch({ type: "PREVIEW_FAILURE", payload: readApiError(err) });
     }
   }
 
   async function handleExecute() {
     if (!executeEnabled) return;
-    setError(null);
-    setIsExecuting(true);
+    dispatch({ type: "EXECUTE_START" });
     try {
       const result = await executeAdminPurge({
         user_id: userId.trim(),
@@ -136,12 +175,11 @@ function AdminPurgePanelInner() {
         confirm_email: confirmEmail.trim(),
         admin_password: adminPassword,
       });
-      setExecuteResult(result);
+      dispatch({ type: "EXECUTE_SUCCESS", payload: result });
     } catch (err) {
-      setError(readApiError(err));
+      dispatch({ type: "EXECUTE_FAILURE", payload: readApiError(err) });
     } finally {
       setAdminPassword("");
-      setIsExecuting(false);
     }
   }
 

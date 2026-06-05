@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 
 export function useResizeWidth(): { ref: React.RefObject<HTMLDivElement | null>; width: number } {
   const ref = useRef<HTMLDivElement | null>(null);
-  const [width, setWidth] = useState(0);
+  const [width, setWidth] = useState(() => 0);
 
   useEffect(() => {
     const el = ref.current;

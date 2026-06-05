@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
 import { useRouter, useParams, usePathname } from "next/navigation";
 import { Check, ChevronsUpDown, FolderKanban, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -30,15 +30,65 @@ function getRepoName(project: Project): string | null {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Picker UI state — open/close, search text, loading flag, and keyboard
+// highlight all change together, so they form a cohesive reducer unit.
+// `projects` is kept separate because it is set asynchronously and
+// independently of the UI interaction state.
+// ---------------------------------------------------------------------------
+interface PickerState {
+  open: boolean;
+  search: string;
+  loading: boolean;
+  highlightIndex: number;
+}
+
+type PickerAction =
+  | { type: "OPEN" }
+  | { type: "CLOSE" }
+  | { type: "SET_SEARCH"; value: string }
+  | { type: "SET_LOADING_DONE" }
+  | { type: "HIGHLIGHT_NEXT"; max: number }
+  | { type: "HIGHLIGHT_PREV" }
+  | { type: "HIGHLIGHT_SET"; index: number };
+
+const initialPickerState: PickerState = {
+  open: false,
+  search: "",
+  loading: false,
+  highlightIndex: 0,
+};
+
+function pickerReducer(state: PickerState, action: PickerAction): PickerState {
+  switch (action.type) {
+    case "OPEN":
+      return { ...state, open: true, loading: true };
+    case "CLOSE":
+      return { ...state, open: false, search: "", highlightIndex: 0 };
+    case "SET_SEARCH":
+      return { ...state, search: action.value, highlightIndex: 0 };
+    case "SET_LOADING_DONE":
+      return { ...state, loading: false };
+    case "HIGHLIGHT_NEXT":
+      return { ...state, highlightIndex: Math.min(state.highlightIndex + 1, action.max) };
+    case "HIGHLIGHT_PREV":
+      return { ...state, highlightIndex: Math.max(state.highlightIndex - 1, 0) };
+    case "HIGHLIGHT_SET":
+      return { ...state, highlightIndex: action.index };
+    default:
+      return state;
+  }
+}
+
 export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
   const router = useRouter();
   const params = useParams();
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
+  const [{ open, search, loading, highlightIndex }, dispatch] = useReducer(
+    pickerReducer,
+    initialPickerState
+  );
   const [projects, setProjects] = useState<Project[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [highlightIndex, setHighlightIndex] = useState(0);
   const listboxId = useId();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -68,28 +118,24 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
     listProjects()
       .then(setProjects)
       .catch(() => {})
-      .finally(() => setLoading(false));
+      .finally(() => dispatch({ type: "SET_LOADING_DONE" }));
   }, [open]);
 
   function handleOpenChange(nextOpen: boolean) {
-    setOpen(nextOpen);
     if (nextOpen) {
-      setLoading(true);
+      dispatch({ type: "OPEN" });
       setTimeout(() => searchRef.current?.focus(), 100);
       return;
     }
-
-    setSearch("");
-    setHighlightIndex(0);
+    dispatch({ type: "CLOSE" });
   }
 
   function handleSearchChange(value: string) {
-    setSearch(value);
-    setHighlightIndex(0);
+    dispatch({ type: "SET_SEARCH", value });
   }
 
   function selectProject(projectId: string) {
-    setOpen(false);
+    dispatch({ type: "CLOSE" });
     // Navigate to the project board (or keep current sub-route if already within a project)
     if (currentProjectId && pathname.startsWith(`/projects/${currentProjectId}/`)) {
       const subRoute = pathname.replace(`/projects/${currentProjectId}`, "");
@@ -102,17 +148,17 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setHighlightIndex((prev) => Math.min(prev + 1, filtered.length - 1));
+      dispatch({ type: "HIGHLIGHT_NEXT", max: filtered.length - 1 });
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setHighlightIndex((prev) => Math.max(prev - 1, 0));
+      dispatch({ type: "HIGHLIGHT_PREV" });
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (filtered[highlightIndex]) {
         selectProject(filtered[highlightIndex].project_id);
       }
     } else if (e.key === "Escape") {
-      setOpen(false);
+      dispatch({ type: "CLOSE" });
     }
   }
 
@@ -168,6 +214,9 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
               {search ? "No projects match your search." : "No projects yet. Create one to get started."}
             </div>
           ) : (
+            // Keyboard navigation is owned by the search Input above via handleKeyDown.
+            // tabIndex={-1} on each option makes them programmatically focusable
+            // without inserting them into the natural tab order.
             <ul id={listboxId} role="listbox" className="p-1 list-none">
               {filtered.map((project, index) => {
                 const repoName = getRepoName(project);
@@ -178,13 +227,20 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
                     key={project.project_id}
                     role="option"
                     aria-selected={isSelected}
+                    tabIndex={-1}
                     className={cn(
                       "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors cursor-pointer",
                       isHighlighted && "bg-accent text-accent-foreground",
                       !isHighlighted && "hover:bg-accent/50"
                     )}
                     onClick={() => selectProject(project.project_id)}
-                    onMouseEnter={() => setHighlightIndex(index)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        selectProject(project.project_id);
+                      }
+                    }}
+                    onMouseEnter={() => dispatch({ type: "HIGHLIGHT_SET", index })}
                   >
                     <Check
                       className={cn(
@@ -213,7 +269,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
           <button type="button"
             className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent/50 transition-colors"
             onClick={() => {
-              setOpen(false);
+              dispatch({ type: "CLOSE" });
               if (onNewProject) {
                 onNewProject();
               } else {

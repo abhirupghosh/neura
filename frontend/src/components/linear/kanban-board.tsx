@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { Bot, LayoutGrid, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useState, useCallback, useRef, useReducer } from "react";
+import { Bot, LayoutGrid, RefreshCw, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { getLinearBoard, moveLinearIssue, syncLinearProject } from "@/lib/api";
 import type {
   LinearBoardSummaryColumn,
@@ -42,11 +43,78 @@ function agentStateFor(
   return { id, name, type: "agent_activity", position, color };
 }
 
+// ---------------------------------------------------------------------------
+// Fetch-state machine (board + loading + syncing + error move together)
+// ---------------------------------------------------------------------------
+type FetchState = {
+  board: LinearBoardSummaryResponse | null;
+  /** True until the first fetch resolves (success or error). */
+  loading: boolean;
+  /** True while an explicit sync request is in-flight or the server reports syncing. */
+  syncing: boolean;
+  error: string | null;
+};
+
+type FetchAction =
+  | { type: "FETCH_SUCCESS"; board: LinearBoardSummaryResponse }
+  | { type: "FETCH_ERROR"; message: string }
+  | { type: "SYNC_START" }
+  | { type: "SYNC_CLEAR_OPTIMISTIC" }
+  | { type: "POLL_SUCCESS"; board: LinearBoardSummaryResponse }
+  | { type: "OPTIMISTIC_MOVE"; issueId: string; stateId: string };
+
+const initialFetchState: FetchState = {
+  board: null,
+  loading: true,
+  syncing: false,
+  error: null,
+};
+
+function fetchReducer(state: FetchState, action: FetchAction): FetchState {
+  switch (action.type) {
+    case "FETCH_SUCCESS":
+      return { ...state, board: action.board, loading: false, error: null };
+    case "FETCH_ERROR":
+      return { ...state, loading: false, error: action.message };
+    case "SYNC_START":
+      return { ...state, syncing: true };
+    case "SYNC_CLEAR_OPTIMISTIC":
+      return { ...state, syncing: false };
+    case "POLL_SUCCESS": {
+      const donesyncing = !action.board.syncing;
+      return {
+        ...state,
+        board: action.board,
+        syncing: donesyncing ? false : state.syncing,
+      };
+    }
+    case "OPTIMISTIC_MOVE": {
+      if (!state.board) return state;
+      const { issueId, stateId } = action;
+      const newColumns = state.board.columns.map((col) => ({
+        ...col,
+        issues: col.issues.filter((i) => i.id !== issueId),
+      }));
+      const issue = state.board.columns
+        .flatMap((c) => c.issues)
+        .find((i) => i.id === issueId);
+      if (issue) {
+        const targetCol = newColumns.find((c) => c.state.id === stateId);
+        if (targetCol) {
+          targetCol.issues.push({ ...issue, state_id: stateId });
+        }
+      }
+      return { ...state, board: { ...state.board, columns: newColumns } };
+    }
+    default:
+      return state;
+  }
+}
+
 export function KanbanBoard({ projectId }: KanbanBoardProps) {
-  const [board, setBoard] = useState<LinearBoardSummaryResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [fetchState, dispatch] = useReducer(fetchReducer, initialFetchState);
+  const { board, loading, syncing, error } = fetchState;
+
   const [selectedIssue, setSelectedIssue] = useState<LinearIssueSummary | null>(null);
   const [activeColumnIndex, setActiveColumnIndex] = useState(0);
   // Lazy-init from localStorage. The initializer fires once per mount;
@@ -76,16 +144,16 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
 
   const fetchBoard = useCallback(async () => {
     try {
-      setError(null);
       const data = await getLinearBoard(projectId, {
         view: "summary",
         perColumnLimit: BOARD_COLUMN_LIMIT,
       });
-      setBoard(data);
+      dispatch({ type: "FETCH_SUCCESS", board: data });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load board");
-    } finally {
-      setLoading(false);
+      dispatch({
+        type: "FETCH_ERROR",
+        message: err instanceof Error ? err.message : "Failed to load board",
+      });
     }
   }, [projectId]);
 
@@ -103,10 +171,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
           view: "summary",
           perColumnLimit: BOARD_COLUMN_LIMIT,
         });
-        setBoard(data);
-        if (!data.syncing) {
-          setSyncing(false);
-        }
+        dispatch({ type: "POLL_SUCCESS", board: data });
       } catch {
         // keep polling — sync may still be running
       }
@@ -118,23 +183,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     if (!board) return;
 
     // Optimistic update
-    setBoard((prev) => {
-      if (!prev) return prev;
-      const newColumns = prev.columns.map((col) => ({
-        ...col,
-        issues: col.issues.filter((i) => i.id !== issueId),
-      }));
-      const issue = prev.columns
-        .flatMap((c) => c.issues)
-        .find((i) => i.id === issueId);
-      if (issue) {
-        const targetCol = newColumns.find((c) => c.state.id === stateId);
-        if (targetCol) {
-          targetCol.issues.push({ ...issue, state_id: stateId });
-        }
-      }
-      return { ...prev, columns: newColumns };
-    });
+    dispatch({ type: "OPTIMISTIC_MOVE", issueId, stateId });
 
     try {
       await moveLinearIssue(issueId, { state_id: stateId });
@@ -145,15 +194,18 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   };
 
   const handleSync = async () => {
-    setSyncing(true);
+    dispatch({ type: "SYNC_START" });
     try {
       await syncLinearProject(projectId);
       // isSyncing derives from board?.syncing; once board refreshes the
       // auto-poll will clear the syncing flag when the server is done.
       await fetchBoard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Sync failed");
-      setSyncing(false);
+      dispatch({
+        type: "FETCH_ERROR",
+        message: err instanceof Error ? err.message : "Sync failed",
+      });
+      dispatch({ type: "SYNC_CLEAR_OPTIMISTIC" });
     }
   };
 
@@ -179,16 +231,17 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
 
   if (!board || board.columns.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-12 text-center">
-        <h3 className="text-lg font-medium">No board data</h3>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Connect a Linear team in project settings and sync to see the board.
-        </p>
-        <Button onClick={handleSync} className="mt-4" size="sm" disabled={isSyncing}>
-          <RefreshCw className={`mr-2 size-4 ${isSyncing ? "animate-spin" : ""}`} />
-          {isSyncing ? "Syncing..." : "Sync Now"}
-        </Button>
-      </div>
+      <EmptyState
+        icon={TriangleAlert}
+        title="No board data"
+        description="Connect a Linear team in project settings and sync to see the board."
+        action={
+          <Button onClick={handleSync} size="sm" disabled={isSyncing}>
+            <RefreshCw className={`mr-2 size-4 ${isSyncing ? "animate-spin" : ""}`} />
+            {isSyncing ? "Syncing…" : "Sync Now"}
+          </Button>
+        }
+      />
     );
   }
 

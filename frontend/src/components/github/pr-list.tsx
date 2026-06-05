@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { ExternalLink, GitPullRequest, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { listPRs, syncRepo } from "@/lib/api/github";
 import { formatTimeAgo } from "@/lib/utils/time";
 import type { GitHubPRState, GitHubPRSummary } from "@/lib/types";
+import { EmptyState } from "@/components/ui/empty-state";
 import { PRDetail } from "./pr-detail";
 
 interface PRListProps {
@@ -26,25 +27,75 @@ const STATE_BADGE: Record<GitHubPRState, string> = {
 };
 const PR_PAGE_LIMIT = 50;
 
+// --- Fetch state machine ---
+
+interface FetchState {
+  prs: GitHubPRSummary[];
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
+  nextCursor: string | null;
+}
+
+type FetchAction =
+  | { type: "FETCH_START" }
+  | { type: "FETCH_MORE_START" }
+  | { type: "FETCH_SUCCESS"; prs: GitHubPRSummary[]; nextCursor: string | null }
+  | { type: "FETCH_MORE_SUCCESS"; prs: GitHubPRSummary[]; nextCursor: string | null }
+  | { type: "FETCH_ERROR"; error: string }
+  | { type: "FETCH_MORE_ERROR" };
+
+const initialFetchState: FetchState = {
+  prs: [],
+  loading: true,
+  loadingMore: false,
+  error: null,
+  nextCursor: null,
+};
+
+function fetchReducer(state: FetchState, action: FetchAction): FetchState {
+  switch (action.type) {
+    case "FETCH_START":
+      return { ...state, loading: true, loadingMore: false, error: null };
+    case "FETCH_MORE_START":
+      return { ...state, loadingMore: true, error: null };
+    case "FETCH_SUCCESS":
+      return {
+        ...state,
+        loading: false,
+        prs: action.prs,
+        nextCursor: action.nextCursor,
+      };
+    case "FETCH_MORE_SUCCESS":
+      return {
+        ...state,
+        loadingMore: false,
+        prs: [...state.prs, ...action.prs],
+        nextCursor: action.nextCursor,
+      };
+    case "FETCH_ERROR":
+      return { ...state, loading: false, error: action.error };
+    case "FETCH_MORE_ERROR":
+      return { ...state, loadingMore: false };
+  }
+}
+
 export function PRList({ projectId }: PRListProps) {
-  const [prs, setPrs] = useState<GitHubPRSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [fetchState, dispatch] = useReducer(fetchReducer, initialFetchState);
+  const { prs, loading, loadingMore, error, nextCursor } = fetchState;
+
   const [selectedPR, setSelectedPR] = useState<GitHubPRSummary | null>(null);
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
   const fetchPRs = useCallback((cursor?: string) => {
     if (cursor) {
-      setLoadingMore(true);
+      dispatch({ type: "FETCH_MORE_START" });
     } else {
-      setLoading(true);
+      dispatch({ type: "FETCH_START" });
     }
-    setError(null);
     listPRs(projectId, {
       state: stateFilter,
       view: "summary",
@@ -52,17 +103,20 @@ export function PRList({ projectId }: PRListProps) {
       cursor,
     })
       .then((res) => {
-        setPrs((current) => (cursor ? [...current, ...res.prs] : res.prs));
-        setNextCursor(res.next_cursor);
+        if (cursor) {
+          dispatch({ type: "FETCH_MORE_SUCCESS", prs: res.prs, nextCursor: res.next_cursor });
+        } else {
+          dispatch({ type: "FETCH_SUCCESS", prs: res.prs, nextCursor: res.next_cursor });
+        }
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : "Failed to load PRs");
-      })
-      .finally(() => {
         if (cursor) {
-          setLoadingMore(false);
+          dispatch({ type: "FETCH_MORE_ERROR" });
         } else {
-          setLoading(false);
+          dispatch({
+            type: "FETCH_ERROR",
+            error: err instanceof Error ? err.message : "Failed to load PRs",
+          });
         }
       });
   }, [projectId, stateFilter]);
@@ -170,9 +224,15 @@ export function PRList({ projectId }: PRListProps) {
       </div>
 
       {filtered.length === 0 ? (
-        <div className="py-8 text-center text-muted-foreground">
-          {search || stateFilter !== "all" ? "No matching PRs" : "No PRs found"}
-        </div>
+        <EmptyState
+          icon={GitPullRequest}
+          title={search || stateFilter !== "all" ? "No matching pull requests" : "No pull requests yet"}
+          description={
+            search || stateFilter !== "all"
+              ? "Try adjusting your search or filter."
+              : "Sync the repository to load pull requests."
+          }
+        />
       ) : (
         <div className="overflow-hidden rounded-lg border">
           <table className="w-full">

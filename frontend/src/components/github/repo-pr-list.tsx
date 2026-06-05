@@ -78,7 +78,15 @@ export function RepoPRList({
 
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto rounded-lg border">
+      {/* ── Mobile card list (< sm) ───────────────────────────────────────── */}
+      <div className="flex flex-col divide-y rounded-lg border sm:hidden">
+        {prs.map((pr) => (
+          <PRCard key={pr.id} pr={pr} />
+        ))}
+      </div>
+
+      {/* ── Desktop table (≥ sm) ─────────────────────────────────────────── */}
+      <div className="hidden overflow-x-auto rounded-lg border sm:block">
         <table className="w-full min-w-[40rem]">
           <thead>
             <tr className="border-b bg-muted/50">
@@ -132,6 +140,60 @@ export function RepoPRList({
 
 interface PRRowProps {
   pr: GitHubPRSummary;
+}
+
+/** Stacked card shown below the `sm` breakpoint (mobile). */
+function PRCard({ pr }: PRRowProps) {
+  const shortRepo = pr.repo_full_name.split("/")[1] ?? pr.repo_full_name;
+
+  return (
+    <a
+      href={pr.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex flex-col gap-1.5 px-4 py-3 [transition:background-color_150ms_ease-out] hover:bg-accent/50"
+    >
+      {/* Title + draft pill */}
+      <div className="flex items-start gap-2">
+        <span className="flex-1 text-sm font-medium leading-snug feel-pretty">
+          {pr.title}
+        </span>
+        {pr.draft && (
+          <span className="mt-0.5 inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+            Draft
+          </span>
+        )}
+      </div>
+
+      {/* Meta row: state badge · repo · author · updated */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${STATE_BADGE[pr.state]}`}
+        >
+          {pr.state}
+        </span>
+        <span className="text-xs text-muted-foreground feel-tabular" title={pr.repo_full_name}>
+          {shortRepo}#{pr.pr_number}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <Avatar className="size-4 feel-image-outline">
+            {pr.author_avatar_url ? (
+              <AvatarImage src={pr.author_avatar_url} alt="" />
+            ) : null}
+            <AvatarFallback className="text-[8px]">
+              {pr.author_login.slice(0, 2).toUpperCase()}
+            </AvatarFallback>
+          </Avatar>
+          <span className="text-xs text-muted-foreground">{pr.author_login}</span>
+        </div>
+        {pr.updated_at_remote && (
+          <span className="text-xs text-muted-foreground feel-tabular">
+            {formatTimeAgo(pr.updated_at_remote)}
+          </span>
+        )}
+      </div>
+    </a>
+  );
 }
 
 function PRRow({ pr }: PRRowProps) {

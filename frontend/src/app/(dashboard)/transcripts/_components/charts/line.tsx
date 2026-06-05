@@ -75,7 +75,16 @@ export function LineChart({
     return niceMax(m);
   }, [series]);
 
+  // No buckets at all → no data in this window.
   if (xLabels.length === 0) {
+    return <ChartEmptyState variant="empty" />;
+  }
+
+  // Buckets exist but every series totals zero (e.g. a window with no
+  // sessions recorded). Rendering an axis + dotted gridlines with no
+  // visible series is misleading — show an explicit empty state instead.
+  const hasData = series.some((s) => s.values.some((v) => v > 0));
+  if (!hasData) {
     return <ChartEmptyState variant="empty" />;
   }
 

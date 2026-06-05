@@ -9,7 +9,7 @@
  */
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import Image from "next/image";
 import { useSWRConfig } from "swr";
 import { Loader2, ThumbsDown, ThumbsUp } from "lucide-react";
@@ -61,6 +61,58 @@ function summarizeVotes(feedback: PrototypeFeedback[]): {
   return { up, down };
 }
 
+// ---------------------------------------------------------------------------
+// Reducer for VariantCard local feedback state
+// ---------------------------------------------------------------------------
+
+interface FeedbackState {
+  myVote: PrototypeVote | null;
+  myRank: string;
+  myComment: string;
+  saving: boolean;
+  error: string | null;
+}
+
+type FeedbackAction =
+  | { type: "set_vote"; vote: PrototypeVote | null }
+  | { type: "set_rank"; rank: string }
+  | { type: "set_comment"; comment: string }
+  | { type: "save_start" }
+  | { type: "save_ok" }
+  | { type: "save_error"; error: string };
+
+function feedbackReducer(
+  state: FeedbackState,
+  action: FeedbackAction,
+): FeedbackState {
+  switch (action.type) {
+    case "set_vote":
+      return { ...state, myVote: action.vote };
+    case "set_rank":
+      return { ...state, myRank: action.rank };
+    case "set_comment":
+      return { ...state, myComment: action.comment };
+    case "save_start":
+      return { ...state, saving: true, error: null };
+    case "save_ok":
+      return { ...state, saving: false };
+    case "save_error":
+      return { ...state, saving: false, error: action.error };
+    default:
+      return state;
+  }
+}
+
+const initialFeedbackState: FeedbackState = {
+  myVote: null,
+  myRank: "",
+  myComment: "",
+  saving: false,
+  error: null,
+};
+
+// ---------------------------------------------------------------------------
+
 export function VariantCard({
   variant,
   runId,
@@ -78,11 +130,10 @@ export function VariantCard({
   // recently updated row is ours after we write. On first paint we
   // default to no selection, the user discovers their state by clicking,
   // which is fine for a per-user upsert API.
-  const [myVote, setMyVote] = useState<PrototypeVote | null>(null);
-  const [myRank, setMyRank] = useState("");
-  const [myComment, setMyComment] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [{ myVote, myRank, myComment, saving, error }, dispatch] = useReducer(
+    feedbackReducer,
+    initialFeedbackState,
+  );
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flush = useCallback(
@@ -91,29 +142,32 @@ export function VariantCard({
       rank?: number | null;
       comment?: string | null;
     }) => {
-      setSaving(true);
-      setError(null);
+      dispatch({ type: "save_start" });
       try {
         await submitPrototypeFeedback(variant.id, body);
         // Refresh the parent run so the feedback summary on this card
         // (and any sibling card) reflects the new total.
         await mutate(shotgunKey.run(runId));
+        dispatch({ type: "save_ok" });
       } catch (err) {
         if (err instanceof DesignSystemFetchError) {
           if (err.status === 401) {
-            setError("Sign in to leave feedback.");
+            dispatch({ type: "save_error", error: "Sign in to leave feedback." });
           } else if (err.status === 403) {
-            setError(
-              "Per-user auth required — this session is using the shared service token.",
-            );
+            dispatch({
+              type: "save_error",
+              error:
+                "Per-user auth required — this session is using the shared service token.",
+            });
           } else {
-            setError(`Feedback save failed (${err.status}).`);
+            dispatch({
+              type: "save_error",
+              error: `Feedback save failed (${err.status}).`,
+            });
           }
         } else {
-          setError("Network error saving feedback.");
+          dispatch({ type: "save_error", error: "Network error saving feedback." });
         }
-      } finally {
-        setSaving(false);
       }
     },
     [mutate, runId, variant.id],
@@ -123,7 +177,7 @@ export function VariantCard({
   const onVote = useCallback(
     (vote: PrototypeVote) => {
       const next = myVote === vote ? null : vote;
-      setMyVote(next);
+      dispatch({ type: "set_vote", vote: next });
       const rankNum = myRank.trim() === "" ? null : Number(myRank);
       void flush({
         vote: next,
@@ -137,7 +191,7 @@ export function VariantCard({
   // Debounced auto-save for the comment textarea.
   const onCommentChange = useCallback(
     (next: string) => {
-      setMyComment(next);
+      dispatch({ type: "set_comment", comment: next });
       if (debounceRef.current) clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => {
         const rankNum = myRank.trim() === "" ? null : Number(myRank);
@@ -287,7 +341,7 @@ export function VariantCard({
             type="number"
             value={myRank}
             min={1}
-            onChange={(e) => setMyRank(e.target.value)}
+            onChange={(e) => dispatch({ type: "set_rank", rank: e.target.value })}
             onBlur={onRankBlur}
             className={cn(
               "h-6 w-12 px-1.5 text-[11px] font-mono",

@@ -18,7 +18,7 @@
  * cheeky 403 page since the link may be bookmarked.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useReducer, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -37,6 +37,10 @@ import type {
   AutomationKindSummary,
 } from "@/types/automations";
 
+// ---------------------------------------------------------------------------
+// Override state (schedule / model fields, null = mirror the kind's default)
+// ---------------------------------------------------------------------------
+
 interface OverrideState {
   schedule_cron: string | null;
   schedule_tz: string | null;
@@ -52,6 +56,276 @@ const EMPTY_OVERRIDES: OverrideState = {
   dollar_cap: null,
   mcp_servers: null,
 };
+
+// ---------------------------------------------------------------------------
+// Submission state machine (useReducer)
+// ---------------------------------------------------------------------------
+
+interface SubmitState {
+  submitting: boolean;
+  submitError: string | null;
+}
+
+type SubmitAction =
+  | { type: "start" }
+  | { type: "error"; message: string }
+  | { type: "reset" };
+
+function submitReducer(_state: SubmitState, action: SubmitAction): SubmitState {
+  switch (action.type) {
+    case "start":
+      return { submitting: true, submitError: null };
+    case "error":
+      return { submitting: false, submitError: action.message };
+    case "reset":
+      return { submitting: false, submitError: null };
+  }
+}
+
+const SUBMIT_IDLE: SubmitState = { submitting: false, submitError: null };
+
+// ---------------------------------------------------------------------------
+// Extracted sub-components
+// ---------------------------------------------------------------------------
+
+function NonAdminNotice({ onBack }: { onBack: () => void }) {
+  return (
+    <div className="space-y-3">
+      <Button variant="ghost" size="sm" onClick={onBack} className="-ml-2">
+        <ArrowLeft className="mr-1 size-4" />
+        Back to automations
+      </Button>
+      <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+        Only admins can create new automations. Ask an admin to set one up for you.
+      </div>
+    </div>
+  );
+}
+
+function KindPickerField({
+  activeKind,
+  kinds,
+  kindsLoading,
+  onKindChange,
+}: {
+  activeKind: AutomationKindSummary | null;
+  kinds: AutomationKindSummary[];
+  kindsLoading: boolean;
+  onKindChange: (kind: AutomationKindSummary) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <label htmlFor="kind" className="text-sm font-medium">
+        Kind
+      </label>
+      {kindsLoading ? (
+        <div className="h-10 animate-pulse rounded-md border bg-muted/40" />
+      ) : (
+        <select
+          id="kind"
+          data-testid="kind-picker"
+          required
+          value={activeKind ? `${activeKind.name}@${activeKind.version}` : ""}
+          onChange={(e) => {
+            const [n, v] = e.target.value.split("@");
+            onKindChange({ name: n, version: parseInt(v, 10) });
+          }}
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+          {kinds.length === 0 ? (
+            <option value="">No kinds registered</option>
+          ) : null}
+          {kinds.map((k) => (
+            <option key={`${k.name}@${k.version}`} value={`${k.name}@${k.version}`}>
+              {k.name} (v{k.version})
+            </option>
+          ))}
+        </select>
+      )}
+      <p className="text-xs text-muted-foreground">
+        New kinds are added by engineers and surface here automatically.
+      </p>
+    </div>
+  );
+}
+
+function IdentityFields({
+  name,
+  description,
+  scope,
+  onNameChange,
+  onDescriptionChange,
+  onScopeChange,
+}: {
+  name: string;
+  description: string;
+  scope: "org" | "user";
+  onNameChange: (v: string) => void;
+  onDescriptionChange: (v: string) => void;
+  onScopeChange: (v: "org" | "user") => void;
+}) {
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="space-y-1">
+          <label htmlFor="name" className="text-sm font-medium">
+            Name <span className="text-destructive">*</span>
+          </label>
+          <input
+            id="name"
+            data-testid="name-input"
+            required
+            value={name}
+            onChange={(e) => onNameChange(e.target.value)}
+            placeholder="Daily GitHub ship brief"
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="space-y-1">
+          <label htmlFor="scope" className="text-sm font-medium">
+            Scope
+          </label>
+          <select
+            id="scope"
+            data-testid="scope-select"
+            value={scope}
+            onChange={(e) => onScopeChange(e.target.value as "org" | "user")}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+            <option value="org">Org-wide (everyone sees the brief)</option>
+            <option value="user">Just me</option>
+          </select>
+        </div>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor="description" className="text-sm font-medium">
+          Description
+        </label>
+        <input
+          id="description"
+          value={description}
+          onChange={(e) => onDescriptionChange(e.target.value)}
+          placeholder="Optional context for teammates browsing the list."
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+        />
+      </div>
+    </>
+  );
+}
+
+function ScheduleFields({
+  scheduleCron,
+  scheduleTz,
+  onCronChange,
+  onTzChange,
+}: {
+  scheduleCron: string;
+  scheduleTz: string;
+  onCronChange: (v: string) => void;
+  onTzChange: (v: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="space-y-1">
+        <label htmlFor="cron" className="text-sm font-medium">
+          Schedule (crontab)
+        </label>
+        <input
+          id="cron"
+          data-testid="cron-input"
+          value={scheduleCron}
+          onChange={(e) => onCronChange(e.target.value)}
+          placeholder="0 9 * * *"
+          className="w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
+        />
+      </div>
+      <div className="space-y-1">
+        <label htmlFor="tz" className="text-sm font-medium">
+          Timezone (IANA)
+        </label>
+        <input
+          id="tz"
+          data-testid="tz-input"
+          value={scheduleTz}
+          onChange={(e) => onTzChange(e.target.value)}
+          placeholder="UTC"
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+        />
+      </div>
+    </div>
+  );
+}
+
+function ModelGrantsFields({
+  modelId,
+  dollarCap,
+  mcpServersText,
+  onModelIdChange,
+  onDollarCapChange,
+  onMcpServersChange,
+}: {
+  modelId: string;
+  dollarCap: number;
+  mcpServersText: string;
+  onModelIdChange: (v: string) => void;
+  onDollarCapChange: (v: number) => void;
+  onMcpServersChange: (v: string) => void;
+}) {
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="space-y-1 md:col-span-2">
+          <label htmlFor="model" className="text-sm font-medium">
+            Model
+          </label>
+          <input
+            id="model"
+            data-testid="model-input"
+            value={modelId}
+            onChange={(e) => onModelIdChange(e.target.value)}
+            placeholder="deepseek/deepseek-v4-pro"
+            className="w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
+          />
+        </div>
+        <div className="space-y-1">
+          <label htmlFor="cap" className="text-sm font-medium">
+            Dollar cap
+          </label>
+          <input
+            id="cap"
+            data-testid="cap-input"
+            type="number"
+            min={0}
+            step="0.1"
+            value={dollarCap}
+            onChange={(e) => onDollarCapChange(parseFloat(e.target.value) || 0)}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <label htmlFor="mcp" className="text-sm font-medium">
+          MCP servers
+        </label>
+        <textarea
+          id="mcp"
+          data-testid="mcp-input"
+          rows={3}
+          value={mcpServersText}
+          onChange={(e) => onMcpServersChange(e.target.value)}
+          placeholder="github"
+          className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
+        />
+        <p className="text-[10px] text-muted-foreground">One server name per line.</p>
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
 
 export default function NewAutomationPage() {
   const router = useRouter();
@@ -99,37 +373,23 @@ export default function NewAutomationPage() {
     [defaults, inputs],
   );
 
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [{ submitting, submitError }, dispatchSubmit] = useReducer(
+    submitReducer,
+    SUBMIT_IDLE,
+  );
 
   const canSubmit = useMemo(() => {
     return Boolean(activeKind && name.trim().length > 0 && !submitting);
   }, [activeKind, name, submitting]);
 
   if (session && !isAdmin) {
-    return (
-      <div className="space-y-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => router.push("/automations")}
-          className="-ml-2"
-        >
-          <ArrowLeft className="mr-1 size-4" />
-          Back to automations
-        </Button>
-        <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-          Only admins can create new automations. Ask an admin to set one up for you.
-        </div>
-      </div>
-    );
+    return <NonAdminNotice onBack={() => router.push("/automations")} />;
   }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!activeKind) return;
-    setSubmitError(null);
-    setSubmitting(true);
+    dispatchSubmit({ type: "start" });
     try {
       const mcpServers = mcpServersText
         .split("\n")
@@ -159,8 +419,10 @@ export default function NewAutomationPage() {
       const created = await createAutomation(payload);
       router.push(`/automations/${created.id}`);
     } catch (err) {
-      setSubmitError((err as Error).message || "Failed to create automation");
-      setSubmitting(false);
+      dispatchSubmit({
+        type: "error",
+        message: (err as Error).message || "Failed to create automation",
+      });
     }
   }
 
@@ -183,85 +445,24 @@ export default function NewAutomationPage() {
       </div>
 
       <form onSubmit={onSubmit} className="space-y-6" data-testid="new-automation-form">
-        {/* Kind picker */}
-        <div className="space-y-1">
-          <label htmlFor="kind" className="text-sm font-medium">
-            Kind
-          </label>
-          {kindsLoading ? (
-            <div className="h-10 animate-pulse rounded-md border bg-muted/40" />
-          ) : (
-            <select
-              id="kind"
-              data-testid="kind-picker"
-              required
-              value={activeKind ? `${activeKind.name}@${activeKind.version}` : ""}
-              onChange={(e) => {
-                const [n, v] = e.target.value.split("@");
-                setSelectedKind({ name: n, version: parseInt(v, 10) });
-                setInputs({});
-              }}
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            >
-              {kinds.length === 0 ? (
-                <option value="">No kinds registered</option>
-              ) : null}
-              {kinds.map((k) => (
-                <option key={`${k.name}@${k.version}`} value={`${k.name}@${k.version}`}>
-                  {k.name} (v{k.version})
-                </option>
-              ))}
-            </select>
-          )}
-          <p className="text-xs text-muted-foreground">
-            New kinds are added by engineers and surface here automatically.
-          </p>
-        </div>
+        <KindPickerField
+          activeKind={activeKind}
+          kinds={kinds}
+          kindsLoading={kindsLoading}
+          onKindChange={(kind) => {
+            setSelectedKind(kind);
+            setInputs({});
+          }}
+        />
 
-        {/* Name / description / scope */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="space-y-1">
-            <label htmlFor="name" className="text-sm font-medium">
-              Name <span className="text-destructive">*</span>
-            </label>
-            <input
-              id="name"
-              data-testid="name-input"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Daily GitHub ship brief"
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="scope" className="text-sm font-medium">
-              Scope
-            </label>
-            <select
-              id="scope"
-              data-testid="scope-select"
-              value={scope}
-              onChange={(e) => setScope(e.target.value as "org" | "user")}
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            >
-              <option value="org">Org-wide (everyone sees the brief)</option>
-              <option value="user">Just me</option>
-            </select>
-          </div>
-        </div>
-        <div className="space-y-1">
-          <label htmlFor="description" className="text-sm font-medium">
-            Description
-          </label>
-          <input
-            id="description"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Optional context for teammates browsing the list."
-            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-          />
-        </div>
+        <IdentityFields
+          name={name}
+          description={description}
+          scope={scope}
+          onNameChange={setName}
+          onDescriptionChange={setDescription}
+          onScopeChange={setScope}
+        />
 
         {/* Inputs form (auto-generated) */}
         <div className="space-y-2 rounded-lg border bg-muted/20 p-4">
@@ -278,96 +479,21 @@ export default function NewAutomationPage() {
           )}
         </div>
 
-        {/* Schedule */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="space-y-1">
-            <label htmlFor="cron" className="text-sm font-medium">
-              Schedule (crontab)
-            </label>
-            <input
-              id="cron"
-              data-testid="cron-input"
-              value={scheduleCron}
-              onChange={(e) =>
-                setOverrides((prev) => ({ ...prev, schedule_cron: e.target.value }))
-              }
-              placeholder="0 9 * * *"
-              className="w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="tz" className="text-sm font-medium">
-              Timezone (IANA)
-            </label>
-            <input
-              id="tz"
-              data-testid="tz-input"
-              value={scheduleTz}
-              onChange={(e) =>
-                setOverrides((prev) => ({ ...prev, schedule_tz: e.target.value }))
-              }
-              placeholder="UTC"
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
+        <ScheduleFields
+          scheduleCron={scheduleCron}
+          scheduleTz={scheduleTz}
+          onCronChange={(v) => setOverrides((prev) => ({ ...prev, schedule_cron: v }))}
+          onTzChange={(v) => setOverrides((prev) => ({ ...prev, schedule_tz: v }))}
+        />
 
-        {/* Model + grants */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div className="space-y-1 md:col-span-2">
-            <label htmlFor="model" className="text-sm font-medium">
-              Model
-            </label>
-            <input
-              id="model"
-              data-testid="model-input"
-              value={modelId}
-              onChange={(e) =>
-                setOverrides((prev) => ({ ...prev, model_id: e.target.value }))
-              }
-              placeholder="deepseek/deepseek-v4-pro"
-              className="w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="cap" className="text-sm font-medium">
-              Dollar cap
-            </label>
-            <input
-              id="cap"
-              data-testid="cap-input"
-              type="number"
-              min={0}
-              step="0.1"
-              value={dollarCap}
-              onChange={(e) =>
-                setOverrides((prev) => ({
-                  ...prev,
-                  dollar_cap: parseFloat(e.target.value) || 0,
-                }))
-              }
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label htmlFor="mcp" className="text-sm font-medium">
-            MCP servers
-          </label>
-          <textarea
-            id="mcp"
-            data-testid="mcp-input"
-            rows={3}
-            value={mcpServersText}
-            onChange={(e) =>
-              setOverrides((prev) => ({ ...prev, mcp_servers: e.target.value }))
-            }
-            placeholder="github"
-            className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
-          />
-          <p className="text-[10px] text-muted-foreground">One server name per line.</p>
-        </div>
+        <ModelGrantsFields
+          modelId={modelId}
+          dollarCap={dollarCap}
+          mcpServersText={mcpServersText}
+          onModelIdChange={(v) => setOverrides((prev) => ({ ...prev, model_id: v }))}
+          onDollarCapChange={(v) => setOverrides((prev) => ({ ...prev, dollar_cap: v }))}
+          onMcpServersChange={(v) => setOverrides((prev) => ({ ...prev, mcp_servers: v }))}
+        />
 
         {submitError ? (
           <div

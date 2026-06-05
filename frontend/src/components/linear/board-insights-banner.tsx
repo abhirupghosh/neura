@@ -58,7 +58,7 @@ function InsightTile({
         {icon}
       </div>
       <div className="min-w-0">
-        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+        <p className="text-xs uppercase tracking-wider text-muted-foreground">
           {label}
         </p>
         <p className="feel-tabular text-base font-semibold leading-tight">{value}</p>

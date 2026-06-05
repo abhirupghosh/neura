@@ -17,8 +17,14 @@ import { useDeferredValue, useEffect, useMemo, useRef } from "react";
 import { Search } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useComponents } from "@/lib/design-system/hooks";
-import { cn } from "@/lib/utils";
 
 import { CreateComponentButton } from "@/components/design-system/create-component/create-component-button";
 import { ComponentGrid } from "./component-grid";
@@ -122,26 +128,30 @@ export function CatalogLens() {
           />
         </div>
 
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>Sort</span>
-          <select
+          <Select
             value={state.sort}
-            onChange={(e) =>
-              dispatch({ type: "set_sort", value: e.target.value as SortKey })
+            onValueChange={(value) =>
+              dispatch({ type: "set_sort", value: value as SortKey })
             }
-            data-testid="catalog-sort"
-            className={cn(
-              "h-8 cursor-pointer rounded-md border border-input bg-background px-2 text-xs",
-              "focus:outline-none focus:ring-2 focus:ring-ring",
-            )}
           >
-            {SORT_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            <SelectTrigger
+              size="sm"
+              className="text-xs"
+              data-testid="catalog-sort"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SORT_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value}>
+                  {o.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       {/* Mobile-only chip bar — replaces the 224px desktop rail at <md.

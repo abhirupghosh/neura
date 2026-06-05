@@ -104,16 +104,6 @@ function SectionBody({ components }: { components: SectionComponentRow[] }) {
   );
 }
 
-interface RenderedComponentProps {
-  slug: string;
-  mergedProps: Record<string, unknown>;
-  ctx: RenderContext;
-}
-
-function RenderedComponent({ slug, mergedProps, ctx }: RenderedComponentProps) {
-  return <>{renderComponent(slug, mergedProps, ctx)}</>;
-}
-
 function ComponentRow({ row }: { row: SectionComponentRow }) {
   const component: ComponentRow = row.component;
   const merged = mergeProps(component.default_props, row.props_override);
@@ -121,6 +111,7 @@ function ComponentRow({ row }: { row: SectionComponentRow }) {
     slotName: row.slot_name,
     agentNotes: row.agent_notes,
   };
+  const rendered = renderComponent(component.slug, merged, ctx);
   return (
     <div
       data-renderer-component={component.slug}
@@ -137,9 +128,7 @@ function ComponentRow({ row }: { row: SectionComponentRow }) {
           </span>
         ) : null}
       </div>
-      <div>
-        <RenderedComponent slug={component.slug} mergedProps={merged} ctx={ctx} />
-      </div>
+      <div>{rendered}</div>
     </div>
   );
 }

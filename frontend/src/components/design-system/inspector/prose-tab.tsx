@@ -346,12 +346,14 @@ function EditableProseField({
   );
 
   // Clean up the debounce timer on unmount so a tab-switch doesn't
-  // dangle an in-flight PATCH against stale state.
+  // dangle an in-flight PATCH against stale state. The dep array is
+  // intentionally empty: ``debounceRef`` is a stable object whose
+  // identity never changes — only its ``.current`` mutates.
   useEffect(() => {
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [debounceRef]);
+  }, []);
 
   const onChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {

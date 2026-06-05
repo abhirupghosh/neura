@@ -4,6 +4,7 @@ import { MessageSquare, MessageSquarePlus, PanelLeft } from "lucide-react";
 import type { Conversation } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { formatTimeAgo } from "@/lib/utils/time";
 
 export function ChatSidebar({
   conversations,
@@ -66,7 +67,11 @@ export function ChatSidebar({
               >
                 <span className="block truncate font-medium">{conversation.title}</span>
                 <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
-                  {conversation.project_id ? "Project chat" : "Personal chat"}
+                  {conversation.updated_at
+                    ? formatTimeAgo(conversation.updated_at)
+                    : conversation.project_id
+                      ? "Project chat"
+                      : "Personal chat"}
                 </span>
               </button>
             ))

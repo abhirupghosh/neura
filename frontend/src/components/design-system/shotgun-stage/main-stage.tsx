@@ -18,7 +18,7 @@
  */
 "use client";
 
-import { Suspense, useCallback, useMemo, useState } from "react";
+import { Suspense, useCallback, useMemo, useReducer, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSWRConfig } from "swr";
 import { AlertCircle, Loader2, Sparkles, X } from "lucide-react";
@@ -39,6 +39,7 @@ import type {
   Prototype,
   PrototypeFeedback,
   PrototypeRun,
+  PrototypeRunWithVariants,
 } from "@/lib/design-system/types";
 import { LaunchDialog } from "../inspector/shotgun/launch-dialog";
 import { RegenerateButton } from "../inspector/shotgun/regenerate-button";
@@ -68,6 +69,29 @@ function formatRunStamp(iso: string | null | undefined): string {
 // Rough USD cost per variant for the default image model. Surfaced on
 // the run details row so the user can sanity-check before regenerate.
 const COST_PER_VARIANT_USD = 0.04;
+
+// ---------------------------------------------------------------------------
+// Promote state machine (promotingId + promoteError always transition together)
+// ---------------------------------------------------------------------------
+
+type PromoteState = { promotingId: string | null; promoteError: string | null };
+type PromoteAction =
+  | { type: "start"; variantId: string }
+  | { type: "success" }
+  | { type: "error"; message: string };
+
+function promoteReducer(_state: PromoteState, action: PromoteAction): PromoteState {
+  switch (action.type) {
+    case "start":
+      return { promotingId: action.variantId, promoteError: null };
+    case "success":
+      return { promotingId: null, promoteError: null };
+    case "error":
+      return { promotingId: null, promoteError: action.message };
+  }
+}
+
+const PROMOTE_INITIAL: PromoteState = { promotingId: null, promoteError: null };
 
 export function MainStage({ kind, slug }: MainStageProps) {
   return (
@@ -175,12 +199,12 @@ function MainStageInner({ kind, slug }: MainStageProps) {
   }, [activeRun]);
 
   // Promote handler, wires the optimistic SWR update + the PATCH.
-  const [promotingId, setPromotingId] = useState<string | null>(null);
-  const [promoteError, setPromoteError] = useState<string | null>(null);
+  // promotingId and promoteError always change together — managed by a reducer.
+  const [promoteState, dispatchPromote] = useReducer(promoteReducer, PROMOTE_INITIAL);
+  const { promotingId, promoteError } = promoteState;
   const onPromote = useCallback(
     async (variantId: string) => {
-      setPromotingId(variantId);
-      setPromoteError(null);
+      dispatchPromote({ type: "start", variantId });
       // Optimistic: flip is_live_rendition locally so the canonical
       // badge and bottom-bar state update before the round-trip.
       const runKey = activeRun ? shotgunKey.run(activeRun.id) : null;
@@ -200,18 +224,17 @@ function MainStageInner({ kind, slug }: MainStageProps) {
       try {
         await promotePrototypeToCanonical(variantId);
         if (runKey) await mutate(runKey);
+        dispatchPromote({ type: "success" });
       } catch (err) {
         // Roll back optimistic write.
         if (runKey) await mutate(runKey);
         if (err instanceof DesignSystemFetchError) {
           if (err.status === 403)
-            setPromoteError("Sign in with a personal session to promote.");
-          else setPromoteError(`Promote failed (${err.status}).`);
+            dispatchPromote({ type: "error", message: "Sign in with a personal session to promote." });
+          else dispatchPromote({ type: "error", message: `Promote failed (${err.status}).` });
         } else {
-          setPromoteError("Network error during promote.");
+          dispatchPromote({ type: "error", message: "Network error during promote." });
         }
-      } finally {
-        setPromotingId(null);
       }
     },
     [activeRun, mutate],
@@ -224,37 +247,15 @@ function MainStageInner({ kind, slug }: MainStageProps) {
   // Empty state, no runs yet.
   if (!activeRun && (!runs || runs.length === 0)) {
     return (
-      <div
-        className="flex h-full flex-col items-start gap-3 p-8 text-sm"
-        data-testid="shotgun-stage-empty"
-      >
-        <div className="flex items-center gap-2">
-          <Sparkles className="size-4 text-muted-foreground" />
-          <p className="font-medium">No prototype runs yet.</p>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Launch a shotgun to generate several visual variants of{" "}
-          <code className="font-mono">{slug}</code> in parallel, then leave
-          per-variant feedback to seed a follow-up.
-        </p>
-        <Button
-          type="button"
-          onClick={() => setLaunchOpen(true)}
-          disabled={!hasSession}
-          data-testid="shotgun-stage-empty-launch"
-          className="gap-1.5"
-        >
-          <Sparkles className="size-3.5" />
-          New run
-        </Button>
-        <LaunchDialog
-          open={launchOpen}
-          onOpenChange={setLaunchOpen}
-          kind={kind}
-          slug={slug}
-          onLaunched={onLaunched}
-        />
-      </div>
+      <ShotgunEmptyState
+        slug={slug}
+        kind={kind}
+        hasSession={hasSession}
+        launchOpen={launchOpen}
+        onOpenLaunch={() => setLaunchOpen(true)}
+        onLaunchOpenChange={setLaunchOpen}
+        onLaunched={onLaunched}
+      />
     );
   }
 
@@ -263,57 +264,15 @@ function MainStageInner({ kind, slug }: MainStageProps) {
       data-testid="shotgun-stage-main"
       className="flex h-full min-h-0 flex-col"
     >
-      {/* Run picker header */}
-      <header className="flex flex-wrap items-center gap-3 border-b px-6 py-3">
-        <label className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted-foreground">
-          <Sparkles className="size-3.5" />
-          Run
-          <select
-            value={selectedId ?? ""}
-            onChange={(e) => selectRun(e.target.value || null)}
-            data-testid="shotgun-stage-run-select"
-            className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs normal-case tracking-normal"
-          >
-            {(runs ?? []).map((r) => (
-              <option key={r.id} value={r.id}>
-                {formatRunStamp(r.created_at)} · {r.status} · n={r.count}
-                {r.parent_run_id ? " · child" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
+      <RunPickerHeader
+        runs={runs ?? []}
+        selectedId={selectedId}
+        hasSession={hasSession}
+        onSelectRun={selectRun}
+        onNewRun={() => setLaunchOpen(true)}
+      />
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setLaunchOpen(true)}
-          disabled={!hasSession}
-          data-testid="shotgun-stage-new-run"
-          className="ml-auto gap-1.5"
-        >
-          <Sparkles className="size-3.5" />
-          New run
-        </Button>
-      </header>
-
-      {activeRun ? (
-        <div className="flex items-center gap-3 border-b px-6 py-2 text-[11px] text-muted-foreground">
-          <Badge variant="outline" className="font-mono text-[10px]">
-            run {activeRun.id.slice(0, 8)}
-          </Badge>
-          <span data-testid="shotgun-stage-run-variants">
-            variants: <strong className="text-foreground">{activeRun.count}</strong>
-          </span>
-          <span data-testid="shotgun-stage-run-cost">
-            cost: <strong className="text-foreground">~${(activeRun.count * COST_PER_VARIANT_USD).toFixed(2)}</strong>
-          </span>
-          <span data-testid="shotgun-stage-run-status">
-            status: <strong className="text-foreground">{activeRun.status}</strong>
-          </span>
-          <span className="ml-auto font-mono text-[10px]">{activeRun.model}</span>
-        </div>
-      ) : null}
+      {activeRun ? <RunDetailsRow run={activeRun} /> : null}
 
       {runError ? (
         <div className="border-b bg-destructive/5 px-6 py-2 text-xs text-destructive">
@@ -373,41 +332,15 @@ function MainStageInner({ kind, slug }: MainStageProps) {
         ) : null}
       </div>
 
-      {/* Sticky bottom action bar. */}
       {activeRun ? (
-        <footer
-          data-testid="shotgun-stage-action-bar"
-          className="sticky bottom-0 flex flex-wrap items-center gap-3 border-t bg-card/95 px-6 py-3 backdrop-blur supports-[backdrop-filter]:bg-card/80"
-        >
-          <RegenerateButton
-            kind={kind}
-            slug={slug}
-            run={activeRun}
-            onLaunched={onLaunched}
-          />
-          {promoteError ? (
-            <span
-              data-testid="shotgun-stage-promote-error"
-              className="flex items-center gap-1.5 text-[11px] text-destructive"
-            >
-              <AlertCircle className="size-3.5" />
-              {promoteError}
-            </span>
-          ) : null}
-          <div className="ml-auto flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => router.push(`/design-system/inspector/${slug}`)}
-              data-testid="shotgun-stage-discard"
-              className="gap-1.5"
-            >
-              <X className="size-3.5" />
-              Close
-            </Button>
-          </div>
-        </footer>
+        <StageActionBar
+          kind={kind}
+          slug={slug}
+          run={activeRun}
+          promoteError={promoteError}
+          onLaunched={onLaunched}
+          onClose={() => router.push(`/design-system/inspector/${slug}`)}
+        />
       ) : null}
 
       <LaunchDialog
@@ -432,6 +365,197 @@ function MainStageLoading() {
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// ShotgunEmptyState
+// ---------------------------------------------------------------------------
+
+interface ShotgunEmptyStateProps {
+  slug: string;
+  kind: BlockCodeKind;
+  hasSession: boolean;
+  launchOpen: boolean;
+  onOpenLaunch: () => void;
+  onLaunchOpenChange: (open: boolean) => void;
+  onLaunched: (run: PrototypeRun) => void;
+}
+
+function ShotgunEmptyState({
+  slug,
+  kind,
+  hasSession,
+  launchOpen,
+  onOpenLaunch,
+  onLaunchOpenChange,
+  onLaunched,
+}: ShotgunEmptyStateProps) {
+  return (
+    <div
+      className="flex h-full flex-col items-start gap-3 p-8 text-sm"
+      data-testid="shotgun-stage-empty"
+    >
+      <div className="flex items-center gap-2">
+        <Sparkles className="size-4 text-muted-foreground" />
+        <p className="font-medium">No prototype runs yet.</p>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Launch a shotgun to generate several visual variants of{" "}
+        <code className="font-mono">{slug}</code> in parallel, then leave
+        per-variant feedback to seed a follow-up.
+      </p>
+      <Button
+        type="button"
+        onClick={onOpenLaunch}
+        disabled={!hasSession}
+        data-testid="shotgun-stage-empty-launch"
+        className="gap-1.5"
+      >
+        <Sparkles className="size-3.5" />
+        New run
+      </Button>
+      <LaunchDialog
+        open={launchOpen}
+        onOpenChange={onLaunchOpenChange}
+        kind={kind}
+        slug={slug}
+        onLaunched={onLaunched}
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// RunPickerHeader
+// ---------------------------------------------------------------------------
+
+interface RunPickerHeaderProps {
+  runs: PrototypeRun[];
+  selectedId: string | null;
+  hasSession: boolean;
+  onSelectRun: (runId: string | null) => void;
+  onNewRun: () => void;
+}
+
+function RunPickerHeader({
+  runs,
+  selectedId,
+  hasSession,
+  onSelectRun,
+  onNewRun,
+}: RunPickerHeaderProps) {
+  return (
+    <header className="flex flex-wrap items-center gap-3 border-b px-6 py-3">
+      <label className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted-foreground">
+        <Sparkles className="size-3.5" />
+        Run
+        <select
+          value={selectedId ?? ""}
+          onChange={(e) => onSelectRun(e.target.value || null)}
+          data-testid="shotgun-stage-run-select"
+          className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs normal-case tracking-normal"
+        >
+          {runs.map((r) => (
+            <option key={r.id} value={r.id}>
+              {formatRunStamp(r.created_at)} · {r.status} · n={r.count}
+              {r.parent_run_id ? " · child" : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={onNewRun}
+        disabled={!hasSession}
+        data-testid="shotgun-stage-new-run"
+        className="ml-auto gap-1.5"
+      >
+        <Sparkles className="size-3.5" />
+        New run
+      </Button>
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// RunDetailsRow
+// ---------------------------------------------------------------------------
+
+interface RunDetailsRowProps {
+  run: PrototypeRun;
+}
+
+function RunDetailsRow({ run }: RunDetailsRowProps) {
+  return (
+    <div className="flex items-center gap-3 border-b px-6 py-2 text-[11px] text-muted-foreground">
+      <Badge variant="outline" className="font-mono text-[10px]">
+        run {run.id.slice(0, 8)}
+      </Badge>
+      <span data-testid="shotgun-stage-run-variants">
+        variants: <strong className="text-foreground">{run.count}</strong>
+      </span>
+      <span data-testid="shotgun-stage-run-cost">
+        cost: <strong className="text-foreground">~${(run.count * COST_PER_VARIANT_USD).toFixed(2)}</strong>
+      </span>
+      <span data-testid="shotgun-stage-run-status">
+        status: <strong className="text-foreground">{run.status}</strong>
+      </span>
+      <span className="ml-auto font-mono text-[10px]">{run.model}</span>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// StageActionBar
+// ---------------------------------------------------------------------------
+
+interface StageActionBarProps {
+  kind: BlockCodeKind;
+  slug: string;
+  run: PrototypeRunWithVariants;
+  promoteError: string | null;
+  onLaunched: (run: PrototypeRun) => void;
+  onClose: () => void;
+}
+
+function StageActionBar({ kind, slug, run, promoteError, onLaunched, onClose }: StageActionBarProps) {
+  return (
+    <footer
+      data-testid="shotgun-stage-action-bar"
+      className="sticky bottom-0 flex flex-wrap items-center gap-3 border-t bg-card/95 px-6 py-3 backdrop-blur supports-[backdrop-filter]:bg-card/80"
+    >
+      <RegenerateButton kind={kind} slug={slug} run={run} onLaunched={onLaunched} />
+      {promoteError ? (
+        <span
+          data-testid="shotgun-stage-promote-error"
+          className="flex items-center gap-1.5 text-[11px] text-destructive"
+        >
+          <AlertCircle className="size-3.5" />
+          {promoteError}
+        </span>
+      ) : null}
+      <div className="ml-auto flex items-center gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onClose}
+          data-testid="shotgun-stage-discard"
+          className="gap-1.5"
+        >
+          <X className="size-3.5" />
+          Close
+        </Button>
+      </div>
+    </footer>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// VariantGrid
+// ---------------------------------------------------------------------------
 
 interface VariantGridProps {
   variants: Prototype[];

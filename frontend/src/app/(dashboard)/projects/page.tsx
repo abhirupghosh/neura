@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { FolderKanban, GitBranch } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import { listProjects } from "@/lib/api";
 import type { Project, GitHubIntegrationConfig } from "@/lib/types";
 import { CreateProjectDialog } from "@/components/linear/create-project-dialog";
@@ -41,7 +42,7 @@ export default function ProjectsPage() {
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-bold">Projects</h1>
+          <h1 className="font-serif text-2xl font-bold">Projects</h1>
         </div>
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
@@ -58,28 +59,25 @@ export default function ProjectsPage() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Projects</h1>
+        <h1 className="font-serif text-2xl font-bold">Projects</h1>
         <CreateProjectDialog
           onCreated={(project) => setProjects((prev) => [project, ...prev])}
         />
       </div>
 
       {projects.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed p-12 text-center">
-          <FolderKanban className="mb-4 size-12 text-muted-foreground" />
-          <h3 className="text-lg font-medium">No projects yet</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Create a project to connect your Linear board and GitHub repository
-            in one place.
-          </p>
-          <div className="mt-4">
+        <EmptyState
+          icon={FolderKanban}
+          title="No projects yet"
+          description="Create a project to connect your Linear board and GitHub repository in one place."
+          action={
             <CreateProjectDialog
               onCreated={(project) =>
                 setProjects((prev) => [project, ...prev])
               }
             />
-          </div>
-        </div>
+          }
+        />
       ) : (
         <div
           className="grid gap-4 md:grid-cols-2 lg:grid-cols-3"

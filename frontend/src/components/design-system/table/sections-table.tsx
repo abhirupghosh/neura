@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { SlidersHorizontal } from "lucide-react";
 import {
   type ColumnDef,
   flexRender,
@@ -12,7 +13,6 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 
-import { Badge } from "@/components/ui/badge";
 import {
   Table,
   TableBody,
@@ -21,7 +21,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { cn } from "@/lib/utils";
+import { EmptyState } from "@/components/ui/empty-state";
+import { StatusBadge } from "@/components/ui/status-badge";
 import type { BlockStatus, Section } from "@/lib/design-system/types";
 
 import { TableColumnHeader } from "./column-header";
@@ -33,7 +34,7 @@ import { TablePagination } from "./pagination";
 import { RowActions } from "./row-actions";
 import { TableToolbar, type Density } from "./toolbar";
 import { useToast } from "./toast";
-import { STATUS_BADGE_CLASS, relativeTime } from "./utils";
+import { relativeTime } from "./utils";
 
 const SHELL_OPTIONS = [
   { value: "main", label: "main" },
@@ -141,14 +142,9 @@ export function SectionsTable({ data }: { data: Section[] }) {
         header: ({ column }) => (
           <TableColumnHeader column={column} entity="sections" fieldKey="status" label="Status" />
         ),
-        cell: ({ row }) => {
-          const s = row.original.status;
-          return (
-            <Badge variant="outline" className={cn(STATUS_BADGE_CLASS[s])}>
-              {s}
-            </Badge>
-          );
-        },
+        cell: ({ row }) => (
+          <StatusBadge status={row.original.status} />
+        ),
         filterFn: (row, _col, value: string[]) =>
           !value?.length || value.includes(row.original.status),
       },
@@ -322,9 +318,14 @@ export function SectionsTable({ data }: { data: Section[] }) {
               <TableRow>
                 <TableCell
                   colSpan={table.getVisibleLeafColumns().length}
-                  className="py-12 text-center text-sm text-muted-foreground"
+                  className="p-0"
                 >
-                  No sections match your filters.
+                  <EmptyState
+                    icon={SlidersHorizontal}
+                    title="No sections match your filters"
+                    description="Try adjusting or clearing the active filters."
+                    variant="bare"
+                  />
                 </TableCell>
               </TableRow>
             )}

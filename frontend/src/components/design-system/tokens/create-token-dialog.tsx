@@ -94,7 +94,7 @@ export function CreateTokenDialog({ open, onOpenChange, family, onCreated }: Pro
     if (open) {
       dispatchForm({ type: "reset", valueText: meta.jsonShape });
     }
-  }, [open, meta.jsonShape]);
+  }, [open, meta.jsonShape, dispatchForm]);
 
   const handleSubmit = useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {

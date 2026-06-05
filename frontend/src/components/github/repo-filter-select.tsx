@@ -153,17 +153,11 @@ interface RepoOptionProps {
 
 function RepoOption({ label, count, selected, onClick }: RepoOptionProps) {
   return (
-    <div
+    <button
+      type="button"
       role="option"
       aria-selected={selected}
       onClick={onClick}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onClick();
-        }
-      }}
-      tabIndex={0}
       className={cn(
         "flex w-full cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm",
         "transition-colors duration-150 ease-out hover:bg-accent",
@@ -181,6 +175,6 @@ function RepoOption({ label, count, selected, onClick }: RepoOptionProps) {
       <span className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground feel-tabular">
         {count}
       </span>
-    </div>
+    </button>
   );
 }

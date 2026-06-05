@@ -160,20 +160,21 @@ export function TocSidebar({
               const active = entry.anchorId === activeAnchor;
               const focused = idx === focusIndex;
               const count = rowCounts?.[ENTITY_HEALTH_KEY[entry.tableName]];
+              // Prevent the native hash jump so it doesn't fight the smooth
+              // scroll in onJump (which uses history.replaceState to update
+              // the hash without a re-jump or history entry).
+              function handleClick(e: React.MouseEvent<HTMLAnchorElement>) {
+                e.preventDefault();
+                setFocusIndex(idx);
+                onJump(entry.anchorId);
+              }
               return (
                 <li key={entry.anchorId}>
                   <a
                     href={`#${entry.anchorId}`}
                     data-testid={`toc-link-${entry.tableName}`}
                     data-active={active ? "true" : undefined}
-                    onClick={(e) => {
-                      // Prevent the native hash jump so it doesn't fight the
-                      // smooth scroll in onJump (which uses history.replaceState
-                      // to update the hash without a re-jump or history entry).
-                      e.preventDefault();
-                      setFocusIndex(idx);
-                      onJump(entry.anchorId);
-                    }}
+                    onClick={handleClick}
                     className={cn(
                       "group flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors",
                       active
