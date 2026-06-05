@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listLinearIssues } from "@/lib/api";
 import type { LinearIssueSummary } from "@/lib/types";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ClipboardList, SearchX } from "lucide-react";
 import { IssuePriorityIcon } from "./issue-priority-icon";
 import { IssueDetailPanel } from "./issue-detail-panel";
 import { CreateIssueDialog } from "./create-issue-dialog";
@@ -105,9 +107,20 @@ export function IssueList({ projectId }: IssueListProps) {
       </div>
 
       {issues.length === 0 ? (
-        <div className="py-8 text-center text-muted-foreground">
-          {query ? "No matching issues" : "No issues found"}
-        </div>
+        <EmptyState
+          icon={query ? SearchX : ClipboardList}
+          title={query ? "No matching issues" : "No issues yet"}
+          description={
+            query
+              ? "Try a different search term or clear the filter."
+              : "Create your first issue to start tracking work."
+          }
+          action={
+            !query ? (
+              <CreateIssueDialog projectId={projectId} onCreated={() => fetchIssues()} />
+            ) : undefined
+          }
+        />
       ) : (
         <>
           <div className="rounded-lg border">

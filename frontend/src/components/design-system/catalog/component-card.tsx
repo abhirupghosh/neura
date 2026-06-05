@@ -11,7 +11,8 @@ import Link from "next/link";
 import { Eye } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import type { BlockStatus, DSComponent } from "@/lib/design-system/types";
+import { StatusBadge } from "@/components/ui/status-badge";
+import type { DSComponent } from "@/lib/design-system/types";
 import { cn } from "@/lib/utils";
 
 import { PrototypeImage } from "./prototype-image";
@@ -19,15 +20,6 @@ import { PrototypeImage } from "./prototype-image";
 interface Props {
   component: DSComponent;
 }
-
-const STATUS_STYLE: Record<BlockStatus, string> = {
-  draft: "bg-surface-warning text-surface-warning-foreground ring-1 ring-surface-warning-border",
-  proposed: "bg-surface-info text-surface-info-foreground ring-1 ring-surface-info-border",
-  approved:
-    "bg-surface-success text-surface-success-foreground ring-1 ring-surface-success-border",
-  rejected: "bg-surface-error text-surface-error-foreground ring-1 ring-surface-error-border",
-  deprecated: "bg-muted text-muted-foreground ring-1 ring-border",
-};
 
 export function ComponentCard({ component }: Props) {
   const href = `/design-system/inspector/${component.slug}`;
@@ -79,15 +71,10 @@ export function ComponentCard({ component }: Props) {
           <h3 className="truncate text-sm font-semibold leading-tight text-foreground">
             {component.name}
           </h3>
-          <span
-            className={cn(
-              "inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide",
-              STATUS_STYLE[component.status],
-            )}
+          <StatusBadge
+            status={component.status}
             data-testid="component-status"
-          >
-            {component.status}
-          </span>
+          />
         </div>
 
         <code className="truncate font-mono text-[11px] text-muted-foreground">

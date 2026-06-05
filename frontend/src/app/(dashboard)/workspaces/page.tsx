@@ -6,6 +6,7 @@ import { Users } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import { listWorkspaces } from "@/lib/api";
 import type { Workspace } from "@/lib/types";
 
@@ -26,13 +27,11 @@ export default function WorkspacesPage() {
           Loading workspaces
         </div>
       ) : workspaces.length === 0 ? (
-        <div className="py-12 text-center text-muted-foreground">
-          <Users className="mx-auto mb-3 size-10 opacity-40" />
-          <p>No workspaces found</p>
-          <p className="text-xs mt-1">
-            Workspaces are created automatically from Slack interactions
-          </p>
-        </div>
+        <EmptyState
+          icon={Users}
+          title="No workspaces yet"
+          description="Workspaces are created automatically from Slack interactions."
+        />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {workspaces.map((ws) => (

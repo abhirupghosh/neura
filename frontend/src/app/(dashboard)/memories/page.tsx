@@ -5,6 +5,7 @@ import useSWR from "swr";
 import { useSession } from "@/lib/auth/client";
 import Link from "next/link";
 import { Brain, MessageSquare, Plus, Search, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -68,7 +69,7 @@ export default function MemoriesPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Memories</h1>
+          <h1 className="font-serif text-2xl font-bold">Memories</h1>
           <p className="text-sm text-muted-foreground">
             Your personal context that Neura remembers
           </p>
@@ -123,17 +124,20 @@ export default function MemoriesPage() {
       </div>
 
       {!memories ? (
-        <div className="py-12 text-center text-muted-foreground">
-          Loading memories
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
+            <div
+              key={i}
+              className="h-28 animate-pulse rounded-lg border bg-muted"
+            />
+          ))}
         </div>
       ) : filtered?.length === 0 ? (
-        <div className="py-12 text-center text-muted-foreground">
-          <Brain className="mx-auto mb-3 size-10 opacity-40" />
-          <p>No memories yet</p>
-          <p className="text-xs mt-1">
-            Neura learns about you as you interact
-          </p>
-        </div>
+        <EmptyState
+          icon={Brain}
+          title="No memories yet"
+          description="Neura learns about you as you interact."
+        />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered?.map((mem) => (

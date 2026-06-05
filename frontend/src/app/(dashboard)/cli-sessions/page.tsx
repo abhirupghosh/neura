@@ -17,6 +17,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -31,6 +38,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
 import { CLISessionStatusBadge } from "@/components/cli-session-status-badge";
 import { useIsMobile } from "@/hooks/use-is-mobile";
 import {
@@ -210,18 +218,18 @@ export default function CLISessionsPage() {
                   >
                     Tool
                   </label>
-                  <select
-                    id={`${newSessionFormId}-tool`}
-                    className="w-full h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-                    value={tool}
-                    onChange={(e) => setTool(e.target.value as CLISessionTool)}
-                  >
-                    {TOOL_OPTIONS.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
+                  <Select value={tool} onValueChange={(v) => setTool(v as CLISessionTool)}>
+                    <SelectTrigger id={`${newSessionFormId}-tool`} className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TOOL_OPTIONS.map((t) => (
+                        <SelectItem key={t} value={t}>
+                          {t}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div>
                   <label
@@ -267,47 +275,64 @@ export default function CLISessionsPage() {
 
       {/* Filters */}
       <div className="flex gap-3">
-        <select
-          aria-label="Filter by tool"
-          className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-          value={toolFilter}
-          onChange={(e) => setToolFilter(e.target.value as CLISessionTool | "")}
-        >
-          <option value="">All tools</option>
-          {TOOL_OPTIONS.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by status"
-          className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as CLISessionStatus | "")}
-        >
-          <option value="">All statuses</option>
-          {STATUS_OPTIONS.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+        <Select value={toolFilter} onValueChange={(v) => setToolFilter(v === "all" ? "" : v as CLISessionTool)}>
+          <SelectTrigger className="w-36" aria-label="Filter by tool">
+            <SelectValue placeholder="All tools" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All tools</SelectItem>
+            {TOOL_OPTIONS.map((t) => (
+              <SelectItem key={t} value={t}>
+                {t}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v === "all" ? "" : v as CLISessionStatus)}>
+          <SelectTrigger className="w-40" aria-label="Filter by status">
+            <SelectValue placeholder="All statuses" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All statuses</SelectItem>
+            {STATUS_OPTIONS.map((s) => (
+              <SelectItem key={s} value={s}>
+                {s}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
 
       {/* Session list */}
       <ScrollArea className="flex-1">
         {!sessions ? (
-          <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
-            Loading
+          <div className="space-y-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div
+                key={i}
+                className="flex min-h-[44px] items-center rounded-lg border px-3 py-3 gap-4 animate-pulse"
+              >
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <div className="h-3.5 w-32 rounded bg-muted" />
+                    <div className="h-3.5 w-12 rounded bg-muted" />
+                    <div className="h-3.5 w-14 rounded bg-muted" />
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="h-3 w-20 rounded bg-muted" />
+                    <div className="h-3 w-12 rounded bg-muted" />
+                    <div className="h-3 w-16 rounded bg-muted" />
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         ) : sessions.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-12">
-            <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-primary/10">
-              <Terminal className="size-8 text-primary" />
-            </div>
-            <p className="text-sm text-muted-foreground">No sessions found</p>
-          </div>
+          <EmptyState
+            icon={Terminal}
+            title="No sessions found"
+            description="Start a new agent session to run Claude Code or Codex in an isolated worktree."
+          />
         ) : (
           <div className="space-y-2">
             {sessions.map((s) => (

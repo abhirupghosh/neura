@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { SlidersHorizontal } from "lucide-react";
 import {
   type ColumnDef,
   flexRender,
@@ -12,7 +13,6 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 
-import { Badge } from "@/components/ui/badge";
 import {
   Table,
   TableBody,
@@ -21,6 +21,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { EmptyState } from "@/components/ui/empty-state";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { cn } from "@/lib/utils";
 import type { BlockStatus, DSComponent } from "@/lib/design-system/types";
 
@@ -35,7 +37,6 @@ import { TableToolbar, type Density } from "./toolbar";
 import { useToast } from "./toast";
 import {
   CATEGORY_CHIP_CLASS,
-  STATUS_BADGE_CLASS,
   relativeTime,
 } from "./utils";
 
@@ -166,13 +167,10 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
         cell: ({ row }) => {
           const s = row.original.status;
           return (
-            <Badge
-              variant="outline"
-              className={cn(STATUS_BADGE_CLASS[s])}
+            <StatusBadge
+              status={s}
               data-testid={`cell-status-${row.original.slug}`}
-            >
-              {s}
-            </Badge>
+            />
           );
         },
         filterFn: (row, _col, value: string[]) =>
@@ -458,9 +456,14 @@ export function ComponentsTable({ data }: { data: DSComponent[] }) {
               <TableRow>
                 <TableCell
                   colSpan={table.getVisibleLeafColumns().length}
-                  className="py-12 text-center text-sm text-muted-foreground"
+                  className="p-0"
                 >
-                  No components match your filters.
+                  <EmptyState
+                    icon={SlidersHorizontal}
+                    title="No components match your filters"
+                    description="Try adjusting or clearing the active filters."
+                    variant="bare"
+                  />
                 </TableCell>
               </TableRow>
             )}

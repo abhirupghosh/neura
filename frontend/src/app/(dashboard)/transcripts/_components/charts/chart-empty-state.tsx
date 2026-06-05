@@ -4,10 +4,17 @@
  * Avoids "card jumps from spinner to chart" jitter by reserving the
  * same vertical space all three states use. Pads on all sides with
  * concentric radius matching the parent card.
+ *
+ * Empty and no-data variants delegate to the shared <EmptyState>
+ * primitive so the language and visual treatment stay consistent with
+ * the rest of the app. Loading and error are kept as lightweight
+ * in-place indicators — they're transient and don't need the full
+ * editorial treatment.
  */
 
-import { AlertCircle, Loader2, LineChart } from "lucide-react";
+import { AlertCircle, BarChart2, Loader2 } from "lucide-react";
 
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 
 export interface ChartEmptyStateProps {
@@ -16,21 +23,31 @@ export interface ChartEmptyStateProps {
   className?: string;
 }
 
-const COPY = {
-  loading: "Loading…",
-  empty: "No data in this window yet.",
-  error: "Couldn't load this chart.",
+const EMPTY_COPY = {
+  empty: "No sessions in this window",
   "no-data": "No data matches the current filters.",
 } as const;
 
 export function ChartEmptyState({ variant, message, className }: ChartEmptyStateProps) {
-  const Icon =
-    variant === "loading"
-      ? Loader2
-      : variant === "error"
-        ? AlertCircle
-        : LineChart;
-  const text = message ?? COPY[variant];
+  // Empty / no-data → full EmptyState primitive (editorial, branded).
+  if (variant === "empty" || variant === "no-data") {
+    const defaultMsg = EMPTY_COPY[variant];
+    return (
+      <EmptyState
+        icon={BarChart2}
+        title={message ?? defaultMsg}
+        variant="bare"
+        className={cn("h-64", className)}
+      />
+    );
+  }
+
+  // Loading / error → lightweight inline indicator (transient states
+  // don't need the full editorial treatment).
+  const Icon = variant === "loading" ? Loader2 : AlertCircle;
+  const text =
+    message ??
+    (variant === "loading" ? "Loading…" : "Couldn't load this chart.");
   const isError = variant === "error";
 
   return (

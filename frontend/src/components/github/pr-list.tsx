@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink, GitPullRequest, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { listPRs, syncRepo } from "@/lib/api/github";
 import { formatTimeAgo } from "@/lib/utils/time";
 import type { GitHubPRState, GitHubPRSummary } from "@/lib/types";
+import { EmptyState } from "@/components/ui/empty-state";
 import { PRDetail } from "./pr-detail";
 
 interface PRListProps {
@@ -170,9 +171,15 @@ export function PRList({ projectId }: PRListProps) {
       </div>
 
       {filtered.length === 0 ? (
-        <div className="py-8 text-center text-muted-foreground">
-          {search || stateFilter !== "all" ? "No matching PRs" : "No PRs found"}
-        </div>
+        <EmptyState
+          icon={GitPullRequest}
+          title={search || stateFilter !== "all" ? "No matching pull requests" : "No pull requests yet"}
+          description={
+            search || stateFilter !== "all"
+              ? "Try adjusting your search or filter."
+              : "Sync the repository to load pull requests."
+          }
+        />
       ) : (
         <div className="overflow-hidden rounded-lg border">
           <table className="w-full">

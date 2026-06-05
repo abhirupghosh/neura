@@ -9,6 +9,7 @@
 import { AlertCircle, FileSearch } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { DSComponent } from "@/lib/design-system/types";
 import { DesignSystemFetchError } from "@/lib/design-system/fetcher";
 import { cn } from "@/lib/utils";
@@ -39,7 +40,7 @@ export function ComponentGrid({
   }
 
   if (!components || components.length === 0) {
-    return <EmptyState onClearFilters={onClearFilters} hasFilters={hasFilters} />;
+    return <CatalogEmptyState onClearFilters={onClearFilters} hasFilters={hasFilters} />;
   }
 
   return (
@@ -84,7 +85,7 @@ function LoadingSkeleton() {
   );
 }
 
-function EmptyState({
+function CatalogEmptyState({
   onClearFilters,
   hasFilters,
 }: {
@@ -92,29 +93,25 @@ function EmptyState({
   hasFilters: boolean;
 }) {
   return (
-    <div
+    <EmptyState
+      icon={FileSearch}
+      title="No components match these filters"
+      description="Try widening your search or removing a facet."
+      action={
+        hasFilters ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onClearFilters}
+            data-testid="catalog-empty-clear"
+          >
+            Clear filters
+          </Button>
+        ) : undefined
+      }
       data-testid="catalog-empty"
-      className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed bg-card/40 p-12 text-center"
-    >
-      <FileSearch className="size-8 text-muted-foreground" />
-      <div>
-        <div className="text-sm font-medium">No components match these filters</div>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Try widening your search or removing a facet.
-        </p>
-      </div>
-      {hasFilters ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onClearFilters}
-          data-testid="catalog-empty-clear"
-        >
-          Clear filters
-        </Button>
-      ) : null}
-    </div>
+    />
   );
 }
 

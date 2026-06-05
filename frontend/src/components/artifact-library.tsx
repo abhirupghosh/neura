@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -265,15 +266,24 @@ export function ArtifactLibrary({
               <span className="text-right">Actions</span>
             </div>
             {fileListEmpty ? (
-              <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-                <div className="mb-2 flex size-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
-                  <EmptyIcon className="size-5" />
-                </div>
-                <p className="text-sm font-medium text-foreground">{emptyHeadline}</p>
-                <p className="max-w-sm text-xs leading-5 text-muted-foreground">
-                  {emptyDescription}
-                </p>
-              </div>
+              <EmptyState
+                icon={EmptyIcon}
+                title={emptyHeadline}
+                description={emptyDescription}
+                variant="bare"
+                className="py-16"
+                action={
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Upload className="mr-2 size-4" />
+                    Upload file
+                  </Button>
+                }
+              />
             ) : (
               files.map((file) => (
                 <div
@@ -335,15 +345,13 @@ export function ArtifactLibrary({
               <span className="text-right">Delete</span>
             </div>
             {promptListEmpty ? (
-              <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-                <div className="mb-2 flex size-10 items-center justify-center rounded-full border bg-muted text-muted-foreground">
-                  <EmptyIcon className="size-5" />
-                </div>
-                <p className="text-sm font-medium text-foreground">{emptyHeadline}</p>
-                <p className="max-w-sm text-xs leading-5 text-muted-foreground">
-                  {emptyDescription}
-                </p>
-              </div>
+              <EmptyState
+                icon={EmptyIcon}
+                title={emptyHeadline}
+                description={emptyDescription}
+                variant="bare"
+                className="py-16"
+              />
             ) : (
               artifacts.map((artifact) => (
                 <div

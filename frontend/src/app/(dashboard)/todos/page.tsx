@@ -14,6 +14,7 @@ import {
   snoozeTodo,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -93,8 +94,8 @@ export default function TodosPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl p-4 sm:p-6">
-      <header className="mb-6 flex items-center justify-between gap-4">
+    <div className="space-y-6">
+      <header className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <ListTodo className="size-5 text-muted-foreground" aria-hidden />
           <h1 className="text-xl font-semibold text-foreground">To-dos</h1>
@@ -174,22 +175,12 @@ export default function TodosPage() {
       )}
 
       {todos && todos.length === 0 && (
-        <div
+        <EmptyState
           data-testid="todos-empty"
-          className="rounded-lg border border-dashed p-8 text-center"
-        >
-          <ListTodo
-            className="mx-auto size-8 text-muted-foreground"
-            aria-hidden
-          />
-          <p className="mt-2 text-sm font-medium text-foreground">
-            No open to-dos
-          </p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Commitments captured from Slack threads land here, or add one
-            manually.
-          </p>
-        </div>
+          icon={ListTodo}
+          title="No open to-dos"
+          description="Commitments captured from Slack threads land here, or add one manually."
+        />
       )}
 
       {todos && todos.length > 0 && (

@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { Bot, LayoutGrid, RefreshCw } from "lucide-react";
+import { Bot, LayoutGrid, RefreshCw, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { getLinearBoard, moveLinearIssue, syncLinearProject } from "@/lib/api";
 import type {
   LinearBoardSummaryColumn,
@@ -179,16 +180,17 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
 
   if (!board || board.columns.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-12 text-center">
-        <h3 className="text-lg font-medium">No board data</h3>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Connect a Linear team in project settings and sync to see the board.
-        </p>
-        <Button onClick={handleSync} className="mt-4" size="sm" disabled={isSyncing}>
-          <RefreshCw className={`mr-2 size-4 ${isSyncing ? "animate-spin" : ""}`} />
-          {isSyncing ? "Syncing..." : "Sync Now"}
-        </Button>
-      </div>
+      <EmptyState
+        icon={TriangleAlert}
+        title="No board data"
+        description="Connect a Linear team in project settings and sync to see the board."
+        action={
+          <Button onClick={handleSync} size="sm" disabled={isSyncing}>
+            <RefreshCw className={`mr-2 size-4 ${isSyncing ? "animate-spin" : ""}`} />
+            {isSyncing ? "Syncing…" : "Sync Now"}
+          </Button>
+        }
+      />
     );
   }
 
