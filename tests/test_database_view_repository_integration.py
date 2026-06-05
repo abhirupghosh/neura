@@ -624,3 +624,58 @@ async def test_telemetry_fact_nested_cte_executes(seeded_pool) -> None:
     # metric is a telemetry_fact enum -> faceted.
     metric_facet = {b["value"]: b["count"] for b in result["facets"]["metric"]}
     assert metric_facet == {"events": 1, "input_tokens": 1, "output_tokens": 1}
+
+
+# --------------------------------------------------------------------------
+# Layout CHECK constraint (migration 056) — board must persist, not 500
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_board_layout_persists_on_create_update_override(seeded_pool) -> None:
+    """Regression for the saved-view 500: ``ck_dsv_layout`` / ``ck_dsvo_layout``
+    must allow ``'board'`` after migration 056. Before the fix, saving a
+    Board-layout view raised ``asyncpg.CheckViolationError`` (unhandled -> 500),
+    because Phase 3 widened the API enum to ``table|board`` without widening the
+    DB CHECK constraints (which migration 055 pinned to ``'table'``).
+    """
+    repo = _repo(seeded_pool)
+    uid = str(seeded_pool[1]["user_id"])
+
+    created = await repo.create_saved_view(
+        scope="personal",
+        owner_user_id=uid,
+        created_by_user_id=uid,
+        name="layout-regression",
+        resource_families=["code_session"],
+        layout="table",
+    )
+    # PATCH a table view -> board (the exact frontend "Save" path that 500'd).
+    updated = await repo.update_saved_view(
+        created["id"],
+        updated_by_user_id=uid,
+        group_json={"field": "status"},
+        layout="board",
+    )
+    assert updated is not None and updated["layout"] == "board"
+
+    # A board view created directly also persists.
+    board = await repo.create_saved_view(
+        scope="personal",
+        owner_user_id=uid,
+        created_by_user_id=uid,
+        name="board-direct",
+        resource_families=["code_session"],
+        group_json={"field": "status"},
+        layout="board",
+    )
+    assert board["layout"] == "board"
+
+    # The overrides table (ck_dsvo_layout) must accept board too.
+    override = await repo.upsert_override(
+        created["id"],
+        uid,
+        group_json={"field": "status"},
+        layout="board",
+    )
+    assert override["layout"] == "board"
