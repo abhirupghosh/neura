@@ -68,7 +68,7 @@ function Field({ schemaKey, prop, value, required, onChange, idPrefix }: FieldPr
   const labelEl = (
     <label htmlFor={id} className="flex items-center gap-1 text-sm font-medium">
       {label}
-      {required ? <span className="text-rose-500">*</span> : null}
+      {required ? <span className="text-destructive">*</span> : null}
     </label>
   );
 
@@ -258,7 +258,7 @@ function JsonField({ id, value, required, onChange, label, description, schemaKe
     <div className="space-y-1">
       <label htmlFor={id} className="flex items-center gap-1 text-sm font-medium">
         {label}
-        {required ? <span className="text-rose-500">*</span> : null}
+        {required ? <span className="text-destructive">*</span> : null}
       </label>
       <textarea
         id={id}
@@ -278,7 +278,7 @@ function JsonField({ id, value, required, onChange, label, description, schemaKe
         className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
       />
       {parseError ? (
-        <p className="text-xs text-rose-500">Invalid JSON: {parseError}</p>
+        <p className="text-xs text-destructive">Invalid JSON: {parseError}</p>
       ) : description ? (
         <p className="text-xs text-muted-foreground">{description}</p>
       ) : null}

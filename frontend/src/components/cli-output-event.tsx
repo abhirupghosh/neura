@@ -22,7 +22,7 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
 
   if (event.type === "stderr") {
     return (
-      <pre className="text-xs font-mono whitespace-pre-wrap text-red-500 px-3 py-0.5">
+      <pre className="text-xs font-mono whitespace-pre-wrap text-surface-error-foreground px-3 py-0.5">
         {String(event.data)}
       </pre>
     );
@@ -33,9 +33,9 @@ export function CLIOutputEventItem({ event }: CLIOutputEventProps) {
     return (
       <div className="flex items-center gap-2 px-3 py-2 text-xs border-t mt-2">
         {exitCode === 0 ? (
-          <CheckCircle className="size-3.5 text-green-500" />
+          <CheckCircle className="size-3.5 text-surface-success-foreground" />
         ) : (
-          <XCircle className="size-3.5 text-red-500" />
+          <XCircle className="size-3.5 text-destructive" />
         )}
         <span className="text-muted-foreground">
           Process exited with code <span className="font-mono font-medium">{exitCode}</span>
@@ -207,7 +207,7 @@ function ThinkingBlock({ text }: { text: string }) {
         ) : (
           <ChevronRight className="size-3 shrink-0" />
         )}
-        <Lightbulb className="size-3 shrink-0 text-yellow-500" />
+        <Lightbulb className="size-3 shrink-0 text-surface-warning-foreground" />
         <span className="text-xs font-medium text-muted-foreground">Thinking</span>
       </button>
       {open && (
@@ -262,7 +262,7 @@ function ToolResultBlock({ block }: { block: Record<string, unknown> }) {
     <div
       className={cn(
         "rounded-md border text-sm mx-3",
-        isError ? "border-red-500/30 bg-red-500/5" : "bg-muted/30"
+        isError ? "border-surface-error-border bg-surface-error" : "bg-muted/30"
       )}
     >
       <button type="button"
@@ -300,14 +300,14 @@ function ResultEvent({ data }: { data: Record<string, unknown> }) {
     <div
       className={cn(
         "rounded-md border mx-3 px-3 py-2 text-xs",
-        isError ? "border-red-500/30 bg-red-500/5" : "border-green-500/30 bg-green-500/5"
+        isError ? "border-surface-error-border bg-surface-error" : "border-surface-success-border bg-surface-success"
       )}
     >
       <div className="flex items-center gap-2 mb-1">
         {isError ? (
-          <XCircle className="size-3.5 text-red-500" />
+          <XCircle className="size-3.5 text-destructive" />
         ) : (
-          <CheckCircle className="size-3.5 text-green-500" />
+          <CheckCircle className="size-3.5 text-surface-success-foreground" />
         )}
         <span className="font-medium">{isError ? "Completed with error" : "Completed"}</span>
       </div>

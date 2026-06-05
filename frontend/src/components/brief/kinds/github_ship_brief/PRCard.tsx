@@ -83,11 +83,11 @@ export function PRCard({ block }: { block: PRCardBlock }) {
           merged {mergedLabel}
         </time>
         <span className="tabular-nums">
-          <span className="text-emerald-600 dark:text-emerald-400">
+          <span className="text-surface-success-foreground">
             +{block.additions.toLocaleString()}
           </span>
           {" / "}
-          <span className="text-rose-600 dark:text-rose-400">
+          <span className="text-surface-error-foreground">
             -{block.deletions.toLocaleString()}
           </span>
         </span>

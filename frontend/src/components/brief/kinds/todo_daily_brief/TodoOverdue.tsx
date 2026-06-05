@@ -24,7 +24,7 @@ export function TodoOverdue({ block }: { block: TodoOverdueBlock }) {
     >
       <header className="flex items-center justify-between">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <AlarmClock className="size-4 text-rose-600 dark:text-rose-400" aria-hidden />
+          <AlarmClock className="size-4 text-destructive" aria-hidden />
           Overdue
         </h3>
         <span className="text-xs text-muted-foreground tabular-nums">

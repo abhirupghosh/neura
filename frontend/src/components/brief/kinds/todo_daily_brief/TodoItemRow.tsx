@@ -49,7 +49,7 @@ export function TodoItemRow({
             className={cn(
               // Rule 9: tabular-nums keeps the due date from reflowing the row.
               "feel-tabular mt-0.5 flex items-center gap-1 text-xs",
-              overdue ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground"
+              overdue ? "text-surface-error-foreground" : "text-muted-foreground"
             )}
           >
             <CalendarClock className="size-3" aria-hidden />
