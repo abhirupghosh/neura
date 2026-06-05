@@ -35,7 +35,7 @@ function SchemaFieldRow({ name, type, required, description }: SchemaFieldRowPro
         {required ? (
           <Badge
             variant="outline"
-            className="h-4 border-amber-500/30 px-1 text-[9px] font-medium text-amber-600 dark:text-amber-400"
+            className="h-4 border-surface-warning-border px-1 text-[9px] font-medium text-surface-warning-foreground"
           >
             required
           </Badge>

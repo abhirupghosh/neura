@@ -500,7 +500,7 @@ export function CodeTab({ kind, slug }: CodeTabProps) {
       {/* History banner. */}
       {viewingHistory && activeRow ? (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs"
           data-testid="code-history-banner"
         >
           <Badge variant="outline" className="font-mono text-[10px]">

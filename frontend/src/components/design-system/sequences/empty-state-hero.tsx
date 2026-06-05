@@ -26,7 +26,7 @@ export function EmptyStateHero() {
       <div className="flex max-w-3xl flex-col gap-4">
         <div className="flex items-center gap-2">
           <Badge variant="outline" className="gap-1.5 text-[10px] uppercase tracking-wider">
-            <span aria-hidden className="size-1.5 rounded-full bg-amber-500" />
+            <span aria-hidden className="size-1.5 rounded-full bg-surface-warning-foreground" />
             zero sequences yet
           </Badge>
           <span className="text-xs text-muted-foreground">

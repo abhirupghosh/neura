@@ -21,11 +21,11 @@ interface Props {
 }
 
 const STATUS_STYLE: Record<BlockStatus, string> = {
-  draft: "bg-amber-500/10 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/30",
-  proposed: "bg-sky-500/10 text-sky-700 dark:text-sky-300 ring-1 ring-sky-500/30",
+  draft: "bg-surface-warning text-surface-warning-foreground ring-1 ring-surface-warning-border",
+  proposed: "bg-surface-info text-surface-info-foreground ring-1 ring-surface-info-border",
   approved:
-    "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30",
-  rejected: "bg-rose-500/10 text-rose-700 dark:text-rose-300 ring-1 ring-rose-500/30",
+    "bg-surface-success text-surface-success-foreground ring-1 ring-surface-success-border",
+  rejected: "bg-surface-error text-surface-error-foreground ring-1 ring-surface-error-border",
   deprecated: "bg-muted text-muted-foreground ring-1 ring-border",
 };
 
@@ -66,7 +66,7 @@ export function ComponentCard({ component }: Props) {
           <div className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-background/85 px-2 py-0.5 text-[10px] font-medium text-muted-foreground ring-1 ring-border backdrop-blur">
             <span
               aria-hidden
-              className="size-1.5 animate-pulse rounded-full bg-emerald-500"
+              className="size-1.5 animate-pulse rounded-full bg-surface-success-foreground"
             />
             live
           </div>

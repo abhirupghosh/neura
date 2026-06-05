@@ -47,7 +47,7 @@ export function RevisionsTab({ component }: RevisionsTabProps) {
           <li className="relative">
             <span
               aria-hidden
-              className="absolute -left-[1.34rem] top-1 grid size-3 place-items-center rounded-full bg-emerald-500 ring-2 ring-card"
+              className="absolute -left-[1.34rem] top-1 grid size-3 place-items-center rounded-full bg-surface-success-foreground ring-2 ring-card"
             />
             <div className="flex flex-wrap items-baseline gap-1.5">
               <span className="text-[13px] font-medium">Created</span>
@@ -73,7 +73,7 @@ export function RevisionsTab({ component }: RevisionsTabProps) {
             <li className="relative">
               <span
                 aria-hidden
-                className="absolute -left-[1.34rem] top-1 grid size-3 place-items-center rounded-full bg-amber-500 ring-2 ring-card"
+                className="absolute -left-[1.34rem] top-1 grid size-3 place-items-center rounded-full bg-surface-warning-foreground ring-2 ring-card"
               />
               <div className="flex flex-wrap items-baseline gap-1.5">
                 <span className="text-[13px] font-medium">

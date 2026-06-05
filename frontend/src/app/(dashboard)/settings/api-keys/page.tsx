@@ -101,8 +101,8 @@ function ToastBanner({
       aria-live="polite"
       className={`rounded-md p-4 text-sm ${
         toast.type === "success"
-          ? "bg-green-50 text-green-800 border border-green-200"
-          : "bg-red-50 text-red-800 border border-red-200"
+          ? "bg-surface-success text-surface-success-foreground border border-surface-success-border"
+          : "bg-surface-error text-surface-error-foreground border border-surface-error-border"
       }`}
     >
       {toast.message}
@@ -604,7 +604,7 @@ export default function ApiKeysSettingsPage() {
             Loading token status…
           </div>
         ) : error ? (
-          <div className="text-sm text-red-700">
+          <div className="text-sm text-surface-error-foreground">
             Failed to load token status:{" "}
             {error instanceof Error ? error.message : "Unknown error"}
           </div>
@@ -613,7 +613,7 @@ export default function ApiKeysSettingsPage() {
             <div className="flex items-start gap-3">
               <span
                 aria-hidden
-                className="mt-1.5 inline-block size-2 rounded-full bg-emerald-500"
+                className="mt-1.5 inline-block size-2 rounded-full bg-surface-success-foreground"
               />
               <div className="space-y-1">
                 <p className="text-sm font-medium">

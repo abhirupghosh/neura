@@ -168,7 +168,7 @@ function WizardBody({ onOpenChange, onCreated }: WizardBodyProps) {
                     "flex size-6 items-center justify-center rounded-full border text-[11px] font-medium",
                     current && "border-primary bg-primary text-primary-foreground",
                     completed &&
-                      "border-emerald-500/60 bg-emerald-500/10 text-emerald-600",
+                      "border-surface-success-border bg-surface-success text-surface-success-foreground",
                     !current && !completed && "border-muted-foreground/30 text-muted-foreground",
                   )}
                 >

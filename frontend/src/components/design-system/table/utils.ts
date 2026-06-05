@@ -21,27 +21,27 @@ export function relativeTime(iso: string | null, now: Date = new Date()): string
 
 export const STATUS_BADGE_CLASS: Record<BlockStatus, string> = {
   draft: "bg-muted text-muted-foreground border-transparent",
-  proposed: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-  approved: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
-  rejected: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
-  deprecated: "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300 border-zinc-500/30",
+  proposed: "bg-surface-warning text-surface-warning-foreground border-surface-warning-border",
+  approved: "bg-surface-success text-surface-success-foreground border-surface-success-border",
+  rejected: "bg-surface-error text-surface-error-foreground border-surface-error-border",
+  deprecated: "bg-muted text-muted-foreground border-border",
 };
 
 // Loose chip palette keyed by the canonical `ComponentCategory` enum values
 // the backend emits. Unknown / null categories fall back to muted in the
 // consumer via `CATEGORY_CHIP_CLASS[c] ?? "bg-muted text-muted-foreground"`.
 export const CATEGORY_CHIP_CLASS: Record<string, string> = {
-  action: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  form: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
-  navigation: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
-  feedback: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  data_display: "bg-teal-500/10 text-teal-700 dark:text-teal-300",
-  layout: "bg-gray-500/10 text-gray-700 dark:text-gray-300",
-  overlay: "bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300",
-  utility: "bg-slate-500/10 text-slate-700 dark:text-slate-300",
-  typography: "bg-pink-500/10 text-pink-700 dark:text-pink-300",
-  media: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
-  disclosure: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  action: "bg-surface-info text-surface-info-foreground",
+  form: "bg-accent text-accent-foreground",
+  navigation: "bg-accent text-accent-foreground",
+  feedback: "bg-surface-warning text-surface-warning-foreground",
+  data_display: "bg-brand-accent/15 text-brand-accent",
+  layout: "bg-muted text-muted-foreground",
+  overlay: "bg-muted text-muted-foreground",
+  utility: "bg-muted text-muted-foreground",
+  typography: "bg-muted text-muted-foreground",
+  media: "bg-surface-error text-surface-error-foreground",
+  disclosure: "bg-surface-success text-surface-success-foreground",
 };
 
 // ---------------------------------------------------------------------------

@@ -160,7 +160,7 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
               />
             ) : state.slugAvailability.state === "free" ? (
               <Check
-                className="size-4 text-emerald-500"
+                className="size-4 text-surface-success-foreground"
                 data-testid="step-identity-slug-free"
               />
             ) : state.slugAvailability.state === "taken" ? (
@@ -188,7 +188,7 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
             Already exists. Pick another slug.
           </span>
         ) : state.slugAvailability.state === "free" ? (
-          <span className="text-[11px] text-emerald-600">
+          <span className="text-[11px] text-surface-success-foreground">
             Slug is available.
           </span>
         ) : (

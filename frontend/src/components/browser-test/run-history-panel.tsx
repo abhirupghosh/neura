@@ -55,7 +55,7 @@ export function RunHistoryPanel({ runs }: RunHistoryPanelProps) {
             </div>
 
             {run.error_message && (
-              <p className="text-red-500">{run.error_message}</p>
+              <p className="text-destructive">{run.error_message}</p>
             )}
 
             {expandedRun === run.id && (
@@ -73,7 +73,7 @@ export function RunHistoryPanel({ runs }: RunHistoryPanelProps) {
                           <span>{a.passed ? "\u2713" : "\u2717"}</span>
                           <span
                             className={
-                              a.passed ? "text-green-600" : "text-red-600"
+                              a.passed ? "text-surface-success-foreground" : "text-surface-error-foreground"
                             }
                           >
                             {a.assertion}

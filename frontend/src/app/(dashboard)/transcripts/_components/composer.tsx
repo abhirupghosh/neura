@@ -335,7 +335,7 @@ export function Composer({
               <Check
                 aria-hidden
                 className={cn(
-                  "absolute inset-0 size-3.5 text-emerald-600",
+                  "absolute inset-0 size-3.5 text-surface-success-foreground",
                   "transition-[opacity,transform] duration-200",
                 )}
                 style={{

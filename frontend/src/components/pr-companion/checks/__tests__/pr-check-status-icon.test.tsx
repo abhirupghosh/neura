@@ -12,10 +12,10 @@ import { describe, expect, it } from "vitest";
 import { resolveCheckIconVariant } from "../pr-check-status-icon";
 
 describe("resolveCheckIconVariant", () => {
-  it("maps in_progress to a spinning amber icon", () => {
+  it("maps in_progress to a spinning warning icon", () => {
     const v = resolveCheckIconVariant("in_progress", null);
     expect(v.state).toBe("in_progress");
-    expect(v.colorClass).toContain("amber");
+    expect(v.colorClass).toContain("surface-warning");
     expect(v.spin).toBe(true);
     expect(v.ariaLabel).toBe("In progress");
   });
@@ -27,28 +27,28 @@ describe("resolveCheckIconVariant", () => {
     expect(v.spin).toBeFalsy();
   });
 
-  it("maps completed/success to a green check", () => {
+  it("maps completed/success to a success check", () => {
     const v = resolveCheckIconVariant("completed", "success");
     expect(v.state).toBe("success");
-    expect(v.colorClass).toContain("emerald");
+    expect(v.colorClass).toContain("surface-success");
     expect(v.ariaLabel).toBe("Success");
   });
 
-  it("maps completed/failure and timed_out to red x", () => {
+  it("maps completed/failure and timed_out to an error x", () => {
     const failure = resolveCheckIconVariant("completed", "failure");
     expect(failure.state).toBe("failure");
-    expect(failure.colorClass).toContain("red");
+    expect(failure.colorClass).toContain("surface-error");
 
     const timedOut = resolveCheckIconVariant("completed", "timed_out");
     expect(timedOut.state).toBe("timed_out");
-    expect(timedOut.colorClass).toContain("red");
+    expect(timedOut.colorClass).toContain("surface-error");
     expect(timedOut.ariaLabel).toBe("Timed out");
   });
 
-  it("maps action_required to an amber warning", () => {
+  it("maps action_required to a warning", () => {
     const v = resolveCheckIconVariant("completed", "action_required");
     expect(v.state).toBe("action_required");
-    expect(v.colorClass).toContain("amber");
+    expect(v.colorClass).toContain("surface-warning");
     expect(v.ariaLabel).toBe("Action required");
   });
 

@@ -93,7 +93,7 @@ export function SectionBlock({ table, anchorId, ref }: SectionBlockProps) {
           )}
         >
           {copied ? (
-            <Check className="size-4 text-emerald-600" aria-hidden />
+            <Check className="size-4 text-surface-success-foreground" aria-hidden />
           ) : (
             <Link2 className="size-4" aria-hidden />
           )}

@@ -113,7 +113,7 @@ export function TodoCard({
                   // Rule 9: tabular-nums so the date digits don't reflow the row
                   // as they change across todos.
                   "feel-tabular flex items-center gap-1",
-                  overdue && "text-rose-600 dark:text-rose-400"
+                  overdue && "text-surface-error-foreground"
                 )}
               >
                 <Calendar className="size-3" aria-hidden />

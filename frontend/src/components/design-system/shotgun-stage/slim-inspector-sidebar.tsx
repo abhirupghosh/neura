@@ -37,11 +37,11 @@ interface SlimInspectorSidebarProps {
 }
 
 const STATUS_TONES: Record<BlockStatus, string> = {
-  approved: "bg-emerald-500/15 text-emerald-700",
-  proposed: "bg-amber-500/15 text-amber-700",
+  approved: "bg-surface-success text-surface-success-foreground",
+  proposed: "bg-surface-warning text-surface-warning-foreground",
   draft: "bg-muted text-muted-foreground",
-  rejected: "bg-red-500/15 text-red-700",
-  deprecated: "bg-zinc-500/15 text-zinc-600",
+  rejected: "bg-surface-error text-surface-error-foreground",
+  deprecated: "bg-muted text-muted-foreground",
 };
 
 type ProseField = "when_used" | "how_behaves" | "interactions" | "information";
@@ -114,7 +114,7 @@ export function SlimInspectorSidebar({
             className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
           >
             {copied ? (
-              <Check className="size-3 text-emerald-500" />
+              <Check className="size-3 text-surface-success-foreground" />
             ) : (
               <Copy className="size-3" />
             )}

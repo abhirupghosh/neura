@@ -43,11 +43,11 @@ export function AuthorTally({ block }: { block: AuthorTallyBlock }) {
                 {row.pr_count}
               </td>
               <td className="py-1.5 text-right text-xs tabular-nums">
-                <span className="text-emerald-600 dark:text-emerald-400">
+                <span className="text-surface-success-foreground">
                   +{row.additions.toLocaleString()}
                 </span>
                 {" / "}
-                <span className="text-rose-600 dark:text-rose-400">
+                <span className="text-surface-error-foreground">
                   -{row.deletions.toLocaleString()}
                 </span>
               </td>

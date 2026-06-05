@@ -32,11 +32,11 @@ export function ComponentPlaceholder({
     <div
       data-renderer-placeholder={slug}
       className={cn(
-        "rounded-md border border-dashed border-amber-500/40 bg-amber-500/5 p-3 text-xs",
+        "rounded-md border border-dashed border-surface-warning-border bg-surface-warning p-3 text-xs",
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 text-amber-700 dark:text-amber-500">
+      <div className="flex items-center justify-between gap-2 text-surface-warning-foreground">
         <code className="font-mono text-[11px] uppercase tracking-wider">
           {slug}
         </code>

@@ -14,9 +14,9 @@ import {
 } from "@/lib/api";
 
 const COLUMNS: { status: string; label: string; color: string }[] = [
-  { status: "pending", label: "Pending", color: "bg-yellow-500/10 text-yellow-500" },
-  { status: "in_progress", label: "In Progress", color: "bg-blue-500/10 text-blue-500" },
-  { status: "completed", label: "Completed", color: "bg-green-500/10 text-green-500" },
+  { status: "pending", label: "Pending", color: "bg-surface-warning text-surface-warning-foreground" },
+  { status: "in_progress", label: "In Progress", color: "bg-surface-info text-surface-info-foreground" },
+  { status: "completed", label: "Completed", color: "bg-surface-success text-surface-success-foreground" },
 ];
 const TASKS_PER_STATUS = 25;
 

@@ -128,7 +128,7 @@ export function TicketKanbanBoard({
   if (error || !data) {
     return (
       <div className="flex flex-col items-center justify-center py-12 text-center">
-        <h3 className="text-lg font-medium text-red-600">
+        <h3 className="text-lg font-medium text-surface-error-foreground">
           {error ? "Error loading ticket" : "Ticket not found"}
         </h3>
         {error && (

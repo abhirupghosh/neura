@@ -60,12 +60,12 @@ interface MobileTableRow {
 }
 
 const KIND_BADGE_CLASS: Record<MobileTableRow["kind"], string> = {
-  components: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-  sections: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-  screens: "bg-teal-500/15 text-teal-700 dark:text-teal-300",
-  pages: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
-  flows: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
-  sequences: "bg-pink-500/15 text-pink-700 dark:text-pink-300",
+  components: "bg-surface-success text-surface-success-foreground",
+  sections: "bg-surface-warning text-surface-warning-foreground",
+  screens: "bg-brand-accent/15 text-brand-accent",
+  pages: "bg-surface-info text-surface-info-foreground",
+  flows: "bg-accent text-accent-foreground",
+  sequences: "bg-muted text-muted-foreground",
 };
 
 const KIND_GROUP_LABEL: Record<MobileTableRow["kind"], string> = {

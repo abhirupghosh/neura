@@ -72,7 +72,7 @@ export function GitHubConnectButton() {
     <div className="space-y-2">
       <div className="flex items-center gap-2">
         <div className="flex items-center gap-2">
-          <div className="size-2 rounded-full bg-green-500" />
+          <div className="size-2 rounded-full bg-surface-success-foreground" />
           <span className="text-sm">
             Installed on{" "}
             <span className="font-medium">{primary.account_login}</span>

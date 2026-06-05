@@ -16,7 +16,7 @@ export function AutomationSystemBanner({ content }: { content: string }) {
   return (
     <div
       data-testid="automation-system-banner"
-      className="mx-auto flex max-w-3xl items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+      className="mx-auto flex max-w-3xl items-start gap-2 rounded-md border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs text-surface-warning-foreground"
     >
       <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
       <div className="leading-relaxed">

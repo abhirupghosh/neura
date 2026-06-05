@@ -503,7 +503,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         <h3 className="text-sm font-medium">Linear Integration</h3>
 
         {!connected && !isBound && (
-          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+          <div className="rounded-md border border-surface-warning-border bg-surface-warning p-3 text-sm text-surface-warning-foreground">
             Connect your Linear account in Global Settings before binding this
             project.
           </div>
@@ -703,7 +703,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
               {syncing ? "Syncing..." : "Sync Now"}
             </Button>
           </div>
-          {error && <p className="text-sm text-red-600">{error}</p>}
+          {error && <p className="text-sm text-surface-error-foreground">{error}</p>}
         </div>
       </div>
     </div>

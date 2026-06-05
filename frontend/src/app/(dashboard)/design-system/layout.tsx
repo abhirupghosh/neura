@@ -82,9 +82,9 @@ export default function DesignSystemLayout({
             className={cn(
               "gap-1.5 px-2 py-1 text-[11px] font-medium",
               live
-                ? "bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/15"
+                ? "bg-surface-success text-surface-success-foreground hover:bg-surface-success"
                 : rateLimited
-                  ? "bg-amber-500/10 text-amber-600"
+                  ? "bg-surface-warning text-surface-warning-foreground"
                   : "text-muted-foreground",
             )}
             title={
@@ -100,9 +100,9 @@ export default function DesignSystemLayout({
               className={cn(
                 "size-1.5 rounded-full",
                 live
-                  ? "animate-pulse bg-emerald-500"
+                  ? "animate-pulse bg-surface-success-foreground"
                   : rateLimited
-                    ? "animate-pulse bg-amber-500"
+                    ? "animate-pulse bg-surface-warning-foreground"
                     : "bg-muted-foreground",
               )}
             />

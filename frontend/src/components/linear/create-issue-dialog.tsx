@@ -266,7 +266,7 @@ export function CreateIssueDialog({
             Loading Linear issue metadata…
           </div>
         ) : project && !project.linear_team_id ? (
-          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          <div className="rounded-md border border-surface-warning-border bg-surface-warning p-3 text-sm text-surface-warning-foreground">
             Bind this Neura project to a Linear team before creating issues.
           </div>
         ) : (
@@ -410,7 +410,7 @@ export function CreateIssueDialog({
           </div>
         )}
 
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {error && <p className="text-sm text-destructive">{error}</p>}
 
         <DialogFooter>
           <Button

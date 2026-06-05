@@ -118,10 +118,10 @@ const EFFORTS: readonly EffortEntry[] = [
 export type ReasoningEffort = "low" | "medium" | "high";
 
 const FAMILY_DOT: Record<ModelFamily, string> = {
-  anthropic: "bg-orange-500",
-  openai: "bg-emerald-500",
-  deepseek: "bg-sky-500",
-  zai: "bg-violet-500",
+  anthropic: "bg-primary",
+  openai: "bg-brand-accent",
+  deepseek: "bg-surface-info-foreground",
+  zai: "bg-chart-3",
 };
 
 function findModel(id: string): ModelEntry {

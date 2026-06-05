@@ -78,11 +78,11 @@ export function AutomationRunPill({ runId }: { runId: string }) {
           className={
             "size-1.5 rounded-full " +
             (run.status === "succeeded"
-              ? "bg-emerald-500"
+              ? "bg-surface-success-foreground"
               : run.status === "failed"
-                ? "bg-rose-500"
+                ? "bg-surface-error-foreground"
                 : run.status === "running"
-                  ? "bg-amber-500"
+                  ? "bg-surface-warning-foreground"
                   : "bg-muted-foreground")
           }
           aria-hidden

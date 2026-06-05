@@ -1,8 +1,8 @@
 export const BROWSER_TEST_STATUS_COLOR: Record<string, string> = {
-  passed: "bg-green-500/10 text-green-500",
-  failed: "bg-red-500/10 text-red-500",
-  errored: "bg-red-500/10 text-red-500",
-  running: "bg-blue-500/10 text-blue-500",
-  pending: "bg-yellow-500/10 text-yellow-500",
-  cancelled: "bg-gray-500/10 text-gray-500",
+  passed: "bg-surface-success text-surface-success-foreground",
+  failed: "bg-surface-error text-surface-error-foreground",
+  errored: "bg-surface-error text-surface-error-foreground",
+  running: "bg-surface-info text-surface-info-foreground",
+  pending: "bg-surface-warning text-surface-warning-foreground",
+  cancelled: "bg-muted text-muted-foreground",
 };

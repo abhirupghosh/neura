@@ -63,14 +63,14 @@ function StatusSparkline({ runs }: { runs: AutomationRun[] | undefined }) {
           className={cn(
             "size-1.5 rounded-full",
             run.status === "succeeded"
-              ? "bg-emerald-500"
+              ? "bg-surface-success-foreground"
               : run.status === "failed"
-                ? "bg-rose-500"
+                ? "bg-surface-error-foreground"
                 : run.status === "running"
-                  ? "bg-amber-500"
+                  ? "bg-surface-warning-foreground"
                   : run.status === "succeeded_with_truncation" ||
                       run.status === "succeeded_with_fallback"
-                    ? "bg-amber-400"
+                    ? "bg-surface-warning-foreground"
                     : "bg-muted-foreground/60",
           )}
           aria-hidden
@@ -123,7 +123,7 @@ export function AutomationCard({ automation, recentRuns, className }: Automation
             <ScopeIcon
               className={cn(
                 "size-3.5",
-                automation.paused ? "text-muted-foreground" : "text-emerald-600",
+                automation.paused ? "text-muted-foreground" : "text-surface-success-foreground",
               )}
               aria-hidden
             />
@@ -168,11 +168,11 @@ export function AutomationCard({ automation, recentRuns, className }: Automation
               className={cn(
                 "mr-1 inline-block size-1.5 rounded-full",
                 lastRunStatus === "succeeded"
-                  ? "bg-emerald-500"
+                  ? "bg-surface-success-foreground"
                   : lastRunStatus === "failed"
-                    ? "bg-rose-500"
+                    ? "bg-surface-error-foreground"
                     : lastRunStatus === "running"
-                      ? "bg-amber-500"
+                      ? "bg-surface-warning-foreground"
                       : "bg-muted-foreground/60",
               )}
               aria-hidden

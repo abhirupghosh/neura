@@ -490,7 +490,7 @@ export function ShotgunLightbox({
           <div className="mt-auto flex flex-col gap-2 pt-2">
             {isCanonical ? (
               <p
-                className="rounded border border-emerald-500/40 bg-emerald-500/5 px-2 py-1.5 text-[11px] text-emerald-700"
+                className="rounded border border-surface-success-border bg-surface-success px-2 py-1.5 text-[11px] text-surface-success-foreground"
                 data-testid="shotgun-lightbox-canonical-flag"
               >
                 Already canonical for this block.

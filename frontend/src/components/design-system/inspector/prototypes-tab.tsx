@@ -107,7 +107,7 @@ export function PrototypesTab({ component, prototypes }: PrototypesTabProps) {
                   </Badge>
                 ) : null}
                 {p.is_live_rendition ? (
-                  <Badge className="bg-emerald-500/15 text-emerald-700 text-[10px] hover:bg-emerald-500/20">
+                  <Badge className="bg-surface-success text-surface-success-foreground text-[10px] hover:bg-surface-success">
                     live rendition
                   </Badge>
                 ) : null}

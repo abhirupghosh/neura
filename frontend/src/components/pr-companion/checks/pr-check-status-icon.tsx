@@ -53,7 +53,7 @@ export function resolveCheckIconVariant(
   if (status === "in_progress") {
     return {
       Icon: Loader2,
-      colorClass: "text-amber-500",
+      colorClass: "text-surface-warning-foreground",
       ariaLabel: "In progress",
       state: "in_progress",
       spin: true,
@@ -72,7 +72,7 @@ export function resolveCheckIconVariant(
     case "success":
       return {
         Icon: CheckCircle2,
-        colorClass: "text-emerald-500",
+        colorClass: "text-surface-success-foreground",
         ariaLabel: "Success",
         state: "success",
       };
@@ -80,14 +80,14 @@ export function resolveCheckIconVariant(
     case "timed_out":
       return {
         Icon: XCircle,
-        colorClass: "text-red-500",
+        colorClass: "text-surface-error-foreground",
         ariaLabel: conclusion === "failure" ? "Failure" : "Timed out",
         state: conclusion,
       };
     case "action_required":
       return {
         Icon: AlertTriangle,
-        colorClass: "text-amber-500",
+        colorClass: "text-surface-warning-foreground",
         ariaLabel: "Action required",
         state: "action_required",
       };

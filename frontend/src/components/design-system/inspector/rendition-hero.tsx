@@ -317,7 +317,7 @@ function ImagePane({
           </Badge>
         ) : null}
         {prototype.is_live_rendition ? (
-          <Badge className="bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/20">
+          <Badge className="bg-surface-success text-surface-success-foreground hover:bg-surface-success">
             live rendition
           </Badge>
         ) : null}
@@ -584,7 +584,7 @@ function PrototypesPane({
               {p.source}
             </Badge>
             {p.is_live_rendition ? (
-              <Badge className="bg-emerald-500/15 text-emerald-700 text-[9px] hover:bg-emerald-500/20">
+              <Badge className="bg-surface-success text-surface-success-foreground text-[9px] hover:bg-surface-success">
                 live
               </Badge>
             ) : null}

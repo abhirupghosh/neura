@@ -25,8 +25,8 @@ interface ToastItem extends PRWriteToast {
 
 const TONE_STYLES: Record<PRWriteToastTone, string> = {
   info: "bg-foreground text-background",
-  success: "bg-emerald-600 text-emerald-50",
-  warning: "bg-amber-500 text-amber-50",
+  success: "bg-surface-success-foreground text-surface-success",
+  warning: "bg-surface-warning-foreground text-surface-warning",
   error: "bg-destructive text-destructive-foreground",
 };
 

@@ -202,8 +202,8 @@ function ToolBadge({ tool }: { tool: TelemetryTool }) {
   // Both colours are pulled from the existing palette so dark mode behaves.
   const className =
     tool === "claude"
-      ? "border-orange-500/30 bg-orange-500/10 text-orange-700 dark:text-orange-300"
-      : "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300";
+      ? "border-primary/30 bg-primary/10 text-primary"
+      : "border-surface-info-border bg-surface-info text-surface-info-foreground";
   return (
     <Badge variant="outline" className={cn("text-xs capitalize", className)}>
       {tool}

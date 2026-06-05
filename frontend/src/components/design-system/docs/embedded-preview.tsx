@@ -43,13 +43,13 @@ interface PreviewRow {
 }
 
 const STATUS_TINTS: Record<string, string> = {
-  draft: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  proposed: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  draft: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+  proposed: "border-surface-info-border bg-surface-info text-surface-info-foreground",
   approved:
-    "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  rejected: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+    "border-surface-success-border bg-surface-success text-surface-success-foreground",
+  rejected: "border-surface-error-border bg-surface-error text-surface-error-foreground",
   deprecated:
-    "border-zinc-500/30 bg-zinc-500/10 text-zinc-600 dark:text-zinc-300",
+    "border-border bg-muted/50 text-muted-foreground",
 };
 
 export function EmbeddedPreview({ entityKey }: EmbeddedPreviewProps) {
@@ -217,7 +217,7 @@ function LivePanel({
       <div className="mb-3 flex items-center justify-between gap-3">
         <Badge
           variant="outline"
-          className="gap-1.5 border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          className="gap-1.5 border-surface-success-border bg-surface-success text-surface-success-foreground"
         >
           <Sparkles className="size-3" />
           {label}

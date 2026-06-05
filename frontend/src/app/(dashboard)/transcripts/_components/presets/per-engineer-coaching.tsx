@@ -329,9 +329,9 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
                   <span
                     className={
                       direction === "more"
-                        ? "text-emerald-600"
+                        ? "text-surface-success-foreground"
                         : direction === "less"
-                          ? "text-amber-600"
+                          ? "text-surface-warning-foreground"
                           : "text-muted-foreground"
                     }
                     style={{ fontVariantNumeric: "tabular-nums" }}
@@ -355,7 +355,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
       {focusUser ? (
         <section className="rounded-2xl border bg-muted/30 p-4">
           <header className="mb-2 flex items-center gap-2">
-            <Lightbulb aria-hidden className="size-4 text-amber-600" />
+            <Lightbulb aria-hidden className="size-4 text-surface-warning-foreground" />
             <h3 className="text-sm font-medium">Suggestions</h3>
           </header>
           <ul className="space-y-1.5 text-sm text-foreground/80 [text-wrap:pretty]">

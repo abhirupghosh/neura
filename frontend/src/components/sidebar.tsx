@@ -33,6 +33,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { ProjectPicker } from "@/components/project-picker";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 
 const PROJECT_NAV_ITEMS = [
@@ -192,6 +193,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             {user?.email}
           </p>
         </div>
+        <ThemeToggle className="size-8 shrink-0" />
         <Button
           variant="ghost"
           size="icon"

@@ -132,7 +132,7 @@ export function FieldsTable({
                       <span className="font-medium">{f.field_name}</span>
                       {copied === f.field_name ? (
                         <Check
-                          className="size-3 text-emerald-600"
+                          className="size-3 text-surface-success-foreground"
                           aria-hidden
                         />
                       ) : (
@@ -150,7 +150,7 @@ export function FieldsTable({
                     {f.required ? (
                       <Badge
                         variant="outline"
-                        className="gap-1 border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                        className="gap-1 border-surface-error-border bg-surface-error text-surface-error-foreground"
                       >
                         <Lock className="size-2.5" aria-hidden />
                         required

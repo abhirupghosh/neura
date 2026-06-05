@@ -28,12 +28,12 @@ export function RunStatusBanner({ run }: RunStatusBannerProps) {
 
   if (run.status === "running") {
     icon = <Loader2 className="size-3.5 animate-spin" />;
-    tone = "border-amber-500/40 bg-amber-500/10 text-amber-800";
+    tone = "border-surface-warning-border bg-surface-warning text-surface-warning-foreground";
     label = `Generating ${run.count} variants…`;
   } else if (run.status === "completed") {
     const secs = durationSeconds(run);
     icon = <CheckCircle2 className="size-3.5" />;
-    tone = "border-emerald-500/40 bg-emerald-500/10 text-emerald-800";
+    tone = "border-surface-success-border bg-surface-success text-surface-success-foreground";
     label = secs != null
       ? `Generated ${run.variants.length} variants in ${secs}s`
       : `Generated ${run.variants.length} variants`;

@@ -109,8 +109,8 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     verb: "approved",
     icon: Check,
     pillClass:
-      "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    borderClass: "border-emerald-500/30",
+      "border-surface-success-border bg-surface-success text-surface-success-foreground",
+    borderClass: "border-surface-success-border",
     containerClass: "bg-card text-card-foreground",
   },
   CHANGES_REQUESTED: {
@@ -118,8 +118,8 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     verb: "requested changes",
     icon: X,
     pillClass:
-      "border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300",
-    borderClass: "border-red-500/30",
+      "border-surface-error-border bg-surface-error text-surface-error-foreground",
+    borderClass: "border-surface-error-border",
     containerClass: "bg-card text-card-foreground",
   },
   COMMENTED: {
@@ -145,8 +145,8 @@ const STATE_STYLES: Record<PRReviewState, StateStyle> = {
     verb: "started a review",
     icon: PauseCircle,
     pillClass:
-      "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-    borderClass: "border-amber-500/30",
+      "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+    borderClass: "border-surface-warning-border",
     containerClass: "bg-card text-card-foreground",
   },
 };

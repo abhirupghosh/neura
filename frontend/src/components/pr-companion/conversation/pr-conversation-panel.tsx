@@ -185,7 +185,7 @@ export function PrConversationPanel({ owner, repo, prNumber }: PrConversationPan
         {reviewsError ? (
           <Badge
             variant="outline"
-            className="border-red-500/50 bg-red-500/10 text-[10px] text-red-700 dark:text-red-300"
+            className="border-surface-error-border bg-surface-error text-[10px] text-surface-error-foreground"
           >
             Reviews fetch failed
           </Badge>

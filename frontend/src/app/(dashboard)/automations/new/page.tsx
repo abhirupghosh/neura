@@ -222,7 +222,7 @@ export default function NewAutomationPage() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="space-y-1">
             <label htmlFor="name" className="text-sm font-medium">
-              Name <span className="text-rose-500">*</span>
+              Name <span className="text-destructive">*</span>
             </label>
             <input
               id="name"
@@ -372,7 +372,7 @@ export default function NewAutomationPage() {
         {submitError ? (
           <div
             data-testid="submit-error"
-            className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
+            className="rounded-md border border-surface-error-border bg-surface-error p-3 text-xs text-surface-error-foreground"
           >
             {submitError}
           </div>

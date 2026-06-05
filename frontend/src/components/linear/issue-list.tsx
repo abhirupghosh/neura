@@ -78,7 +78,7 @@ export function IssueList({ projectId }: IssueListProps) {
   if (error) {
     return (
       <div className="flex flex-col items-center justify-center py-12 text-center">
-        <h3 className="text-lg font-medium text-red-600">Error loading issues</h3>
+        <h3 className="text-lg font-medium text-surface-error-foreground">Error loading issues</h3>
         <p className="mt-1 text-sm text-muted-foreground">{error}</p>
         <Button onClick={() => fetchIssues()} className="mt-4" size="sm">
           Retry

@@ -5,12 +5,12 @@ import { cn } from "@/lib/utils";
 import type { CLISessionStatus } from "@/lib/types";
 
 const STATUS_STYLES: Record<CLISessionStatus, string> = {
-  initializing: "bg-gray-500/10 text-gray-500 border-gray-500/20",
-  running: "bg-blue-500/10 text-blue-500 border-blue-500/20",
-  waiting: "bg-amber-500/10 text-amber-500 border-amber-500/20",
-  completed: "bg-green-500/10 text-green-500 border-green-500/20",
-  error: "bg-red-500/10 text-red-500 border-red-500/20",
-  stopped: "bg-orange-500/10 text-orange-500 border-orange-500/20",
+  initializing: "bg-muted text-muted-foreground border-border",
+  running: "bg-surface-info text-surface-info-foreground border-surface-info-border",
+  waiting: "bg-surface-warning text-surface-warning-foreground border-surface-warning-border",
+  completed: "bg-surface-success text-surface-success-foreground border-surface-success-border",
+  error: "bg-surface-error text-surface-error-foreground border-surface-error-border",
+  stopped: "bg-surface-warning text-surface-warning-foreground border-surface-warning-border",
 };
 
 interface CLISessionStatusBadgeProps {

@@ -67,8 +67,8 @@ export function SectionRenderer({
             className={cn(
               "rounded-full px-1.5 py-0.5 font-mono",
               section.status === "approved"
-                ? "bg-emerald-500/10 text-emerald-700"
-                : "bg-amber-500/10 text-amber-700",
+                ? "bg-surface-success text-surface-success-foreground"
+                : "bg-surface-warning text-surface-warning-foreground",
             )}
           >
             {section.status}
