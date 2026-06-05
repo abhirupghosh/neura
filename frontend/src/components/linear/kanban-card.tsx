@@ -70,7 +70,7 @@ function ClaimBadge({ overlay }: { overlay: IssueOverlay }) {
       className="flex items-center gap-1.5 text-xs text-muted-foreground"
       data-testid="kanban-card-claim-badge"
     >
-      <Bot className="size-3.5 text-sky-500" />
+      <Bot className="size-3.5 text-surface-info-foreground" />
       <span className="truncate">
         claimed by {label}
         {when ? (
@@ -93,7 +93,7 @@ function ProgressBadge({ overlay }: { overlay: IssueOverlay }) {
       className="flex items-start gap-1.5 text-xs text-muted-foreground"
       data-testid="kanban-card-progress-badge"
     >
-      <MessageSquareText className="mt-0.5 size-3.5 shrink-0 text-purple-500" />
+      <MessageSquareText className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
       <span className="line-clamp-2 text-pretty">
         {truncate(p.summary, 60)}{" "}
         <span className="feel-tabular text-muted-foreground/70">
@@ -108,7 +108,7 @@ function QuestionBadge({ overlay }: { overlay: IssueOverlay }) {
   if (overlay.open_questions_count <= 0) return null;
   return (
     <div
-      className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+      className="inline-flex items-center gap-1 rounded-full bg-surface-warning px-2 py-0.5 text-xs font-medium text-surface-warning-foreground"
       data-testid="kanban-card-question-badge"
       aria-label={`${overlay.open_questions_count} open question${overlay.open_questions_count === 1 ? "" : "s"}`}
     >

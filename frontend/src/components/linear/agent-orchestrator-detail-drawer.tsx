@@ -54,18 +54,18 @@ interface Props {
 type TabId = "all" | "progress" | "questions" | "learnings" | "claims";
 
 const KIND_COLORS: Record<string, string> = {
-  gotcha: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  pattern: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  root_cause: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
-  decision: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
-  reference: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  surprise: "bg-orange-500/10 text-orange-700 dark:text-orange-300",
+  gotcha: "bg-surface-warning text-surface-warning-foreground",
+  pattern: "bg-surface-info text-surface-info-foreground",
+  root_cause: "bg-surface-error text-surface-error-foreground",
+  decision: "bg-surface-info text-surface-info-foreground",
+  reference: "bg-surface-success text-surface-success-foreground",
+  surprise: "bg-surface-warning text-surface-warning-foreground",
 };
 
 const SEVERITY_COLORS: Record<string, string> = {
   info: "bg-muted text-muted-foreground",
-  warn: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-  blocker: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+  warn: "bg-surface-warning text-surface-warning-foreground",
+  blocker: "bg-surface-error text-surface-error-foreground",
 };
 
 const LEARNING_BODY_PREVIEW_CHARS = 160;
@@ -432,7 +432,7 @@ function TabButton(props: {
       <span
         className={`feel-tabular rounded px-1 text-[10px] ${
           props.emphasis === "warn"
-            ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+            ? "bg-surface-warning text-surface-warning-foreground"
             : "bg-muted-foreground/15"
         }`}
       >
@@ -508,12 +508,12 @@ function ProgressRow({ entry }: { entry: TimelineProgressEntry }) {
 function MirrorIcon({ ok, label }: { ok: boolean; label: string }) {
   return ok ? (
     <CheckCircle2
-      className="size-3.5 text-green-600"
+      className="size-3.5 text-surface-success-foreground"
       aria-label={`Mirrored to ${label}`}
     />
   ) : (
     <AlertTriangle
-      className="size-3.5 text-amber-500"
+      className="size-3.5 text-surface-warning-foreground"
       aria-label={`${label} mirror skipped`}
     />
   );
@@ -522,11 +522,11 @@ function MirrorIcon({ ok, label }: { ok: boolean; label: string }) {
 function QuestionRow({ entry }: { entry: TimelineQuestionEntry }) {
   return (
     <li
-      className="rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-sm"
+      className="rounded-md border border-surface-warning-border bg-surface-warning p-3 text-sm"
       data-testid="timeline-open-question"
     >
       <div className="flex items-start gap-2">
-        <MessageCircle className="mt-0.5 size-4 shrink-0 text-amber-600" />
+        <MessageCircle className="mt-0.5 size-4 shrink-0 text-surface-warning-foreground" />
         <div className="flex-1 min-w-0">
           <p className="font-medium text-pretty">{entry.prompt}</p>
           <p className="feel-tabular mt-1 flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -557,7 +557,7 @@ function ClaimRow({ entry }: { entry: ClaimHistoryEntry }) {
     <li
       className={`rounded-md border p-3 text-sm ${
         isActive
-          ? "border-sky-500/40 bg-sky-500/5"
+          ? "border-surface-info-border bg-surface-info"
           : "border-border bg-card"
       }`}
       data-testid="claim-history-entry"
@@ -566,7 +566,7 @@ function ClaimRow({ entry }: { entry: ClaimHistoryEntry }) {
       <div className="flex items-start gap-2">
         <Bot
           className={`mt-0.5 size-4 shrink-0 ${
-            isActive ? "text-sky-600" : "text-muted-foreground"
+            isActive ? "text-surface-info-foreground" : "text-muted-foreground"
           }`}
         />
         <div className="flex-1 min-w-0">
@@ -575,7 +575,7 @@ function ClaimRow({ entry }: { entry: ClaimHistoryEntry }) {
             <span
               className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider ${
                 isActive
-                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  ? "bg-surface-info text-surface-info-foreground"
                   : "bg-muted text-muted-foreground"
               }`}
             >

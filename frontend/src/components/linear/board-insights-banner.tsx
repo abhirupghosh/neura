@@ -45,9 +45,9 @@ function InsightTile({
 }: InsightTileProps) {
   const ring =
     emphasis === "warn"
-      ? "border-amber-500/30 bg-amber-500/5"
+      ? "border-surface-warning-border bg-surface-warning"
       : emphasis === "info"
-        ? "border-sky-500/30 bg-sky-500/5"
+        ? "border-surface-info-border bg-surface-info"
         : "border-border bg-card";
   return (
     <div

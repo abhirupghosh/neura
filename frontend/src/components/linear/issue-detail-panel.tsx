@@ -627,7 +627,7 @@ function IssueActions({
         )}
       </div>
       {form.saveError && (
-        <p className="text-sm text-red-600">{form.saveError}</p>
+        <p className="text-sm text-destructive">{form.saveError}</p>
       )}
     </div>
   );

@@ -449,7 +449,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                   Loading Linear workspace details
                 </div>
               ) : !linearConnected ? (
-                <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                <div className="rounded-md border border-surface-warning-border bg-surface-warning p-4 text-sm text-surface-warning-foreground">
                   <p className="font-medium">Linear not connected</p>
                   <p className="mt-1">
                     Connect your Linear account in Global Settings before
@@ -576,7 +576,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
                   Loading repos
                 </div>
               ) : !githubConnected ? (
-                <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                <div className="rounded-md border border-surface-warning-border bg-surface-warning p-4 text-sm text-surface-warning-foreground">
                   <p className="font-medium">GitHub not connected</p>
                   <p className="mt-1">
                     Connect your GitHub account in Global Settings to attach a
@@ -676,7 +676,7 @@ export function CreateProjectDialog({ onCreated }: CreateProjectDialogProps) {
             </div>
           )}
 
-          {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
+          {error && <p className="mt-4 text-sm text-destructive">{error}</p>}
         </div>
 
         <DialogFooter className="flex-row justify-between sm:justify-between">
