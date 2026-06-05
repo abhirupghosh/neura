@@ -305,7 +305,7 @@ function getServerClockSnapshot(): number {
 }
 
 function BootLog({ focused }: { focused: boolean }) {
-  const [lines, setLines] = useState<LogLine[]>([]);
+  const [lines, setLines] = useState<LogLine[]>(() => []);
   const now = useSyncExternalStore(subscribeClock, getClockSnapshot, getServerClockSnapshot);
   const nowText = now ? fmtTs(now) : "";
   const containerRef = useRef<HTMLDivElement>(null);

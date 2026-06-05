@@ -69,6 +69,14 @@ function WorkbenchUrlSyncInner() {
     () => EMPTY_WORKSPACE_TABS_STATE,
   );
 
+  // Hold the latest searchParams in a ref so the mirror effect can read
+  // them without listing them as a dependency (adding them would cause an
+  // infinite loop: replace → new searchParams → effect reruns → replace…).
+  const searchParamsRef = useRef(searchParams);
+  useEffect(() => {
+    searchParamsRef.current = searchParams;
+  });
+
   const rafRef = useRef<number | null>(null);
   const lastWrittenRef = useRef<string>("");
   useEffect(() => {
@@ -78,7 +86,7 @@ function WorkbenchUrlSyncInner() {
 
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(() => {
-      const base = new URLSearchParams(searchParams?.toString() ?? "");
+      const base = new URLSearchParams(searchParamsRef.current?.toString() ?? "");
       if (slice.tabs.length === 0) {
         base.delete("tabs");
         base.delete("active");
@@ -98,9 +106,6 @@ function WorkbenchUrlSyncInner() {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-    // We intentionally exclude `searchParams` from deps: it changes on
-    // every replace, which would cause an infinite mirror loop.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, slice.tabs, slice.activeKey, pathname, router]);
 
   return null;

@@ -19,7 +19,7 @@ import { useSectionFull } from "@/lib/design-system/hooks";
 import { cn } from "@/lib/utils";
 
 import { mergeProps } from "./merge-props";
-import { renderComponent } from "./registry";
+import { renderComponent, type RenderContext } from "./registry";
 import type {
   ComponentRow,
   SectionComponentRow,
@@ -104,9 +104,23 @@ function SectionBody({ components }: { components: SectionComponentRow[] }) {
   );
 }
 
+interface RenderedComponentProps {
+  slug: string;
+  mergedProps: Record<string, unknown>;
+  ctx: RenderContext;
+}
+
+function RenderedComponent({ slug, mergedProps, ctx }: RenderedComponentProps) {
+  return <>{renderComponent(slug, mergedProps, ctx)}</>;
+}
+
 function ComponentRow({ row }: { row: SectionComponentRow }) {
   const component: ComponentRow = row.component;
   const merged = mergeProps(component.default_props, row.props_override);
+  const ctx: RenderContext = {
+    slotName: row.slot_name,
+    agentNotes: row.agent_notes,
+  };
   return (
     <div
       data-renderer-component={component.slug}
@@ -124,10 +138,7 @@ function ComponentRow({ row }: { row: SectionComponentRow }) {
         ) : null}
       </div>
       <div>
-        {renderComponent(component.slug, merged, {
-          slotName: row.slot_name,
-          agentNotes: row.agent_notes,
-        })}
+        <RenderedComponent slug={component.slug} mergedProps={merged} ctx={ctx} />
       </div>
     </div>
   );

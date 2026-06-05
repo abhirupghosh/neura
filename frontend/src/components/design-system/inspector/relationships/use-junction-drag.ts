@@ -158,7 +158,7 @@ export function useJunctionDrag<T>({
         | "true"
         | "false",
     });
-  }, [draggingId, dragOverId, local, getId, onReorder]);
+  }, [draggingId, dragOverId, local, getId, onReorder, setLocalState]);
 
   const moveBy = useCallback(
     (id: string, delta: number): boolean => {

@@ -152,8 +152,10 @@ export function useRelatedPRs({
     return () => {
       cancelled = true;
     };
-    // identifierKey is a primitive snapshot of `validIdentifiers`; `mutate`
-    // and `state` are also primitive-stable.
+    // `identifierKey` is a primitive snapshot of validIdentifiers' contents, so
+    // the effect re-runs whenever they change. validIdentifiers itself is a
+    // fresh reference every render (the upstream source rail is unmemoized), so
+    // listing it would refetch on every render. Key on the primitive instead.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identifierKey, state, mutate]);
 
@@ -167,6 +169,7 @@ export function useRelatedPRs({
       snapshot.responsesByIdentifier.get(id),
     );
     return mergeRelatedPRs(responses, currentPRKey);
+    // identifierKey keys validIdentifiers' contents (see effect above).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identifierKey, snapshot, currentPRKey]);
 

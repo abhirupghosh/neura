@@ -176,26 +176,28 @@ export function KanbanCard({
 
   return (
     <div
-      className={`group feel-lift feel-fade-in-up min-h-[44px] cursor-pointer rounded-md border bg-card p-3 shadow-sm hover:shadow-md active:bg-accent/40 ${
+      role="button"
+      tabIndex={0}
+      className={`group feel-lift feel-fade-in-up min-h-[44px] w-full cursor-pointer rounded-md border bg-card p-3 text-left shadow-sm hover:shadow-md active:bg-accent/40 ${
         isSelected
           ? "border-primary ring-2 ring-primary/40"
           : hasChildren
             ? "border-primary/40 ring-1 ring-primary/20"
             : ""
       }`}
-      role="button"
-      tabIndex={0}
       data-testid="kanban-card"
       data-issue-id={issue.id}
       data-child-count={childCount}
       data-selected={isSelected ? "true" : "false"}
+      onClick={onClick}
       onKeyDown={(e) => {
+        // Native button keyboard activation, restored after reverting from
+        // <button> (which cannot legally wrap the external-link <a>).
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onClick?.();
         }
       }}
-      onClick={onClick}
     >
       <div className="flex items-start gap-2">
         <IssuePriorityIcon priority={issue.priority} />

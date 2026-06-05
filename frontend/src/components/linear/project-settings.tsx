@@ -94,7 +94,17 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
     selectedTeamId,
     connected,
   } = settingsData;
-  const { availableProjects, selectedLinearProjectId } = attachProjectState;
+  const canFetchLinearProjects =
+    Boolean(project) &&
+    !project?.linear_project_id &&
+    bindingMode === "attach" &&
+    Boolean(selectedTeamId);
+  const availableProjects = canFetchLinearProjects
+    ? attachProjectState.availableProjects
+    : [];
+  const selectedLinearProjectId = canFetchLinearProjects
+    ? attachProjectState.selectedLinearProjectId
+    : "";
 
   useEffect(() => {
     Promise.all([
@@ -135,18 +145,26 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
       bindingMode !== "attach" ||
       !selectedTeamId
     ) {
-      setAttachProjectState(initialAttachProjectState);
       return;
     }
 
-    getLinearProjects(selectedTeamId)
-      .then((projects) =>
-        setAttachProjectState({
-          availableProjects: projects,
-          selectedLinearProjectId: "",
-        }),
-      )
-      .catch(() => setAttachProjectState(initialAttachProjectState));
+    let cancelled = false;
+    getLinearProjects(selectedTeamId).then(
+      (projects) => {
+        if (!cancelled) {
+          setAttachProjectState({
+            availableProjects: projects,
+            selectedLinearProjectId: "",
+          });
+        }
+      },
+      () => {
+        if (!cancelled) setAttachProjectState(initialAttachProjectState);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [bindingMode, project, selectedTeamId]);
 
   const handleSave = async () => {

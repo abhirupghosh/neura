@@ -14,7 +14,7 @@
  * a toast / focus the new card.
  */
 
-import { useEffect, useMemo, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -96,48 +96,51 @@ export function CreateTokenDialog({ open, onOpenChange, family, onCreated }: Pro
     }
   }, [open, meta.jsonShape]);
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    dispatchForm({ type: "error", message: null });
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      dispatchForm({ type: "error", message: "Token name is required." });
-      return;
-    }
-    let parsedValue: Record<string, unknown>;
-    try {
-      const raw = JSON.parse(valueText);
-      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-        dispatchForm({ type: "error", message: "Value must be a JSON object." });
+  const handleSubmit = useCallback(
+    async (event: React.FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      dispatchForm({ type: "error", message: null });
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        dispatchForm({ type: "error", message: "Token name is required." });
         return;
       }
-      parsedValue = raw as Record<string, unknown>;
-    } catch (err) {
-      dispatchForm({
-        type: "error",
-        message: err instanceof Error ? err.message : "Invalid JSON",
-      });
-      return;
-    }
-    dispatchForm({ type: "submitting", submitting: true });
-    try {
-      const token = await createToken({
-        family,
-        name: trimmedName,
-        value: parsedValue,
-        description: description.trim() || null,
-      });
-      onCreated(token);
-      onOpenChange(false);
-    } catch (err) {
-      dispatchForm({
-        type: "error",
-        message: err instanceof Error ? err.message : "Failed to create token",
-      });
-    } finally {
-      dispatchForm({ type: "submitting", submitting: false });
-    }
-  };
+      let parsedValue: Record<string, unknown>;
+      try {
+        const raw = JSON.parse(valueText);
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+          dispatchForm({ type: "error", message: "Value must be a JSON object." });
+          return;
+        }
+        parsedValue = raw as Record<string, unknown>;
+      } catch (err) {
+        dispatchForm({
+          type: "error",
+          message: err instanceof Error ? err.message : "Invalid JSON",
+        });
+        return;
+      }
+      dispatchForm({ type: "submitting", submitting: true });
+      try {
+        const token = await createToken({
+          family,
+          name: trimmedName,
+          value: parsedValue,
+          description: description.trim() || null,
+        });
+        onCreated(token);
+        onOpenChange(false);
+      } catch (err) {
+        dispatchForm({
+          type: "error",
+          message: err instanceof Error ? err.message : "Failed to create token",
+        });
+      } finally {
+        dispatchForm({ type: "submitting", submitting: false });
+      }
+    },
+    [name, valueText, description, family, onCreated, onOpenChange],
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

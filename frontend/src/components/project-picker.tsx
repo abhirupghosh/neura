@@ -168,18 +168,18 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
               {search ? "No projects match your search." : "No projects yet. Create one to get started."}
             </div>
           ) : (
-            <div id={listboxId} role="listbox" className="p-1">
+            <ul id={listboxId} role="listbox" className="p-1 list-none">
               {filtered.map((project, index) => {
                 const repoName = getRepoName(project);
                 const isSelected = project.project_id === currentProjectId;
                 const isHighlighted = index === highlightIndex;
                 return (
-                  <button type="button"
+                  <li
                     key={project.project_id}
                     role="option"
                     aria-selected={isSelected}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors",
+                      "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors cursor-pointer",
                       isHighlighted && "bg-accent text-accent-foreground",
                       !isHighlighted && "hover:bg-accent/50"
                     )}
@@ -202,10 +202,10 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
                         </p>
                       )}
                     </div>
-                  </button>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
         </ScrollArea>
         <Separator />

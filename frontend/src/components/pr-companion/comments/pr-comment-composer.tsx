@@ -13,7 +13,7 @@
  * `onCancel` (optional), and the labels.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import type { KeyboardEvent } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -60,11 +60,6 @@ export function PRCommentComposer({
 }: PRCommentComposerProps) {
   const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
-  useEffect(() => {
-    if (autoFocus) textareaRef.current?.focus();
-  }, [autoFocus]);
 
   const trimmedEmpty = body.trim().length === 0;
   const disabled = submitting || trimmedEmpty;
@@ -106,12 +101,12 @@ export function PRCommentComposer({
       data-testid={dataTestId}
     >
       <Textarea
-        ref={textareaRef}
         value={body}
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         disabled={submitting}
+        autoFocus={autoFocus}
         aria-label={placeholder}
         aria-busy={submitting || undefined}
         data-testid={`${dataTestId}-textarea`}

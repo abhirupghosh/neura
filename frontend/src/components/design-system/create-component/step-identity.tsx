@@ -50,6 +50,14 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
   // overwrite a fresher status. Pure ref state — no re-renders.
   const probeIdRef = useRef(0);
 
+  // Keep a stable ref to the latest onChange so the slug-probe effect
+  // can call it without taking onChange as a dependency (which would
+  // refire the debounced probe on every parent re-render).
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  });
+
   const onNameChange = useCallback(
     (next: string) => {
       const patch: Partial<WizardState> = { name: next };
@@ -76,29 +84,29 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
   useEffect(() => {
     const slug = state.slug.trim();
     if (slug === "") {
-      onChange({ slugAvailability: { state: "idle" } });
+      onChangeRef.current({ slugAvailability: { state: "idle" } });
       return;
     }
     if (!isValidSlug(slug)) {
       // Don't probe an invalid slug — the syntax error is the louder
       // signal; we'd just generate a 404 anyway.
-      onChange({ slugAvailability: { state: "idle" } });
+      onChangeRef.current({ slugAvailability: { state: "idle" } });
       return;
     }
     const myId = ++probeIdRef.current;
-    onChange({ slugAvailability: { state: "checking" } });
+    onChangeRef.current({ slugAvailability: { state: "checking" } });
     const handle = setTimeout(() => {
       if (myId !== probeIdRef.current) return;
       void checkSlugAvailable(slug)
         .then((free) => {
           if (myId !== probeIdRef.current) return;
-          onChange({
+          onChangeRef.current({
             slugAvailability: { state: free ? "free" : "taken" },
           });
         })
         .catch((err: unknown) => {
           if (myId !== probeIdRef.current) return;
-          onChange({
+          onChangeRef.current({
             slugAvailability: {
               state: "error",
               message: err instanceof Error ? err.message : "Lookup failed",
@@ -107,11 +115,6 @@ export function StepIdentity({ state, onChange }: StepIdentityProps) {
         });
     }, DEBOUNCE_MS);
     return () => clearTimeout(handle);
-    // We intentionally exclude ``onChange`` from the deps — it would
-    // refire the probe on every parent re-render. The closure captures
-    // the latest reference via React's stable function identity guard
-    // (the parent memoizes the dispatch).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.slug]);
 
   const slugSyntaxValid = state.slug === "" || isValidSlug(state.slug);
