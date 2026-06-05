@@ -214,7 +214,7 @@ export function VariantCardLarge({
       className={cn(
         "flex flex-col gap-3 rounded-lg border bg-card p-4 shadow-sm transition-shadow",
         "hover:shadow-md",
-        isCanonical && "ring-2 ring-emerald-500/60",
+        isCanonical && "ring-2 ring-surface-success-foreground/60",
       )}
       data-testid={`shotgun-stage-variant-${variant.id}`}
       data-variant-index={variant.variant_index ?? undefined}
@@ -258,7 +258,7 @@ export function VariantCardLarge({
         {isCanonical ? (
           <Badge
             data-testid={`shotgun-stage-canonical-badge-${variant.id}`}
-            className="absolute right-2 top-2 bg-emerald-500/90 font-mono text-[10px] uppercase tracking-wider text-white"
+            className="absolute right-2 top-2 bg-surface-success-foreground font-mono text-[10px] uppercase tracking-wider text-background"
           >
             <Star className="mr-1 size-2.5" />
             Canonical

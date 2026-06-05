@@ -129,7 +129,7 @@ function Stat({
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px]",
         tone === "live"
-          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          ? "border-surface-success-border bg-surface-success text-surface-success-foreground"
           : "border-border bg-muted/40 text-foreground",
       )}
     >

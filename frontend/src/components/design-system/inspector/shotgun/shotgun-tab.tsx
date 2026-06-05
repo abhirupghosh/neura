@@ -220,7 +220,7 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
         </p>
         {!hasSession ? (
           <p
-            className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+            className="rounded-md border border-surface-warning-border bg-surface-warning px-2.5 py-1.5 text-[11px] text-surface-warning-foreground"
             data-testid="shotgun-empty-auth-warning"
           >
             Sign in to launch; runs are attributed to the authenticated
@@ -261,9 +261,9 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
           tablets, deep links from existing bookmarks). */}
       <div
         data-testid="shotgun-tab-open-main-stage-banner"
-        className="flex flex-wrap items-center gap-3 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-[12px]"
+        className="flex flex-wrap items-center gap-3 rounded-md border border-surface-info-border bg-surface-info px-3 py-2 text-[12px]"
       >
-        <Sparkles className="size-3.5 text-emerald-600" />
+        <Sparkles className="size-3.5 text-surface-info-foreground" />
         <span>
           Variant cards are bigger on the main stage. Try the new
           canvas for side-by-side review.
@@ -273,7 +273,7 @@ export function ShotgunTab({ kind, slug }: ShotgunTabProps) {
             selectedId ? `?run=${selectedId}` : ""
           }`}
           data-testid="shotgun-tab-open-main-stage-link"
-          className="ml-auto inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-background px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/10"
+          className="ml-auto inline-flex items-center gap-1 rounded-md border border-surface-info-border bg-background px-2.5 py-1 text-[11px] font-medium text-surface-info-foreground hover:bg-surface-info"
         >
           Open in main stage
           <ExternalLink className="size-3" />

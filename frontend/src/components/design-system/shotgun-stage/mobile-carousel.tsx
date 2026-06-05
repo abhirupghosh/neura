@@ -244,7 +244,7 @@ function MobileSlideImage({
         </Badge>
       ) : null}
       {isCanonical ? (
-        <Badge className="absolute right-2 top-2 bg-emerald-500/90 font-mono text-[10px] uppercase tracking-wider text-white">
+        <Badge className="absolute right-2 top-2 bg-surface-success-foreground font-mono text-[10px] uppercase tracking-wider text-background">
           <Star className="mr-1 size-2.5" />
           Canonical
         </Badge>
@@ -342,7 +342,7 @@ function BottomDrawer({
               Variant {activeIndex + 1}
             </h3>
             {isCanonical ? (
-              <Badge className="bg-emerald-500/90 font-mono text-[10px] uppercase tracking-wider text-white">
+              <Badge className="bg-surface-success-foreground font-mono text-[10px] uppercase tracking-wider text-background">
                 Canonical
               </Badge>
             ) : null}

@@ -32,8 +32,8 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 
 const TONE_STYLES: Record<ToastTone, string> = {
   info: "bg-foreground text-background",
-  warning: "bg-amber-500/95 text-amber-50",
-  success: "bg-emerald-500/95 text-emerald-50",
+  warning: "bg-surface-warning-foreground text-background",
+  success: "bg-surface-success-foreground text-background",
 };
 
 export function InspectorToastProvider({ children }: { children: ReactNode }) {

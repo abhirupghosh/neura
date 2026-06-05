@@ -270,9 +270,8 @@ const renderLabel: SlugRenderer = (props) => (
 const renderForm: SlugRenderer = (_props, ctx) => (
   <div
     className={cn(
-      "rounded-md border border-dashed border-blue-500/40 bg-blue-500/5",
-      "px-3 py-2 text-[11px] uppercase tracking-wider text-blue-700",
-      "dark:text-blue-400",
+      "rounded-md border border-dashed border-surface-info-border bg-surface-info",
+      "px-3 py-2 text-[11px] uppercase tracking-wider text-surface-info-foreground",
     )}
   >
     form context · slot {ctx.slotName ?? "root"}
@@ -298,11 +297,11 @@ const renderAlert: SlugRenderer = (props) => {
       className={cn(
         "rounded-md border px-3 py-2 text-xs",
         variant === "info"
-          ? "border-blue-500/40 bg-blue-500/5 text-blue-700 dark:text-blue-400"
+          ? "border-surface-info-border bg-surface-info text-surface-info-foreground"
           : variant === "success"
-            ? "border-emerald-500/40 bg-emerald-500/5 text-emerald-700"
+            ? "border-surface-success-border bg-surface-success text-surface-success-foreground"
             : variant === "warning"
-              ? "border-amber-500/40 bg-amber-500/5 text-amber-700"
+              ? "border-surface-warning-border bg-surface-warning text-surface-warning-foreground"
               : "border-destructive/40 bg-destructive/5 text-destructive",
       )}
     >

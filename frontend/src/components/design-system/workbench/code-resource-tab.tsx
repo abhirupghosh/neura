@@ -347,13 +347,13 @@ function ColumnsLegend({ schema }: ColumnsLegendProps) {
               </span>
               <span className="text-muted-foreground">{col.type}</span>
               {col.nullable ? (
-                <span className="text-amber-600">null</span>
+                <span className="text-surface-warning-foreground">null</span>
               ) : null}
               {col.is_jsonb ? (
-                <span className="text-blue-600">jsonb</span>
+                <span className="text-surface-info-foreground">jsonb</span>
               ) : null}
               {col.fk_to ? (
-                <span className="text-emerald-600">→ {col.fk_to}</span>
+                <span className="text-surface-success-foreground">→ {col.fk_to}</span>
               ) : null}
             </li>
           ))}

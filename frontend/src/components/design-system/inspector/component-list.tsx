@@ -28,11 +28,11 @@ interface ComponentListProps {
 }
 
 const STATUS_DOT: Record<BlockStatus, string> = {
-  approved: "bg-emerald-500",
-  proposed: "bg-amber-500",
+  approved: "bg-surface-success-foreground",
+  proposed: "bg-surface-warning-foreground",
   draft: "bg-muted-foreground/60",
-  rejected: "bg-red-500",
-  deprecated: "bg-zinc-500",
+  rejected: "bg-surface-error-foreground",
+  deprecated: "bg-muted-foreground",
 };
 
 function groupByCategory(rows: DSComponent[]): Array<[string, DSComponent[]]> {

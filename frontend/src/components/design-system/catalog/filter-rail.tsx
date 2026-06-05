@@ -111,7 +111,7 @@ export function FilterRail({ state, dispatch, isFiltered, facetCounts }: Props) 
         <FacetRow
           label={
             <span className="flex items-center gap-1">
-              <Sparkles className="size-3 text-emerald-500" />
+              <Sparkles className="size-3 text-surface-success-foreground" />
               Has live rendition
             </span>
           }
@@ -252,7 +252,7 @@ export function FilterChipBar({
       <FilterChip
         label={
           <span className="flex items-center gap-1">
-            <Sparkles className="size-3 text-emerald-500" />
+            <Sparkles className="size-3 text-surface-success-foreground" />
             Live ({facetCounts.hasLive})
           </span>
         }

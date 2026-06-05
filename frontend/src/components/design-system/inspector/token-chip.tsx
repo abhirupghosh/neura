@@ -71,24 +71,16 @@ export interface TokenChipProps {
 }
 
 const FAMILY_TONE: Record<string, string> = {
-  color: "border-pink-300/60 bg-pink-50 text-pink-900 dark:bg-pink-950/40 dark:text-pink-100 dark:border-pink-700/40",
-  typography:
-    "border-indigo-300/60 bg-indigo-50 text-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-100 dark:border-indigo-700/40",
-  spacing:
-    "border-emerald-300/60 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100 dark:border-emerald-700/40",
-  radius:
-    "border-amber-300/60 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100 dark:border-amber-700/40",
-  shadow:
-    "border-slate-300/60 bg-slate-50 text-slate-900 dark:bg-slate-950/40 dark:text-slate-100 dark:border-slate-700/40",
-  motion:
-    "border-violet-300/60 bg-violet-50 text-violet-900 dark:bg-violet-950/40 dark:text-violet-100 dark:border-violet-700/40",
-  opacity:
-    "border-zinc-300/60 bg-zinc-50 text-zinc-900 dark:bg-zinc-950/40 dark:text-zinc-100 dark:border-zinc-700/40",
-  z_index:
-    "border-cyan-300/60 bg-cyan-50 text-cyan-900 dark:bg-cyan-950/40 dark:text-cyan-100 dark:border-cyan-700/40",
-  breakpoint:
-    "border-orange-300/60 bg-orange-50 text-orange-900 dark:bg-orange-950/40 dark:text-orange-100 dark:border-orange-700/40",
-  icon: "border-teal-300/60 bg-teal-50 text-teal-900 dark:bg-teal-950/40 dark:text-teal-100 dark:border-teal-700/40",
+  color: "border-border bg-accent text-accent-foreground",
+  typography: "border-border bg-surface-info text-surface-info-foreground",
+  spacing: "border-surface-success-border bg-surface-success text-surface-success-foreground",
+  radius: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+  shadow: "border-border bg-muted text-muted-foreground",
+  motion: "border-border bg-accent text-accent-foreground",
+  opacity: "border-border bg-muted text-muted-foreground",
+  z_index: "border-surface-info-border bg-surface-info text-surface-info-foreground",
+  breakpoint: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+  icon: "border-border bg-surface-info text-surface-info-foreground",
 };
 
 const DEFAULT_TONE =

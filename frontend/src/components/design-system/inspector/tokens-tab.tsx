@@ -339,7 +339,7 @@ function AddBindingForm({
             ))}
           </datalist>
           {propName && boundProps.has(propName.trim()) ? (
-            <span className="text-[10px] text-amber-700 dark:text-amber-400">
+            <span className="text-[10px] text-surface-warning-foreground">
               already bound; saving will replace
             </span>
           ) : null}

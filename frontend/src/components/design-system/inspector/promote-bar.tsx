@@ -64,7 +64,7 @@ function PromoteBarControls({ component }: PromoteBarProps) {
         className={cn(
           "h-8 rounded-md border border-input bg-background px-2 text-xs font-mono uppercase",
           "focus:outline-none focus:ring-2 focus:ring-ring",
-          dirty && "ring-2 ring-amber-500/50",
+          dirty && "ring-2 ring-surface-warning-border",
         )}
         data-testid="promote-status-select"
       >
@@ -75,7 +75,7 @@ function PromoteBarControls({ component }: PromoteBarProps) {
         ))}
       </select>
       {dirty ? (
-        <span className="font-mono text-[10px] text-amber-600">
+        <span className="font-mono text-[10px] text-surface-warning-foreground">
           {component.status} -&gt; {pending}
         </span>
       ) : null}

@@ -183,7 +183,7 @@ export function TocSidebar({
                         className={cn(
                           "rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums",
                           count > 0
-                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            ? "bg-surface-success text-surface-success-foreground"
                             : "bg-muted text-muted-foreground/80",
                         )}
                       >

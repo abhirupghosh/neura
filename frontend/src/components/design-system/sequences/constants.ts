@@ -9,15 +9,15 @@ import type { BlockStatus, SequenceSignal } from "@/lib/design-system/types";
 
 export const STATUS_BADGE_CLASSES: Record<BlockStatus, string> = {
   draft:
-    "h-5 border-slate-400/40 bg-slate-500/10 px-1.5 text-[10px] uppercase tracking-wider text-slate-600 dark:text-slate-300",
+    "h-5 border-border bg-muted px-1.5 text-[10px] uppercase tracking-wider text-muted-foreground",
   proposed:
-    "h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] uppercase tracking-wider text-amber-700 dark:text-amber-300",
+    "h-5 border-surface-warning-border bg-surface-warning px-1.5 text-[10px] uppercase tracking-wider text-surface-warning-foreground",
   approved:
-    "h-5 border-emerald-500/40 bg-emerald-500/10 px-1.5 text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-300",
+    "h-5 border-surface-success-border bg-surface-success px-1.5 text-[10px] uppercase tracking-wider text-surface-success-foreground",
   rejected:
-    "h-5 border-rose-500/40 bg-rose-500/10 px-1.5 text-[10px] uppercase tracking-wider text-rose-700 dark:text-rose-300",
+    "h-5 border-surface-error-border bg-surface-error px-1.5 text-[10px] uppercase tracking-wider text-surface-error-foreground",
   deprecated:
-    "h-5 border-zinc-500/40 bg-zinc-500/10 px-1.5 text-[10px] uppercase tracking-wider text-zinc-600 dark:text-zinc-300",
+    "h-5 border-border bg-muted px-1.5 text-[10px] uppercase tracking-wider text-muted-foreground",
 };
 
 export const SIGNAL_META: Record<
@@ -28,21 +28,21 @@ export const SIGNAL_META: Record<
     label: "Signal 1",
     description: "Override — classification correction.",
     color:
-      "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300",
-    ringColor: "ring-violet-500/40",
+      "border-border bg-accent text-accent-foreground",
+    ringColor: "ring-ring/40",
   },
   signal_2: {
     label: "Signal 2",
     description: "Edit — diff between AI draft and final reply.",
-    color: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-    ringColor: "ring-sky-500/40",
+    color: "border-surface-info-border bg-surface-info text-surface-info-foreground",
+    ringColor: "ring-surface-info-border",
   },
   signal_3: {
     label: "Signal 3",
     description: "Outcome confirmation in batch review.",
     color:
-      "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    ringColor: "ring-emerald-500/40",
+      "border-surface-success-border bg-surface-success text-surface-success-foreground",
+    ringColor: "ring-surface-success-border",
   },
 };
 
@@ -52,16 +52,16 @@ export const SIGNAL_META: Record<
  * so the tree communicates "this is a fork in the road, not a step."
  */
 export const BRANCH_LABEL_CLASSES: Record<string, string> = {
-  edit: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  edit: "border-surface-info-border bg-surface-info text-surface-info-foreground",
   regenerate:
-    "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  cancel: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-  discard: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-  retry: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  error: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+    "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+  cancel: "border-surface-error-border bg-surface-error text-surface-error-foreground",
+  discard: "border-surface-error-border bg-surface-error text-surface-error-foreground",
+  retry: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+  error: "border-surface-error-border bg-surface-error text-surface-error-foreground",
   high_conf:
-    "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  med_conf: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  low_conf: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-  alternative: "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+    "border-surface-success-border bg-surface-success text-surface-success-foreground",
+  med_conf: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+  low_conf: "border-surface-error-border bg-surface-error text-surface-error-foreground",
+  alternative: "border-border bg-accent text-accent-foreground",
 };
