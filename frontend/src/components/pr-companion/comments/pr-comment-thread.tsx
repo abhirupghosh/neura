@@ -82,7 +82,7 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
       className={cn(
         "my-2 rounded-md border bg-card text-card-foreground shadow-sm",
         thread.resolved && "border-muted-foreground/20 bg-muted/40",
-        thread.outdated && "border-amber-500/40"
+        thread.outdated && "border-surface-warning-border"
       )}
     >
       <header className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
@@ -110,7 +110,7 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
         {thread.resolved ? (
           <Badge
             variant="outline"
-            className="border-emerald-500/50 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300"
+            className="border-surface-success-border bg-surface-success text-[10px] text-surface-success-foreground"
           >
             Resolved
           </Badge>
@@ -121,7 +121,7 @@ export function PrCommentThread({ thread }: PrCommentThreadProps) {
               <TooltipTrigger asChild>
                 <Badge
                   variant="outline"
-                  className="border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                  className="border-surface-warning-border bg-surface-warning text-[10px] text-surface-warning-foreground"
                 >
                   <History className="mr-0.5 size-3" aria-hidden />
                   Outdated

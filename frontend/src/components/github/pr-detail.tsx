@@ -27,14 +27,14 @@ interface PRDetailProps {
 }
 
 const STATE_BADGE: Record<GitHubPRState, string> = {
-  open: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/30",
-  merged: "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/30",
-  closed: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
+  open: "bg-surface-success text-surface-success-foreground border-surface-success-border",
+  merged: "bg-accent text-accent-foreground border-border",
+  closed: "bg-surface-error text-surface-error-foreground border-surface-error-border",
 };
 
 const REVIEW_STATE_BADGE: Record<GitHubReviewState, string> = {
-  approved: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/30",
-  changes_requested: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
+  approved: "bg-surface-success text-surface-success-foreground border-surface-success-border",
+  changes_requested: "bg-surface-error text-surface-error-foreground border-surface-error-border",
   commented: "bg-muted text-muted-foreground border-border",
   dismissed: "bg-muted text-muted-foreground border-border",
 };
@@ -376,8 +376,8 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
 
             <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
               <span className="feel-tabular">
-                <span className="text-green-600">+{displayPR.additions}</span>{" "}
-                <span className="text-red-600">-{displayPR.deletions}</span>
+                <span className="text-surface-success-foreground">+{displayPR.additions}</span>{" "}
+                <span className="text-surface-error-foreground">-{displayPR.deletions}</span>
               </span>
               <span className="feel-tabular">
                 {displayPR.changed_files} file{displayPR.changed_files === 1 ? "" : "s"}
@@ -415,7 +415,7 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
           )}
 
           {fullPRError && (
-            <p className="text-sm text-red-600">{fullPRError}</p>
+            <p className="text-sm text-destructive">{fullPRError}</p>
           )}
 
           <div className="space-y-2">
@@ -445,7 +445,7 @@ export function PRDetail({ pr, projectId, onClose }: PRDetailProps) {
                 <div className="size-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
               </div>
             ) : commentsError ? (
-              <p className="py-4 text-sm text-red-600">{commentsError}</p>
+              <p className="py-4 text-sm text-destructive">{commentsError}</p>
             ) : (
               <div className="space-y-3">
                 {tab === "issue_comments" &&

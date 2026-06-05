@@ -20,9 +20,9 @@ type StateFilter = "all" | GitHubPRState;
 // goes through the API so the cache-side `state` index actually carries
 // its weight; search is client-side over the loaded page.
 const STATE_BADGE: Record<GitHubPRState, string> = {
-  open: "bg-green-500/10 text-green-700 dark:text-green-400 border-green-500/30",
-  merged: "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/30",
-  closed: "bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30",
+  open: "bg-surface-success text-surface-success-foreground border-surface-success-border",
+  merged: "bg-surface-info text-surface-info-foreground border-surface-info-border",
+  closed: "bg-surface-error text-surface-error-foreground border-surface-error-border",
 };
 const PR_PAGE_LIMIT = 50;
 
@@ -114,7 +114,7 @@ export function PRList({ projectId }: PRListProps) {
   if (error) {
     return (
       <div className="flex flex-col items-center justify-center py-12 text-center">
-        <h3 className="text-lg font-medium text-red-600">Error loading PRs</h3>
+        <h3 className="text-lg font-medium text-surface-error-foreground">Error loading PRs</h3>
         <p className="mt-1 text-sm text-muted-foreground">{error}</p>
         <Button onClick={() => fetchPRs()} className="mt-4" size="sm">
           Retry
