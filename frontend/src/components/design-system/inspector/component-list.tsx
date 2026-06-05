@@ -93,6 +93,13 @@ export function ComponentList({
     [filtered],
   );
 
+  // Keep a ref to the latest reactive values so the event listener never
+  // needs to be re-registered (avoids the no-effect-event-handler diagnostic).
+  const keyNavStateRef = useRef({ flatSlugs, activeSlug, router });
+  useEffect(() => {
+    keyNavStateRef.current = { flatSlugs, activeSlug, router };
+  });
+
   // j/k keyboard navigation when the list (or any descendant) has focus.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -102,24 +109,25 @@ export function ComponentList({
       const tag = (document.activeElement?.tagName ?? "").toLowerCase();
       if (tag === "input" || tag === "textarea") return; // don't hijack search
 
-      const current = activeSlug ?? "";
-      const idx = flatSlugs.indexOf(current);
+      const { flatSlugs: slugs, activeSlug: active, router: nav } = keyNavStateRef.current;
+      const current = active ?? "";
+      const idx = slugs.indexOf(current);
       let nextIdx = idx;
-      if (e.key === "j") nextIdx = Math.min(flatSlugs.length - 1, idx + 1);
+      if (e.key === "j") nextIdx = Math.min(slugs.length - 1, idx + 1);
       if (e.key === "k") nextIdx = Math.max(0, idx - 1);
       if (e.key === "Enter" && idx >= 0) {
-        router.push(`/design-system/inspector/${flatSlugs[idx]}`);
+        nav.push(`/design-system/inspector/${slugs[idx]}`);
         e.preventDefault();
         return;
       }
-      if (nextIdx !== idx && flatSlugs[nextIdx]) {
-        router.push(`/design-system/inspector/${flatSlugs[nextIdx]}`);
+      if (nextIdx !== idx && slugs[nextIdx]) {
+        nav.push(`/design-system/inspector/${slugs[nextIdx]}`);
         e.preventDefault();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [flatSlugs, activeSlug, router]);
+  }, []);
 
   const grouped = useMemo(() => groupByCategory(filtered), [filtered]);
 

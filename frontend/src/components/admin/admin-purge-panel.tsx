@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, Eye, Monitor, ShieldCheck } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -96,6 +96,11 @@ function AdminPurgePanelInner() {
     );
   }, [adminPassword, confirmEmail, legalBasisText, preview]);
 
+  function handlePreviewSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void handlePreview();
+  }
+
   async function handlePreview() {
     setError(null);
     setExecuteResult(null);
@@ -173,10 +178,7 @@ function AdminPurgePanelInner() {
           <CardContent>
             <form
               className="grid gap-5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void handlePreview();
-              }}
+              onSubmit={handlePreviewSubmit}
             >
               <div className="grid gap-2">
                 <label className="text-sm font-medium" htmlFor="purge-user">

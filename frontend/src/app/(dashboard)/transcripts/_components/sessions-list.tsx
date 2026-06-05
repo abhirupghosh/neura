@@ -212,6 +212,9 @@ function ToolBadge({ tool }: { tool: TelemetryTool }) {
 }
 
 function formatRepoOrCwd(s: TelemetrySessionListRow): string {
+  if (s.repo_matched && s.repo_full_name) {
+    return s.branch ? `${s.repo_full_name}#${s.branch}` : s.repo_full_name;
+  }
   if (s.repo_owner && s.repo_name) {
     const base = `${s.repo_owner}/${s.repo_name}`;
     return s.branch ? `${base}#${s.branch}` : base;

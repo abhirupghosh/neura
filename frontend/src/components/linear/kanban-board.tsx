@@ -82,9 +82,6 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
         perColumnLimit: BOARD_COLUMN_LIMIT,
       });
       setBoard(data);
-      if (data.syncing) {
-        setSyncing(true);
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load board");
     } finally {
@@ -96,9 +93,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     fetchBoard();
   }, [fetchBoard]);
 
-  // Auto-poll when a sync is in progress
+  // Auto-poll when a sync is in progress (either optimistic flag or server-reported)
+  const isSyncing = syncing || (board?.syncing ?? false);
   useEffect(() => {
-    if (!syncing) return;
+    if (!isSyncing) return;
     const interval = setInterval(async () => {
       try {
         const data = await getLinearBoard(projectId, {
@@ -114,7 +112,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
       }
     }, 5000);
     return () => clearInterval(interval);
-  }, [syncing, projectId]);
+  }, [isSyncing, projectId]);
 
   const handleDrop = async (issueId: string, stateId: string) => {
     if (!board) return;
@@ -150,8 +148,8 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     setSyncing(true);
     try {
       await syncLinearProject(projectId);
-      // fetchBoard updates syncing based on the server's `syncing` flag,
-      // so we do NOT reset syncing here — the auto-poll will clear it.
+      // isSyncing derives from board?.syncing; once board refreshes the
+      // auto-poll will clear the syncing flag when the server is done.
       await fetchBoard();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sync failed");
@@ -186,9 +184,9 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
         <p className="mt-1 text-sm text-muted-foreground">
           Connect a Linear team in project settings and sync to see the board.
         </p>
-        <Button onClick={handleSync} className="mt-4" size="sm" disabled={syncing}>
-          <RefreshCw className={`mr-2 size-4 ${syncing ? "animate-spin" : ""}`} />
-          {syncing ? "Syncing..." : "Sync Now"}
+        <Button onClick={handleSync} className="mt-4" size="sm" disabled={isSyncing}>
+          <RefreshCw className={`mr-2 size-4 ${isSyncing ? "animate-spin" : ""}`} />
+          {isSyncing ? "Syncing..." : "Sync Now"}
         </Button>
       </div>
     );
@@ -272,10 +270,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
             variant="outline"
             size="sm"
             onClick={handleSync}
-            disabled={syncing}
+            disabled={isSyncing}
           >
-            <RefreshCw className={`mr-2 size-4 ${syncing ? "animate-spin" : ""}`} />
-            {syncing ? "Syncing..." : "Sync"}
+            <RefreshCw className={`mr-2 size-4 ${isSyncing ? "animate-spin" : ""}`} />
+            {isSyncing ? "Syncing..." : "Sync"}
           </Button>
         </div>
       </div>

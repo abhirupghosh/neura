@@ -130,7 +130,6 @@ function StatusRow({
           const msg =
             err instanceof Error ? err.message : "Failed to save status";
           showToast(msg, "warning");
-          // eslint-disable-next-line no-console -- debugging hook for QA.
           console.error("[prose-tab] status PATCH failed", err);
         }
       } finally {
@@ -255,12 +254,13 @@ function EditableProseField({
   // re-render. Without this, fast type→blur sequences fire a PATCH
   // against the prior render's draft (an empty string on first edit).
   const draftRef = useRef<string>(initial);
-  // Sync the local draft when SWR hands us a new payload (e.g. another tab
+  // Sync ref baselines when SWR hands us a new payload (e.g. another tab
   // edited the same row). We intentionally only adopt the server value when
-  // the user isn't actively typing.
+  // the user isn't actively typing. Draft state is NOT set here — the
+  // displayed value is derived from ``initial`` when not editing, so there
+  // is no need to mirror it into state (fixes no-derived-state).
   useEffect(() => {
     if (!editing) {
-      setDraft(initial);
       draftRef.current = initial;
       lastSavedRef.current = initial;
       // Adopting a fresh server value resets the touched flag so the
@@ -316,7 +316,6 @@ function EditableProseField({
           const msg =
             err instanceof Error ? err.message : `Failed to save ${label}`;
           showToast(msg, "warning");
-          // eslint-disable-next-line no-console -- debugging hook for QA.
           console.error(`[prose-tab] ${fieldKey} PATCH failed`, err);
         }
       } finally {
@@ -326,15 +325,24 @@ function EditableProseField({
     [component, fieldKey, kind, label, mutate, showToast],
   );
 
+  // Ref that always points to the latest ``flush`` so event handlers
+  // (onBlur, scheduleFlush's callback) can read the current version
+  // without closing over a potentially-stale useCallback snapshot —
+  // fixes the no-event-handler diagnostic.
+  const flushRef = useRef(flush);
+  useEffect(() => {
+    flushRef.current = flush;
+  });
+
   const scheduleFlush = useCallback(
     (next: string) => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => {
         debounceRef.current = null;
-        void flush(next);
+        void flushRef.current(next);
       }, DEBOUNCE_MS);
     },
-    [flush],
+    [],
   );
 
   // Clean up the debounce timer on unmount so a tab-switch doesn't
@@ -343,7 +351,7 @@ function EditableProseField({
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, []);
+  }, [debounceRef]);
 
   const onChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -372,11 +380,13 @@ function EditableProseField({
     // when no characters changed, and we don't want that to round-trip
     // an unnecessary PATCH (or worse, blow the optimistic cache away).
     if (touchedRef.current) {
-      void flush(draftRef.current);
+      // Read flush via ref so this handler never needs to be re-created
+      // when flush's identity changes (no-event-handler fix).
+      void flushRef.current(draftRef.current);
       touchedRef.current = false;
     }
     setEditing(false);
-  }, [flush]);
+  }, []);
 
   return (
     <section
@@ -420,7 +430,7 @@ function EditableProseField({
           </span>
         ) : (
           <span className="ml-auto font-mono text-[10px] text-muted-foreground/60">
-            {draft ? `${draft.length} chars` : "empty"}
+            {(editing ? draft : initial) ? `${(editing ? draft : initial).length} chars` : "empty"}
           </span>
         )}
       </header>
@@ -432,10 +442,10 @@ function EditableProseField({
               data-testid={`prose-locked-${fieldKey}`}
               className={cn(
                 "whitespace-pre-wrap rounded-md border bg-muted/40 px-3 py-2.5 text-[13px] leading-relaxed text-muted-foreground",
-                !draft && "italic",
+                !initial && "italic",
               )}
             >
-              {draft || "—"}
+              {initial || "—"}
             </div>
           </TooltipTrigger>
           <TooltipContent>
@@ -458,15 +468,15 @@ function EditableProseField({
         <button
           type="button"
           data-testid={`prose-display-${fieldKey}`}
-          onClick={() => setEditing(true)}
-          onFocus={() => setEditing(true)}
+          onClick={() => { setDraft(initial); setEditing(true); }}
+          onFocus={() => { setDraft(initial); setEditing(true); }}
           className={cn(
             "whitespace-pre-wrap rounded-md border bg-background px-3 py-2.5 text-left text-[13px] leading-relaxed",
             "hover:border-ring focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-            !draft && "italic text-muted-foreground",
+            !initial && "italic text-muted-foreground",
           )}
         >
-          {draft || "—"}
+          {initial || "—"}
         </button>
       )}
     </section>

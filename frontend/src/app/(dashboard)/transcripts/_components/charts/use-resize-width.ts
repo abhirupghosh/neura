@@ -24,7 +24,6 @@ export function useResizeWidth(): { ref: React.RefObject<HTMLDivElement | null>;
       }
     });
     ro.observe(el);
-    setWidth(el.getBoundingClientRect().width);
     return () => ro.disconnect();
   }, []);
 

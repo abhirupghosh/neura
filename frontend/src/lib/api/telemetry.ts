@@ -103,6 +103,9 @@ export interface TelemetrySessionListRow {
   repo_owner: string | null;
   repo_name: string | null;
   branch: string | null;
+  repo_full_name?: string | null;
+  repo_owner_canonical?: string | null;
+  repo_matched?: boolean;
 }
 
 export interface TelemetryEvent {

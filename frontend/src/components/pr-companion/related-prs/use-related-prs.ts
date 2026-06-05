@@ -152,10 +152,11 @@ export function useRelatedPRs({
     return () => {
       cancelled = true;
     };
-    // identifierKey is a primitive snapshot of `validIdentifiers`; `mutate`
-    // and `state` are also primitive-stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identifierKey, state, mutate]);
+    // identifierKey is a primitive snapshot of `validIdentifiers` contents,
+    // but validIdentifiers itself is used directly in the effect body and
+    // must be listed. It is stabilized by useMemo so it only changes when
+    // the content changes (same cadence as identifierKey).
+  }, [identifierKey, validIdentifiers, state, mutate]);
 
   const isLoading =
     validIdentifiers.length > 0 && snapshot.key !== identifierKey;
@@ -167,8 +168,7 @@ export function useRelatedPRs({
       snapshot.responsesByIdentifier.get(id),
     );
     return mergeRelatedPRs(responses, currentPRKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identifierKey, snapshot, currentPRKey]);
+  }, [identifierKey, validIdentifiers, snapshot, currentPRKey]);
 
   return {
     data: validIdentifiers.length === 0 ? [] : isLoading ? undefined : merged,

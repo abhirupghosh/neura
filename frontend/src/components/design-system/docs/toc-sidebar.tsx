@@ -71,6 +71,18 @@ export function TocSidebar({
     [derivedFromAnchor],
   );
 
+  // Hold the latest reactive values in a ref so the keydown listener is
+  // registered only once (on mount) and always sees up-to-date values
+  // without being torn-down and re-attached on every render.
+  const handlerRef = React.useRef<{
+    entries: TocEntry[];
+    onJump: (anchorId: string) => void;
+    setFocusIndex: (updater: number | ((prev: number) => number)) => void;
+  }>({ entries, onJump, setFocusIndex });
+  React.useEffect(() => {
+    handlerRef.current = { entries, onJump, setFocusIndex };
+  });
+
   React.useEffect(() => {
     function onKey(e: KeyboardEvent) {
       // Ignore when the user is typing in an input/textarea/contenteditable.
@@ -83,18 +95,19 @@ export function TocSidebar({
       ) {
         return;
       }
+      const { entries: es, onJump: jump, setFocusIndex: setIdx } = handlerRef.current;
       if (e.key === "j") {
         e.preventDefault();
-        setFocusIndex((i) => {
-          const next = Math.min(entries.length - 1, i + 1);
-          onJump(entries[next].anchorId);
+        setIdx((i) => {
+          const next = Math.min(es.length - 1, i + 1);
+          jump(es[next].anchorId);
           return next;
         });
       } else if (e.key === "k") {
         e.preventDefault();
-        setFocusIndex((i) => {
+        setIdx((i) => {
           const next = Math.max(0, i - 1);
-          onJump(entries[next].anchorId);
+          jump(es[next].anchorId);
           return next;
         });
       } else if (e.key === "g") {
@@ -119,7 +132,7 @@ export function TocSidebar({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [entries, onJump, setFocusIndex]);
+  }, []);
 
   return (
     <>
@@ -153,8 +166,7 @@ export function TocSidebar({
                     href={`#${entry.anchorId}`}
                     data-testid={`toc-link-${entry.tableName}`}
                     data-active={active ? "true" : undefined}
-                    onClick={(e) => {
-                      e.preventDefault();
+                    onClick={() => {
                       setFocusIndex(idx);
                       onJump(entry.anchorId);
                     }}
