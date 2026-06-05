@@ -122,7 +122,7 @@ export default function AutomationsListPage() {
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+        <div className="rounded-lg border border-surface-error-border bg-surface-error p-4 text-sm text-surface-error-foreground">
           Failed to load automations. Try refreshing the page.
         </div>
       ) : automations.length === 0 ? (

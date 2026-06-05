@@ -53,11 +53,11 @@ function RunRow({ run }: { run: AutomationRun }) {
         className={
           "size-2 shrink-0 rounded-full " +
           (run.status === "succeeded"
-            ? "bg-emerald-500"
+            ? "bg-surface-success-foreground"
             : run.status === "failed"
-              ? "bg-rose-500"
+              ? "bg-surface-error-foreground"
               : run.status === "running"
-                ? "bg-amber-500"
+                ? "bg-surface-warning-foreground"
                 : "bg-muted-foreground/60")
         }
       />
@@ -121,7 +121,7 @@ export default function AutomationDetailPage() {
 
   if (automationError) {
     return (
-      <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+      <div className="rounded-lg border border-surface-error-border bg-surface-error p-4 text-sm text-surface-error-foreground">
         Failed to load automation. It may not exist or you may not have access.
       </div>
     );
@@ -198,7 +198,7 @@ export default function AutomationDetailPage() {
                 {automation.scope === "org" ? "Org" : "Me"}
               </Badge>
               {automation.paused ? (
-                <Badge variant="secondary" className="bg-amber-100 text-amber-800">
+                <Badge variant="secondary" className="bg-surface-warning text-surface-warning-foreground">
                   Paused
                 </Badge>
               ) : null}
@@ -256,7 +256,7 @@ export default function AutomationDetailPage() {
 
         {actionError ? (
           <div
-            className="rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
+            className="rounded-md border border-surface-error-border bg-surface-error p-3 text-xs text-surface-error-foreground"
             data-testid="action-error"
           >
             {actionError}

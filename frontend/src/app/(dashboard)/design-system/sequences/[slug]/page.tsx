@@ -78,7 +78,7 @@ function SequenceDetailInner() {
         {isDemo ? (
           <Badge
             variant="outline"
-            className="ml-1 border-amber-500/40 bg-amber-500/10 text-[10px] uppercase tracking-wider text-amber-700 dark:text-amber-300"
+            className="ml-1 border-surface-warning-border bg-surface-warning text-[10px] uppercase tracking-wider text-surface-warning-foreground"
           >
             demo fixture
           </Badge>

@@ -281,7 +281,7 @@ function GrowthRail({
             {starKeys.has(r.key) ? (
               <span
                 title="High growth, worth investing more in"
-                className="inline-flex items-center gap-1 text-amber-600"
+                className="inline-flex items-center gap-1 text-surface-warning-foreground"
               >
                 <Sparkles aria-hidden className="size-3" />
               </span>
@@ -308,7 +308,7 @@ function GrowthBadge({ growthPct }: { growthPct: number | null }) {
     <span
       className={cn(
         "inline-flex items-center gap-1 text-xs",
-        positive && "text-emerald-600",
+        positive && "text-surface-success-foreground",
         negative && "text-destructive",
         flat && "text-muted-foreground",
       )}

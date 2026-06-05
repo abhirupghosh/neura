@@ -52,8 +52,8 @@ function GitHubAppToast() {
     <div
       className={`rounded-md p-4 text-sm ${
         toast.type === "success"
-          ? "bg-green-50 text-green-800 border border-green-200"
-          : "bg-red-50 text-red-800 border border-red-200"
+          ? "bg-surface-success text-surface-success-foreground border border-surface-success-border"
+          : "bg-surface-error text-surface-error-foreground border border-surface-error-border"
       }`}
     >
       {toast.message}

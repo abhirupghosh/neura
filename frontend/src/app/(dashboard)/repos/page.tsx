@@ -205,7 +205,7 @@ function ReposPageInner() {
       <div className="flex flex-col gap-3">
         {/* Repo combobox */}
         {reposError ? (
-          <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-sm text-red-600">
+          <div className="rounded-md border border-surface-error-border bg-surface-error px-3 py-2 text-sm text-surface-error-foreground">
             Failed to load repos.
           </div>
         ) : repos ? (

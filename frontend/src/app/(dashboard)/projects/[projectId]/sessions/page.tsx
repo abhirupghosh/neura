@@ -13,12 +13,12 @@ import {
 } from "@/lib/api";
 
 const STATUS_COLORS: Record<string, string> = {
-  initializing: "bg-gray-500/10 text-gray-500",
-  running: "bg-blue-500/10 text-blue-500",
-  waiting: "bg-yellow-500/10 text-yellow-500",
-  completed: "bg-green-500/10 text-green-500",
-  error: "bg-red-500/10 text-red-500",
-  stopped: "bg-gray-500/10 text-gray-500",
+  initializing: "bg-muted text-muted-foreground",
+  running: "bg-surface-info text-surface-info-foreground",
+  waiting: "bg-surface-warning text-surface-warning-foreground",
+  completed: "bg-surface-success text-surface-success-foreground",
+  error: "bg-surface-error text-surface-error-foreground",
+  stopped: "bg-muted text-muted-foreground",
 };
 const SESSIONS_PER_PAGE = 25;
 

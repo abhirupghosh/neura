@@ -112,7 +112,7 @@ export default function GitHubInstallationsPage() {
       </div>
 
       {error && (
-        <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-800 dark:bg-red-950/30 dark:text-red-200">
+        <div className="rounded-md border border-surface-error-border bg-surface-error p-3 text-sm text-surface-error-foreground">
           {error}
         </div>
       )}
@@ -153,7 +153,7 @@ export default function GitHubInstallationsPage() {
                       {inst.account_type}
                     </span>
                     {inst.suspended_at && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">
+                      <span className="rounded-full bg-surface-warning px-2 py-0.5 text-xs font-medium text-surface-warning-foreground">
                         suspended
                       </span>
                     )}

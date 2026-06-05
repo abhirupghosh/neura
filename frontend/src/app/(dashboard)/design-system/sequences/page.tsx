@@ -120,7 +120,7 @@ function FootnoteBlock({
       </p>
       {isLoading ? <p>Fetching latest list…</p> : null}
       {error ? (
-        <p className="text-rose-600">
+        <p className="text-surface-error-foreground">
           Index probe failed: {error.message}. The empty-state above still
           renders so the lens stays usable.
         </p>
